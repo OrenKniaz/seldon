@@ -10,32 +10,11 @@ Claude Code), and then checks the result itself, by walking your path through th
 before it calls anything done. It remembers every promise across sessions, so later milestones
 can't silently break earlier ones.
 
-## What it looks like
+## What a real run gives you
 
-Real run, DoorCount, Nov 29 2026, Terra 6.1. The app helps venue door staff share a live headcount.
-The 42-second replay goes from the original idea through the spec, approved design preview, build,
-and independent walkthrough to Seldon asking the user to try the build and decide whether to accept it (gate C).
-
-![DoorCount run from idea to the offer for user acceptance](docs/media/doorcount-run.gif)
-
-<details>
-<summary>See the plan, the built app and the walkthrough</summary>
-
-![DoorCount plan showing five features linked to the original idea](docs/media/doorcount-plan.png)
-
-*Real run, DoorCount, Nov 29 2026, Terra 6.1. The plan at the point Seldon offered the build for acceptance.*
-
-![DoorCount’s built door-staff screen showing 14 people inside and the entry and exit buttons](docs/media/doorcount-door.png)
-
-*Real run, DoorCount, Nov 29 2026, Terra 6.1. The built app during the final walkthrough.*
-
-![DoorCount walkthrough reporting what worked and what still needed testing](docs/media/doorcount-walk.png)
-
-*Real run, DoorCount, Nov 29 2026, Terra 6.1. The final independent walkthrough.*
-
-</details>
-
-**From the release notes offered at gate C**
+Real run, DoorCount, Nov 29 2026, Terra 6.1: an app that lets venue door staff share a live headcount.
+Seldon planned it with the owner, had one coding agent build it, walked every story through the real app,
+and then offered the build with honest release notes. This excerpt is from that offer:
 
 > **What works**
 >
