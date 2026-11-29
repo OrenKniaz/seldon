@@ -147,7 +147,7 @@ def setup_facts():
 
 def terminal_answer(output):
     """Source lift: Codex terminal extraction from provider_response._response."""
-    final, completed = None, False
+    final, outcome = None, None
     for line in output.splitlines():
         try:
             event = json.loads(line)
@@ -155,13 +155,17 @@ def terminal_answer(output):
             continue
         if not isinstance(event, dict):
             continue
-        if event.get("type") in ("turn.failed", "error"):
-            raise RuntimeError(f"Codex turn failed: {event}")
-        completed |= event.get("type") == "turn.completed"
+        kind = event.get("type")
+        if kind == "turn.started":
+            final, outcome = None, None
+        elif kind in ("turn.failed", "turn.completed") or kind == "error" and not outcome:
+            outcome = event
         item = event.get("item", {})
         if event.get("type") == "item.completed" and item.get("type") == "agent_message":
             final = item.get("text")
-    if not completed or not isinstance(final, str):
+    if outcome and outcome["type"] in ("turn.failed", "error"):
+        raise RuntimeError(f"Codex turn failed: {outcome}")
+    if not outcome or not isinstance(final, str):
         raise RuntimeError("Codex stream has no completed terminal answer")
     return final
 
@@ -397,7 +401,7 @@ class Provider:
         stderr = result["stderr"].decode("utf-8", errors="replace")
         diagnostics = output + "\n" + stderr
         try:
-            if result["timedOut"] or not result["cleanupVerified"]:
+            if not result["cleanupVerified"] or result["timedOut"] and name != "codex":
                 raise RuntimeError("Provider cleanup unverified" if not result["cleanupVerified"]
                                    else "Provider timed out")
             raw = native.answer(output)

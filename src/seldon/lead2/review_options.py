@@ -6,7 +6,7 @@ from .graph import edited
 from .views import changed_promises
 
 
-def offer(snapshot, answer, references):
+def offer(graph, answer, references, errors):
     groups, group_ids, option_ids = [], set(), {"other", "unclear"}
     for question in answer["questions"]:
         group_id, title = question["id"].strip(), question["question"].strip()
@@ -20,9 +20,10 @@ def offer(snapshot, answer, references):
             rows = {kind: [row["ref"] if kind == "retire" else row
                            for row in answer[f"option_{kind}"] if row["option_id"].strip() == ref]
                     for kind in SPEC_EDITS}
-            edits, _ = normalise_edits(snapshot.graph, rows, references, prefix=f"{len(option_ids)}-")
-            graph, _ = edited(snapshot.graph, {"edits": edits})
-            changes = changed_promises(snapshot.graph, graph, detailed=True)
+            edits, issues = normalise_edits(graph, rows, references, prefix=f"{len(option_ids)}-")
+            errors.extend(issues)
+            option, _ = edited(graph, {"edits": edits})
+            changes = changed_promises(graph, option, detailed=True)
             means = "\n".join((question[f"{role}_means"], *changes))
             options.append({"id": ref, "label": label, "means": means, "edits": edits})
             option_ids.add(ref)

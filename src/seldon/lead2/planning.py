@@ -1,11 +1,11 @@
 """C1/C8/C23/C27: fresh Lead from kickoff through the reviewed, approved spec."""
 
-from collections import Counter
 from dataclasses import replace
 from functools import partial
 
 from .. import decisions, desktop, inference
 from ..answers import ConsumptionFailure
+from ..planner_check import check_context, delivery_plan, validate
 from ..processes import reconcile_call
 from ..questions import AnswerRejected
 from ..states import LEAD2_RUN, TERMINAL
@@ -67,6 +67,7 @@ def _plan(store, spec, provider, cursor):
             facts["Focus on this unresolved issue"] = last_review.get("unresolved_issue")
     if requested:
         reply = store.read(store.read(requested)["userWords"])
+        facts["Owner answer ID"] = requested
         if cursor.state == "L2-SPEC":
             facts["qualification"] = reply["words"]
         else:
@@ -79,9 +80,10 @@ def _plan(store, spec, provider, cursor):
         facts["Owner's look reply"] = look["words"]
         facts["She asked you to choose the look"] = look["choice"] == "choose"
     question = prompts.question(kind, kickoff, proposal, **{k: v for k, v in facts.items() if v})
+    context = question["renderContext"]["answerCheck"] = check_context(spec, snapshot, refs, requested)
     try:
         inference.call(store, provider, question, normalise=typed_reply,
-                       consume=lambda ref, answer: _propose(store, spec, snapshot, ref, answer, size, refs, look))
+                       consume=lambda ref, answer: _propose(store, spec, snapshot, ref, answer, size, context, look))
     except (AnswerRejected, ConsumptionFailure) as error:
         reason = (str(error).partition("; ")[2] if isinstance(error, AnswerRejected)
                   else str(error.__cause__ or error))
@@ -95,7 +97,7 @@ def _add_words(spec, revision, words, reason):
                author="owner")
 
 
-def _propose(store, spec, snapshot, answer_ref, answer, size, references, look):
+def _propose(store, spec, snapshot, answer_ref, answer, size, context, look):
     cursor = store.cursor()
     if cursor.state == "L2-STACK":
         proposal = "\n".join(f"- {row['decision']} — {row['reason']}" for row in answer["stack"])
@@ -106,24 +108,24 @@ def _propose(store, spec, snapshot, answer_ref, answer, size, references, look):
                      summary=answer["reason"], stack=answer_ref)
         return
     reviewing = cursor.state == "L2-REVIEW" and not cursor.requestedChange
-    edits, errors = normalise_edits(snapshot.graph, answer, references)
-    updated = snapshot
-    if edits:
+    def apply(edits, owner_answer):
         batch = {"revision": snapshot.revision, "reason": answer["reason"].strip() or "Plan the product",
                  "mode": "substantive", "edits": edits}
-        result = spec.apply(batch, author="reviewer" if reviewing else "planner")
-        references = {**references, **{name.lstrip("$"): ref for name, ref in result.names.items()}}
-        updated = spec.snapshot(result.revision)
+        result = spec.apply(batch, author="reviewer" if reviewing else "planner", owner_answer=owner_answer)
+        return spec.snapshot(result.revision).graph, result.names
+    references, groups, order, issues, errors = validate(answer, context, apply)
+    updated = spec.snapshot()
     if cursor.state == "ALIGN":
+        owner = references.get(answer["owner_person"].strip().lstrip("$"))
+        if updated.graph.nodes.get(owner, {}).get("kind") == "person":
+            store.record("lead2_owner_person", {"person": owner, "source": answer_ref})
         inference.correct(store, answer_ref, answer, errors)
         _offer_a(store, updated, answer_ref, answer, size)
         return
     plan_ref = cursor.leadPlan
     previous = store.read(plan_ref) if plan_ref else {}
     plan = {"build_order": previous.get("build_order", []), "access": answer.get("access") or previous.get("access", [])}
-    if answer.get("build_order"):
-        order, issues = _delivery_plan(answer["build_order"], updated.graph, references)
-        errors.extend(issues)
+    if order:
         plan.update(build_order=order, delivery_issues=issues)
     if answer.get("mockups") and len(_mock_options(answer["mockups"])) != 3:
         errors.append("Return all three looks with different IDs and nonempty HTML.")
@@ -133,7 +135,6 @@ def _propose(store, spec, snapshot, answer_ref, answer, size, references, look):
     if plan["build_order"] and any(value != previous.get(key) for key, value in plan.items()):
         plan_ref = store.record("lead2_plan", {**plan, "source": answer_ref})
     store.cursor(replace(cursor, leadPlan=plan_ref, failure=""))
-    groups = review_options.offer(updated, answer, references) if reviewing else []
     if not updated.accepted:
         pending = ({"review": answer_ref, "review_groups": groups} if reviewing
                    else {"plan_answer": answer_ref})
@@ -144,19 +145,6 @@ def _propose(store, spec, snapshot, answer_ref, answer, size, references, look):
         _finish_review(store, updated.revision, answer_ref, groups)
     else:
         _finish_plan(store, updated.revision, answer_ref)
-
-
-def _delivery_plan(rows, graph, references):
-    stories = {ref: node["story"] for ref, node in graph.nodes.items() if node["kind"] == "story"}
-    order = [dict(outcome=row["outcome"], stories=[references.get(label.lstrip("$"), label)
-                  for label in row.get("stories", ())]) for row in rows]
-    assigned = Counter(ref for row in order for ref in row["stories"])
-    issues = [f"{ref!r}: use an exact story ref once." for ref, n in assigned.items() if ref not in stories or n != 1]
-    issues += [f"Delivery {row['outcome']!r} needs its story refs." for row in order if not row["stories"]]
-    if missing := stories.keys() - assigned:
-        issues.append("Include these stories once in build_order: " + "; ".join(stories[ref] for ref in sorted(missing)))
-    issues = issues or ([] if order else ["Give one named delivery."])
-    return ([dict(outcome="Complete product", stories=list(stories))] if issues else order), issues
 
 
 def _finish_plan(store, revision, source, answer_ref=None):
@@ -218,8 +206,10 @@ def _approve_look(store, revision, approval, name, label, reason=""):
 def _finish_review(store, revision, answer_ref, groups=(), *, source=None):
     answer = store.read(answer_ref)["answer"]
     if groups:
+        options = store.record("lead2_review_options", {"patches": {
+            group["id"]: {option["id"]: option["edits"] for option in group["options"]} for group in groups}})
         chat.request(store, "Review choices", revision, groups, proposal="", summary=answer["findings"],
-                     review=answer_ref)
+                     review=answer_ref, options=options)
         return
     earlier = set()
     for _, _, row in reversed(store.records("transition")):
@@ -261,8 +251,10 @@ def _offer_b(store, spec, cursor):
     snapshot = spec.snapshot()
     plan_ref = cursor.leadPlan
     plan = store.read(plan_ref)
-    order, issues = _delivery_plan(plan["build_order"], snapshot.graph, {})
-    if issues:
+    active = [dict(row, stories=stories) for row in plan["build_order"]
+              if (stories := [ref for ref in row["stories"] if ref in snapshot.graph.nodes])]
+    order, issues = delivery_plan(active, snapshot.graph, {})
+    if issues or order != plan["build_order"]:
         plan = {**plan, "build_order": order, "delivery_issues": issues}
         plan_ref = store.record("lead2_plan", plan)
         store.cursor(replace(cursor, leadPlan=plan_ref))
@@ -300,10 +292,10 @@ def _answer(store, spec, user, cursor):
     notes = list(dict.fromkeys(filter(None, [reply.get("words"), *(
         f"{c['question']} {c['text']}" if gate == "A" and c["group"].startswith("q") and c["text"] else c["text"]
         for c in choices)])))
-    if review and not subject.get("options"):
+    if review:
         notes.extend(f"{group['question']} {option['label']} — {option['means']}"
                      for group in ask["groups"] for option in group["options"]
-                     if not option["edits"] and picked.get(group["id"], {}).get("optionId") == option["id"])
+                     if not option.get("edits") and picked.get(group["id"], {}).get("optionId") == option["id"])
     elif not review:
         defaults = {g["id"]: g["default"] for g in ask["groups"]} if gate == "Stack" else {}
         notes.extend(f"{c['question']} {c['label']} — {c['meaning']}" for c in choices

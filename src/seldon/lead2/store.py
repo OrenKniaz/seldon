@@ -125,7 +125,7 @@ class SpecStore:
                         if source == node and graph.nodes[target]["kind"] == "walk")
         return snapshot.revision, graph.select(refs)
 
-    def apply(self, batch: dict, *, author: str) -> EditResult:
+    def apply(self, batch: dict, *, author: str, owner_answer=None) -> EditResult:
         validate(batch, BATCH_SCHEMA, "batch")
         if not batch["reason"].strip() or not author.strip():
             raise ValueError("Supply an author and a reason for the edit.")
@@ -138,7 +138,12 @@ class SpecStore:
             mode = batch["mode"]
             if graph == current.graph:
                 return EditResult(current.revision, True)
-            mode = ("scope-proposal" if mode == "scope-proposal" or self.scope_changes(delta) else
+            scope = self.scope_changes(delta)
+            if owner_answer and owner_answer == self._store.cursor().requestedChange:
+                self._record("approval", owner_answer)
+                scope &= graph.nodes.keys()
+                batch["reason"] += f" (owner answer {owner_answer})"
+            mode = ("scope-proposal" if mode == "scope-proposal" or scope else
                     "wording-only" if mode == "wording-only" and _wording_only(delta) else "substantive")
             row = self._store.db.execute("""
                 INSERT INTO lead2_spec(parent, graph, mode, author, reason, time) VALUES (?, ?, ?, ?, ?, ?)

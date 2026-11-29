@@ -352,15 +352,22 @@ def server(setup=None):
 
 def main():
     parser = argparse.ArgumentParser(description="Seldon chat front door")
-    commands = parser.add_subparsers(dest="command", required=True, metavar="{mcp,status}")
+    commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("mcp", help="serve chat tools over stdio")
     commands.add_parser("status", help="show run state").add_argument("run")
     commands.add_parser("drive").add_argument("run")
+    check = commands.add_parser("check-answer", help="check a planner draft without changing it")
+    check.add_argument("file")
+    check.add_argument("--question", default="question.json")
     args = parser.parse_args()
     if args.command == "mcp":
         server().run()
     elif args.command == "status":
         print(json.dumps(state(args.run), ensure_ascii=False))
+    elif args.command == "check-answer":
+        from .planner_check import main as check_answer
+
+        raise SystemExit(check_answer(args.file, args.question))
     else:
         drive(args.run)
 

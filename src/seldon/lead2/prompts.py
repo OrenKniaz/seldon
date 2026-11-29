@@ -4,7 +4,7 @@ import re
 
 from ..questions import labelled
 from ..schema import REFS, TEXT, array, choice, obj
-from .contracts import OPTION_FIELDS, SPEC_EDITS, SPEC_STORY, YES_NO
+from .contracts import OPTION_FIELDS, SPEC_EDITS, SPEC_STORY, TITLE, YES_NO
 from .graph import CONTEXT, LINEAGE
 
 SIZES = {"micro": "Minutes of agent work.", "small": "An hour or two of agent work.",
@@ -21,7 +21,7 @@ ALIGN_CHOICES = array(obj(question=TEXT, default=TEXT, recommended_means=TEXT, a
                           bet_why=TEXT, would_bet_she_picks_default=YES_NO,
                           wrong_costly_why=TEXT, wrong_costly=YES_NO))
 ALIGN = obj(aligned=YES_NO, product_name=TEXT, idea_sentence=array({"type": "integer", "minimum": 1}),
-            idea_headline={"type": "string"}, size=choice(*SIZES), size_reason=TEXT, questions=ALIGN_CHOICES,
+            idea_headline=TITLE, owner_person=TITLE, size=choice(*SIZES), size_reason=TEXT, questions=ALIGN_CHOICES,
             **{kind: SPEC_EDITS[kind] for kind in ("person", "story", "retire", "link", "unlink")})
 STACK = obj(stack=SPEC_EDITS["design"], questions=QUESTIONS)
 LINKS = "\n".join(f"{kind} → {', '.join(sorted(b for a, b in LINEAGE | CONTEXT if a == kind))}"
@@ -33,6 +33,7 @@ TASK = {
     "LEAD2-ALIGN": """Give the product a short name. Put the number of the sentence that states what the owner
 wants in idea_sentence and leave idea_headline empty. If one sentence cannot express it, give idea_sentence []
 and a short idea_headline using her words. Do not use the opening scene in place of the idea.
+If the owner gives their name, put it in their person node and return its ref in owner_person. Otherwise use "".
 Walk one real job end to end: functions, roles, hosting,
 logins, backup, offline, permission, cost, and the key screen (device, language, direction, accessibility, style).
 Preserve exact values, handoffs, races and recovery. For micro and small dreams, suggest the simplest stack.
@@ -68,6 +69,9 @@ def idea_sentences(words):
 
 EDIT_GUIDE = f"""Edit exact refs. Give additions new refs. Brief and replies are dream; locked choices are design:
 {LINKS}
+Keep every agreed behavior through edits, including side jobs and recovery. If you recommend dropping or
+narrowing one, keep it in the plan and ask a specific review question with keep and change options. Attach the
+change only to its option. General plan approval is not a choice to remove a particular behavior.
 Retire once and leave old links alone. To copy a shown promise's proof links to a declared replacement,
 use replaces: {{"source":"v1","targets":["new-save"]}}. Otherwise use []."""
 PROMISE_GUIDE = """Give each promise an action, result and failure condition. Link it to design and observable
@@ -79,13 +83,14 @@ Give access needs and suppliers ("" means unavailable), or [] to keep them. Defe
 def question(kind, words, current, *, qualification=None, **facts):
     if qualification:
         fields = dict(amendments=array(obj(ref=TEXT, result=TEXT, not_met_if=TEXT)),
-                      assumptions=array(obj(ref=TEXT, decision=TEXT)))
+                      assumptions=array(obj(ref=TEXT, decision=TEXT)), retire=REFS, owner_answer=TITLE)
         prompt = ("Use shown refs for promises and assumptions changed by the B condition. Put the change "
-                  "in their result and failure condition or revised decision. Keep unrelated clauses verbatim.")
-        facts = {"B condition": qualification}
-    elif "Resolve only this review reply" in facts:
-        fields = SPEC_EDITS
-        prompt = ("Apply only the owner's review reply to the current spec. Preserve recorded choices "
+                  "in their result and failure condition or revised decision. For an explicit removal, give its "
+                  "ref in retire and cite the Owner answer ID. Keep unrelated clauses verbatim.")
+        facts = {"B condition": qualification, "Owner answer ID": facts.get("Owner answer ID")}
+    elif "Owner answer ID" in facts:
+        fields = {**SPEC_EDITS, "owner_answer": TITLE}
+        prompt = ("Apply only the owner's reply and cite its ID in owner_answer for any explicit removal. Preserve recorded choices "
                   "and unrelated nodes and links.\n\n" + EDIT_GUIDE)
     else:
         prompt = TASK[kind]
@@ -121,4 +126,5 @@ def render(question):
         return prompt + "\n\n" + facts, "Read the supplied facts and return one typed decision."
     facts = {**question["facts"]}
     prompt = "\n\n".join((facts.pop("Owner's words"), question["prompt"], labelled(facts)))
-    return prompt, "Plan in the typed answer. Do not write product code or open desktop windows."
+    return prompt, ("Plan in the typed answer. Do not write product code or open desktop windows."
+                    " To check a draft saved here, run python -m seldon.frontdoor check-answer <file>.")

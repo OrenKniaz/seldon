@@ -26,7 +26,6 @@ EVENTS = ("transition", "attempt", "answer", "attempt_end", "decision_request", 
           "lead2_demo_point", "lead2_return", "lead2_walk", "lead2_walk_repair")
 HOME_STAGES = ("Your idea", "Align the idea", "Agree the stack", "Write the plan", "Review & fix",
                "You approve", "Build", "Judge walks it", "Your OK")
-INTRO = r"\b(?:I['’]m|I am|My name is) ([A-Z][\w’'-]*(?: [A-Z][\w’'-]*)*)\b"
 
 def _frame(state, revision, rounds, reviews, gate="", detail=""):
     stage = 2 if gate.casefold() == "stack" else STAGE[state]
@@ -156,22 +155,14 @@ def _cell(node, primary, *fields):
     return {"label": _label(node.get("title") or node[primary]),
             "text": "\n\n".join(node[key] for key in (primary, *fields) if node[key])}
 
-def _idea(words, graph=None):
-    heading, _, rest = words.partition("\n")
-    named = heading.startswith("# ")
-    summary = heading[2:] if named else _label(words)
-    match = re.search(INTRO, rest if named else words)
-    name = match[1] if match else ""
-    owner = f"{name} · Dream owner" if name else "Dream owner"
-    if name and graph is not None:
-        owner = next((node["role"].partition(":")[0] for node in graph.nodes.values()
-                      if node["kind"] == "person" and re.search(rf"\b{re.escape(name)}\b", node["role"])),
-                     owner)
-    return {"label": summary, "owner": owner, "text": words}
+def _idea(store, words, graph):
+    label = words.partition("\n")[0][2:] if words.startswith("# ") else _label(words)
+    ref = store.records("lead2_owner_person")
+    node = graph.nodes.get(ref[-1][2]["person"], {}) if ref else {}
+    return {"label": label, "owner": node.get("name") or "you", "text": words}
 
 def _name(store, fallback):
-    vision = store.cursor().vision
-    return vision and store.read(vision)["answer"].get("product_name", "").strip() or fallback
+    return (store.read(ref)["answer"].get("product_name", "").strip() if (ref := store.cursor().vision) else "") or fallback
 
 def _rows(spec, revision, commit):
     if not revision:
@@ -216,20 +207,6 @@ class HomeSummary:
     def earlier(self):
         return self.chip in ("Built", "Done", "Stopped", "Missing")
 
-def _home_idea(words):
-    idea = _idea(words)
-    body = words.partition("\n")[2].strip() if words.startswith("# ") else words
-    body = re.sub(r"\A(?:#{1,6} [^\n]*\n\s*)+", "", body)
-    owner = idea["owner"]
-    if match := re.match(INTRO, body):
-        # Keep the owner's stated role, when their introduction supplies one.
-        role = re.match(r",\s*(?:(?:a|an|the)\s+([^,.!?\n]+)|and I manage\s+([^,.!?\n]+))",
-                        body[match.end():])
-        if role:
-            owner = f"{match[1]} · {role[1] or 'manages ' + role[2]}"
-        body = re.split(r"[.!?]\s+", body, maxsplit=1)[-1]
-    return idea["label"], owner, shorten(body, width=140, placeholder="…")
-
 def summary(store, when):
     cursor = store.cursor()
     kickoff = store.read(cursor.kickoff)
@@ -273,8 +250,12 @@ def summary(store, when):
         chip = "Paused"
     else:
         chip = "Walking" if phase == LEAD2_WALK else "Building" if stage >= 6 else "Planning"
-    title, owner, text = _home_idea(kickoff["words"].strip())
-    return HomeSummary(_name(store, title), owner, text, stage, label, chip, when)
+    words = kickoff["words"].strip()
+    spec = SpecStore(store, readonly=True)
+    idea = _idea(store, words, spec.snapshot(None if spec.revisions() else 0).graph)
+    body = words.partition("\n")[2].strip() if words.startswith("# ") else words
+    return HomeSummary(_name(store, idea["label"]), idea["owner"], shorten(body, width=140, placeholder="…"),
+                       stage, label, chip, when)
 
 def last_activity(database):
     modified = database.stat().st_mtime
@@ -310,7 +291,7 @@ def status(store):
     if frames[-1] != live:
         frames.append(live)
     words = store.read(cursor.kickoff)["words"].strip()
-    idea = _idea(words, spec.snapshot(revision).graph)
+    idea = _idea(store, words, spec.snapshot(revision).graph)
     run = current_walk(store, revision)
     idea["label"] = _name(store, idea["label"])
     answer = store.read(cursor.vision)["answer"] if cursor.vision else {}
@@ -341,8 +322,9 @@ def _proof(store, revision, run):
             defects.setdefault(key, {})[row["ref"]] = _observed(store, row)
     accepted = next((row for _, _, row in reversed(store.records("approval"))
                      if row.get("subject", {}).get("walk") == shown["ref"]), {})
-    recheck = next((row for _, _, row in reversed(store.records("lead2_replay"))
-                    if row["candidate"] == store.cursor().candidate and row["revision"] == revision), {})
+    recheck = next((row for ref, _, row in reversed(store.records("lead2_replay"))
+                    if int(ref[1:]) > int(shown["ref"][1:]) and row["candidate"] == store.cursor().candidate
+                    and row["revision"] == revision), {})
     return dict(revision=revision, candidate=shown["candidate"], current=run is not None, walk=shown["ref"],
                 approval="Scripted acceptance" if accepted.get("scripted") else "Accepted by you" if accepted else "",
                 launch=bool(shown["launch"]), guide=owner_steps(shown["guide_text"], store.cursor().scratch),

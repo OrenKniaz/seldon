@@ -16,7 +16,7 @@ from urllib.request import Request, urlopen
 
 import pytest
 
-from seldon import frontdoor
+from seldon import frontdoor, providers
 from seldon.lead2 import SpecStore
 from seldon.lead2 import status_page
 from seldon.run import Run
@@ -59,7 +59,7 @@ def test_kickoff_page_follows_the_plan_and_keeps_a_replay(tmp_path, monkeypatch,
     """
     product = tmp_path / "door"
     mock = "<h1>15 places</h1><p>Safe handoff</p>"
-    idea = "Keep one shared door count while the door lead takes a break. I want either door to take over safely."
+    idea = "# Keep one shared door count while the door\n\nMara here. Keep one shared door count. I want either door to take over safely."
     monkeypatch.setenv("SELDON_MODE", "lead2")
     monkeypatch.setattr(frontdoor, "spawn", frontdoor.state)  # Drive the controller in-process.
     app = frontdoor.server(lambda: {})
@@ -75,7 +75,7 @@ def test_kickoff_page_follows_the_plan_and_keeps_a_replay(tmp_path, monkeypatch,
         if redraw:
             assert "Like Bold with the count first" in question["facts"]["Owner's look reply"]
         if question["kind"] == "LEAD2-ALIGN":
-            answer.update(aligned=True, product_name="Door count", idea_sentence=[2], size="medium", size_reason="Several doors and handoffs",
+            answer.update(aligned=True, product_name="Door count", idea_sentence=[3], size="medium", size_reason="Several doors and handoffs",
                           questions=[dict(question="Who can close the shift?", default="Either lead",
                               recommended_means="Either lead can close.", alternative="The current lead",
                               alternative_means="Only the current lead can close.", her_words_quote=" ",
@@ -88,10 +88,13 @@ def test_kickoff_page_follows_the_plan_and_keeps_a_replay(tmp_path, monkeypatch,
                               bet_why="No location was chosen.", would_bet_she_picks_default=True,
                               wrong_costly_why="Only presentation changes.",
                               wrong_costly=False)],
-                          person=[{"ref": "lead", "role": "Door lead"}],
+                          owner_person="lead",
+                          person=[{"ref": "recipient", "name": "Jo", "role": "Receives Mara's reports without signing in"},
+                                  {"ref": "lead", "name": "Mara", "role": "Door lead"}],
                           story=[{"ref": "handoff", "story": "Take over the live count"},
-                                 {"ref": "export", "story": "Download the count"}],
-                          link=[{"source": "brief", "targets": ["handoff", "export"]},
+                                 {"ref": "export", "story": "Download the count"},
+                                 {"ref": "poster", "story": "Print a wall poster"}],
+                          link=[{"source": "brief", "targets": ["handoff", "export", "poster"]},
                                 {"source": "lead", "targets": ["handoff"]}])
         elif question["kind"] == "LEAD2-STACK":
             answer["stack"] = [{"ref": "local", "decision": "Host on the venue laptop",
@@ -99,14 +102,14 @@ def test_kickoff_page_follows_the_plan_and_keeps_a_replay(tmp_path, monkeypatch,
         elif question["kind"] == "LEAD2-SPEC":
             stories = {text: next(line.split("]")[0][1:] for line in
                                   question["facts"]["Current proposal"].splitlines() if text in line)
-                       for text in ("Take over the live count", "Download the count")}
+                       for text in ("Take over the live count", "Download the count", "Print a wall poster")}
             locked = next(line.split("]")[0][1:] for line in question["facts"]["Current proposal"].splitlines()
                           if line.startswith("[locked-") and "Keep it visible above the controls." in line)
             answer.update(
                 story=[dict(ref=ref, story=text, core_job=must,
                             core_job_why="The live count is needed every shift." if must else "Counting still works.",
                             nice=False, nice_why="The lead depends on this behavior.")
-                       for (text, ref), must in zip(stories.items(), (True, False), strict=True)],
+                       for (text, ref), must in zip(stories.items(), (True, False, False), strict=True)],
                 promise=[{"ref": "count", "title": "Keep the door count", "action": "Take over the door",
                           "result": "See the same count",
                           "not_met_if": "The reported count changes"},
@@ -121,14 +124,34 @@ def test_kickoff_page_follows_the_plan_and_keeps_a_replay(tmp_path, monkeypatch,
                       {"source": "count", "targets": ["ledger", "verify", "swap"]},
                       {"source": stories["Download the count"], "targets": ["download"]}],
                 build_order=[dict(outcome="Safe handoff", stories=[stories["Take over the live count"]]),
-                             dict(outcome="CSV export", stories=[stories["Download the count"]])],
+                             dict(outcome="CSV export", stories=[stories["Download the count"],
+                                                                 stories["Print a wall poster"]])],
                 mockups=[dict(id="quiet", label="Quiet", means="Count first", html="<h1>Door count</h1>"),
                          dict(id="refined", label="Refined", means="Room to read", html="<h1>Handoff</h1>"),
                          dict(id="bold", label="Bold", means="Handoff first",
                               html=mock if redraw else "<h1>Safe handoff</h1>")],
             )
+            if not redraw:
+                draft, asked = tmp_path / "draft.json", tmp_path / "question.json"
+                asked.write_text(json.dumps(question), encoding="utf-8")
+                cli = [sys.executable, "-m", "seldon.frontdoor", "check-answer", str(draft),
+                       "--question", str(asked)]
+                draft.write_text(json.dumps({"answer": answer}), encoding="utf-8")
+                assert subprocess.run(cli, capture_output=True, text=True).returncode == 0
+                retired = json.dumps({"answer": {**answer, "retire": [stories["Download the count"]]}})
+                draft.write_text(retired, encoding="utf-8")
+                rejected = subprocess.run(cli, capture_output=True, text=True)
+                assert rejected.returncode == 1 and "Ask the owner to choose" in rejected.stdout
+                assert draft.read_text(encoding="utf-8") == retired
         else:
-            answer["findings"] = "The receiving lead sees the original count."
+            poster = next(line.split("]")[0][1:] for line in question["facts"]["Current proposal"].splitlines()
+                          if "Print a wall poster" in line)
+            answer.update(findings="The receiving lead sees the original count.", retire=[poster],
+                          option_retire=[dict(option_id="drop", ref=poster)],
+                          questions=[dict(id="poster", recommended_id="keep", alternative_id="drop",
+                              question="Do you still want the wall poster?", recommended="Keep the poster",
+                              recommended_means="Print it when needed.", alternative="Drop the poster",
+                              alternative_means="Skip printing and use the CSV.")])
         return json.dumps({"answer": answer})
 
     launched = tool("start", dream=idea, folder=str(product))
@@ -161,7 +184,7 @@ def test_kickoff_page_follows_the_plan_and_keeps_a_replay(tmp_path, monkeypatch,
 
     listing = read_home()
     assert "Another venue" in listing and "Keep one shared door count" in listing
-    assert "Jo · venue manager" in listing and "Keep its door count separate." in listing
+    assert '<span>you</span>' in listing and "Keep its door count separate." in listing
     with urlopen(page, timeout=5) as response:
         assert "The Plan" in response.read().decode()
     endpoint = page + "state.json"
@@ -244,10 +267,16 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
              selections=[{"groupId": "mockup", "optionId": "bold"}])
         run.step()
         run.step()
+        state = tool("state", run=str(product))
+        assert state["waitingFor"]["gate"] == "Review choices"
+        tool("answer", run=str(product), request=state["waitingFor"]["request"], replyId="remove-poster",
+             selections=[{"groupId": "poster", "optionId": "drop"}])
+        run.step()
         run.step()
         assert read_status()["mockups"][0]["approved"]
         spec = SpecStore(run.store)
         graph = spec.snapshot().graph
+        assert all(node.get("story") != "Print a wall poster" for node in graph.nodes.values())
         story = next(ref for ref, row in graph.nodes.items() if row.get("story") == "Take over the live count")
         section = spec.read_slice(story)[1]
         promises = {b for a, b in section.links if a == story and section.nodes[b]["kind"] == "promise"}
@@ -363,7 +392,7 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
             (workspace / "export.py").write_text("# CSV export entry point\n", encoding="utf-8")
             return json.dumps(dict(outcome="blocked" if builds == 3 else "done", acknowledged=True,
                 field_checks=[dict(id="field-router", check="Check the venue router on two real phones.",
-                    why="Only the venue has that router.")] if builds == 3 else [], correction_note="",
+                    why="Only the venue has that router.")] if builds in (2, 3) else [], correction_note="",
                 fixes=[dict(finding=key, cause="index.html", modules=["index.html"], tests=[])
                        for key in batch["findings"]] if builds == 3 else [],
                 code_map=[
@@ -396,11 +425,33 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
                         wrong_or_lost_result=False, wrong_result_why="The main screen loaded for both roles.")]
         notes = [dict(kind="untested", stories=[story], reason="Venue Wi-Fi was unavailable.", finding="",
                       wrong_or_lost_result=False, wrong_result_why="No venue result was observed.")]
+        notes.append({**notes[0], "finding": "field-router", "reason": "The actual router needs two real phones."})
         assert broken
         suite = Path(workspace) / "checks/walk"
         suite.mkdir()
+        (suite / "open-count.cjs").write_text("""
+const assert = require('node:assert/strict');
+const fs = require('node:fs'), path = require('node:path');
+const session = require('../kit/session.cjs');
+module.exports = async () => {
+  let first;
+  await session([process.env.SELDON_TEST_PYTHON || 'python', 'ledger.py', '127.0.0.1', '{port}'], {
+    name: 'jo', preview: true,
+    seed: data => fs.writeFileSync(path.join(data, 'count.txt'), '15'),
+    check: async ({page, dataDir, url}) => {
+      first = url;
+      assert.match(await page.locator('h1').innerText(), /places/);
+      fs.appendFileSync(path.join(dataDir, 'count.txt'), ' confirmed');
+    },
+    afterRestart: async ({page, dataDir}) => {
+      await assert.rejects(fetch(first));
+      assert.match(await page.locator('h1').innerText(), /places/);
+      assert.equal(fs.readFileSync(path.join(dataDir, 'count.txt'), 'utf8'), '15 confirmed');
+    }
+  });
+};
+""", encoding="utf-8")
         checks = {
-            "open-count.cjs": "assert.match(await page.locator('h1').innerText(), /places/); await shot('jo');",
             "saved-count.cjs": "assert.equal(await page.locator('h1').innerText(), '15 places');",
             "saved-time.cjs": "assert.equal(await page.locator('time').innerText(), '26 Nov, 6:56 pm');",
         }
@@ -413,7 +464,7 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
                 "'ledger.py', '127.0.0.1', '{port}'], ({url}) => browser(url, async ({page, shot}) => {"
                 + assertion + "}, {viewports: [{width: 390, height: 844}]}), {preview: true});\n",
                 encoding="utf-8")
-        completed = subprocess.run(["node", "checks/kit/walk.cjs", *checks], cwd=workspace,
+        completed = subprocess.run(["node", "checks/kit/walk.cjs", "open-count.cjs", *checks], cwd=workspace,
                                    env={**os.environ, "SELDON_EVIDENCE_DIR": str(evidence)})
         assert completed.returncode == 1
         if os.name == "nt":
@@ -448,6 +499,23 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
     class Provider:
         def invoke(self, question, _started):
             raw = build_and_walk(question)
+            if question["kind"] == "LEAD2-WALK" and len(visits) == 1:
+                folder = tmp_path / "reconnected-walk"
+                folder.mkdir()
+                with monkeypatch.context() as patch:
+                    transport = providers.Provider(tmp_path / "native", {})
+                    patch.setattr(transport, "prepare", lambda _: (folder, {
+                        "provider": {"provider": "codex"}, "command": [], "cwd": folder,
+                        "timeout": 30, "role": "judge", "silenceWindow": 180}))
+                    patch.setattr(providers, "execute", lambda *_args, **_kw: {
+                        "cleanupVerified": True, "timedOut": True, "exitCode": None,
+                        "stdout": "\n".join(map(json.dumps, [
+                            {"type": "thread.started", "thread_id": "independent"},
+                            {"type": "turn.started"}, {"type": "error", "message": "Reconnecting (request timed out)"},
+                            {"type": "item.completed", "item": {"type": "agent_message", "text": raw}},
+                            {"type": "turn.completed"},
+                        ])).encode(), "stderr": b""})
+                    return transport.invoke(question, _started)
             return raw, "builder" if question["kind"] == "WORK" else "independent"
 
     from seldon.decisions import Waiting
@@ -476,6 +544,7 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
         assert "Missing proof links" in state["waitingFor"]["ask"]["proposal"]
         assert "### Not tested here" in state["waitingFor"]["ask"]["proposal"]
         assert "field-router · Check the venue router on two real phones. — Only the venue has that router." in state["waitingFor"]["ask"]["proposal"]
+        assert "The actual router needs two real phones." not in state["waitingFor"]["ask"]["proposal"]
         item = next(row for row in note["items"] if row["label"] == "Not tested here")
         assert item["text"] == "Venue Wi-Fi was unavailable."
         assert state["waitingFor"]["subject"]["release"] == note["ref"]
@@ -496,7 +565,7 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
     with closing(Run.reopen(product, Provider(), read_reply)) as run:
         assert run.run().state == "C", run.store.records("lead2_fault")
         assert builds == 4 and visits[-1] == {"should"}
-        assert read_status()["proof"]["replay"].startswith("No saved script for")
+        assert not read_status()["proof"]["replay"]
         assert "The CSV contains 15." in {row["text"] for row in tool("state", run=str(product))["releaseNotes"]["works"]}
         assert any("carried forward" in row["text"] for row in tool("state", run=str(product))["releaseNotes"]["works"])
         candidate = tool("state", run=str(product))["waitingFor"]["subject"]["candidate"]
@@ -510,7 +579,7 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
         ci_environment.pop("SELDON_EVIDENCE_DIR", None)
         subprocess.run(["node", "checks/kit/walk.cjs"], cwd=clean, check=True, env=ci_environment)
     browser = Path(frontdoor.__file__).with_name("kit") / "browser.cjs"
-    check = '''
+    check = r'''
 const assert = require('node:assert/strict');
 const browser = require(process.argv[1]);
 browser(process.argv[2], async ({page}) => {
@@ -518,6 +587,8 @@ browser(process.argv[2], async ({page}) => {
   const mock = page.locator('.device.mock').filter({hasText:'approved look, not the app'});
   await mock.waitFor();
   assert.equal(await mock.evaluate(el => getComputedStyle(el).borderTopStyle), 'dashed');
+  assert.equal(await mock.getByRole('img').evaluate(async img => { await img.decode(); return img.naturalWidth; }), 390);
+  await page.locator('#look').getByText('Approved by Mara', {exact:false}).waitFor();
   const story = page.locator('details.story').filter({hasText:'Take over the live count'});
   assert.equal(await story.evaluate(node => node.open), false);
   assert.equal(await page.getByText('What works',{exact:true}).evaluate(node => node.parentNode.open), false);
@@ -551,6 +622,13 @@ browser(process.argv[2], async ({page}) => {
   }
   await page.getByRole('link', {name:'The Plan',exact:true}).click();
   await page.getByText('I want either door to take over safely.',{exact:true}).waitFor();
+  assert.match(await page.locator('#sub').textContent(), /^For Mara ·/);
+  await page.getByRole('button', {name:'Jump to build'}).click();
+  await page.getByRole('button', {name:'Stop replay'}).waitFor();
+  assert.ok(Number(await page.getByRole('slider', {name:'Replay position'}).inputValue()) > 0);
+  await page.getByRole('navigation', {name:'Plan views'}).getByRole('link', {name:'The Proof',exact:true}).click();
+  await page.getByText('Rechecked · works').first().waitFor();
+  await page.getByLabel(/Walked \d+ of \d+/).waitFor();
 }).catch(error => {console.error(error);process.exitCode=1;});
 '''
     subprocess.run(["node", "-e", check, str(browser), urljoin(page, "walk")], check=True)

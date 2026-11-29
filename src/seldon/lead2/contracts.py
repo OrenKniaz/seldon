@@ -13,12 +13,12 @@ NODE_BODIES = {
     "walk": obj(scenario=TEXT, interruption=TEXT),
 }
 LINK_ROWS = array(obj(source=TEXT, targets=REFS))
-TITLED = ("story", "promise", "walk")
+TITLED = {"story": "title", "promise": "title", "walk": "title", "person": "name"}
 TITLE = {"type": "string"}
 PRIORITY = choice("must", "should", "nice")
 YES_NO = {"type": "boolean"}
 SPEC_EDITS = {
-    **{kind: array(obj(ref=TEXT, **body["properties"], **({"title": TITLE} if kind in TITLED else {})))
+    **{kind: array(obj(ref=TEXT, **body["properties"], **({TITLED[kind]: TITLE} if kind in TITLED else {})))
        for kind, body in NODE_BODIES.items() if kind != "dream"},
     "retire": REFS, "link": LINK_ROWS, "unlink": LINK_ROWS, "replaces": LINK_ROWS,
 }
@@ -35,7 +35,7 @@ NODE = {"anyOf": [
 ]}
 for kind, contract in zip(NODE_BODIES, NODE["anyOf"], strict=True):
     if kind in TITLED:
-        contract["properties"]["title"] = TITLE
+        contract["properties"][TITLED[kind]] = TITLE
     if kind == "story":
         contract["properties"]["priority"] = PRIORITY
     if kind == "design":
@@ -63,14 +63,14 @@ def typed_reply(body, schema):
         for row in answer.get("story", []) if isinstance(answer.get("story"), list) else ():
             if isinstance(row, dict) and row.get("core_job") is True:
                 row.update(nice=False, nice_why="")
-        for key in ("unresolved_issue", "idea_headline"):
+        for key in ("unresolved_issue", "idea_headline", "owner_person", "owner_answer"):
             if key in fields and answer[key] is None:
                 answer[key] = ""
-        for kind in (*TITLED, *(f"option_{kind}" for kind in TITLED)):
+        for kind, key in (TITLED | {f"option_{k}": v for k, v in TITLED.items()}).items():
             if (isinstance(answer.get(kind), list)
-                    and "title" in fields.get(kind, {}).get("items", {}).get("properties", {})):
+                    and key in fields.get(kind, {}).get("items", {}).get("properties", {})):
                 answer[kind] = [
-                    {**row, "title": row["title"] if isinstance(row.get("title"), str) else ""}
+                    {**row, key: row[key] if isinstance(row.get(key), str) else ""}
                     if isinstance(row, dict) else row for row in answer[kind]
                 ]
     return {"answer": answer}
@@ -84,7 +84,7 @@ def normalise_edits(graph, answer, references, *, prefix=""):
         return references.get(name, "$" + prefix + name) if name else "$"
 
     if "amendments" in answer:
-        edits, errors = [], []
+        edits, errors = normalise_edits(graph, {"retire": answer.get("retire", ())}, references) if answer.get("owner_answer") else ([], [])
         for field, tag, value in (("amendments", "kind", "promise"), ("assumptions", "owner_choice", False)):
             for row in answer[field]:
                 ref = resolve(row["ref"])
@@ -115,9 +115,8 @@ def normalise_edits(graph, answer, references, *, prefix=""):
                 node["priority"] = graph.nodes.get(ref, {}).get("priority", "must")
                 if "core_job" in row:
                     node["priority"] = "must" if row["core_job"] else "nice" if row["nice"] else "should"
-            if kind in TITLED and (title := row.get("title", "").strip()
-                                  or graph.nodes.get(ref, {}).get("title")):
-                node["title"] = title
+            if (key := TITLED.get(kind)) and (value := row.get(key, "").strip() or graph.nodes.get(ref, {}).get(key)):
+                node[key] = value
             edits.append(dict(op="amend", id=ref, node=node) if ref in kinds else
                          dict(op="add", name=ref, node=node))
             kinds[ref] = kind

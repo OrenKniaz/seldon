@@ -4,13 +4,13 @@ const fs = require('node:fs'), os = require('node:os'), path = require('node:pat
 const {randomUUID} = require('node:crypto');
 const net = require('node:net'), {spawn, spawnSync} = require('node:child_process');
 const {once} = require('node:events'), {setTimeout: sleep} = require('node:timers/promises');
-async function serve(argv, check, {ready = '/', deadline = 30000, preview = false} = {}) {
+async function serve(argv, check, {ready = '/', deadline = 30000, preview = false, dataDir: retained} = {}) {
   const silence = Number(process.env.SELDON_WALK_SILENCE_MS);
   const evidence = process.env.SELDON_EVIDENCE_DIR;
   const socket = net.createServer();
   socket.listen(0, '127.0.0.1'); await once(socket, 'listening');
   const port = socket.address().port; await new Promise(resolve => socket.close(resolve));
-  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'seldon-serve-'));
+  const dataDir = retained || fs.mkdtempSync(path.join(os.tmpdir(), 'seldon-serve-'));
   const args = argv.map(arg => arg.replaceAll('{port}', String(port)).replaceAll('{data}', dataDir));
   const child = spawn(args[0], args.slice(1), {detached: process.platform !== 'win32',
     windowsHide: true, stdio: silence ? ['ignore', 'pipe', 'pipe'] : ['ignore', 'inherit', 'inherit'],
@@ -56,15 +56,17 @@ async function serve(argv, check, {ready = '/', deadline = 30000, preview = fals
       try { process.kill(child.pid, 0); throw new Error('Server still alive'); }
       catch (error) { if (error.code !== 'ESRCH') throw error; }
     }
-    const cleanup = {directory: path.basename(dataDir), removed: true};
-    try { fs.rmSync(dataDir, {recursive: true, force: true}); }
-    catch (error) {
-      if (!evidence || !error.code) throw error;
-      cleanup.removed = false;
-      cleanup.error = error.code;
-    }
-    if (evidence) {
-      fs.writeFileSync(path.join(evidence, `server-cleanup-${randomUUID()}.json`), JSON.stringify([cleanup]));
+    if (!retained) {
+      const cleanup = {directory: path.basename(dataDir), removed: true};
+      try { fs.rmSync(dataDir, {recursive: true, force: true}); }
+      catch (error) {
+        if (!evidence || !error.code) throw error;
+        cleanup.removed = false;
+        cleanup.error = error.code;
+      }
+      if (evidence) {
+        fs.writeFileSync(path.join(evidence, `server-cleanup-${randomUUID()}.json`), JSON.stringify([cleanup]));
+      }
     }
   }
 }

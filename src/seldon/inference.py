@@ -3,10 +3,11 @@
 import json
 import time
 from dataclasses import replace
+from pathlib import Path
 
 from . import answers, features, questions
 from .answers import ConsumptionFailure, Mismatch, normalised, recorder
-from .providers import Deadline, Frozen, ProviderFailure, ResumeUnavailable, lead2_call, role_for
+from .providers import NATIVE, Deadline, Frozen, ProviderFailure, ResumeUnavailable, lead2_call, role_for
 from .schema import obj
 
 
@@ -22,8 +23,33 @@ def correct(store, source, answer, errors):
                                           "note": answer.get("correction_note", "")})
 
 
+def completed_call(store, after, kind, candidate):
+    """Find the completed native stream for the latest unanswered call on this target."""
+    attempt = next(((ref, row) for ref, _, row in reversed(store.records("attempt"))
+                    if int(ref[1:]) > int(after[1:]) and row["operation"] == kind), None)
+    if not attempt:
+        return None
+    ref, row = attempt
+    question = store.read(row["question"])
+    if question["facts"].get("Candidate") != candidate or any(
+        body["attempt"] == ref for _, _, body in store.records("attempt_end")
+    ):
+        return None
+    folder = next((Path(body["folder"]) for _, _, body in store.records("call_started")
+                   if body["attempt"] == ref), None)
+    native = NATIVE.get(row["provider"].get("provider"))
+    if folder and native and (receipt := folder / "result.json").is_file():
+        if not json.loads(receipt.read_bytes())["cleanupVerified"]:
+            return None
+        try:
+            output = (folder / "stdout.bin").read_text("utf-8", errors="replace")
+            return question, (ref, native.answer(output), native.session(output))
+        except (OSError, RuntimeError):
+            return None
+
+
 def call(store, provider, question, unit=None, check=lambda answer: None, retries=2, binding=None,
-         consume=lambda source, answer: None, field="answer", retained=None, normalise=None):
+         consume=lambda source, answer: None, field="answer", retained=None, normalise=None, completed=None):
     kickoff = store.read(store.cursor().kickoff)
     setup = kickoff["setup"]
     if kickoff.get("mode") == "lead2":
@@ -36,7 +62,13 @@ def call(store, provider, question, unit=None, check=lambda answer: None, retrie
     session = execution.get("session")
 
     def invoke(current):
-        nonlocal attempt, session
+        nonlocal attempt, session, completed
+        if completed:
+            attempt, raw, session = completed
+            completed = None
+            if session:
+                store.record("call_session", {"attempt": attempt, "session": session})
+            return raw
         if unit:
             current = {**current, "execution": {**current["execution"], "session": store.unit(unit).thread}}
         previous, resumed_frozen = attempt if correction is not None and fresh else None, False

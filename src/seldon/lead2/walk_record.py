@@ -52,9 +52,10 @@ def save_walk(store, target, snapshot, last, stories, chosen, prior, request, ev
     items = request.get("items", {})
     selected = {key: observation(store, ref) for key, ref in items.items()}
     notes = [ref for ref in prior.get("notes", []) if ref not in items.values() and not store.read(ref).get("build_limit")]
+    fields = build_brief.field_checks(last)
     findings = {} if request.get("prior") or prior else review_findings(store, last["candidate"])
-    missing, untried = set(chosen), set(selected) | set(findings)
-    expected = untried.copy()
+    missing, expected = set(chosen), set(selected) | set(findings)
+    untried = expected.copy()
     for row in sorted(answer["stories"], key=lambda row: row["story"] not in chosen):
         raw = row["story"]
         if raw in stories and raw not in missing:
@@ -70,7 +71,7 @@ def save_walk(store, target, snapshot, last, stories, chosen, prior, request, ev
                                                    "finding": key}, stories, evidence)
     for row in sorted(answer["notes"], key=lambda row: row["finding"] not in expected):
         raw = row["finding"]
-        if raw in expected and raw not in untried:
+        if raw in fields or raw in expected and raw not in untried:
             continue
         available = {key for key in untried if not selected.get(key, {}).get("story")}
         linked = {key for key in available if set(row["stories"]) & set(selected.get(key, {}).get("stories", ()))}
@@ -87,7 +88,7 @@ def save_walk(store, target, snapshot, last, stories, chosen, prior, request, ev
     if not guide_text and not any(store.read(ref)["kind"] == "documentation" for ref in notes):
         notes.append(store.record("lead2_release_item", {**stamp, "kind": "documentation",
             "reason": "A setup guide was not available to the walker.", "stories": []}))
-    for key, limit in build_brief.field_checks(last).items():
+    for key, limit in fields.items():
         notes.append(store.record("lead2_release_item", {**stamp, "kind": "untested", "source": request["delivery"],
             "finding": key, "reason": f"{limit['check']} — {limit['why']}", "stories": [], "build_limit": True}))
     walk = store.record("lead2_walk", {**stamp, "target": target, "final": last["outcome"] == "done",

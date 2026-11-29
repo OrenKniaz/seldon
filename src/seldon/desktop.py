@@ -3,6 +3,7 @@
 import os
 import shutil
 import subprocess
+from base64 import b64encode
 from contextlib import suppress
 from pathlib import Path
 
@@ -33,6 +34,7 @@ def approve_mock(scratch, name):
     html = name and read_mock(Path(scratch) / "design" / name)
     if html:
         (Path(scratch) / MOCK).write_text(html, encoding="utf-8")
+        (Path(scratch) / SHOT).unlink(missing_ok=True)
     return bool(html)
 
 
@@ -48,9 +50,15 @@ def shown_mocks(scratch, decision):
 
 
 def mock_cards(scratch, decision, approved):
+    image = ""
+    if approved:
+        with suppress(OSError):
+            shot = (Path(scratch) / SHOT).read_bytes()
+            if shot.startswith(b"\x89PNG\r\n\x1a\n"):
+                image = "data:image/png;base64," + b64encode(shot).decode("ascii")
     return shown_mocks(scratch, decision) or ([
         {"label": approved[-1][2].get("label", "Approved look"), "html": read_mock(Path(scratch) / MOCK),
-                       "approved": True}] if approved else [])
+         "image": image, "approved": True}] if approved else [])
 
 
 def stage_mock(scratch, workspace):

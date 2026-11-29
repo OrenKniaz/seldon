@@ -190,7 +190,8 @@ svg.wires{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;o
 .rn.w h3{color:var(--green)}.rn.k h3{color:var(--amber)}.rn.n h3{color:var(--muted)}
 .look{display:flex;gap:14px;align-items:center}
 .phoneframe{width:124px;height:216px;flex-shrink:0;border-radius:16px;border:2px solid var(--line);background:#14211d;overflow:hidden;position:relative;box-shadow:var(--shadow)}
-.phoneframe iframe{position:absolute;left:0;top:0;width:390px;height:680px;border:0;transform:scale(.3154);transform-origin:0 0;background:#fff;pointer-events:none}
+.phoneframe iframe{position:absolute;left:0;top:0;width:390px;height:680px;border:0;transform:scale(.31);transform-origin:0 0;background:#fff;pointer-events:none}
+.phoneframe img{width:100%;height:100%;object-fit:cover;object-position:top}
 .lookcap b{display:block;font-weight:600}.lookcap small{color:var(--muted);font-size:12px}
 .mara{display:inline-flex;align-items:center;gap:6px;margin-top:8px;font-size:11.5px;font-weight:600;color:var(--amber);background:var(--ambbg);border-radius:20px;padding:2px 10px}
 .inspector{position:absolute;top:0;left:0;right:0;min-height:100%;background:var(--card);border:1px solid var(--goldline);border-radius:14px;padding:16px 17px 18px;box-shadow:var(--shadow),0 0 0 3px #e8b23a1a;transform:translateX(108%);opacity:0;transition:transform .42s cubic-bezier(.3,.7,.2,1),opacity .3s;visibility:hidden}
@@ -232,11 +233,17 @@ svg.wires{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;o
 .proof-head h1{font:400 36px/1.1 Georgia,serif;margin:0}.proof-head p{color:var(--muted);margin:6px 0 16px}
 .proof-coverage{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:14px}.proof-coverage .panel{flex:1;min-width:150px}
 .proof-coverage b{display:block;color:var(--green);font-size:20px}
-.proof-v{background:radial-gradient(var(--dot) 1px,transparent 1.4px) 0 0/22px 22px,var(--card);margin-bottom:16px}
-.proof-pair{display:grid;grid-template-columns:1fr minmax(25px,.35fr) 1fr;align-items:stretch;margin:10px var(--inset,0px);gap:8px}
+.proof-v{position:relative;isolation:isolate;background:radial-gradient(var(--dot) 1px,transparent 1.4px) 0 0/22px 22px,var(--card);margin-bottom:16px}
+.proof-arms{position:absolute;inset:4% 3% 3%;width:94%;height:93%;z-index:-1;color:var(--green);opacity:.48}
+.proof-pair{display:grid;grid-template-columns:minmax(0,1fr) minmax(64px,.36fr) minmax(0,1fr);align-items:center;margin:12px var(--inset,0%);gap:0}
 .proof-pair>div{padding:9px;border:1px solid var(--wire);border-radius:10px;background:var(--bluebg);overflow-wrap:anywhere}
 .proof-pair>div:last-child{background:var(--glowbg);border-color:var(--goldline)}
-.proof-pair h3{margin:0 0 6px;font:400 16px Georgia,serif}.proof-bridge{align-self:center;text-align:center;border-bottom:2px solid var(--gold);color:var(--muted);font-size:11px}
+.proof-pair h3{margin:0 0 6px;font:400 16px Georgia,serif}
+.proof-bridge{display:grid;text-align:center;border-bottom:2px solid var(--gold);background:var(--card);color:var(--muted);font-size:10px;padding:3px}
+.proof-bridge.gap{border-bottom-style:dashed;border-color:var(--amber)}
+.proof-tag{font:10px ui-monospace,monospace;color:var(--muted);white-space:nowrap}
+.proof-chain{display:flex;flex-wrap:wrap;align-items:baseline;gap:5px 9px;padding:8px 0;border-top:1px solid var(--line)}
+.proof-chain .finding{color:var(--red)}.proof-chain .fixed{color:var(--green)}
 .proof-v .tchip,.proof-tests .tchip{max-width:100%;white-space:normal;text-align:left;overflow-wrap:anywhere;margin:2px}
 .proof-tests{max-width:100%;overflow:auto}.proof-tests table{width:100%;border-collapse:collapse;font-size:12px}
 .proof-tests th,.proof-tests td{padding:8px;text-align:left;border-bottom:1px solid var(--line);vertical-align:top;overflow-wrap:anywhere}
@@ -249,12 +256,16 @@ body:is([data-view=proof],[data-view=walk]) .panels{position:sticky;top:var(--he
 .story,.limits{background:var(--card);border:1px solid var(--line);border-radius:14px;margin-bottom:12px;padding:9px 13px}
 .story:has(.v-ok){border-color:var(--goldline)}.story:has(.v-bad){border-color:var(--red)}
 .story summary,.limits summary{cursor:pointer}.story summary::marker{color:var(--amber)}
-.story .headline{display:inline-flex;align-items:center;justify-content:space-between;gap:9px;width:calc(100% - 22px)}
-.story .headline strong{font:400 17px Georgia,serif}.story .role-chip{white-space:normal}
-.story .badge{margin-left:auto}.story .step{padding:8px 0;font-size:13px}
+.story summary{list-style:none}.story summary::-webkit-details-marker{display:none}
+.story .headline{display:flex;align-items:center;gap:7px;min-width:0}
+.story .headline strong{font:400 17px Georgia,serif;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.story .role-chip{display:block;min-width:0;max-width:7em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:10px}
+.story .walk-roles{display:flex;gap:3px;min-width:0;max-width:32%}
+.story .badge,.story .disclose{flex:none}.story .disclose{font-size:11px;color:var(--muted)}
+.story .step{padding:8px 0;font-size:13px}
 .story .step img{display:block;max-width:100%;max-height:380px;border-radius:12px}.story .step p{margin:6px 0}
 .walk-guide pre{white-space:pre-wrap;overflow-wrap:anywhere}.walk-meta{color:var(--muted);font-size:12px}
-@media(max-width:700px){.proof-pair{margin-inline:0;grid-template-columns:minmax(0,1fr) 18px minmax(0,1fr)}.proof-bridge{font-size:0}}
+@media(max-width:700px){.proof-pair{margin-inline:calc(var(--inset,0%) / 3);grid-template-columns:minmax(0,1fr) 42px minmax(0,1fr)}.proof-bridge span{display:none}.story .walk-roles{max-width:25%}.story .role-chip{max-width:5em}}
 </style></head><body>
 <header>
   <div class="brand"><a class="brand-link" href="../"><span class="mark" aria-hidden="true">S</span>seldon</a><a class="all-plans" href="../">← All plans</a><small id="identity"></small></div>
@@ -283,6 +294,7 @@ body:is([data-view=proof],[data-view=walk]) .panels{position:sticky;top:var(--he
   <div class="stagehead">
     <div><div class="eyebrow">The map of your product</div><h1 id="title">Loading…</h1><div class="sub" id="sub"></div></div>
     <button type="button" class="replay" id="play"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 8a5.5 5.5 0 1 0 1.7-4"/><path d="M2.5 2v3.2h3.2"/></svg><span id="playText">Replay this run</span></button>
+    <button type="button" class="live" id="playBuild" hidden>Jump to build</button>
   </div>
   <div class="runline"><span class="clock" id="clock" title="Step of the recorded run"></span><span id="say"></span><button type="button" id="live" hidden>Live</button></div>
   <input type="range" class="runbar" id="t" min="0" max="0" value="0" aria-label="Replay position">
@@ -398,11 +410,8 @@ function attention(frame, i, stems) {
 
 const ideaLine = () => data.idea.line;
 const ideaCard = () => `<button type="button" class="idea" id="idea" data-node="idea"><small>Your idea</small><q${ideaLine() ? "" : " hidden"}>${esc(ideaLine())}</q><span class="who">${esc(ownerName())}</span></button>`;
-const ownerName = () => {
-  const [name, role] = data.idea.owner.split(" · ");
-  return role && role !== "Dream owner" ? `${name} · ${role}` : name;
-};
-const ownerShort = () => data.idea.owner.split(" · ")[0];
+const ownerName = () => data.idea.owner;
+const ownerShort = ownerName;
 
 /* one page, two shapes: the living map for small plans, the tile map for big ones */
 const isBig = stems => LAYOUT === "tiles" || (LAYOUT !== "map" && stems.length > 8);
@@ -471,7 +480,7 @@ function renderMap(m, frame) {
       requestAnimationFrame(() => requestAnimationFrame(() => { el.classList.remove("ghost"); geom(); drawIn(s.id); }));
     }
     if (holder.children[k + (holder.querySelector(".empty") ? 1 : 0)] !== el) holder.insertBefore(el, holder.children[k] || null);
-    const isLive = live === s;
+    const isLive = live === s && !["Paused", "Stopped"].includes(frame.activity);
     el.className = el.className.replace(/\blv-\S+|\bbug\b|\blive\b/g, "").trim() + ` lv-${Math.max(s.level, 0)}` + (s.bug ? " bug" : "") + (isLive && !s.bug ? " live" : "");
     el.classList.toggle("open", open.has(s.id));
     const rungs = RUNGS.map((r, j) => {
@@ -642,12 +651,12 @@ function showRelease(notes) {
 }
 let shownMocks;
 function showMocks(mocks) {
-  const key = JSON.stringify(mocks);
+  const key = JSON.stringify([ownerName(), mocks]);
   if (key === shownMocks) return;
   shownMocks = key;
   const approved = mocks?.[0]?.approved, choosing = mocks?.length && !approved;
   $("#mockOptions").hidden = !choosing;
-  $("#lookPanel").hidden = !(approved && mocks[0].html);
+  $("#lookPanel").hidden = !approved;
   if (choosing) {
     $("#mockNote").textContent = "Compare the screens and answer in chat.";
     $("#mockups").replaceChildren(...mocks.map(({label, html}) => {
@@ -657,13 +666,21 @@ function showMocks(mocks) {
       return card;
     }));
   } else if (approved) {
-    const frame = document.createElement("iframe");
-    frame.title = mocks[0].label; frame.setAttribute("sandbox", ""); frame.srcdoc = mocks[0].html;
-    const box = document.createElement("div"); box.className = "phoneframe"; box.append(frame);
+    const {label: title, html, image} = mocks[0];
+    const box = document.createElement("div"); box.className = "phoneframe";
+    if (image) {
+      const preview = new Image();
+      preview.alt = title; preview.src = image; box.append(preview);
+    } else if (html) {
+      const frame = document.createElement("iframe");
+      frame.title = title; frame.setAttribute("sandbox", ""); frame.srcdoc = html; box.append(frame);
+    } else {
+      box.textContent = "Preview unavailable";
+    }
     const device = document.createElement("figure"); device.className = "device mock";
     const label = document.createElement("figcaption"); label.textContent = "Mock · approved look, not the app"; device.append(label, box);
     const owner = ownerShort(), cap = document.createElement("div"); cap.className = "lookcap";
-    cap.innerHTML = `<b>${esc(mocks[0].label)}</b><small>The look chosen while shaping the plan.</small><br><span class="mara">✓ Approved by ${owner === "Dream owner" ? "the owner" : esc(owner)}</span>`;
+    cap.innerHTML = `<b>${esc(mocks[0].label)}</b><small>The look chosen while shaping the plan.</small><br><span class="mara">✓ Approved by ${esc(owner)}</span>`;
     $("#look").replaceChildren(device, cap);
   }
 }
@@ -776,13 +793,16 @@ function showProof(promises) {
   }
   const {rows, defects, map, changed, gaps} = evidence;
   const wired = new Map(map.map(entry => [entry.promise, entry]));
-  const seen = new Set(rows.flatMap(row => row.promises || []));
-  const test = row => chip("o:" + row.ref, row.outcome || "Walk", row.test || row.ref);
-  const promise = row => chip("p:" + row.promise, row.promise.slice(0,8), row.feature.label);
+  const exercised = rows.filter(row => row.outcome === "works" || row.outcome === "broken");
+  const seen = new Set(exercised.flatMap(row => row.promises || []));
+  const tag = id => `<code class="proof-tag">${esc(id.slice(0,8))}</code>`;
+  const named = (node, id, name) => `${chip(node, "", name)} ${tag(id)}`;
+  const test = row => named("o:" + row.ref, row.ref,
+    evidence.stories[row.story]?.title || row.test || row.reason);
+  const promise = row => named("p:" + row.promise, row.promise, row.feature.label);
   const count = promises.filter(row => seen.has(row.promise)).length;
   const storyCount = Object.keys(evidence.stories).length;
-  const walkedCount = new Set(rows.filter(row => row.outcome === "works" || row.outcome === "broken")
-     .flatMap(row => row.stories || [])).size;
+  const walkedCount = new Set(exercised.filter(row => row.story).map(row => row.story)).size;
   const maps = promises.filter(row => wired.get(row.promise)?.modules.length).length;
   $("#nowText").textContent = reachable ? `Proof trace · build ${evidence.candidate.slice(0,8)}` : "Live status unavailable";
   $("#proofBuild").textContent = `${data.idea.label} · spec revision ${evidence.revision} · walk ${evidence.walk} · build ${evidence.candidate.slice(0,8)}${evidence.current ? "" : " · earlier build"}`;
@@ -791,16 +811,21 @@ function showProof(promises) {
     ["Stories exercised", walkedCount, storyCount], ["Promises exercised", count, promises.length],
     ["Promises with code", maps, promises.length], ["Missing links", gaps.length, null]
   ].map(([label, value, total]) => `<div class="panel"><b>${value}${total === null ? "" : "/" + total}</b>${label}</div>`).join("");
-  const pair = (left, a, right, b, depth) => `<div class="proof-pair" style="--inset:${depth * 10}px">
-    <div><h3>${left}</h3>${a || "No planned item"}</div><span class="proof-bridge"></span><div><h3>${right}</h3>${b || "Awaiting evidence"}</div></div>`;
-  const storyNodes = [...new Map(promises.filter(r => r.group).map(r => [r.group, r.stories[0]?.label])).values()];
+  const pair = (left, a, right, b, depth, label, value, total) => `<div class="proof-pair" style="--inset:${depth * 4}%">
+    <div><h3>${left}</h3>${a || "No planned item"}</div>
+    <span class="proof-bridge ${value < total ? "gap" : ""}" role="group" aria-label="${label} ${value} of ${total}"><span>${label}</span><b>${value}/${total}</b></span>
+    <div><h3>${right}</h3>${b || "Awaiting evidence"}</div></div>`;
+  const storyNodes = Object.entries(evidence.stories).map(([id, story]) => `<p>${esc(story.title)} ${tag(id)}</p>`);
+  const modules = [...new Set(map.flatMap(m => m.modules))];
+  const codeAndTests = promises.filter(row => wired.get(row.promise)?.modules.length && wired.get(row.promise)?.tests.length).length;
   pane.innerHTML = `<section class="panel proof-v" aria-label="Proof trace">
+    <svg class="proof-arms" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path d="M3 3 L50 98 L97 3" fill="none" stroke="currentColor" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>
     <div class="proof-pair"><span class="role-chip" title="Planner">Seldon</span><span></span><span class="role-chip checker" title="Independent walker">The Second Foundation</span></div>
-    ${pair("Dream", chip("idea", "Idea", data.idea.label), "Release decision", esc(evidence.approval || "Awaiting your acceptance"), 0)}
-    ${pair("User stories", storyNodes.map(esc).join("<br>"), "Story walks", rows.filter(row => row.outcome).map(test).join(""), 1)}
-    ${pair("Promises", promises.map(promise).join(""), "Promise observations", rows.filter(row => row.promises?.length).map(test).join(""), 2)}
+    ${pair("Dream", chip("idea", "Idea", data.idea.label), "Release decision", esc(evidence.approval || "Awaiting your acceptance"), 0, "Accepted", +Boolean(evidence.approval), 1)}
+    ${pair("User stories", storyNodes.join(""), "Story walks", rows.filter(row => row.story).map(test).join("<br>"), 1, "Walked", walkedCount, storyCount)}
+    ${pair("Promises", promises.map(promise).join("<br>"), "Promise observations", rows.filter(row => row.promises?.length).map(test).join("<br>"), 2, "Exercised", count, promises.length)}
     ${pair("Design", promises.flatMap(r => r.modules.map((m, i) => chip(`m:${r.promise}:${i}`, "Design", m.label))).join(""),
-      "Actual code", `<span class="role-chip" title="Builder">The Foundation</span><p>${[...new Set(map.flatMap(m => m.modules))].map(esc).join("<br>")}</p>`, 3)}
+      "Code and tests", `<span class="role-chip" title="Builder">The Foundation</span><p>${modules.map(esc).join("<br>")}</p>`, 3, "Linked", codeAndTests, promises.length)}
     </section>
     <section class="panel proof-tests"><h2>Promise matrix</h2><table>
       <thead><tr><th>Promise</th><th>Planned design</th><th>Actual code and tests</th><th>Observed check</th></tr></thead>
@@ -811,7 +836,12 @@ function showProof(promises) {
           <td>${matches.map(obs => `${test(obs)} <code>${esc(obs.candidate.slice(0,8))}</code>${obs.candidate === evidence.candidate ? "" : " · carried"}`).join("<br>") || "Observation missing"}</td></tr>`;
       }).join("")}</tbody></table></section>
     <section class="panel proof-history"><h2>Defect history</h2>
-      ${Object.entries(defects).map(([key, records]) => `<p><span class="role-chip defect" title="Finding">The Mule</span> ${chip("d:" + key, esc(key), records[0].reason)} · ${esc(records.at(-1).outcome || "Recorded")}</p>`).join("") || "<p>No findings recorded.</p>"}
+      ${Object.entries(defects).map(([key, records]) => {
+        const fix = evidence.fixes[key], last = records.at(-1), verified = last.outcome === "works";
+        return `<div class="proof-chain"><span class="finding">Found</span> ${named("d:" + key, key, records[0].reason)}
+          ${fix?.cause ? `<span>→ Repair</span> ${esc(fix.cause)}` : ""}
+          ${records.length > 1 ? `<span class="${verified ? "fixed" : "finding"}">→ ${verified ? "Rechecked · works" : "Rechecked · issue remains"}</span> ${tag(last.candidate)}` : ""}</div>`;
+      }).join("") || "<p>No findings recorded.</p>"}
       ${changed.length ? `<details><summary>Files changed by the repair</summary><p>${changed.map(esc).join("<br>")}</p></details>` : ""}
       ${gaps.length ? `<h3 class="proof-gap">Missing proof links</h3><ul>${gaps.map(gap => `<li>${esc(gap)}</li>`).join("")}</ul>` : ""}
     </section>`;
@@ -836,9 +866,10 @@ function showWalk() {
     const story = proof.stories[row.story], works = row.outcome === "works";
     const [tone, label] = works ? ["gold", "Works"] : row.outcome === "broken" ? ["red", "Broken"] : ["grey", "Couldn’t test here"];
     return `<details class="story" ${works ? "" : "open"}><summary><span class="headline">
-      <strong>${esc(story.title)}</strong><span class="badge ${tone} ${works ? "v-ok" : tone === "red" ? "v-bad" : ""}">${label}</span>
-      ${story.roles.map(role => `<span class="role-chip">${esc(role)}</span>`).join("")}</span></summary>
-      <div class="step">${deviceShot(row, story.title)}<p class="walk-meta">${esc(story.priority)} · ${esc(story.roles.join(", "))} · ${esc(row.ref)} · Build ${esc(row.candidate.slice(0,8))}${row.candidate === proof.candidate ? "" : " · carried"}</p>
+      <strong title="${esc(story.title)}">${esc(story.title)}</strong><span class="badge ${tone} ${works ? "v-ok" : tone === "red" ? "v-bad" : ""}">${label}</span>
+      <span class="walk-roles">${story.roles.map(role => `<span class="role-chip" title="${esc(role)}">${esc(role.split(/[:;—]/, 1)[0])}</span>`).join("")}</span>
+      <span class="disclose">Details</span></span></summary>
+      <div class="step">${deviceShot(row, story.title)}<p class="walk-meta">${esc(story.title)} · ${esc(story.roles.join(", "))} · ${esc(row.ref)} · Build ${esc(row.candidate.slice(0,8))}${row.candidate === proof.candidate ? "" : " · carried"}</p>
       <p>Expected · ${esc(story.story)}</p><p>Saw · ${esc(row.reason)}</p></div></details>`;
   }).join("") + (proof.guide ? `<details class="limits walk-guide"><summary>How to try it yourself</summary>${proof.guide}</details>` : "");
   showRelease(proof.notes);
@@ -853,14 +884,15 @@ function render() {
   const idea = data.idea, owner = ownerShort(), pending = frame.stage < 6;
   $("#nowText").textContent = reachable ? (frame.chunk && frame.stage === 6 ? `${frame.activity} “${frame.chunk}”` : frame.activity) : "Live status unavailable";
   $("#title").textContent = idea.label;
-  const person = owner === "Dream owner" ? "" : `For ${ownerName()} · `;
+  const person = `For ${ownerName()} · `;
   $("#sub").textContent = rows.length ? `${person}${stems.length} ${stems.length === 1 ? "feature" : "features"} · ${rows.length} ${rows.length === 1 ? "promise" : "promises"}` : person + "The plan is still being shaped";
-  $("#identity").textContent = $("#identity").title = owner === "Dream owner" ? idea.label : `${idea.label} · ${owner}`;
+  $("#identity").textContent = $("#identity").title = `${idea.label} · ${owner}`;
   showMocks(data.mockups);
   if (walkView) { showWalk(); showTime(data.timeCost); return; }
   showProof(rows);
   if (proofView) return;
   $("#clock").textContent = `${i + 1} / ${data.frames.length}`;
+  $("#playBuild").hidden = Boolean(timer) || !data.frames.some(frame => frame.stage === 6);
   $("#say").textContent = reachable ? say(i, m) : "Live status unavailable";
   $("#live").hidden = following;
   $("#t").style.setProperty("--p", timeline.max ? i / timeline.max : 1);
@@ -879,11 +911,11 @@ function stopReplay() {
 }
 timeline.oninput = () => { stopReplay(); following = +timeline.value === +timeline.max; render(); };
 $("#live").onclick = () => { stopReplay(); following = true; timeline.value = timeline.max; render(); };
-$("#play").onclick = () => {
+function playFrom(start) {
   if (!data) return;
   if (timer) { stopReplay(); following = true; timeline.value = timeline.max; render(); return; }
   following = false; closeInsp(); open.clear(); ZOOM = null; prevStems = new Map();
-  timeline.value = 0; $("#playText").textContent = "Stop replay";
+  timeline.value = start; $("#playText").textContent = "Stop replay";
   animate = (i, m) => {
     if (RM.matches) return;
     for (const s of m.stems) {
@@ -892,12 +924,14 @@ $("#play").onclick = () => {
       else if ((s.level > (old?.level ?? -1) && s.level >= 2) || (s.pct > (old?.pct ?? 0))) requestAnimationFrame(() => { pulse(s.id, "ok"); flash(s.id, "flashok"); });
     }
   };
-  render();
   timer = setInterval(() => {
-    if (+timeline.value >= +timeline.max) { stopReplay(); following = true; return; }
+    if (+timeline.value >= +timeline.max) { stopReplay(); following = true; render(); return; }
     timeline.value = +timeline.value + 1; render();
   }, RM.matches ? 700 : 1500);
-};
+  render();
+}
+$("#play").onclick = () => playFrom(0);
+$("#playBuild").onclick = () => playFrom(data.frames.findIndex(frame => frame.stage === 6));
 
 async function poll() {
   try {

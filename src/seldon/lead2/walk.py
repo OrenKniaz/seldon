@@ -84,13 +84,21 @@ def _walk(store, snapshot, provider, target, request):
     touched = set(request.get("stories", ())) if same_spec else stories.keys()
     chosen = {ref: row for ref, row in stories.items() if ref in touched or ref not in prior.get("results", {})}
     suite = replay.checkout(store.root.parent, last["candidate"], prior)
-    workspace = gitwork.admit(store.root.parent, store.cursor().scratch, suite)
-    evidence = Path(store.cursor().scratch) / "walk" / Path(workspace).name
-    evidence.mkdir(parents=True)
+    recovered, completed = inference.completed_call(store, target, "LEAD2-WALK", last["candidate"]) or ({}, None)
+    previous = recovered.get("execution", {}).get("walk")
+    present = previous and Path(previous).is_dir()
+    workspace = previous if present else gitwork.admit(store.root.parent, store.cursor().scratch, suite)
+    evidence = Path(recovered["execution"]["evidence"]) if recovered else Path(store.cursor().scratch) / "walk" / Path(workspace).name
+    evidence.mkdir(parents=True, exist_ok=True)
     scratch = Path(store.cursor().scratch)
     look = [str(scratch / path) for path in (MOCK, SHOT) if (scratch / path).is_file()]
     selected = {key: observation(store, ref) for key, ref in request.get("items", {}).items()}
     save = partial(save_walk, store, target, snapshot, last, stories, chosen, prior, request, evidence, workspace)
+    def observe(source, answer):
+        if recovered and not present:
+            for row in (*answer["stories"], *answer["notes"]):
+                row["script"] = ""
+        save(source, answer)
     question = build_brief.question("LEAD2-WALK", WALK, BRIEF + ("\n" + LOOK_BRIEF if look else ""), **{
         "Owner's words": [node["words"] for node in graph.nodes.values() if node["kind"] == "dream"],
         "Candidate": last["candidate"],
@@ -108,14 +116,16 @@ def _walk(store, snapshot, provider, target, request):
     if look:
         question["facts"]["Approved look"] = look
     question["execution"] = {"walk": workspace, "evidence": str(evidence)}
+    if recovered:
+        recovered["execution"].update(question["execution"])
     clean = True
     try:
-        if selected:
+        if selected and not completed:
             reason = _replay(store, prior, chosen, selected, workspace, evidence, last, save, same_spec)
             if not reason:
                 return
             question["facts"]["Why the saved checks need a walker"] = reason
-        inference.call(store, provider, question, consume=save)
+        inference.call(store, provider, recovered or question, consume=observe, completed=completed)
     except UncertainCleanup:
         clean = False
         raise
