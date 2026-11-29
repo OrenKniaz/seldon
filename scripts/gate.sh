@@ -6,10 +6,8 @@ tag=${1:?Usage: bash scripts/gate.sh drep-N [--all]}
 case "$tag" in
   *[!a-zA-Z0-9_-]*|'') echo 'Use a simple test directory tag' >&2; exit 2 ;;
 esac
-case "$OSTYPE" in
-  msys*) system_temp="${TMPDIR:-${TEMP:-/tmp}}"; path_separator=';' ;;
-  *) system_temp="${TMPDIR:-/tmp}"; path_separator=':' ;;
-esac
+# Ask the Python that runs the gate for its temp folder and path separator (Linux, macOS and Windows).
+read -r path_separator system_temp < <(python -c 'import os, tempfile; print(os.pathsep, tempfile.gettempdir().replace(os.sep, "/"))' | tr -d '\r')
 root="${GATE_ROOT:-${SELDON_TEST_ROOT:-${system_temp%/}/seldon-tests}/${tag}-1}"
 mkdir -p "$root/temp"
 export PYTHONPATH="src${path_separator}tests/seldon"
