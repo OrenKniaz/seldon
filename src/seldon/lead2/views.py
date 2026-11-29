@@ -1,8 +1,6 @@
 """C9/C19: person-facing and planner-facing views of the same spec."""
 
 import re
-from itertools import groupby
-from os.path import commonprefix
 
 from ..store import encode
 from .contracts import NODE_BODIES
@@ -76,22 +74,6 @@ def b_changes(before, after, prior, current):
     return "\n".join(changes) or "No changes to promises, build order or access needs."
 
 
-def _outputs(nodes):
-    results = sorted((" ".join(node["result"].split()) for node in nodes), key=str.casefold)
-    pattern = re.compile(r"(.+?) (screen|print(?: view)?|CSV|export)\s*[:—]\s*(.+)", re.I)
-    parts = (match.groups() if (match := pattern.fullmatch(line)) else ("", "", line) for line in results)
-    for heading, group in groupby(parts, key=lambda row: row[0]):
-        rows = [(label, body) for _, label, body in group]
-        if not heading or len(rows) == 1:
-            yield from (f"- {heading} {label} — {body}" if heading else f"- {body}" for label, body in rows)
-            continue
-        shared = commonprefix([body for _, body in rows]).rpartition(" ")[0]
-        yield f"- **{heading}**" + (f" · {shared}" if shared else "")
-        for label, body in rows:
-            tail = body[len(shared):].lstrip()
-            yield f"  - {label}" + (f" · {tail}" if tail else "")
-
-
 def delivery_name(delivery):
     return re.sub(r"^\d+[.)]\s+", "", " ".join(delivery["outcome"].split()))
 
@@ -102,7 +84,8 @@ def b_summary(graph, plan, groups, picked, *, changes=""):
     promises = []
     for story, _, children in (*_stories(graph), ("Promises without a story", [], results.keys())):
         if refs := children & results.keys():
-            promises += ["", f"#### {story.split('. ', 1)[0]}", *_outputs(map(results.pop, refs))]
+            headings = sorted(results.pop(ref)["result"] for ref in refs)
+            promises += ["", f"#### {story.split('. ', 1)[0]}", *(f"- {line}" for line in headings)]
     demos = [f"- Delivery {g['id'].removeprefix('delivery-')}" for g in groups
              if picked.get(g["id"], {}).get("optionId", g["default"]) == "show"]
     defaults = [f"- {node['decision']} — {node['words']}" for node in graph.nodes.values()

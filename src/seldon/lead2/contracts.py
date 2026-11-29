@@ -143,6 +143,7 @@ def normalise_edits(graph, answer, references, *, prefix=""):
             else:
                 errors.append(f"Replacement {label!r}: use a declared promise ID.")
     allowed = LINEAGE | CONTEXT
+    story_design = []
     for op in ("unlink", "link"):
         for row in answer.get(op, ()):
             source = resolve(row["source"])
@@ -150,9 +151,24 @@ def normalise_edits(graph, answer, references, *, prefix=""):
                 target = resolve(label)
                 pair = kinds.get(source), kinds.get(target)
                 if pair in allowed or pair[::-1] in allowed:
-                    edits.append(dict(op=op, source=source, target=target))
+                    start, end = (source, target) if pair in allowed else (target, source)
+                    edits.append(dict(op=op, source=start, target=end))
+                elif set(pair) == {"story", "design"}:
+                    story, design = (source, target) if pair[0] == "story" else (target, source)
+                    story_design.append((op, story, design))
                 elif op == "unlink" and (source, target) in graph.links and (source not in kinds or target not in kinds):
                     errors.append(f"Unlink {row['source']!r} from {label!r}: retiring the node already removes this link.")
                 elif source != target or source not in kinds:
                     errors.append(f"{op} {row['source']!r} to {label!r}: use declared IDs of compatible kinds.")
+    if story_design:
+        links = set(graph.links)
+        for edit in edits:
+            if edit["op"] in {"link", "unlink"}:
+                edge = (edit["source"], edit["target"])
+                (links.add if edit["op"] == "link" else links.discard)(edge)
+        for op, story, design in story_design:
+            promises = sorted(b for a, b in links if a == story and kinds.get(b) == "promise")
+            if not promises:
+                errors.append(f"{op} {story!r} and {design!r}: link the design to a promise for this story.")
+            edits.extend(dict(op=op, source=promise, target=design) for promise in promises)
     return edits, errors

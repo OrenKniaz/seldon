@@ -14,25 +14,24 @@ LABEL = {"works": ("ok", "Works"), "broken": ("bad", "Broken"),
          "can't-test-here": ("cant", "Couldn’t test here"), "pending": ("cant", "Awaiting proof")}
 
 
-def _step(row):
+def _step(row, priority, scratch):
     tone, label = LABEL[row["outcome"]]
-    mark = {"works": "✓", "broken": "✗ broken"}.get(row["outcome"], label)
     action = escape(row["action"])
-    images = step_views(row)
-    shot = "".join(_image(view, action) for view in images) or "Screenshot awaiting proof"
+    shot = "".join(_image(view, action) for view in step_views(row))
     return (
-        f'<div class="step {tone}"><div class="shot">{shot}</div><div class="stepbody">'
-        f'<b>{action}</b><span class="who">{escape(row["priority"])} · {escape(row["role"])}</span>'
+        f'<details class="story" {"open" if tone != "ok" else ""}><summary class="shead">{action}'
+        f'<span class="verdict v-{tone}">{label}</span></summary><div class="steps"><div class="step {tone}">'
+        f'<div class="shot">{shot or "Screenshot awaiting proof"}</div><div class="stepbody">'
+        f'<span class="who">{escape(priority)} · {escape(row["role"])}</span>'
         f'<div class="ea"><span class="exp">Expected: {escape(row["expected"])}</span>'
-        f'<span>Saw: {escape(row["actual"])}</span></div>'
-        f'<span class="verdict v-{tone}">{mark}</span></div></div>'
+        f'<span>Saw: {escape(owner_text(row["actual"], scratch))}</span></div></div></div></div></details>'
     )
 
 
 def step_views(row):
     if "views" in row:
         return row["views"]
-    return [{"role": row["role"], "artifact": row["artifact"]}] if row.get("artifact") else []
+    return [{"role": row.get("role", ""), "artifact": row["artifact"]}] if row.get("artifact") else []
 
 
 def _image(view, action):
@@ -50,57 +49,48 @@ def render(template, store, name, owner):
         ref, _, raw = runs[-1]
         run = current or read_walk(store, ref, raw)
         notes = release_notes(store, run)
-        body = _release(run, notes, store.cursor().scratch, current is not None)
+        body = _release(run, notes, store.cursor().scratch, current is not None, name)
     else:
-        body = ('<div class="hero"><div><h1>The walk</h1>'
+        body = (f'<div class="hero"><div><h1>{escape(name)}</h1>'
                 f'<p>{"The independent walk is under way." if store.cursor().state == "L2-WALK" else "The independent walk has yet to start."}</p></div></div>')
     identity = name if owner == "Dream owner" else f'{name} · {owner.split(" · ", 1)[0]}'
     return template.replace("<!-- walk identity -->", escape(identity)).replace("<!-- walk content -->", body)
 
 
-def _release(run, notes, scratch, current):
+def _release(run, notes, scratch, current, name):
     candidate = quote(run["candidate"])
     preview = (f'<form method="post" action="walk-preview/{candidate}">'
                '<button class="btn" type="submit">▶ Open this build</button></form>' if run["launch"] else "")
-    body = (f'<div class="hero"><h1>The independent walk</h1><div class="open">{preview}'
+    body = (f'<div class="hero"><h1>{escape(name)}</h1><div class="open">{preview}'
             f'<a class="btn2" href="walk-build/{candidate}">Download a clean copy</a></div></div>')
     if not current:
         body += '<p class="limits">These results describe an earlier build.</p>'
     if notes:
-        notes = _owner_projection(notes, scratch)
-        body += '<section><h2>What works</h2>'
+        body += '<details class="limits"><summary>What works</summary>'
         for row in notes["works"]:
             link = f' <a href="walk-shot/{quote(row["artifact"])}">Screenshot</a>' if row["artifact"] else ""
             body += f'<p>{escape(row["text"])}{link}</p>'
-        if notes["items"]:
-            body += '<h2>What’s weaker</h2>' + "".join(
-                f'<p>{escape(r["id"])} · <b>{escape(r["label"])}</b> {escape(r["text"])}</p>' for r in notes["items"])
-        body += '</section>'
+        body += '</details>'
+        for row in notes["items"]:
+            first = row["text"].partition(". ")[0]
+            link = f' <a href="walk-shot/{quote(row["artifact"])}">Screenshot</a>' if row.get("artifact") else ""
+            body += (f'<details class="limits"><summary>{escape(row["id"])} · <b>{escape(row["label"])}</b> '
+                     f'{escape(first)}</summary><p>{escape(row["text"])}{link}</p></details>')
         if notes["omitted"]:
             body += ('<details class="limits"><summary>Left out of the release notes</summary><ul>' + "".join(
                 f'<li>{escape(row["id"])} · {escape(row["text"])} <small>{escape(row["reason"])}</small></li>'
                 for row in notes["omitted"]) + '</ul></details>')
-    body += "".join(_step({**step, "priority": run["stories"][step["story"]]["priority"]})
-                    for step in _owner_projection(run["steps"], scratch))
+    body += "".join(_step(step, run["stories"][step["story"]]["priority"], scratch) for step in run["steps"])
     if run["guide_text"]:
         body += ('<details class="limits guide"><summary>How to try it yourself</summary>'
                  f'{owner_steps(run["guide_text"], scratch)}</details>')
     return body
 
 
-def _owner_projection(value, scratch):
-    if isinstance(value, str):
-        return owner_text(value, scratch)
-    if isinstance(value, list):
-        return [_owner_projection(item, scratch) for item in value]
-    if isinstance(value, dict):
-        return {key: _owner_projection(item, scratch) for key, item in value.items()}
-    return value
-
-
 def shot(store, artifact):
     if not any(view["artifact"] == artifact for ref, _, run in store.records("lead2_walk")
-               for step in read_walk(store, ref, run)["steps"] for view in step_views(step)):
+               for step in [*read_walk(store, ref, run)["steps"],
+                            *(store.read(item) for item in run.get("notes", []))] for view in step_views(step)):
         return None
     root = (Path(store.cursor().scratch) / "walk").resolve()
     path = (root / artifact).resolve()

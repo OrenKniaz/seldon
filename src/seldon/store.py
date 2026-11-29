@@ -102,6 +102,8 @@ def decoded(body, model):
     if model is RunRow:
         for key in ("leadPlan", "leadBuild", "leadReturn"):
             value.setdefault(key, None)
+        for key in ("look_owed", "look_pick"):
+            value.pop(key, None)
     if set(value) != {f.name for f in fields(model)}:
         raise ValueError(f"Stored {model.__name__} has unknown or missing fields")
     result = model(**value)

@@ -7,18 +7,15 @@ from .owner_guide import owner_text
 from .preview import launch_recipe
 
 CATEGORIES = {"quality": "Not high quality", "documentation": "Not documented properly",
-              "untested": "Not tested here", "rough": "Known rough edges"}
+              "untested": "Not tested here", "rough": "Known rough edges", "visual": "Visual check"}
 
 
 def read_walk(store, ref, run):
-    result = {**run, "ref": ref}
-    if "results" in run:
-        result["results"] = {key: {**store.read(value), "ref": value} for key, value in run["results"].items()}
-        return result
-    for field in ("steps", "promises", "issues"):
-        if field in run:
-            result[field] = [_read_result(store, item) for item in run[field]]
-    return result
+    records = ({"results": {key: _read_result(store, value) for key, value in run["results"].items()}}
+               if "results" in run else
+               {field: [_read_result(store, item) for item in run[field]]
+                for field in ("steps", "promises", "issues") if field in run})
+    return {**run, **records, "ref": ref}
 
 
 def current_walk(store, revision):
@@ -69,17 +66,21 @@ def save_walk(store, target, snapshot, last, stories, chosen, prior, request, ev
     story_ids = {ref for ref, node in snapshot.graph.nodes.items() if node["kind"] == "story"}
     for row in answer["notes"]:
         finding = row["finding"]
-        if set(row["stories"]) - story_ids or (row["wrong_or_lost_result"] and not row["stories"]):
+        previous = store.read(finding) if finding in rechecks else {}
+        row = {**row, "stories": previous["stories"]} if previous.get("kind") == "visual" else row
+        if set(row["stories"]) - story_ids or blocks(row, stories) and not row["stories"]:
             errors.append(f"{row['reason']}: link the finding to its affected story IDs.")
             continue
         if finding and (finding not in findings.keys() | rechecks or finding in reported):
             errors.append(f"{finding!r}: use each review or recheck ID once.")
             continue
+        artifact = _artifact(evidence, row.get("screenshot"))
+        if not artifact and previous.get("kind") == "visual":
+            row = {**row, "kind": "visual"}
         reported.add(finding)
-        identity = (store.read(finding)["identity"] if finding in rechecks and row["kind"] != "untested" else
-                    [finding] if finding else _identity(row))
+        identity = previous["identity"] if previous and row["kind"] != "untested" else [finding] if finding else _identity(row)
         notes = [ref for ref in notes if store.read(ref)["identity"] != identity]
-        notes.append(store.record("lead2_release_item", {**stamp, **row, "identity": identity}))
+        notes.append(store.record("lead2_release_item", {**stamp, **row, "identity": identity, "artifact": artifact}))
     untried = (findings.keys() | rechecks) - reported
     if untried:
         errors.append("Record what happened for these findings: " + ", ".join(sorted(untried)))
@@ -133,20 +134,26 @@ def release_notes(store, run):
         text = owner_text(note.get("sentence", item["reason"]), store.cursor().scratch)
         outcome = item.get("outcome")
         blocked = blocks(item, run["stories"])
+        visual = item["kind"] == "visual"
+        problem = note.get("is_problem", True)
+        repair = blocked or visual and problem
+        unproven = visual and not item.get("artifact")
         if outcome == "works" and not blocked:
             if item["candidate"] != run["candidate"]:
                 text += " Walked on an earlier build and unaffected by this fix."
             works.append(dict(text=text, artifact=item["artifact"], id=key))
             continue
-        if not blocked and not outcome and item["kind"] != "untested" and not note.get("is_problem", True):
+        if not repair and not unproven and not outcome and item["kind"] != "untested" and not problem:
             omitted.append(dict(id=key, text=text, reason=note["is_problem_why"]))
             continue
         repeated = sum(item["identity"] in batch for batch in attempts) >= 2
         label = CATEGORIES["untested" if outcome == "can't-test-here" else item["kind"]]
-        items.append(dict(id=key, text=text + (" This still happens after two fixes." if repeated else ""),
-                          label=label, blocked=blocked, repeated=repeated,
-                          fixable=label != CATEGORIES["untested"] and not repeated,
-                          stories=item["stories"], identity=item["identity"]))
+        if unproven:
+            text += " (no screen proof)"
+        items.append(dict(id=key, text=text + (" This still happens after two fixes." if repeated and repair else ""),
+                          label=label, blocked=blocked, repair=repair, repeated=repeated,
+                          fixable=label != CATEGORIES["untested"] and not repeated and (repair or not visual),
+                          stories=item["stories"], identity=item["identity"], artifact=item.get("artifact")))
     return dict(ref=release, works=works, items=items, omitted=omitted)
 
 def _artifact(evidence, name):

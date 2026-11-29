@@ -27,7 +27,8 @@ def status_template(name):
 
 def read_summary(project):
     when = last_activity(project / ".seldon/state.sqlite3")
-    with closing(Store(project, readonly=True)) as store:
+    with closing(Store(project, readonly=True)) as store, store.db:
+        store.db.execute("BEGIN")
         return summary(store, when)
 
 

@@ -7,46 +7,44 @@ import re
 from urllib.parse import quote
 
 from .. import gitwork, inference
+from ..desktop import MOCK, SHOT
 from ..processes import reconcile_call
 from ..schema import REFS, TEXT, array, choice, obj
 from ..states import LEAD2_RUN, advance as advance_run
 from . import build_brief, chat
+from .build_brief import BOOLEAN, STRING as S
 from .graph import PROOF
-from .owner_guide import owner_text
 from .walk_record import CATEGORIES, current_walk, release_notes, review_findings, save_walk
 
-S = build_brief.STRING
-BOOLEAN = build_brief.BOOLEAN
 WRONG_RESULT = dict(wrong_result_why=TEXT, wrong_or_lost_result=BOOLEAN)
+LOOK = dict(look_screenshot=S, matches_approved_look_why=TEXT, matches_approved_look=BOOLEAN)
 WALK = obj(
     stories=array(obj(story=TEXT, outcome=choice("works", "broken", "can't-test-here"),
                       reason=TEXT, screenshot=S, defect=S, **WRONG_RESULT)),
-    notes=array(obj(kind=choice(*CATEGORIES), stories=REFS, reason=TEXT, finding=S, **WRONG_RESULT)),
+    notes=array(obj(kind=choice(*CATEGORIES), stories=REFS, reason=TEXT, finding=S, screenshot=S, **WRONG_RESULT)),
     guide_path=S,
 )
 ACTIONS = obj(notes=array(obj(id=TEXT, sentence=TEXT, is_problem_why=TEXT, is_problem=BOOLEAN,
                               surprise_later_why=TEXT, surprise_later=BOOLEAN)))
 advance = partial(advance_run, transitions=LEAD2_RUN)
-BRIEF = """Walk every assigned story once on the real app with disposable data. For must, try the main
-path and reproducible planned tricky cases. For should and nice, try the main path. At every priority,
-try invalid or interrupted actions that could change saved results. For handoffs, keep both roles
-open and record what the other sees before reload. Give one verdict and observed result per story.
-Use can't-test-here only if the story cannot be exercised. Say what's needed. Record untested variants
-as notes when the main path works. Name defects briefly and reuse the name for the same failure.
-Save one PNG per visual story with checks/kit/browser.cjs shot(name, page). Return the exact filename
-with width suffix, or "". For other paths give the action and output. Start web apps from the tracked
-Python or Node entry point using checks/kit/serve.cjs, {preview: true}, 127.0.0.1, {port} and {data}.
-Keep SELDON_EVIDENCE_DIR so the helper records the launch for Open this build.
-Report concrete rough edges, trace gaps, setup problems and untested limits as notes, with no separate
-proof passes. Give the tracked guide path. Try each review finding's action. For each finding or recheck,
-including passing fixes, return its exact ID, stories and result. Record what review summaries covered.
-Leave finding empty for new notes. For each verdict and note, give why before wrong_or_lost_result.
-Bakery list: yes for a lost saved order, no for cramped spacing."""
+BRIEF = """Walk each assigned story on the real app with disposable data. Try main paths, must hard cases and
+invalid or interrupted actions that could change saved results. For each multi-user story, try simultaneous
+changes and check what open sessions see without Refresh. Record agreed limits. Look for stubs or missing behavior.
+Give one observed verdict per story. Name the same defect consistently. Use can't-test-here for an unavailable
+story; name untested variants as notes. Return the tracked guide and a PNG basename for each visual story.
+Launch via checks/kit/serve.cjs with {preview: true}, 127.0.0.1, {port} and {data}. Keep SELDON_EVIDENCE_DIR.
+Try review findings and rechecks; report each exact ID and observed result even when fixed. New notes use finding "".
+Link visual notes to affected story IDs. Give why before wrong_or_lost_result: yes for a lost saved order, no for cramped spacing."""
+LOOK_BRIEF = """Compare the screens at 390px with the approved look. Use the key screen for look_screenshot on a full walk.
+Check layout, type, signed-in name, dates and controls. Open grouped actions and try a rejection and a success.
+Raw dates, clipped controls, misleading colours or secondary controls crowding the first view need a visual fix.
+Give one visual note per screen with a 390px PNG. Save PNGs directly in 'Save screenshots here'
+and return their basenames. Leave a screenshot field blank if unavailable. Put taste in quality notes.
+Give why before matches_approved_look. Use the same finding IDs to say what was fixed."""
 STEER_BRIEF = """Write one plain owner-facing sentence per exact ID. Say who can do what and what fails.
-Preserve observed outcomes and limits. Use everyday words for the behavior and its consequence.
-Explain before each yes/no. Bakery order list: is_problem yes if a clerk can change another
-clerk's orders, no for a passing test summary. surprise_later yes if offline orders silently
-disappear when reconnecting, no if an optional sort control is visibly absent."""
+Preserve observed outcomes and limits. Mark fixed notes and working screens as is_problem no; mark clear visual gaps yes.
+Explain before each yes/no. Bakery list: is_problem yes if a clerk can change another clerk's orders;
+surprise_later yes if offline orders disappear on reconnect, no if a sort control is visibly absent."""
 
 
 def step(store, spec, provider, user):
@@ -69,10 +67,10 @@ def step(store, spec, provider, user):
     broken = [item for item in notes["items"] if item["blocked"]]
     if cursor.state == "C":
         return advance(store, "repair", target) if broken else _offer(store, run, notes)
+    ids = [row["id"] for row in notes["items"] if row["repair"] and not row["repeated"]]
+    if ids:
+        return _repair(store, run, notes, ids)
     if broken:
-        ids = [row["id"] for row in broken if not row["repeated"]]
-        if ids:
-            return _repair(store, run, notes, ids)
         choices = chat.options(("retry", "Try a different approach", "Tell the builder what to try."),
                                ("stop", "Stop here", "End with the current build."))
         return _offer(store, run, notes, gate="Walk decision", options=choices)
@@ -117,9 +115,17 @@ def _walk(store, snapshot, provider, target, request):
     workspace = gitwork.admit(store.root.parent, store.cursor().scratch, last["candidate"])
     evidence = Path(store.cursor().scratch) / "walk" / Path(workspace).name
     evidence.mkdir(parents=True)
-    question = build_brief.question("LEAD2-WALK", WALK, BRIEF, **{
+    scratch = Path(store.cursor().scratch)
+    look = [str(scratch / path) for path in (MOCK, SHOT) if (scratch / path).is_file()]
+    scope = ("Recheck only the selected screens at 390px. No new browser test is needed. Use one recheck PNG for "
+             "look_screenshot. Give one note per selected finding ID, including fixed findings. Use stories [] "
+             "in each note and at the top level; Seldon keeps the original links. Set guide_path to ''."
+             if request.get("visual") and prior and not chosen else BRIEF)
+    question = build_brief.question("LEAD2-WALK", obj(**WALK["properties"], **LOOK) if look else WALK,
+                                    scope + ("\n" + LOOK_BRIEF if look else ""), **{
         "Owner's words": [node["words"] for node in graph.nodes.values() if node["kind"] == "dream"],
         "Candidate": last["candidate"],
+        "Save screenshots here": str(evidence),
         "Stories to walk": chosen,
         "Agreed behaviors": {ref: graph.nodes[ref] for row in chosen.values() for ref in row["promises"]},
         "Scenarios": {ref: graph.nodes[ref] for row in chosen.values()
@@ -131,6 +137,8 @@ def _walk(store, snapshot, provider, target, request):
             story: {key: row[key] for key in ("outcome", "reason", "defect")}
             for story, ref in prior.get("results", {}).items() if story in chosen and (row := store.read(ref))},
     })
+    if look:
+        question["facts"]["Approved look"] = look
     question["execution"] = {"walk": workspace, "evidence": str(evidence)}
     try:
         inference.call(store, provider, question, consume=lambda ref, reply: save_walk(
@@ -176,7 +184,6 @@ def _offer(store, run, notes, gate="C", options=None):
         (chat.APPROVE, "Accept as is", "Accept the walked build with these release notes."),
         (chat.REVISE, "Fix these", "Enter the item IDs you want fixed, separated by spaces."),
         ("stop", "Stop here", "End with the current build."))
-    scratch = store.cursor().scratch
     base = registered_links(store.root.parent).get("statusPage", "")
     lines = ["### What works"]
     for row in notes["works"]:
@@ -188,7 +195,7 @@ def _offer(store, run, notes, gate="C", options=None):
         lines += ["", "### What's weaker", *(f"- {r['id']} · {r['label']}: {r['text']}"
                                                + (" *(Fix these)*" if r["fixable"] else "") for r in notes["items"])]
     chat.request(store, gate, run["revision"], [chat.group(chat.ROUND, "How should we continue?", choices)],
-                 proposal=owner_text("\n".join(lines), scratch), summary="Release notes",
+                 proposal="\n".join(lines), summary="Release notes",
                  candidate=run["candidate"], walk=run["ref"], release=notes["ref"])
 
 

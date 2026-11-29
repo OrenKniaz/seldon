@@ -1,12 +1,12 @@
 """C9/C20: project saved Fresh Lead events and spec revisions for the status pane."""
 
-import json
 import re
 from collections import deque
 from dataclasses import dataclass
 from datetime import datetime
 from textwrap import shorten
 
+from ..desktop import mock_cards
 from ..states import LEAD2_BUILT, LEAD2_READY, LEAD2_WALK, TERMINAL
 from .build import _deliveries, delivery_progress
 from .evidence import promise_status
@@ -188,6 +188,11 @@ def _idea(words, graph=None):
     return {"label": summary, "owner": owner, "text": words}
 
 
+def _name(store, fallback):
+    vision = store.cursor().vision
+    return vision and store.read(vision)["answer"].get("product_name", "").strip() or fallback
+
+
 def _rows(spec, revision, commit):
     if not revision:
         return []
@@ -249,39 +254,30 @@ def _home_idea(words):
 
 
 def summary(store, when):
-    kickoff, state, failure, gate, paused, previous, reviews = store.db.execute("""
-        WITH current AS (SELECT cursor ->> 'state' AS state, cursor ->> 'failure' AS failure,
-                                cursor ->> 'decision' AS decision, cursor ->> 'kickoff' AS kickoff FROM run),
-             since AS (SELECT COALESCE(MAX(id), 0) AS id FROM record WHERE kind = 'transition'
-                        AND body ->> 'input' = 'B' AND body ->> 'next' = 'L2-SPEC')
-        SELECT idea.body, state, failure, request.body ->> 'gate',
-               (SELECT body ->> 'paused' FROM record WHERE kind = 'lead2_pause' ORDER BY id DESC LIMIT 1),
-               CASE WHEN state = 'STOPPED' THEN
-                 (SELECT body ->> 'input' FROM record
-                  WHERE kind = 'transition' AND body ->> 'next' = 'STOPPED' ORDER BY id DESC LIMIT 1) END,
-               CASE WHEN state = 'L2-REVIEW' THEN
-                 (SELECT COUNT(*) FROM record, since WHERE record.id > since.id AND kind = 'attempt'
-                  AND body ->> 'operation' = 'REVIEW' AND NOT COALESCE(body ->> 'retryOf', '')) END
-        FROM current JOIN record AS idea ON idea.id = CAST(substr(kickoff, 2) AS INTEGER)
-        LEFT JOIN record AS request ON request.id = CAST(substr(decision, 2) AS INTEGER)
-    """).fetchone()
-    kickoff = json.loads(kickoff)
+    cursor = store.cursor()
+    kickoff = store.read(cursor.kickoff)
     if kickoff.get("mode") != "lead2":
         raise ValueError("Expected a Fresh Lead run")
-    phase = previous or state
-    stage = 2 if (gate or "").casefold() == "stack" else STAGE.get(phase, BUILD_STAGES.get(phase, 0))
+    gate = store.read(cursor.decision)["gate"] if cursor.decision else ""
+    phase = state = cursor.state
+    if state == "STOPPED":
+        phase = store.records("transition")[-1][2]["input"]
+    stage = 2 if gate == "Stack" else STAGE.get(phase, 0)
     label = HOME_STAGES[stage]
-    build = {}
     if phase in (LEAD2_READY, LEAD2_BUILT):
-        cursor = store.cursor()
         last = store.read(cursor.leadReturn) if cursor.leadReturn else {}
         order, _ = _deliveries(store, store.read(cursor.B))
         shown = {row.get("delivery") for _, _, row in store.records("lead2_demo_point")}
         build = _build_frame(phase, order, last, True, delivery_progress(order, last, shown, phase, True))
         if build["chunk"]:
             label += f" · {build['chunk']}"
-    if reviews:
-        label += f" · round {reviews}"
+    if state == "L2-REVIEW":
+        change = max((int(ref[1:]) for ref, _, row in store.records("transition")
+                      if row["input"] == "B" and row["next"] == "L2-SPEC"), default=0)
+        reviews = sum(int(ref[1:]) > change and row["operation"] == "REVIEW" and not row.get("retryOf")
+                      for ref, _, row in store.records("attempt"))
+        if reviews:
+            label += f" · round {reviews}"
     if state in TERMINAL:
         chip = "Stopped" if state == "STOPPED" else "Done"
         if state == "STOPPED":
@@ -296,12 +292,12 @@ def summary(store, when):
         chip = "Waiting on you"
         if gate == "B":
             label = "Waiting on you · approve the plan"
-    elif paused or failure:
+    elif cursor.failure or ((pauses := store.records("lead2_pause")) and pauses[-1][2]["paused"]):
         chip = "Paused"
     else:
-        chip = (build["activity"] if build.get("activity") in ("Fixing", "Review failed") else
-                "Walking" if phase == LEAD2_WALK else "Building" if stage >= 6 else "Planning")
-    return HomeSummary(*_home_idea(kickoff["words"].strip()), stage, label, chip, when)
+        chip = "Walking" if phase == LEAD2_WALK else "Building" if stage >= 6 else "Planning"
+    title, owner, text = _home_idea(kickoff["words"].strip())
+    return HomeSummary(_name(store, title), owner, text, stage, label, chip, when)
 
 
 def last_activity(database):
@@ -339,9 +335,12 @@ def status(store):
     if frames[-1] != live:
         frames.append(live)
     words = store.read(cursor.kickoff)["words"].strip()
-    graph = spec.snapshot(revision).graph
-    idea = _idea(words, graph)
+    idea = _idea(words, spec.snapshot(revision).graph)
     run = current_walk(store, revision)
-    return {"idea": idea, "frames": frames, "timeCost": time_and_cost(store),
+    idea["label"] = _name(store, idea["label"])
+    waiting = ({"gate": decision["gate"], "title": decision["ask"]["delta"]}
+               if decision and live["activity"] == "Waiting on you" else None)
+    return {"idea": idea, "frames": frames, "waiting": waiting, "timeCost": time_and_cost(store),
+            "mockups": mock_cards(cursor.scratch, decision, store.records("lead2_approved_mock")),
             "releaseNotes": release_notes(store, run) if run else None,
             "trace": {ref: _rows(spec, ref, cursor.candidate) for ref in {f["revision"] for f in frames}}}

@@ -4,7 +4,7 @@ from collections import Counter
 from dataclasses import replace
 from functools import partial
 
-from .. import decisions, inference
+from .. import decisions, desktop, inference
 from ..answers import ConsumptionFailure
 from ..processes import reconcile_call
 from ..questions import AnswerRejected
@@ -73,10 +73,15 @@ def _plan(store, spec, provider, cursor):
             facts["Resolve only this review reply"] = reply["words"]
             offered = store.read(reply["request"])["ask"]["groups"]
             facts["Review choices offered"] = chat.visible_groups(offered)
+    look = _look_reply(store) if kind == "LEAD2-SPEC" else None
+    if look:
+        facts["Mockups shown, to redraw with the owner's reply"] = look["mocks"]
+        facts["Owner's look reply"] = look["words"]
+        facts["She asked you to choose the look"] = look["choice"] == "choose"
     question = prompts.question(kind, kickoff, proposal, **{k: v for k, v in facts.items() if v})
     try:
         inference.call(store, provider, question, normalise=typed_reply,
-                       consume=lambda ref, answer: _propose(store, spec, snapshot, ref, answer, size, refs))
+                       consume=lambda ref, answer: _propose(store, spec, snapshot, ref, answer, size, refs, look))
     except (AnswerRejected, ConsumptionFailure) as error:
         reason = (str(error).partition("; ")[2] if isinstance(error, AnswerRejected)
                   else str(error.__cause__ or error))
@@ -90,7 +95,7 @@ def _add_words(spec, revision, words, reason):
                author="owner")
 
 
-def _propose(store, spec, snapshot, answer_ref, answer, size, references):
+def _propose(store, spec, snapshot, answer_ref, answer, size, references, look):
     cursor = store.cursor()
     if cursor.state == "L2-STACK":
         proposal = "\n".join(f"- {row['decision']} — {row['reason']}" for row in answer["stack"])
@@ -116,10 +121,14 @@ def _propose(store, spec, snapshot, answer_ref, answer, size, references):
     plan_ref = cursor.leadPlan
     previous = store.read(plan_ref) if plan_ref else {}
     plan = {"build_order": previous.get("build_order", []), "access": answer.get("access") or previous.get("access", [])}
-    if "build_order" in answer:
+    if answer.get("build_order"):
         order, issues = _delivery_plan(answer["build_order"], updated.graph, references)
         errors.extend(issues)
         plan.update(build_order=order, delivery_issues=issues)
+    if answer.get("mockups") and len(_mock_options(answer["mockups"])) != 3:
+        errors.append("Return all three looks with different IDs and nonempty HTML.")
+    if look and not (answer.get("mockups") or look["choice"] == "choose" and _picked_mock(answer, look["mocks"])):
+        errors.append("Redraw the looks, or give a shown choice with a screen and a reason if she asked you to pick.")
     inference.correct(store, answer_ref, answer, errors)
     if plan["build_order"] and any(value != previous.get(key) for key, value in plan.items()):
         plan_ref = store.record("lead2_plan", {**plan, "source": answer_ref})
@@ -162,17 +171,48 @@ def _finish_plan(store, revision, source, answer_ref=None):
         advance(store, "revise", source)
         return
     answer = store.read(answer_ref or source).get("answer", {})
-    mockups = {row["id"].strip(): row for row in answer.get("mockups", [])
-               if row["id"].strip() not in {"", "other", "unclear"}
-               and row["label"].strip().casefold() not in {"", "other"}}
-    if mockups:
-        options = chat.options(*((ref, row["label"], row["means"]) for ref, row in mockups.items()))
-        chat.request(store, "Mockups", revision,
-                     [chat.group("mockup", "Which visual direction should the product use?", options)],
-                     proposal="Pick a direction or use Other to mix options or share a design.",
-                     summary=answer["reason"])
+    if mocks := _mock_options(answer.get("mockups", [])):
+        names = desktop.save_mocks(cursor.scratch, source, mocks)
+        options = chat.options(*((ref, row["label"], row["means"]) for ref, row in mocks.items()),
+                               ("choose", "You choose", "Seldon picks the look as your decision."))
+        chat.request(store, "Mockups", revision, [chat.group("mockup", "Which look should we build?", options)],
+                     proposal="Compare the screens on the status page. Pick one or use Other to mix them.",
+                     summary=answer["reason"], mock_files=names)
+    elif look := _look_reply(store):
+        row = _picked_mock(answer, look["mocks"])
+        if not (look["choice"] == "choose" and row and _approve_look(store, revision, look["approval"],
+                row["file"], row["label"], answer["pick"]["reason"].strip())):
+            advance(store, "revise", look["ref"])
     else:
         advance(store, "planned", source, review=None)
+
+
+def _mock_options(rows):
+    return {row["id"].strip(): row for row in rows if row["html"].strip()
+            and row["id"].strip() not in {"", "choose", "other", "unclear"}}
+
+
+def _look_reply(store):
+    rows = store.records("lead2_look_reply")
+    if rows and (ref := rows[-1][0]) == store.records("transition")[-1][2]["cause"]:
+        return {**rows[-1][2], "ref": ref}
+
+
+def _picked_mock(answer, rows):
+    pick = answer.get("pick", {})
+    return next((row for row in rows if row["id"] == pick.get("id", "").strip()
+                 and not row["screen_missing"] and pick["reason"].strip()), None)
+
+
+def _approve_look(store, revision, approval, name, label, reason=""):
+    if not desktop.approve_mock(store.cursor().scratch, name):
+        return False
+    store.record("lead2_approved_mock", {"source": approval, "label": label, "reason": reason})
+    SpecStore(store).apply(dict(revision=revision, reason="Record the approved look", mode="substantive",
+        edits=[dict(op="add", name=None, node=dict(kind="design", decision=label, words=label,
+                                                  reason=reason or "Visual direction"))]), author="owner")
+    advance(store, "planned", approval, review=None)
+    return True
 
 
 def _finish_review(store, revision, answer_ref, groups=(), *, source=None):
@@ -324,13 +364,12 @@ def _answer(store, spec, user, cursor):
             else:
                 _finish_review(store, revision, subject["review"], source=approval)
         elif gate == "Mockups":
-            selection = picked.get("mockup", {})
-            label = selection.get("label") if selection.get("optionId") != "other" else None
-            design = " — ".join(filter(None, (label, selection.get("meaning") if label else None, *notes)))
-            node = dict(kind="design", decision=design or words, reason="Visual direction", words=words)
-            spec.apply(dict(revision=revision, reason=f"Record the owner's mockup choice ({approval})",
-                            mode="substantive", edits=[dict(op="add", name=None, node=node)]), author="owner")
-            advance(store, "planned", approval, review=None)
+            choice = picked.get("mockup", {})
+            name = subject.get("mock_files", {}).get(choice.get("optionId"))
+            look = store.record("lead2_look_reply", dict(approval=approval, choice=choice.get("optionId"),
+                words=words, mocks=desktop.shown_mocks(cursor.scratch, item)))
+            if not _approve_look(store, revision, approval, name, choice.get("label")):
+                advance(store, "revise", look)
         elif gate == "Stack" and approve:
             stack = store.read(subject["stack"])["answer"]["stack"]
             _, _, references = planning_facts(spec.snapshot().graph, store.read(cursor.kickoff)["words"])

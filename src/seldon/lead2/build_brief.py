@@ -8,23 +8,23 @@ from .views import _details, _stories
 
 STRING = {"type": "string"}
 BOOLEAN = {"type": "boolean"}
-WORK = obj(outcome=choice("done", "partial", "blocked"), note=TEXT, acknowledged=BOOLEAN, demos=REFS,
+WORK = obj(outcome=choice("done", "partial", "blocked"), note=TEXT, acknowledged=BOOLEAN, delivery_id=STRING,
            code_map=array(obj(promise=STRING, modules=REFS, tests=REFS)))
 STEER = obj(direction=TEXT, questions=array(obj(question=TEXT, recommended=TEXT, recommended_means=TEXT,
                                                alternative=TEXT, alternative_means=TEXT)))
-END_REVIEW = obj(notes=REFS)
 
-GUIDE = """Build and test the whole product here with disposable data and headless checks from checks/kit.
-Example complete handoff: README.md includes a sample job and `python app.py --host 127.0.0.1 --port 3000 --data demo.db`.
-The tracked entry point accepts loopback, port and sample data. Boot from a clean copy without terminal input.
-Try that exact route on a fresh copy. If dependencies or compiled assets are needed, the preview entry
-point prepares them and the guide's clean install works with the committed lockfile (e.g. npm ci).
-Then return {"outcome":"done","note":"README.md and fresh-copy start checked.","acknowledged":true,
-"demos":[],"code_map":[{"promise":"abcd1234","modules":["app.py"],"tests":["checks/saves.cjs"]}]}.
-Use the shown promise IDs and tracked paths. Repeat shared paths. Apply and acknowledge changes.
-Use partial only at a chosen demo, before later work, with its delivery ID. Blocked needs an owner's question.
-Return done after your own local checks, with any real-site limits. Seldon owns the independent walk."""
-
+GUIDE = """Build and test using disposable data and checks/kit. Verify and document a clean, noninteractive start
+with host, port and sample data. Use committed lockfiles and a project virtual environment for Python dependencies.
+For each multi-user story, try simultaneous changes and check that other open sessions update without Refresh.
+For a finished UI, use the same readable local date and time format on every screen, in reports and exports.
+Return a structured accepted, rejected or warning outcome for every action. Choose colour and wording from it.
+Keep the approved first screen intact, including the signed-in name. Tuck away edit, refresh, admin and risky
+controls. Give clear headers, empty states and comfortable touch targets at 390px. Prove visual-only fixes
+with 390px screenshots of the affected screens; use existing checks for behavior.
+Return done when checked, partial at a chosen demo with its delivery_id, or blocked with the owner's question.
+Example: {"outcome":"done","note":"Fresh-copy guide checked.","acknowledged":true,"delivery_id":"",
+"code_map":[{"promise":"abcd1234","modules":["app.py"],"tests":["checks/saves.cjs"]}]}.
+Use shown promise IDs and tracked paths. Repeat shared paths. Apply and acknowledge changes."""
 
 def promise_refs(graph):
     refs = [ref for ref, node in graph.nodes.items() if node["kind"] == "promise"]

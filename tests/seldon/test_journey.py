@@ -592,7 +592,7 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
                           **{kind: rows[kind] for kind in ("person", "story", "retire", "link", "unlink")},
                           questions=[questions[count - 1], stack] if count == 3 and not loose_answer
                           else [questions[count - 1]],
-                          aligned=count != 2, size="micro", size_reason="One coat desk")
+                          aligned=count != 2, product_name="Coat desk", size="micro", size_reason="One coat desk")
             if count == 1 and loose_answer:
                 return json.dumps({**answer, "build_order": draft["build_order"]})
         elif kind == "LEAD2-STACK":
@@ -643,8 +643,10 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
             if loose_answer:
                 order[0]["stories"].append("unknown-story")
             answer = dict(reason="Specify the complete handoff", **flat(edits), build_order=order,
-                          mockups=[dict(id="queue", label="Queue first", means="Show handoffs at the top"),
-                                   dict(id="lookup", label="Lookup first", means="Lead with receipt lookup")],
+                          mockups=[dict(id="queue", label="Queue first", means="Show handoffs at the top",
+                                        html="<h1>Pickup queue</h1><p>3 coats waiting</p>"),
+                                   dict(id="lookup", label="Lookup first", means="Lead with receipt lookup",
+                                        html="<h1>Find a receipt</h1><p>Receipt 14</p>")],
                           access=access if calls.count(kind) == 1 else [])
             if not resolving:
                 for line in proposal.splitlines():
@@ -657,6 +659,9 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
                 for row in answer["story"]:
                     row.update(core_job=True, core_job_why="An open claim would be lost.",
                                nice=False, nice_why="A volunteer needs this during the shift.")
+            if "She asked you to choose the look" in facts:
+                answer = {key: [] for key, value in answer.items() if isinstance(value, list)}
+                answer.update(reason="Pick the look", pick=dict(id="lookup", reason="Lookup is the desk's busiest job."))
         else:
             assert kind == "REVIEW"
             assert [row["outcome"] for row in facts["Proposed build order"]] == [delivery]
@@ -832,10 +837,13 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
             assert stack["gate"] == "Stack" and "Reopen claims without internet" in stack["ask"]["proposal"]
             assert run.step() == "L2-SPEC"
         assert run.step() == "L2-SPEC"
-        mockup = reply("visual", ("mockup", "queue", {}))
+        mockup = reply("visual", ("mockup", "choose", {}))
         assert mockup["gate"] == "Mockups"
+        assert run.step() == "L2-SPEC"  # She asked Seldon to choose: the planner picks and says why.
         assert run.step() == "L2-REVIEW"
-        assert "Queue first" in render_person(spec, detailed=True)
+        approved = run.store.records("lead2_approved_mock")[-1][2]
+        assert approved["label"] == "Lookup first" and approved["reason"] == "Lookup is the desk's busiest job."
+        assert "Lookup first" in render_person(spec, detailed=True)
         if loose_answer:
             current = frontdoor.state(product, full_spec=True)
             assert current["waitingFor"] is None
@@ -869,8 +877,8 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
         assert "Check the label printer at the venue. — Deferred by agreement" in offered
         if not loose_answer:
             assert "Keep claims in a local database" in offered.split("### Assumptions")[1]
-            assert ("- **Claims** · pickup time and claim ID,\n"
-                    "  - CSV · CSV rows\n  - print · print rows\n  - screen · screen rows") in offered
+            for result in ("CSV rows", "print rows", "screen rows"):
+                assert f"pickup time and claim ID, {result}" in offered
         assert "### Trace gaps" in offered
         assert ("Story has no promise linked yet" if loose_answer else "Promise has no design yet") in offered
         if loose_answer:
@@ -949,7 +957,7 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
         assert not any("editable design ID" in reason for _, _, row in run.store.records("lead2_correction")
                        for reason in row["remaining"])
         assert calls == ["LEAD2-ALIGN"] * 3 + ["LEAD2-STACK"] * (2 if loose_answer else 0) + [
-            "LEAD2-SPEC", *expected_calls]
+            "LEAD2-SPEC", "LEAD2-SPEC", *expected_calls]  # The second picks the look for her.
     finally:
         run.close()
 
@@ -983,13 +991,13 @@ def test_fresh_lead_attempt_and_pause_journey(tmp_path, monkeypatch):
             if self.calls == 1:
                 raise ProviderFailure(f"Provider timed out; {warning}", True, True)
             if self.calls == 2:
-                return json.dumps({"answer": {"reason": 12,
+                return json.dumps({"answer": {"reason": 12, "product_name": "Shelf",
                                    "questions": [], "aligned": False, "size": "micro",
                                    "size_reason": "One screen"}}), None
             if self.calls == 4:
                 raise ProviderFailure(f"Provider timed out; {warning}", False, True)
             assert "Exact corrections" not in question["facts"]
-            answer = {"reason": "Keep the shelf visible", "aligned": False, "size": "micro",
+            answer = {"reason": "Keep the shelf visible", "aligned": False, "product_name": "Shelf", "size": "micro",
                       "size_reason": "One screen", "questions": [], "retire": [],
                       "person": [{"ref": "keeper", "role": "Librarian"}],
                       "story": [{"ref": "shelf", "story": "View the shelf"}],

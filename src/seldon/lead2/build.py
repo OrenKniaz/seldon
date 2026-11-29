@@ -4,15 +4,13 @@ import re
 from dataclasses import replace
 from pathlib import Path
 
-from .. import gitwork, inference, lead
+from .. import desktop, gitwork, inference, lead
 from ..processes import reconcile_call
 from ..providers import Frozen
 from ..states import LEAD2_BUILT, LEAD2_READY, LEAD2_RUN, LEAD2_WALK, advance
 from . import build_brief, chat
 from .graph import Delta
 from .views import changed_promises, delivery_name
-
-DELIVERY_REF = re.compile(r"\bdelivery-[0-9]+\b", re.IGNORECASE)
 
 
 def step(store, spec, provider, user):
@@ -33,16 +31,12 @@ def step(store, spec, provider, user):
     snapshot = spec.snapshot()
     repairs = {ref: row for ref, _, row in store.records("lead2_walk_repair")
                if ref not in last.get("feedback", [])}
-    feedback = {ref: row["direction"] for ref, row in repairs.items()}
     offered = {row["demo"] for _, _, row in store.records("lead2_walk_target")}
     points = store.records("lead2_demo_point")
     demo = next((ref for ref, _, _ in points if ref not in offered), None)
     if demo and not repairs and last.get("outcome") != "done":
         return _walk(store, store.read(demo).get("return", cursor.leadReturn), demo)
-    complete = last.get("outcome") == "done" and snapshot.revision == before.revision and not feedback
-    if complete and len(_deliveries(store, approval)[0]) > 1 and not store.records("lead2_end_review"):
-        return _end_review(store, provider, snapshot, last)
-    if complete:
+    if last.get("outcome") == "done" and snapshot.revision == before.revision and not repairs:
         with store.transaction():
             if spec.snapshot().revision == snapshot.revision and not _scope_question(store, spec):
                 _walk(store, cursor.leadReturn, None, last.get("repairs", []))
@@ -55,10 +49,11 @@ def step(store, spec, provider, user):
     intermediate = next_demo and next_demo != next(reversed(order)) and not repairs
     prompt = (f"Continue: {task}" if session else
               build_brief.brief(snapshot.graph, order, demos, store.read(cursor.kickoff)["words"]))
-    facts = {"Delivery references": order, "Chosen demo references": demos,
-             "Next return": (f"Return partial at {next_demo}, with that ID in demos, before building later work."
-                             if intermediate else "Return done after your own local checks.")}
+    facts = {"Delivery references": order, "Chosen demo references": demos}
+    if store.records("lead2_approved_mock") and (look := desktop.stage_mock(cursor.scratch, workspace)):
+        facts["Approved look"] = look
     if intermediate:
+        facts["Next return"] = f"Return partial at {next_demo}, with that ID in delivery_id, before later work."
         plan = store.read(approval["subject"]["plan"])["build_order"]
         facts["Delivery stories"] = {ref: [snapshot.graph.nodes[s]["story"] for s in row.get("stories", ())
                                           if s in snapshot.graph.nodes] for ref, row in zip(order, plan)}
@@ -70,7 +65,7 @@ def step(store, spec, provider, user):
             before.graph, snapshot.graph).describe(references=True) or ["Apply the owner's current wording."]
     question = build_brief.question("WORK", build_brief.WORK, prompt, **facts)
     question["execution"] = {"cwd": str(workspace), "session": session, "lead": cursor.B,
-                             "revision": snapshot.revision, "feedback": list(feedback)}
+                             "revision": snapshot.revision, "feedback": list(repairs)}
     try:
         inference.call(store, provider, question, normalise=build_brief.normalise,
                        consume=lambda ref, answer: _returned(store, spec, ref, answer, session))
@@ -92,6 +87,7 @@ def _walk(store, delivery, demo, repair_refs=()):
         prior = store.read(repairs[-1]["prior"])
         last = store.read(delivery)
         previous = store.read(store.read(prior["target"])["delivery"])
+        items = sorted({ref for row in repairs for ref in row["defects"]})
         changed = set(gitwork.git(store.root.parent, "diff", "--name-only", "--no-renames", "-z",
                                   prior["candidate"], last["candidate"], binary=True).decode().split("\0")) - {""}
         paths = {}
@@ -101,9 +97,10 @@ def _walk(store, delivery, demo, repair_refs=()):
                   for ref, row in prior["stories"].items()}
         broad = changed and (not all(mapped.values()) or changed - set().union(*mapped.values())
                              or any(_shared_setup(path) for path in changed))
-        touched = [ref for ref, files in mapped.items() if broad or changed & files]
+        visual_only = items and all(store.read(ref)["kind"] == "visual" for ref in items)
+        touched = [] if visual_only else [ref for ref, files in mapped.items() if broad or changed & files]
         request.update(prior=repairs[-1]["prior"], stories=sorted(touched),
-                       items=sorted({ref for row in repairs for ref in row["defects"]}))
+                       items=items, visual=bool(visual_only))
     with store.transaction():
         target = store.record("lead2_walk_target", request)
         advance(store, "walk", target, transitions=LEAD2_RUN)
@@ -129,25 +126,6 @@ def delivery_progress(order, last, shown, state, started):
     return {ref: ("under review" if state == LEAD2_WALK else "passed") if i < reached else
             "building" if started and i == reached and state == LEAD2_READY else "planned"
             for i, ref in enumerate(order)}
-
-
-def _end_review(store, provider, snapshot, last):
-    workspace = gitwork.admit(store.root.parent, store.cursor().scratch, last["candidate"])
-    question = build_brief.question("LEAD2-CHUNK", build_brief.END_REVIEW,
-        "Review the integrated build once for concrete source, quality or documentation gaps. "
-        "Return concrete findings with an action and consequence. Leave the product unchanged.",
-        Candidate=last["candidate"], Stories=[node["story"] for node in snapshot.graph.nodes.values()
-                                               if node["kind"] == "story"])
-    evidence = Path(store.cursor().scratch) / "end-review"
-    evidence.mkdir(exist_ok=True)
-    question["execution"] = {"walk": workspace, "evidence": str(evidence)}
-    try:
-        inference.call(store, provider, question, consume=lambda source, answer:
-                       store.record("lead2_end_review", {"source": source, "candidate": last["candidate"],
-                                                         "notes": answer["notes"]}))
-    finally:
-        reconcile_call(store)
-        gitwork.git(store.root.parent, "worktree", "remove", "--force", workspace)
 
 
 def _scope_question(store, spec):
@@ -239,17 +217,16 @@ def _returned(store, spec, source, answer, session):
     acknowledged = (revision if answer["acknowledged"] else
                     last.get("acknowledged") or spec.pins()["B"])
     order, demos = _deliveries(store, store.read(cursor.B))
+    demo = answer.get("delivery_id")
     shown = {row.get("delivery", row["outcome"]) for _, _, row in store.records("lead2_demo_point")}
-    reported_demos = {ref for value in answer["demos"]
-                      for ref in DELIVERY_REF.findall(value.partition(":")[0].casefold())}
-    new_demos = [ref for ref in demos
-                 if ref not in shown and order[ref] not in shown and ref in reported_demos]
+    if demo not in demos or demo in shown or order[demo] in shown:
+        demo = None
     entries = {entry.decode().split("\t", 1)[1] for entry in gitwork.tree_entries(workspace, candidate)
                if entry.startswith((b"100644 blob ", b"100755 blob "))}
     code_map, errors = _code_map(graph, entries, answer["code_map"])
     updated = {row["promise"] for row in code_map}
     retained, _ = _code_map(graph, entries, [row for row in last.get("code_map", []) if row["promise"] not in updated])
-    if answer["outcome"] == "partial" and not new_demos:
+    if answer["outcome"] == "partial" and not demo:
         inference.correct(store, source, answer,
                           ["Keep going: return done, or blocked only with a question the person must answer."])
     delivered = [] if store.read(source).get("interrupted") else execution["feedback"]
@@ -257,14 +234,14 @@ def _returned(store, spec, source, answer, session):
         errors.append(answer["correction_note"])
     body = {"candidate": candidate, "session": session, "revision": revision,
             "acknowledged": acknowledged, "outcome": answer["outcome"], "note": answer["note"],
-            "demo": new_demos[0] if new_demos else None,
+            "demo": demo,
             "code_map": retained + code_map, "advice": errors,
             "repairs": delivered or (last.get("repairs", []) if last.get("outcome") != "done" else []),
             "feedback": sorted(set(last.get("feedback", []) + delivered))}
     ref = store.record("lead2_return", body)
-    for index, demo in enumerate(order, 1):
-        if demo in new_demos:
-            store.record("lead2_demo_point", {"delivery": demo, "index": index, "outcome": order[demo], "return": ref})
+    if demo:
+        store.record("lead2_demo_point", dict(delivery=demo, index=list(order).index(demo) + 1,
+                                              outcome=order[demo], **{"return": ref}))
     store.cursor(replace(cursor, leadReturn=ref, candidate=candidate, failure=""))
 
 

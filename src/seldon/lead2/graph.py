@@ -42,6 +42,8 @@ class Graph:
     def select(self, refs: set[str]) -> "Graph":
         refs = refs | {source for source, target in self.links
                        if target in refs and self.kinds((source, target)) == ("story", "walk")}
+        refs |= {target for source, target in self.links if source in refs
+                 and self.kinds((source, target)) == ("story", "design")}
         people = set()
         for link in self.links:
             source, target = link

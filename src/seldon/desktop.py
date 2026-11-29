@@ -1,6 +1,10 @@
 """C1/C20: keep provider and Git work off the person's desktop."""
 
 import os
+import shutil
+import subprocess
+from contextlib import suppress
+from pathlib import Path
 
 
 def environment(extra=None):
@@ -12,3 +16,91 @@ def environment(extra=None):
 WRITE_RULE = ("The person is using this computer, so never open files or pages in desktop apps "
               "(start, Invoke-Item, explorer, notepad, or a desktop browser); check pages with the "
               "headless kit in checks/kit/browser.cjs and save screenshots as evidence.")
+
+
+MOCK = Path("design/approved-mock.html")
+SHOT = MOCK.with_name("approved-mock-390.png")
+
+
+def read_mock(path):
+    with suppress(OSError, UnicodeError):
+        return Path(path).read_text(encoding="utf-8")
+    return ""
+
+
+def approve_mock(scratch, name):
+    """Make the owner's picked mock the approved look. False when its file is missing."""
+    html = name and read_mock(Path(scratch) / "design" / name)
+    if html:
+        (Path(scratch) / MOCK).write_text(html, encoding="utf-8")
+    return bool(html)
+
+
+def shown_mocks(scratch, decision):
+    files = decision.get("subject", {}).get("mock_files", {})
+    cards = []
+    for group in decision.get("ask", {}).get("groups", []):
+        for option in group["options"]:
+            if name := files.get(option["id"]):
+                html = read_mock(Path(scratch) / "design" / name)
+                cards.append({**option, "file": name, "html": html, "screen_missing": not html.strip()})
+    return cards
+
+
+def mock_cards(scratch, decision, approved):
+    return shown_mocks(scratch, decision) or ([
+        {"label": approved[-1][2].get("label", "Approved look"), "html": read_mock(Path(scratch) / MOCK),
+                       "approved": True}] if approved else [])
+
+
+def stage_mock(scratch, workspace):
+    """Copy the approved mock and its phone screenshot beside the build; return the builder's line."""
+    scratch, area = Path(scratch), workspace / ".seldon"
+    if not (scratch / MOCK).is_file():
+        return ""
+    if not (scratch / SHOT).is_file():
+        capture_mock(scratch / MOCK)
+    (area / MOCK).parent.mkdir(parents=True, exist_ok=True)
+    (area / ".gitignore").write_text("*\n", encoding="utf-8")
+    staged = []
+    for name in (MOCK, SHOT):
+        with suppress(OSError):
+            shutil.copyfile(scratch / name, area / name)
+            staged.append(f".seldon/{name.as_posix()}")
+    return (f"Build the UI to this approved mock (open {staged[0]}). Match its layout, colours and type."
+            + (f" Phone screenshot: {staged[1]}." if len(staged) > 1 else "")) if staged else ""
+
+
+def write_mock(path, html):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        """<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy"
+content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; form-action 'none'">"""
+        + html, encoding="utf-8")
+
+
+def save_mocks(scratch, source, mocks):
+    files = {}
+    for number, (ref, row) in enumerate(mocks.items(), 1):
+        files[ref] = name = f"{source}-{number}.html"
+        write_mock(Path(scratch) / "design" / name, row["html"])
+    return files
+
+
+def capture_mock(html):
+    kit = Path(__file__).with_name("kit") / "browser.cjs"
+    script = """
+const fs = require('node:fs');
+require(process.argv[1])('about:blank', async ({page, shot}) => {
+  await page.context().route('**/*', route => route.abort());
+  await page.setContent(fs.readFileSync(process.argv[2], 'utf8'));
+  await shot('approved-mock');
+}, {viewports: [{width: 390, height: 844}]}).catch(error => {
+  console.error(error.message);
+  process.exitCode = 1;
+});
+"""
+    with suppress(OSError, subprocess.SubprocessError):  # No preview is fine; the mock still shows.
+        subprocess.run(["node", "-e", script, str(kit), str(html)], check=True, timeout=40,
+                       creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+                       env=environment({"SELDON_EVIDENCE_DIR": str(html.parent)}))

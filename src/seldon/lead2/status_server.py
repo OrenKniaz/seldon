@@ -16,7 +16,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from ..store import Store, encode
 from . import preview, walk_page
 from .status_home import Home, read_summary, status_template
-from .status_read import _idea, status
+from .status_read import _idea, _name, status
 
 OPEN_PLAN_CACHE = 20
 
@@ -137,7 +137,7 @@ class Handler(BaseHTTPRequestHandler):
         if name == "walk":
             idea = _idea(store.read(store.cursor().kickoff)["words"])
             return self.send_body("text/html", walk_page.render(
-                pages.walk, store, idea["label"], idea["owner"]).encode())
+                pages.walk, store, _name(store, idea["label"]), idea["owner"]).encode())
         route, _, artifact = name.partition("/")
         if route == "walk-preview":
             proc = pages.previews.get((run, artifact))
