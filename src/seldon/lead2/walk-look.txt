@@ -1,0 +1,6 @@
+Compare the screens at 390px with the approved look.
+Check layout, type, signed-in name, dates and controls. Exercise opposing action outcomes and saved states
+in the ordinary story on a populated phone screen. Compare their labels and named treatments with the mock.
+Give one visual note per screen with a 390px PNG. Save PNGs directly in 'Save screenshots here'
+and return their basenames. Leave a screenshot field blank if unavailable. Put taste in quality notes.
+A misleading treatment with correct saved behavior is a broken visual note.

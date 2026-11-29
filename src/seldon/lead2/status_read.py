@@ -10,9 +10,12 @@ from ..desktop import mock_cards
 from ..states import LEAD2_BUILT, LEAD2_READY, LEAD2_WALK, TERMINAL
 from .build import _deliveries, delivery_progress
 from .evidence import promise_status
+from .owner_guide import owner_steps, owner_text
+from .prompts import idea_sentences
+from .replay import script
 from .store import SpecStore
 from .timing import time_and_cost
-from .walk_record import current_walk, read_walk, release_notes
+from .walk_record import current_walk, observations, read_walk, release_notes, trace_gaps
 
 BUILD_STAGES = {LEAD2_WALK: 7, "C": 8, "ACCEPTED": 8, "SCRIPTED_C": 8}
 STAGE = {"NEW": 0, "ALIGN": 1, "A": 1, "L2-STACK": 2, "L2-SPEC": 3, "L2-REVIEW": 4,
@@ -25,7 +28,6 @@ HOME_STAGES = ("Your idea", "Align the idea", "Agree the stack", "Write the plan
                "You approve", "Build", "Judge walks it", "Your OK")
 INTRO = r"\b(?:I['’]m|I am|My name is) ([A-Z][\w’'-]*(?: [A-Z][\w’'-]*)*)\b"
 
-
 def _frame(state, revision, rounds, reviews, gate="", detail=""):
     stage = 2 if gate.casefold() == "stack" else STAGE[state]
     activity = ACTIVITY[stage].format(round=rounds, review=max(1, reviews)) if stage < 6 else ""
@@ -36,7 +38,6 @@ def _frame(state, revision, rounds, reviews, gate="", detail=""):
                 activity="Waiting on you" if gate else detail or activity,
                 detail=detail if gate else "", approved=False)
 
-
 def _build_frame(state, order, last, started, progress):
     chunk = next((order[ref] for ref, value in progress.items() if value in ("building", "planned")),
                  next(reversed(order.values()), ""))
@@ -45,7 +46,6 @@ def _build_frame(state, order, last, started, progress):
                 "Checking deliveries" if last.get("outcome") == "done" else "Building")
     return dict(chunk=chunk, features=[(order[ref], value) for ref, value in progress.items()],
                 activity=activity, built=complete)
-
 
 def _timeline(store, spec, revisions):
     state, gate, revision, rounds, reviews = "NEW", "", 0, 1, 0
@@ -56,7 +56,6 @@ def _timeline(store, spec, revisions):
                 if kind == "attempt_end" and "finishedAt" in body}
     order, last, stems, shown = {}, {}, {}, set()
     started, walking, repair = False, None, False
-    judgments = {}
 
     def frame(detail=""):
         projected = _frame(state, revision, rounds, reviews, gate, detail)
@@ -74,13 +73,7 @@ def _timeline(store, spec, revisions):
             projected.update(build)
         if walking or state == LEAD2_WALK:
             candidate = last.get("candidate")
-            rows = _judge_rows(walking, state, repair, candidate, revision)
-            if walking and walking["candidate"] == candidate and walking["revision"] != revision:
-                key = revision, candidate
-                if key not in judgments:
-                    judgments[key] = promise_status(spec, revision, candidate)
-                rows = {ref: judgments[key].get(ref, value) for ref, value in rows.items()}
-            projected["judgment"] = rows
+            projected["judgment"] = _judge_rows(walking, state, repair, candidate, revision)
         return projected
 
     for number, kind, event in records:
@@ -128,8 +121,8 @@ def _timeline(store, spec, revisions):
             shown.add(event.get("delivery"))
         elif kind == "lead2_return":
             last = event
-        elif kind == "lead2_walk":
-            walking = read_walk(store, f"r{number}", event)
+        elif kind == "lead2_walk" and "results" in event:
+            walking = {**event, "exercised": list(observations(store, read_walk(store, f"r{number}", event)).values())}
         elif kind == "lead2_walk_repair":
             repair = True
         projected = frame(detail)
@@ -144,35 +137,24 @@ def _timeline(store, spec, revisions):
         frames.append(frame())
     return state, frames
 
-
 def _judge_rows(run, state, repair, candidate, revision):
     if not run:
         return {"*": "under review"} if state == LEAD2_WALK else {}
-    if "results" in run:
-        states = {"works": "walked",
-                  "broken": "fixing" if repair else "failed", "can't-test-here": "not-verifiable-here"}
-        stale = (candidate and run["candidate"] != candidate) or run["revision"] != revision
-        return {promise: "stale" if stale else states["broken" if story in run.get("blocked_stories", ())
-                                                     else row["outcome"]]
-                for story, row in run["results"].items() for promise in run["stories"][story]["promises"]}
-    if (candidate and run["candidate"] != candidate) or run["revision"] != revision:
-        return {row["promise"]: "stale" for row in run["promises"]}
-    statuses = {"works": "accepted" if state == "ACCEPTED" else "proven-current",
-                "broken": "fixing" if repair else "failed", "can't-test-here": "not-verifiable-here"}
-    return {row["promise"]: ("under review" if row["outcome"] == "works" and not row.get("traceable", True)
-                             else statuses.get(row["outcome"], "under review")) for row in run["promises"]}
-
+    statuses = {"works": "walked", "broken": "fixing" if repair else "failed",
+                "can't-test-here": "not-verifiable-here"}
+    stale = (candidate and run["candidate"] != candidate) or run["revision"] != revision
+    rows = sorted(run["exercised"], key=lambda row: row.get("outcome") == "broken" or row.get("wrong_or_lost_result", False))
+    return {p: "stale" if stale else statuses["broken" if row.get("wrong_or_lost_result") else row["outcome"]]
+            for row in rows if row.get("outcome") for p in row.get("promises", ())}
 
 def _label(text):
     clause = re.split(r"[.!?;:](?:\s|$)|\s[—–]\s|,\s", text.strip(), maxsplit=1)[0]
     words = (clause if len(clause.split()) >= 3 else text).split()
     return shorten(" ".join(words[:8]), width=60, placeholder="…")
 
-
 def _cell(node, primary, *fields):
     return {"label": _label(node.get("title") or node[primary]),
             "text": "\n\n".join(node[key] for key in (primary, *fields) if node[key])}
-
 
 def _idea(words, graph=None):
     heading, _, rest = words.partition("\n")
@@ -187,11 +169,9 @@ def _idea(words, graph=None):
                      owner)
     return {"label": summary, "owner": owner, "text": words}
 
-
 def _name(store, fallback):
     vision = store.cursor().vision
     return vision and store.read(vision)["answer"].get("product_name", "").strip() or fallback
-
 
 def _rows(spec, revision, commit):
     if not revision:
@@ -222,7 +202,6 @@ def _rows(spec, revision, commit):
         ))
     return rows
 
-
 @dataclass(frozen=True)
 class HomeSummary:
     name: str
@@ -237,7 +216,6 @@ class HomeSummary:
     def earlier(self):
         return self.chip in ("Built", "Done", "Stopped", "Missing")
 
-
 def _home_idea(words):
     idea = _idea(words)
     body = words.partition("\n")[2].strip() if words.startswith("# ") else words
@@ -251,7 +229,6 @@ def _home_idea(words):
             owner = f"{match[1]} · {role[1] or 'manages ' + role[2]}"
         body = re.split(r"[.!?]\s+", body, maxsplit=1)[-1]
     return idea["label"], owner, shorten(body, width=140, placeholder="…")
-
 
 def summary(store, when):
     cursor = store.cursor()
@@ -299,7 +276,6 @@ def summary(store, when):
     title, owner, text = _home_idea(kickoff["words"].strip())
     return HomeSummary(_name(store, title), owner, text, stage, label, chip, when)
 
-
 def last_activity(database):
     modified = database.stat().st_mtime
     try:
@@ -309,7 +285,6 @@ def last_activity(database):
     except FileNotFoundError:
         pass
     return modified
-
 
 def status(store):
     spec = SpecStore(store, readonly=True)
@@ -338,9 +313,47 @@ def status(store):
     idea = _idea(words, spec.snapshot(revision).graph)
     run = current_walk(store, revision)
     idea["label"] = _name(store, idea["label"])
+    answer = store.read(cursor.vision)["answer"] if cursor.vision else {}
+    sentences, refs = idea_sentences(words), answer.get("idea_sentence", [])
+    idea["line"] = (sentences[refs[0] - 1] if len(refs) == 1 and 0 < refs[0] <= len(sentences)
+                    else answer.get("idea_headline", ""))
     waiting = ({"gate": decision["gate"], "title": decision["ask"]["delta"]}
                if decision and live["activity"] == "Waiting on you" else None)
     return {"idea": idea, "frames": frames, "waiting": waiting, "timeCost": time_and_cost(store),
             "mockups": mock_cards(cursor.scratch, decision, store.records("lead2_approved_mock")),
-            "releaseNotes": release_notes(store, run) if run else None,
+            "releaseNotes": release_notes(store, run) if run else None, "proof": _proof(store, revision, run),
             "trace": {ref: _rows(spec, ref, cursor.candidate) for ref in {f["revision"] for f in frames}}}
+
+def _proof(store, revision, run):
+    history = [read_walk(store, ref, row) for ref, _, row in store.records("lead2_walk")
+               if row["revision"] == revision and "results" in row]
+    if not history:
+        return None
+    shown = run or history[-1]
+    rows = observations(store, shown)
+    target = store.read(shown["target"])
+    delivery = store.read(target["delivery"])
+    defects = {}
+    for walked in history:
+        for key, row in observations(store, walked).items():
+            if row.get("outcome") != "broken" and not row.get("wrong_or_lost_result") and key not in defects:
+                continue
+            defects.setdefault(key, {})[row["ref"]] = _observed(store, row)
+    accepted = next((row for _, _, row in reversed(store.records("approval"))
+                     if row.get("subject", {}).get("walk") == shown["ref"]), {})
+    recheck = next((row for _, _, row in reversed(store.records("lead2_replay"))
+                    if row["candidate"] == store.cursor().candidate and row["revision"] == revision), {})
+    return dict(revision=revision, candidate=shown["candidate"], current=run is not None, walk=shown["ref"],
+                approval="Scripted acceptance" if accepted.get("scripted") else "Accepted by you" if accepted else "",
+                launch=bool(shown["launch"]), guide=owner_steps(shown["guide_text"], store.cursor().scratch),
+                stories=shown["stories"], notes=release_notes(store, shown), walks=len(history),
+                map=delivery["code_map"], fixes=delivery.get("fixes", {}), changed=target.get("changed", []),
+                gaps=list(trace_gaps(store, shown, rows)), rows=[_observed(store, row) for row in rows.values()],
+                replay=owner_text(recheck.get("reason", ""), store.cursor().scratch),
+                defects={key: list(entries.values()) for key, entries in defects.items()})
+
+def _observed(store, row):
+    check = script(store, row)
+    return {key: row.get(key) for key in ("id", "ref", "candidate", "promises", "artifact", "outcome",
+                                         "story", "stories", "source")} | {
+        "reason": owner_text(row["reason"], store.cursor().scratch), "test": check or ""}

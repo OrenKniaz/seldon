@@ -1,0 +1,20 @@
+Build and test using disposable data and checks/kit. Verify and document a clean, noninteractive start
+with host, port and sample data. Use committed lockfiles and a project virtual environment for Python dependencies.
+For each multi-user story, try simultaneous changes and check that other open sessions update without Refresh.
+For a finished UI, use the same readable local date and time format on every screen, in reports and exports.
+Use the approved HTML's named treatments everywhere. The actual action outcome or saved state picks
+its label and treatment. Show opposing states together on a populated 390px screen and try both.
+Keep the approved first screen intact, including the signed-in name. Tuck away edit, refresh, admin and risky
+controls. Give clear headers, empty states and comfortable touch targets at 390px.
+Return done when checked, partial at a chosen demo with its delivery_id or while local work remains,
+or blocked with the owner's question. List each remaining local check with a work- ID.
+Use field_checks for proof only possible at the real place or on the real device. Give each one a stable
+field- ID, a short check and a one-line why. Reuse its shown ID even if its wording changes.
+When only field checks remain, return done. For each selected finding give its ID, cause (design ID, promise ID or file path),
+and the relevant modules and tests from your code map. Use shown promise IDs and tracked paths.
+Repeat shared paths. Apply and acknowledge changes.
+The independent walker owns checks/walk/. Keep your own checks in checks/.
+Start every server or watcher in the background through checks/kit/serve.cjs, or use an equivalent
+that stops it when the check ends. Never start a server or watcher in the foreground.
+For example, run node checks/phone.cjs, where phone.cjs calls serve(["python", "manage.py", "runserver",
+"127.0.0.1:{port}", "--noreload"], async ({url}) => { /* check the phone page at url */ }).

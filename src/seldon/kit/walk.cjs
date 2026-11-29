@@ -1,0 +1,32 @@
+// Run the independent acceptance scripts from the app root: node checks/kit/walk.cjs
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+async function main() {
+  const root = path.resolve('checks/walk');
+  const names = process.argv.slice(2);
+  if (!names.length) names.push(...fs.readdirSync(root).filter(name => name.endsWith('.cjs')));
+  for (const name of names) {
+    if (!/^[\w-]+\.cjs$/.test(name)) throw new Error('Use a script basename from checks/walk');
+    const file = path.join(root, name);
+    if (!fs.existsSync(file)) throw new Error(`Missing walk script: ${name}`);
+    if (fs.realpathSync(file) !== path.join(fs.realpathSync(process.cwd()), 'checks/walk', name)
+        || !fs.lstatSync(file).isFile())
+      throw new Error(`Use a regular file in checks/walk: ${name}`);
+    let outcome = 'passed';
+    try {
+      await require(file)();
+    } catch (error) {
+      outcome = error.code === 'ERR_ASSERTION' ? 'failed' : 'unavailable';
+      console.error(name, error);
+      process.exitCode = 1;
+    }
+    console.log(name, outcome);
+  }
+}
+const temporary = process.env.SELDON_EVIDENCE_DIR ? null : fs.mkdtempSync(path.join(os.tmpdir(), 'seldon-walk-'));
+if (temporary) process.env.SELDON_EVIDENCE_DIR = temporary;
+main().finally(() => {
+  if (temporary) fs.rmSync(temporary, {recursive: true, force: true});
+}).catch(error => { console.error(error); process.exitCode = 1; });

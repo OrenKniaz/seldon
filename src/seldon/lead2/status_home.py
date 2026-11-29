@@ -22,7 +22,8 @@ def status_template(name):
     folder = Path(__file__).parent
     theme = folder.joinpath("status_theme.js").read_text("utf-8")
     template = folder.joinpath(name).read_text("utf-8")
-    return template.replace("<!-- theme script -->", f"<script>{theme}</script>")
+    shared = folder.joinpath("status_shell.css").read_text("utf-8")
+    return template.replace("<!-- theme script -->", f"<script>{theme}</script>").replace("</head>", f"<style>{shared}</style></head>")
 
 
 def read_summary(project):
@@ -49,25 +50,28 @@ def _time(when, now):
     return f'<time datetime="{local.isoformat(timespec="seconds")}" title="{exact}">{relative}</time>'
 
 
+def _ladder(plan, tone):
+    completed = plan.stage + (plan.chip in ("Built", "Done"))
+    current = plan.stage if plan.chip != "Missing" else -1
+    marker = "bad" if tone == "fix" else "cur"
+    return "".join(
+        f'<span class="seg {"done" if i < completed else marker if i == current else ""}" '
+        f'title="{escape(stage)}"></span>'
+        for i, stage in enumerate(HOME_STAGES)
+    )
+
+
 def _card(run, plan, now):
     tag = "article" if plan.chip == "Missing" else "a"
     href = f' href="{run}/"' if tag == "a" else ""
     tone = TONES.get(plan.chip, "")
     waiting = tone == "wait"
     pulse = '<span class="pulse" aria-hidden="true"></span>' if waiting else ""
-    completed = plan.stage + (plan.chip in ("Built", "Done"))
-    current = plan.stage if plan.chip != "Missing" else -1
-    marker = "bad" if tone == "fix" else "cur"
-    segments = "".join(
-        f'<span class="seg {"done" if i < completed else marker if i == current else ""}" '
-        f'title="{escape(stage)}"></span>'
-        for i, stage in enumerate(HOME_STAGES)
-    )
     return (f'<li><{tag} class="card{" waiting" if waiting else ""}"{href}>'
             f'<div class="top"><h3 class="title">{escape(plan.name)}</h3>'
             f'<span class="chip {tone}">{pulse}{escape(plan.chip)}</span></div>'
             f'<p class="idea" title="{escape(plan.idea)}">{escape(plan.idea)}</p>'
-            f'<div class="strip" aria-hidden="true">{segments}</div>'
+            f'<div class="strip" aria-hidden="true">{_ladder(plan, tone)}</div>'
             f'<div class="stage"><b>{escape(plan.label)}</b></div>'
             f'<div class="owner"><span>{escape(plan.owner)}</span>{_time(plan.when, now)}</div></{tag}></li>')
 
@@ -123,7 +127,8 @@ class Home:
             label = f"{name} · {state}"
             content = (f'<span class="pdot {TONES.get(plan.chip, "")}" aria-hidden="true"></span>'
                        f'<span><span class="plan-name">{name}</span>'
-                       f'<span class="plan-sub">{state}</span></span>')
+                       f'<span class="plan-sub">{escape(plan.label)}</span>'
+                       f'<span class="plan-ladder" aria-hidden="true">{_ladder(plan, TONES.get(plan.chip))}</span></span>')
             if plan.chip == "Missing":
                 links.append(f'<div class="{css}" title="{label}">{content}</div>')
             else:

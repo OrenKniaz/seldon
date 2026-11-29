@@ -54,7 +54,6 @@ BATCH_SCHEMA = obj(
 )
 """References are stable IDs or batch-local $names. Amend supplies the full node of the same kind."""
 
-
 def typed_reply(body, schema):
     answer = body.get("answer", body) if isinstance(body, dict) else body
     if isinstance(answer, dict):
@@ -64,8 +63,9 @@ def typed_reply(body, schema):
         for row in answer.get("story", []) if isinstance(answer.get("story"), list) else ():
             if isinstance(row, dict) and row.get("core_job") is True:
                 row.update(nice=False, nice_why="")
-        if "unresolved_issue" in fields and answer["unresolved_issue"] is None:
-            answer["unresolved_issue"] = ""
+        for key in ("unresolved_issue", "idea_headline"):
+            if key in fields and answer[key] is None:
+                answer[key] = ""
         for kind in (*TITLED, *(f"option_{kind}" for kind in TITLED)):
             if (isinstance(answer.get(kind), list)
                     and "title" in fields.get(kind, {}).get("items", {}).get("properties", {})):
@@ -74,7 +74,6 @@ def typed_reply(body, schema):
                     if isinstance(row, dict) else row for row in answer[kind]
                 ]
     return {"answer": answer}
-
 
 def normalise_edits(graph, answer, references, *, prefix=""):
     """Resolve shown references and identify edits that cannot be applied."""

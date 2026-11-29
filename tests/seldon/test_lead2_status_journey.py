@@ -59,7 +59,7 @@ def test_kickoff_page_follows_the_plan_and_keeps_a_replay(tmp_path, monkeypatch,
     """
     product = tmp_path / "door"
     mock = "<h1>15 places</h1><p>Safe handoff</p>"
-    idea = "Keep one shared door count while the door lead takes a break."
+    idea = "Keep one shared door count while the door lead takes a break. I want either door to take over safely."
     monkeypatch.setenv("SELDON_MODE", "lead2")
     monkeypatch.setattr(frontdoor, "spawn", frontdoor.state)  # Drive the controller in-process.
     app = frontdoor.server(lambda: {})
@@ -75,7 +75,7 @@ def test_kickoff_page_follows_the_plan_and_keeps_a_replay(tmp_path, monkeypatch,
         if redraw:
             assert "Like Bold with the count first" in question["facts"]["Owner's look reply"]
         if question["kind"] == "LEAD2-ALIGN":
-            answer.update(aligned=True, product_name="Door count", size="medium", size_reason="Several doors and handoffs",
+            answer.update(aligned=True, product_name="Door count", idea_sentence=[2], size="medium", size_reason="Several doors and handoffs",
                           questions=[dict(question="Who can close the shift?", default="Either lead",
                               recommended_means="Either lead can close.", alternative="The current lead",
                               alternative_means="Only the current lead can close.", her_words_quote=" ",
@@ -163,7 +163,7 @@ def test_kickoff_page_follows_the_plan_and_keeps_a_replay(tmp_path, monkeypatch,
     assert "Another venue" in listing and "Keep one shared door count" in listing
     assert "Jo · venue manager" in listing and "Keep its door count separate." in listing
     with urlopen(page, timeout=5) as response:
-        assert "Where Seldon is" in response.read().decode()
+        assert "The Plan" in response.read().decode()
     endpoint = page + "state.json"
     with pytest.raises(HTTPError) as error:
         urlopen(Request(endpoint, data=b"approve"), timeout=5)
@@ -293,11 +293,24 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
     assert "Another venue" in earlier and "Missing" in earlier
     assert all("Another venue" not in label for _, label, _ in sidebar_links(page))
 
-    builds, visits, promises = 0, [], {}
+    builds, visits, promises, repair_batch, steering = 0, [], {}, None, []
 
     def build_and_walk(question):
-        nonlocal builds
+        nonlocal builds, repair_batch
+        if question["kind"] == "LEAD2-STEER":
+            assert builds == 3
+            fields = question["facts"]["Field checks"]
+            assert "field-router" in fields
+            if "Proposed checks" in question["facts"]:
+                assert question["facts"]["Proposed checks"] == ["Measure the connection at the door."]
+                steering.append("clarified")
+                return json.dumps(dict(matches=[dict(equivalent=True, field_id="field-router")]))
+            steering.append("steered")
+            return json.dumps(dict(work=["field-router"], new_checks=["Measure the connection at the door."], questions=[]))
         if question["kind"] == "WORK":
+            if builds == 2 and repair_batch is None:
+                repair_batch, = question["facts"]["Repair records"].values()
+                return json.dumps(dict(outcome="done", fixes=[dict(finding="the wrong count")]))
             builds += 1
             workspace = Path(question["execution"]["cwd"])
             assert mock in (workspace / ".seldon/design/approved-mock.html").read_text(encoding="utf-8")
@@ -330,40 +343,33 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
 }).catch(error => {console.error(error);process.exitCode=1;});
 """, str(browser), page], check=True)
             if builds == 3:
-                batch, = question["facts"]["Repair records"].values()
+                batch = repair_batch
+                assert all(key in question["prompt"] for key in batch["findings"])
                 findings = list(batch["findings"].values())
                 assert any(row.get("wrong_or_lost_result") and "14 places instead of 15" in row["reason"]
                            for row in findings)
                 assert any(row["reason"] == "Correction history shows raw timestamps." for row in findings)
-            if builds == 4:
-                findings, = question["facts"]["Repair records"].values()
-                visual, = findings["findings"].values()
-                assert visual["reason"] == "The first screen clips the count."
             count = 14 if builds == 2 else 15
-            if builds == 5:
-                (workspace / "export.csv").write_text("inside\n15\n", encoding="utf-8")
+            if builds == 4:
+                (workspace / "export-settings.csv").write_text("inside\n15\n", encoding="utf-8")
             timestamp = "2026-11-26T18:56:34+02:00" if builds == 2 else "26 Nov, 6:56 pm"
-            style = '<style>h1 { min-width: 500px; }</style>' if builds == 3 else ""
             (workspace / "index.html").write_text(
-                f"{style}<h1>{count} places</h1><time>{timestamp}</time>", encoding="utf-8")
+                f"<h1>{count} places</h1><time>{timestamp}</time>", encoding="utf-8")
             (workspace / "ledger.py").write_text(
                 "import subprocess, sys\nfrom http.server import HTTPServer, SimpleHTTPRequestHandler\n"
                 "subprocess.check_call([sys.executable, '-c', 'import sys; sys.stdout.write(\"Index ready\")'])\n"
                 "HTTPServer((sys.argv[1], int(sys.argv[2])), SimpleHTTPRequestHandler).serve_forever()\n",
                 encoding="utf-8")
             (workspace / "export.py").write_text("# CSV export entry point\n", encoding="utf-8")
-            return json.dumps(dict(outcome="done", acknowledged=True, correction_note="",
-                code_map=[dict(promise=promises["See the same count"], modules=["index.html", "ledger.py"], tests=[])] if builds == 3 else [
+            return json.dumps(dict(outcome="blocked" if builds == 3 else "done", acknowledged=True,
+                field_checks=[dict(id="field-router", check="Check the venue router on two real phones.",
+                    why="Only the venue has that router.")] if builds == 3 else [], correction_note="",
+                fixes=[dict(finding=key, cause="index.html", modules=["index.html"], tests=[])
+                       for key in batch["findings"]] if builds == 3 else [],
+                code_map=[
                     dict(promise=promises["See the same count"], modules=["index.html", "ledger.py"], tests=[]),
                     dict(promise=promises["The CSV contains the count"],
-                         modules=["export.py"] + (["export.csv"] if builds == 5 else []), tests=[])]))
-        if question["kind"] == "LEAD2-WALK-STEER":
-            return json.dumps(dict(notes=[dict(id=ref, sentence=row["reason"],
-                is_problem=row["reason"] in ("There is no CSV download.", "The heading could feel warmer.",
-                    "Correction history shows raw timestamps.", "The first screen clips the count."),
-                is_problem_why="The main checks already show what worked.", surprise_later=False,
-                surprise_later_why="The result is visible immediately.")
-                for ref, row in question["facts"]["Observations"].items()]))
+                         modules=["export.py"] + (["export-settings.csv"] if builds == 4 else []), tests=[])]))
         assert question["kind"] == "LEAD2-WALK"
         facts = question["facts"]
         by_priority = {row["priority"]: ref for ref, row in facts["Stories to walk"].items()}
@@ -371,90 +377,73 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
         assert mock in Path(facts["Approved look"][0]).read_text(encoding="utf-8")
         evidence = question["execution"]["evidence"]
         workspace = question["execution"]["walk"]
-        check = '''
-const serve = require('./checks/kit/serve.cjs');
-const browser = require('./checks/kit/browser.cjs');
-serve([process.argv[1], 'ledger.py', '127.0.0.1', '{port}'], url => browser(url.url,
-  async ({page, shot}) => {
-    await page.getByText(/1[45] places/).waitFor();
-    await shot('jo', page);
-    if (process.argv[2] !== 'look') {
-      const staff = await page.context().browser().newPage({viewport:{width:1280,height:900}});
-      await staff.goto(url.url);
-      await staff.getByText(/1[45] places/).waitFor();
-      await shot('ben', staff);
-    }
-  }, {viewports:[{width:390,height:844}], silence:10000}), {preview:true})
-  .catch(error => {console.error(error);process.exitCode=1;});
-'''
-        subprocess.run(["node", "-e", check, sys._base_executable, "story" if by_priority else "look"],
-                       cwd=workspace, check=True,
-                       env={**os.environ, "SELDON_EVIDENCE_DIR": str(Path(evidence) / "screens"),
-                            "SELDON_PREVIEW_RECIPE": str(Path(evidence) / "preview-launch.json")})
-        for shot in (Path(evidence) / "screens").glob("*.png"):
-            shot.rename(Path(evidence) / shot.name)
+        if set(by_priority) == {"should"}:
+            assert (Path(workspace) / "export-settings.csv").read_text() == "inside\n15\n"
+            assert not facts["Notes selected for this fix"]
+            assert facts["Why the saved checks need a walker"].startswith("No saved script for")
+            return json.dumps(dict(stories=[dict(story="CSV story", outcome="works",
+                reason="The CSV contains 15.", screenshot="", wrong_or_lost_result=False,
+                promises=[], script="",
+                wrong_result_why="The saved count matches the CSV.")], notes=[], guide_path="",
+                ))
+        source = (Path(workspace) / "index.html").read_text()
+        selected = facts["Notes selected for this fix"]
+        story = by_priority["must"]
+        broken = "14 places" in source
+        reason = "The count shows 14 places instead of 15." if broken else "Both doors see 15 places."
+        results = [dict(story=story, outcome="works", screenshot="jo-390.png",
+                        reason="Both doors can open the count." if broken else reason,
+                        wrong_or_lost_result=False, wrong_result_why="The main screen loaded for both roles.")]
+        notes = [dict(kind="untested", stories=[story], reason="Venue Wi-Fi was unavailable.", finding="",
+                      wrong_or_lost_result=False, wrong_result_why="No venue result was observed.")]
+        assert broken
+        suite = Path(workspace) / "checks/walk"
+        suite.mkdir()
+        checks = {
+            "open-count.cjs": "assert.match(await page.locator('h1').innerText(), /places/); await shot('jo');",
+            "saved-count.cjs": "assert.equal(await page.locator('h1').innerText(), '15 places');",
+            "saved-time.cjs": "assert.equal(await page.locator('time').innerText(), '26 Nov, 6:56 pm');",
+        }
+        for name, assertion in checks.items():
+            (suite / name).write_text(
+                "const assert = require('node:assert/strict');\n"
+                "const serve = require('../kit/serve.cjs');\n"
+                "const browser = require('../kit/browser.cjs');\n"
+                "module.exports = () => serve([process.env.SELDON_TEST_PYTHON || 'python', "
+                "'ledger.py', '127.0.0.1', '{port}'], ({url}) => browser(url, async ({page, shot}) => {"
+                + assertion + "}, {viewports: [{width: 390, height: 844}]}), {preview: true});\n",
+                encoding="utf-8")
+        completed = subprocess.run(["node", "checks/kit/walk.cjs", *checks], cwd=workspace,
+                                   env={**os.environ, "SELDON_EVIDENCE_DIR": str(evidence)})
+        assert completed.returncode == 1
         if os.name == "nt":
             recipe = Path(evidence) / "preview-launch.json"
             launch = json.loads(recipe.read_text(encoding="utf-8"))
             launch["argv"][0] = "py"
             recipe.write_text(json.dumps(launch), encoding="utf-8")
-        if set(by_priority) == {"should"}:
-            assert (Path(workspace) / "export.csv").read_text() == "inside\n15\n"
-            assert not facts["Notes selected for this fix"]
-            return json.dumps(dict(stories=[dict(story=by_priority["should"], outcome="works",
-                reason="The CSV contains 15.", screenshot="", defect="", wrong_or_lost_result=False,
-                wrong_result_why="The saved count matches the CSV.")], notes=[], guide_path="",
-                look_screenshot="jo-390.png", matches_approved_look=True, matches_approved_look_why="Same layout."))
-        source = (Path(workspace) / "index.html").read_text()
-        selected = facts["Notes selected for this fix"]
-        if not by_priority:
-            finding, = selected
-            assert selected[finding] == "The first screen clips the count." and "min-width" not in source
-            assert not (Path(evidence) / "ben-390.png").is_file()
-            notes = [dict(kind="visual", stories=[], finding=finding, screenshot="",
-                          reason="The count fits at 390px.", wrong_or_lost_result=False,
-                          wrong_result_why="The clipping is gone.")]
-            return json.dumps(dict(stories=[], notes=notes, guide_path="", look_screenshot="",
-                matches_approved_look=True, matches_approved_look_why="The first screen fits."))
-        story = by_priority["must"]
-        broken = "14 places" in source
-        reason = "The count shows 14 places instead of 15." if broken else "Both doors see 15 places."
-        results = [dict(story=story, outcome="works", screenshot="jo-390.png", defect="",
-                        reason="Both doors can open the count." if broken else reason,
-                        wrong_or_lost_result=False, wrong_result_why="The main screen loaded for both roles.")]
-        notes = [dict(kind="untested", stories=[story], reason="Venue Wi-Fi was unavailable.", finding="",
-                      wrong_or_lost_result=False, wrong_result_why="No venue result was observed.")]
-        if broken:
-            notes += [dict(kind="rough", stories=[story], reason=reason, finding="", wrong_or_lost_result=True,
-                           wrong_result_why="The saved count shown to both people is wrong."),
-                      dict(kind="rough", stories=[], reason="The local checks passed.", finding="",
-                           wrong_or_lost_result=False, wrong_result_why="This was a test summary."),
-                      dict(kind="visual", stories=[story], reason="Correction history shows raw timestamps.",
-                           finding="", screenshot="jo-390.png", wrong_or_lost_result=False,
-                           wrong_result_why="The right record is shown in an unreadable format."),
-                      dict(kind="visual", stories=[story], reason="The main count matches the mock.",
-                           finding="", screenshot="jo-390.png", wrong_or_lost_result=False,
-                           wrong_result_why="The count fits and matches.")]
-        else:
-            assert set(selected.values()) == {
-                "The count shows 14 places instead of 15.", "Correction history shows raw timestamps."}
-            notes += [dict(kind="rough", stories=[story], reason="Both doors agree and dates read well.",
-                           finding=ref, screenshot="jo-390.png", wrong_or_lost_result=False,
-                           wrong_result_why="Both doors saw 15.") for ref in selected]
-            assert "min-width" in source
-            notes += [dict(kind="visual", stories=[story], reason="The first screen clips the count.", finding="",
-                           screenshot="", wrong_or_lost_result=False, wrong_result_why="The count is correct."),
-                      dict(kind="quality", stories=[story], reason="The heading could feel warmer.", finding="",
-                           wrong_or_lost_result=False, wrong_result_why="Taste only.")]
+        results[0].update(promises=[next(p for p, node in facts["Agreed behaviors"].items()
+                                        if node["result"] == "See the same count"), "unexercised-id"],
+                          script="open-count.cjs")
+        notes += [dict(kind="rough", outcome="broken", stories=[story], reason=reason, finding="",
+                       wrong_or_lost_result=True, wrong_result_why="The saved count is wrong.",
+                       promises=results[0]["promises"], script="saved-count.cjs"),
+                  dict(kind="rough", outcome="broken", stories=[story],
+                       reason="Correction history shows raw timestamps.", finding="",
+                       wrong_or_lost_result=True, wrong_result_why="The saved time is wrong.",
+                       promises=results[0]["promises"], script="saved-time.cjs"),
+                  dict(kind="visual", outcome="broken", stories=[story], reason="The heading could feel warmer.",
+                       finding="", wrong_or_lost_result=False, wrong_result_why="The count is correct.")]
         for row in notes:
             row.setdefault("screenshot", "")
+            row.setdefault("script", "")
+            row.setdefault("outcome", "can't-test-here")
+            row.setdefault("promises", [])
         if optional := by_priority.get("should"):
-            assert not (Path(workspace) / "export.csv").exists()
+            assert not (Path(workspace) / "export-settings.csv").exists()
             results.append(dict(story=optional, outcome="broken", reason="There is no CSV download.",
-                                screenshot="", defect="missing CSV", wrong_or_lost_result=False,
+                                screenshot="", wrong_or_lost_result=False, promises=[], script="",
                                 wrong_result_why="The live count is still available."))
-        return json.dumps(dict(stories=results, notes=notes, guide_path="", look_screenshot="jo-390.png",
-            matches_approved_look=True, matches_approved_look_why="Layout and headings match."))
+        return json.dumps(dict(stories=results, notes=notes, guide_path=""))
 
     class Provider:
         def invoke(self, question, _started):
@@ -468,27 +457,33 @@ serve([process.argv[1], 'ledger.py', '127.0.0.1', '{port}'], url => browser(url.
 
     with closing(Run.reopen(product, Provider(), wait)) as run:
         assert run.run().state == "C", run.store.records("lead2_fault")
-        assert builds == 4 and visits == [{"must", "should"}, {"must"}, set()]
+        assert repair_batch and builds == 3 and visits == [{"must", "should"}]
+        assert steering == ["steered", "clarified"]
+        replay, = run.store.records("lead2_replay")
+        assert replay[2]["passed"] and len(replay[2]["observations"]) == 3
+        proof = read_status()["proof"]
+        repaired = [records for records in proof["defects"].values() if len(records) == 2]
+        assert {records[0]["test"] for records in repaired} == {"saved-count.cjs", "saved-time.cjs"}
+        assert all(a["id"] == b["id"] and a["ref"] != b["ref"] and a["candidate"] != b["candidate"]
+                   and (a["outcome"], b["outcome"]) == ("broken", "works") for a, b in repaired)
+        assert all("unexercised-id" not in item["promises"] for item in proof["rows"] if item["promises"])
+        assert proof["gaps"]
         assert not run.store.records("lead2_chunk_review")
         state = tool("state", run=str(product))
         note = state["releaseNotes"]
         assert read_status()["releaseNotes"] == note
-        assert note["works"][0]["text"].startswith("Both doors see 15 places.")
+        assert note["works"][0]["text"].startswith("Passed the browser check")
+        assert "Missing proof links" in state["waitingFor"]["ask"]["proposal"]
+        assert "### Not tested here" in state["waitingFor"]["ask"]["proposal"]
+        assert "field-router · Check the venue router on two real phones. — Only the venue has that router." in state["waitingFor"]["ask"]["proposal"]
         item = next(row for row in note["items"] if row["label"] == "Not tested here")
         assert item["text"] == "Venue Wi-Fi was unavailable."
         assert state["waitingFor"]["subject"]["release"] == note["ref"]
         assert state["waitingFor"]["ask"]["proposal"].count(item["text"]) == 1
-        assert "The local checks passed." not in state["waitingFor"]["ask"]["proposal"]
         assert "The heading could feel warmer." in state["waitingFor"]["ask"]["proposal"]
-        assert "The count fits at 390px. (no screen proof)" in state["waitingFor"]["ask"]["proposal"]
         assert [o["label"] for o in state["waitingFor"]["ask"]["groups"][0]["options"]] == [
             "Accept as is", "Fix these", "Stop here", "Other"]
-        assert read_status()["timeCost"]["phases"]["walk"]["rounds"] == 6
-        with urlopen(urljoin(page, "walk"), timeout=5) as reply:
-            html = reply.read().decode()
-            assert item["text"] in html and "must · Door lead" in html
-            assert "Left out of the release notes" in html and "The main checks already show what worked." in html
-            assert "The local checks passed." in html
+        assert read_status()["timeCost"]["phases"]["walk"]["rounds"] == 1
     c = tool("state", run=str(product))
     optional = next(item for item in c["releaseNotes"]["items"] if item["text"] == "There is no CSV download.")
     assert not optional["blocked"]
@@ -500,26 +495,36 @@ serve([process.argv[1], 'ledger.py', '127.0.0.1', '{port}'], url => browser(url.
 
     with closing(Run.reopen(product, Provider(), read_reply)) as run:
         assert run.run().state == "C", run.store.records("lead2_fault")
-        assert builds == 5 and visits[-1] == {"should"}
-        assert {row["text"] for row in tool("state", run=str(product))["releaseNotes"]["works"]} == {
-            "Both doors see 15 places. Walked on an earlier build and unaffected by this fix.", "The CSV contains 15."}
+        assert builds == 4 and visits[-1] == {"should"}
+        assert read_status()["proof"]["replay"].startswith("No saved script for")
+        assert "The CSV contains 15." in {row["text"] for row in tool("state", run=str(product))["releaseNotes"]["works"]}
+        assert any("carried forward" in row["text"] for row in tool("state", run=str(product))["releaseNotes"]["works"])
         candidate = tool("state", run=str(product))["waitingFor"]["subject"]["candidate"]
         with urlopen(urljoin(page, f"walk-build/{candidate}"), timeout=5) as response:
             with zipfile.ZipFile(io.BytesIO(response.read())) as archive:
                 assert "index.html" in archive.namelist()
-                assert not any(name.startswith(".seldon/") for name in archive.namelist())
+                assert {"checks/walk/saved-count.cjs", "checks/walk/saved-time.cjs"} <= set(archive.namelist())
+                clean = tmp_path / "download"
+                archive.extractall(clean)
+        ci_environment = dict(os.environ, SELDON_TEST_PYTHON=sys._base_executable)
+        ci_environment.pop("SELDON_EVIDENCE_DIR", None)
+        subprocess.run(["node", "checks/kit/walk.cjs"], cwd=clean, check=True, env=ci_environment)
     browser = Path(frontdoor.__file__).with_name("kit") / "browser.cjs"
     check = '''
 const assert = require('node:assert/strict');
 const browser = require(process.argv[1]);
 browser(process.argv[2], async ({page}) => {
-  await page.getByRole('heading',{name:'Door count',exact:true}).waitFor();
+  await page.getByRole('heading',{name:'Door count, walked',exact:true}).waitFor();
+  const mock = page.locator('.device.mock').filter({hasText:'approved look, not the app'});
+  await mock.waitFor();
+  assert.equal(await mock.evaluate(el => getComputedStyle(el).borderTopStyle), 'dashed');
   const story = page.locator('details.story').filter({hasText:'Take over the live count'});
   assert.equal(await story.evaluate(node => node.open), false);
   assert.equal(await page.getByText('What works',{exact:true}).evaluate(node => node.parentNode.open), false);
   await story.locator('summary').click();
   const image = story.getByRole('img');
   await image.waitFor();
+  assert.match(await story.locator('figure figcaption').innerText(), /Door count · the app Seldon built · build [a-f0-9]{8}/);
   assert.equal(await image.evaluate(async img => { await img.decode(); return img.naturalWidth; }), 390);
   assert.match(await page.locator('body').textContent(), /Venue Wi-Fi was unavailable/);
   for (const theme of ['light', 'dark']) {
@@ -537,11 +542,15 @@ browser(process.argv[2], async ({page}) => {
     assert.equal(opened.status(), 303, await opened.text().catch(() => ''));
     const frame = page.frameLocator('iframe[title="Running build"]');
     await frame.getByText('15 places').waitFor();
-    const running = await page.getByRole('link', {name:'Open in a new tab'}).getAttribute('href');
+    const device = page.locator('figure').filter({has:page.locator('iframe[title="Running build"]')});
+    assert.match(await device.locator('figcaption').innerText(), /Door count · the app Seldon built · build [a-f0-9]{8}/);
+    const running = await device.locator('iframe').getAttribute('src');
     await page.getByRole('button', {name:'Stop preview'}).click();
     await page.getByRole('button', {name:'Open this build'}).waitFor();
     await assert.rejects(fetch(running));
   }
+  await page.getByRole('link', {name:'The Plan',exact:true}).click();
+  await page.getByText('I want either door to take over safely.',{exact:true}).waitFor();
 }).catch(error => {console.error(error);process.exitCode=1;});
 '''
     subprocess.run(["node", "-e", check, str(browser), urljoin(page, "walk")], check=True)

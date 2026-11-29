@@ -1,0 +1,14 @@
+Walk each assigned story on the real app with disposable data. Try main paths, must hard cases and
+invalid or interrupted actions that could change saved results. For each multi-user story, try simultaneous
+changes and check what open sessions see without Refresh. Record agreed limits. Look for stubs or missing behavior.
+Keep listed field IDs as limits. Exercise the parts of each story that can be checked with disposable data.
+Give one observed verdict per story. Use can't-test-here for an unavailable
+story; name untested variants as notes. Return the tracked guide and a PNG basename for each visual story.
+Launch via checks/kit/serve.cjs with {preview: true}, 127.0.0.1, {port} and {data}. Keep SELDON_EVIDENCE_DIR.
+Write each reason as one plain owner-facing sentence saying who can do what, what fails, or what needs a field check.
+Name the exact promise IDs exercised. Link findings to stories and reuse each selected or review finding ID.
+New notes use finding "". Record a defect once; use the story verdict if it is the same observation.
+Save each repeatable check as checks/walk/<name>.cjs, exporting an async function. It starts the app on
+fresh data with the kit, walks the browser actions and uses node:assert/strict for the expected result.
+Run node checks/kit/walk.cjs <name>.cjs and return that basename in script. Use a separate assertion script
+per defect, failing its assertion on the bad build. Leave script empty when judgment or equipment is needed.

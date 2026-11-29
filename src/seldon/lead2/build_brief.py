@@ -1,6 +1,7 @@
 """C1/C9/C13: the plain builder brief and flat build answers."""
 
 from collections import Counter
+from pathlib import Path
 
 from ..schema import REFS, TEXT, array, choice, obj
 from .graph import PROOF
@@ -9,28 +10,25 @@ from .views import _details, _stories
 STRING = {"type": "string"}
 BOOLEAN = {"type": "boolean"}
 WORK = obj(outcome=choice("done", "partial", "blocked"), note=TEXT, acknowledged=BOOLEAN, delivery_id=STRING,
-           code_map=array(obj(promise=STRING, modules=REFS, tests=REFS)))
-STEER = obj(direction=TEXT, questions=array(obj(question=TEXT, recommended=TEXT, recommended_means=TEXT,
+           remaining=array(obj(id=TEXT, check=TEXT)), field_checks=array(obj(id=TEXT, check=TEXT, why=TEXT)),
+           code_map=array(obj(promise=STRING, modules=REFS, tests=REFS)),
+           fixes=array(obj(finding={"type": "string", "pattern": r"^r[0-9]+(?::[0-9]+)?$"},
+                           cause=STRING, modules=REFS, tests=REFS)))
+STEER = obj(work=REFS, new_checks=REFS, questions=array(obj(field_id=STRING, question=TEXT, recommended=TEXT, recommended_means=TEXT,
                                                alternative=TEXT, alternative_means=TEXT)))
+MATCH = array(obj(equivalent=BOOLEAN, field_id=STRING))
 
-GUIDE = """Build and test using disposable data and checks/kit. Verify and document a clean, noninteractive start
-with host, port and sample data. Use committed lockfiles and a project virtual environment for Python dependencies.
-For each multi-user story, try simultaneous changes and check that other open sessions update without Refresh.
-For a finished UI, use the same readable local date and time format on every screen, in reports and exports.
-Return a structured accepted, rejected or warning outcome for every action. Choose colour and wording from it.
-Keep the approved first screen intact, including the signed-in name. Tuck away edit, refresh, admin and risky
-controls. Give clear headers, empty states and comfortable touch targets at 390px. Prove visual-only fixes
-with 390px screenshots of the affected screens; use existing checks for behavior.
-Return done when checked, partial at a chosen demo with its delivery_id, or blocked with the owner's question.
-Example: {"outcome":"done","note":"Fresh-copy guide checked.","acknowledged":true,"delivery_id":"",
-"code_map":[{"promise":"abcd1234","modules":["app.py"],"tests":["checks/saves.cjs"]}]}.
-Use shown promise IDs and tracked paths. Repeat shared paths. Apply and acknowledge changes."""
+def field_checks(delivery):
+    return {row["id"] if isinstance(row, dict) else f"field-{i}":
+            row if isinstance(row, dict) else {"check": row, "why": "The builder needs access to the real place or device."}
+            for i, row in enumerate(delivery.get("field_checks", []), 1)}
+
+GUIDE = Path(__file__).with_name("builder-guide.txt").read_text("utf-8")
 
 def promise_refs(graph):
     refs = [ref for ref, node in graph.nodes.items() if node["kind"] == "promise"]
     prefixes = Counter(ref[:8] for ref in refs)
     return {ref[:8] if prefixes[ref[:8]] == 1 else ref: ref for ref in refs}
-
 
 def brief(graph, order, demos, kickoff):
     words = {n["words"]: None for n in graph.nodes.values() if n["kind"] == "dream" and n["words"] != kickoff}
@@ -60,18 +58,15 @@ def brief(graph, order, demos, kickoff):
               "Chosen demos", *(demos or ["None chosen."]), "How we work", GUIDE]
     return "\n\n".join(lines)
 
-
 def question(kind, schema, prompt, **facts):
     return {"kind": kind, "schema": schema, "prompt": prompt, "facts": facts, "execution": {},
             "renderContext": {"lead2": True, "flatAnswer": True}}
-
 
 def normalise(body, schema):
     """Use reported fields that carry meaning and default omissions before consumption."""
     body = body if isinstance(body, dict) else {"note": str(body or "").strip()}
     body = body["answer"] if isinstance(body.get("answer"), dict) else body
     return {key: _field(body.get(key), field) for key, field in schema["properties"].items()}
-
 
 def _field(value, field):
     if field["type"] == "array":

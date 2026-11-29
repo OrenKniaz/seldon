@@ -1,0 +1,10 @@
+body:has(.shell)>header,body:has(.plans)>header{position:sticky;top:0;z-index:20;backdrop-filter:blur(14px);background:color-mix(in srgb,var(--card) 87%,transparent);transition:transform .24s}
+body.header-away>header{transform:translateY(-100%)}
+.pinned-status{position:fixed;top:0;inset-inline:0;z-index:21;padding:6px 18px;text-align:right;background:var(--card);border-bottom:1px solid var(--line);color:var(--muted);font-size:12px}
+.pinned-status button{margin-left:10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink)}
+aside.side{position:sticky;top:var(--header-offset,55px);align-self:start;max-height:calc(100vh - var(--header-offset,55px));overflow:auto}
+.plan-ladder{display:flex;gap:3px;margin-top:5px}.plan-ladder .seg{width:11px;height:3px;border-radius:3px;background:var(--line)}
+.plan-ladder .done{background:var(--green)}.plan-ladder .cur{background:var(--glow)}.plan-ladder .bad{background:var(--red)}
+.role-chip{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border:1px solid currentColor;border-radius:18px;font-size:11px;font-weight:600;white-space:nowrap;color:var(--green);background:var(--soft)}
+.role-chip.checker{color:var(--amber);background:var(--ambbg)}.role-chip.defect{color:var(--red);background:var(--redbg)}
+@media(prefers-reduced-motion:reduce){body>header{transition:none}}

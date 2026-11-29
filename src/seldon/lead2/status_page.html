@@ -170,6 +170,10 @@ svg.wires{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;o
 #mockOptions{margin-bottom:18px}#mockOptions h2{font:400 18px/1.2 Georgia,serif;margin:0 0 8px}
 #mockups{display:flex;gap:16px;overflow:auto}#mockups figure{margin:0;flex:0 0 390px}
 #mockups iframe{width:390px;height:560px;border:0;border-radius:10px;background:#fff}
+.device{min-width:0;margin:10px 0;border:2px solid #263731;border-radius:16px;padding:8px;overflow:hidden}
+.device.mock{border-style:dashed}
+.device figcaption{font-size:12px;line-height:1.3;padding:0 4px 8px;overflow-wrap:anywhere}
+.device img{display:block;max-width:100%;height:auto;margin:auto;border-radius:8px}
 /* right column */
 .rcol{position:relative;min-width:0;overflow-x:clip}
 .panels{display:flex;flex-direction:column;gap:14px;transition:opacity .3s}.rcol.insp .panels{opacity:0;pointer-events:none}
@@ -225,6 +229,32 @@ svg.wires{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;o
  #mockups figure{flex-basis:300px}#mockups iframe{width:300px;height:480px}
 }
 @media (prefers-reduced-motion:reduce){*,*:before,*:after{animation:none!important;transition:none!important}}
+.proof-head h1{font:400 36px/1.1 Georgia,serif;margin:0}.proof-head p{color:var(--muted);margin:6px 0 16px}
+.proof-coverage{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:14px}.proof-coverage .panel{flex:1;min-width:150px}
+.proof-coverage b{display:block;color:var(--green);font-size:20px}
+.proof-v{background:radial-gradient(var(--dot) 1px,transparent 1.4px) 0 0/22px 22px,var(--card);margin-bottom:16px}
+.proof-pair{display:grid;grid-template-columns:1fr minmax(25px,.35fr) 1fr;align-items:stretch;margin:10px var(--inset,0px);gap:8px}
+.proof-pair>div{padding:9px;border:1px solid var(--wire);border-radius:10px;background:var(--bluebg);overflow-wrap:anywhere}
+.proof-pair>div:last-child{background:var(--glowbg);border-color:var(--goldline)}
+.proof-pair h3{margin:0 0 6px;font:400 16px Georgia,serif}.proof-bridge{align-self:center;text-align:center;border-bottom:2px solid var(--gold);color:var(--muted);font-size:11px}
+.proof-v .tchip,.proof-tests .tchip{max-width:100%;white-space:normal;text-align:left;overflow-wrap:anywhere;margin:2px}
+.proof-tests{max-width:100%;overflow:auto}.proof-tests table{width:100%;border-collapse:collapse;font-size:12px}
+.proof-tests th,.proof-tests td{padding:8px;text-align:left;border-bottom:1px solid var(--line);vertical-align:top;overflow-wrap:anywhere}
+.proof-tests summary{cursor:pointer}.proof-history{margin-top:12px}.proof-history p{margin:7px 0}
+.proof-gap{color:var(--red)}.proof-card a{font-weight:600}
+body:is([data-view=proof],[data-view=walk]) .panels{position:sticky;top:var(--header-offset,55px)}
+.walk-hero{margin-bottom:16px;border-color:var(--goldline);display:flex;justify-content:space-between;gap:14px;flex-wrap:wrap}
+.walk-hero h1{font:400 36px/1.1 Georgia,serif;margin:5px 0}.walk-hero p{margin:6px 0;color:var(--muted)}
+.walk-actions{display:flex;flex-wrap:wrap;align-items:center;gap:12px}.walk-actions button{padding:7px 12px;border:1px solid var(--gold);border-radius:20px;background:var(--glowbg);cursor:pointer}
+.story,.limits{background:var(--card);border:1px solid var(--line);border-radius:14px;margin-bottom:12px;padding:9px 13px}
+.story:has(.v-ok){border-color:var(--goldline)}.story:has(.v-bad){border-color:var(--red)}
+.story summary,.limits summary{cursor:pointer}.story summary::marker{color:var(--amber)}
+.story .headline{display:inline-flex;align-items:center;justify-content:space-between;gap:9px;width:calc(100% - 22px)}
+.story .headline strong{font:400 17px Georgia,serif}.story .role-chip{white-space:normal}
+.story .badge{margin-left:auto}.story .step{padding:8px 0;font-size:13px}
+.story .step img{display:block;max-width:100%;max-height:380px;border-radius:12px}.story .step p{margin:6px 0}
+.walk-guide pre{white-space:pre-wrap;overflow-wrap:anywhere}.walk-meta{color:var(--muted);font-size:12px}
+@media(max-width:700px){.proof-pair{margin-inline:0;grid-template-columns:minmax(0,1fr) 18px minmax(0,1fr)}.proof-bridge{font-size:0}}
 </style></head><body>
 <header>
   <div class="brand"><a class="brand-link" href="../"><span class="mark" aria-hidden="true">S</span>seldon</a><a class="all-plans" href="../">← All plans</a><small id="identity"></small></div>
@@ -237,7 +267,9 @@ svg.wires{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;o
   <div id="recent"><!-- recent plans --><a class="showmore" href="../">Show more →</a></div>
 </aside>
 <main>
-<nav class="tabs" aria-label="Plan views"><a href="./" aria-current="page">Where Seldon is</a><a href="walk">The walk</a></nav>
+<nav class="tabs" aria-label="Plan views"><a href="./" aria-current="page">The Plan</a><a href="walk">The Walk</a><a href="proof">The Proof</a></nav>
+<section class="proof-head" id="proofHead" hidden><h1>The Proof</h1><p id="proofBuild"></p><div class="proof-coverage" id="proofCoverage"></div></section>
+<section class="panel walk-hero" id="walkHero" hidden aria-label="The Walk"></section>
 <section class="glance" id="glance" hidden aria-label="At a glance">
   <p class="sentence" id="sentence"></p><div class="pbar" id="pbar"></div><div class="attn" id="attn"></div>
 </section>
@@ -245,6 +277,8 @@ svg.wires{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;o
   <span class="waitpill" id="waitpill"><i></i><span id="waitText">Waiting on you (0)</span> <em id="waitNote"></em></span></section>
 <section id="mockOptions" class="panel" hidden><h2>Choose a look</h2><p id="mockNote">Compare the screens and answer in chat.</p><div id="mockups"></div></section>
 <div class="work">
+<div id="proofView" hidden></div>
+<div id="walkView" hidden></div>
 <section class="stage" aria-label="The map of your product">
   <div class="stagehead">
     <div><div class="eyebrow">The map of your product</div><h1 id="title">Loading…</h1><div class="sub" id="sub"></div></div>
@@ -263,6 +297,7 @@ svg.wires{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;o
    <div class="toks"><div class="bar" id="tkBar" title="Token split"></div><div class="tklegend" id="tkLegend"></div></div></section>
   <section class="panel" id="release" hidden><h2>Release notes <small>· preview</small></h2><div id="releaseBody"></div></section>
   <section class="panel" id="lookPanel" hidden><h2>The look</h2><div class="look" id="look"></div></section>
+ <section class="panel proof-card" id="proofCard"><h2><a href="proof">The Proof</a></h2><p id="proofSummary">Walk evidence will appear here.</p></section>
  </div>
  <aside class="inspector" id="insp" aria-live="polite"></aside>
 </div>
@@ -275,6 +310,17 @@ const $ = s => document.querySelector(s), NS = "http://www.w3.org/2000/svg";
 const RM = matchMedia("(prefers-reduced-motion: reduce)");
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
 const timeline = $("#t"), side = $("#side"), collapse = $("#collapse"), phone = matchMedia("(max-width:700px)");
+const proofView = location.pathname.endsWith("/proof");
+const walkView = location.pathname.endsWith("/walk");
+if (proofView || walkView) {
+  const view = proofView ? "proof" : "walk";
+  document.body.dataset.view = view;
+  $(".tabs [aria-current]").removeAttribute("aria-current");
+  $(`.tabs [href="${view}"]`).setAttribute("aria-current", "page");
+  for (const selector of [".stage", ".journey", "#proofCard"]) $(selector).hidden = true;
+  for (const selector of proofView ? ["#proofHead", "#proofView"] : ["#walkHero", "#walkView"])
+    $(selector).hidden = false;
+}
 function setSidebar(collapsed) {
   side.classList.toggle("collapsed", collapsed);
   collapse.textContent = collapsed ? "›" : "‹";
@@ -350,12 +396,8 @@ function attention(frame, i, stems) {
   return out;
 }
 
-const ideaLine = () => {
-  const body = data.idea.text.replace(/^#[^\n]*\n+/, "").replace(/\s+/g, " ").trim();
-  const sentences = body.match(/[^.!?]+[.!?]+(?=\s|$)/g) || [body];
-  const sentence = (/^(I['’]m|I am|My name is)\b/.test(sentences[0].trim()) && sentences[1] || sentences[0]).trim();
-  return sentence.length > 96 ? sentence.slice(0, 93).replace(/\s+\S*$/, "") + "…" : sentence;
-};
+const ideaLine = () => data.idea.line;
+const ideaCard = () => `<button type="button" class="idea" id="idea" data-node="idea"><small>Your idea</small><q${ideaLine() ? "" : " hidden"}>${esc(ideaLine())}</q><span class="who">${esc(ownerName())}</span></button>`;
 const ownerName = () => {
   const [name, role] = data.idea.owner.split(" · ");
   return role && role !== "Dream owner" ? `${name} · ${role}` : name;
@@ -407,12 +449,13 @@ function renderMap(m, frame) {
   const body = $("#body");
   if (!body.firstChild || !body.querySelector(".map")) {
     body.innerHTML = `<div class="map" id="map"><svg class="wires" id="wires" aria-hidden="true"></svg>
-      <button type="button" class="idea" id="idea" data-node="idea"><small>Your idea</small><q></q><span class="who"></span></button>
+      ${ideaCard()}
       <div class="stems" id="stems"></div></div>`;
     stemEls.clear(); wires.clear();
   }
   const idea = $("#idea");
   idea.querySelector("q").textContent = ideaLine();
+  idea.querySelector("q").hidden = !ideaLine();
   idea.querySelector(".who").textContent = ownerName();
   const holder = $("#stems"), live = m.stems.find(s => s.live);
   holder.querySelector(".empty")?.remove();
@@ -511,7 +554,7 @@ function renderTiles(m) {
           .map(([id, t]) => `<button type="button" class="chk ${r.tone === "red" ? "bad" : r.lvl >= 2 ? "ok" : r.lvl === 1 ? "wait" : ""}" data-node="${esc(id)}"><b>${r.tone === "red" ? "✗" : r.lvl >= 2 ? "✓" : r.lvl === 1 ? "…" : "○"}</b>${esc(t)}</button>`).join("")}</div></div>`).join("")}
       ${zoom.rows.some(r => r.modules.length) ? `<span class="lbl">Code chunks</span><div class="chunks">${zoom.rows.flatMap(r => r.modules.map((c, j) => `<button type="button" class="chunk ${r.lvl >= 2 ? "done" : ""}" data-node="m:${esc(r.promise)}:${j}">${esc(c.label)}</button>`)).join("")}</div>` : ""}</div>`;
   } else {
-    html = `<div class="filters" role="group" aria-label="Filters">
+    html = `${ideaCard()}<div class="filters" role="group" aria-label="Filters">
       ${trouble ? `<button type="button" class="fchip t" data-f="t" aria-pressed="${filters.has("t")}"><i></i>Only trouble</button>` : ""}
       ${need ? `<button type="button" class="fchip w" data-f="w" aria-pressed="${filters.has("w")}"><i></i>Only waiting on me</button>` : ""}
       <button type="button" class="fchip m" data-f="m" aria-pressed="${filters.has("m")}"><i></i>Only Must</button>
@@ -572,7 +615,8 @@ function showTime(cost) {
     const seconds = r.seconds + (active ? Math.max(0, Date.now() / 1000 - cost.activeStartedAt) : 0);
     working += seconds; input += r.fresh_input_tokens; output += r.output_tokens; cached += r.cached_input_tokens; missing += r.usageMissing;
     if (seconds) bar += `<span style="flex:${seconds};background:${color}"></span>`;
-    rows += `<i class="sw" style="background:${color}"></i><span class="${sub ? "sub2" : ""}">${label}${key === "planning_review" && cost.reviewRounds ? ` · ${cost.reviewRounds} ${cost.reviewRounds === 1 ? "round" : "rounds"}` : ""}${active ? '<span class="nowtag">now</span>' : ""}</span>` +
+    const role = key === "build" ? "The Foundation" : key === "walk" ? "The Second Foundation" : key === "planning_pre_spec" ? "Seldon" : "";
+    rows += `<i class="sw" style="background:${color}"></i><span class="${sub ? "sub2" : ""}">${label}${key === "planning_review" && cost.reviewRounds ? ` · ${cost.reviewRounds} ${cost.reviewRounds === 1 ? "round" : "rounds"}` : ""}${active ? '<span class="nowtag">now</span>' : ""}${role ? ` <span class="role-chip ${key === "walk" ? "checker" : ""}">${role}</span>` : ""}</span>` +
       `<span class="num"><b>${minutes(seconds)}</b></span><span class="num tok" title="${tok(r.fresh_input_tokens)} new input · ${tok(r.output_tokens)} output · ${tok(r.cached_input_tokens)} cached${r.usageMissing ? " · Usage unavailable for some calls" : ""}">${tok(n)}${r.usageMissing ? " +" : ""}</span>`;
   }
   $("#tcBar").innerHTML = bar; $("#tcRows").innerHTML = rows;
@@ -587,10 +631,14 @@ function showRelease(notes) {
   const weak = notes.items.filter(r => r.label !== "Not tested here"), untested = notes.items.filter(r => r.label === "Not tested here");
   const item = r => { const [first, ...rest] = r.text.split(/\n|(?<=[.!?;])\s+/), more = rest.join(" "),
     shot = r.artifact ? ` <a href="walk-shot/${encodeURIComponent(r.artifact)}">Screenshot</a>` : "";
-    return `<li>${more ? `<details><summary>${esc(first.replace(/;$/, ""))}</summary>${esc(more)}${shot}</details>` : esc(first.replace(/;$/, "")) + shot}</li>`; };
+    const finding = r.observation ? `<code>${esc(r.id)}</code> · ` : "";
+    return `<li>${more ? `<details><summary>${finding}${esc(first.replace(/;$/, ""))}</summary>${esc(more)}${shot}</details>` : finding + esc(first.replace(/;$/, "")) + shot}</li>`; };
   const list = (cls, title, rows) => rows.length ? `<div class="rn ${cls}"><h3>${title}</h3><ul>${rows.join("")}</ul></div>` : "";
-  $("#releaseBody").innerHTML = list("w", "What works", notes.works.map(item)) +
-    list("k", "What’s weaker", weak.map(item)) + list("n", "Not tested here", untested.map(item));
+  $("#releaseBody").innerHTML = (walkView && notes.works.length
+    ? `<details class="limits"><summary>What works</summary><ul>${notes.works.map(item).join("")}</ul></details>`
+    : list("w", "What works", notes.works.map(item))) +
+    list("k", "What’s weaker", weak.map(item)) + list("n", "Not tested here", untested.map(item)) +
+    list("k", "Missing proof links", notes.gaps.map(gap => `<li>${esc(gap)}</li>`));
 }
 let shownMocks;
 function showMocks(mocks) {
@@ -604,21 +652,30 @@ function showMocks(mocks) {
     $("#mockNote").textContent = "Compare the screens and answer in chat.";
     $("#mockups").replaceChildren(...mocks.map(({label, html}) => {
       const card = document.createElement("figure"), preview = document.createElement("iframe"), cap = document.createElement("figcaption");
-      cap.textContent = label; preview.title = label; preview.setAttribute("sandbox", ""); preview.srcdoc = html; card.append(cap, ...(html ? [preview] : []));
+      card.className = "device mock"; cap.textContent = `Mock · ${label}`;
+      preview.title = label; preview.setAttribute("sandbox", ""); preview.srcdoc = html; card.append(cap, ...(html ? [preview] : []));
       return card;
     }));
   } else if (approved) {
     const frame = document.createElement("iframe");
     frame.title = mocks[0].label; frame.setAttribute("sandbox", ""); frame.srcdoc = mocks[0].html;
     const box = document.createElement("div"); box.className = "phoneframe"; box.append(frame);
+    const device = document.createElement("figure"); device.className = "device mock";
+    const label = document.createElement("figcaption"); label.textContent = "Mock · approved look, not the app"; device.append(label, box);
     const owner = ownerShort(), cap = document.createElement("div"); cap.className = "lookcap";
     cap.innerHTML = `<b>${esc(mocks[0].label)}</b><small>The look chosen while shaping the plan.</small><br><span class="mara">✓ Approved by ${owner === "Dream owner" ? "the owner" : esc(owner)}</span>`;
-    $("#look").replaceChildren(box, cap);
+    $("#look").replaceChildren(device, cap);
   }
 }
 
 /* ---- inspector ---- */
 const chip = (n, pre, t) => `<button type="button" class="tchip" data-node="${esc(n)}"><span>${pre}</span>${esc(t)}</button>`;
+const deviceShot = (row, title = "Walk screenshot") => {
+  if (!row.artifact) return "";
+  const url = `walk-shot/${row.artifact.split("/").map(encodeURIComponent).join("/")}`;
+  return `<figure class="device"><figcaption>${esc(data.idea.label)} · the app Seldon built · build ${esc(row.candidate.slice(0,8))}</figcaption>
+    <a href="${url}" target="_blank" rel="noopener"><img src="${url}?image=1" alt="${esc(title)}" loading="lazy"></a></figure>`;
+};
 function findRow(id) { for (const s of stemsOf(rowsAt(+timeline.value))) for (const r of s.rows) if (r.promise === id) return [s, r]; return []; }
 function history(pick) {
   const out = []; let last = "";
@@ -628,8 +685,22 @@ function history(pick) {
 function inspect(id) {
   SEL = id; const [k, a, b] = id.split(":"), i = +timeline.value, stems = stemsOf(rowsAt(i));
   let kind, title, plain = "", state = ["", "grey"], up = "", down = "", hist = [];
-  if (k === "idea") {
-    kind = "Your idea"; title = ideaLine(); plain = data.idea.text; state = ["Agreed with you", "gold"];
+  if (k === "d" || k === "o") {
+    const key = id.slice(2), proof = data.proof;
+    const records = k === "d" ? proof?.defects[key] : proof?.rows.filter(row => row.ref === key);
+    if (!records?.length) return;
+    const first = records[0], latest = records.at(-1), fix = proof.fixes[key];
+    kind = k === "d" ? "Finding · " + key : "Observation · " + first.ref;
+    title = first.reason; state = [latest.outcome || "Recorded", latest.outcome === "broken" ? "red" : "gold"];
+    up = (first.promises || []).map(p => chip("p:" + p, "Promise", findRow(p)[1]?.feature.label || p)).join("");
+    down = records.map(row => `<p><code>${esc(row.ref)}</code> · ${esc(row.candidate?.slice(0,8))} · ${esc(row.outcome || "recorded")}<br>${esc(row.reason)}
+      ${row.test ? `<br><code>checks/walk/${esc(row.test)}</code>` : ""}
+      </p>${deviceShot(row)}`).join("");
+    if (k === "o" && proof.defects[first.id]) down += chip("d:" + first.id, "Finding", first.id);
+    if (fix) down += `<p>Repair in <code>${esc(fix.candidate?.slice(0,8))}</code><br>Cause · ${esc(fix.cause || "Link missing")}<br>
+      Modules · ${esc(fix.modules?.join(", ") || "Link missing")}<br>Tests · ${esc(fix.tests?.join(", ") || "Link missing")}</p>`;
+  } else if (k === "idea") {
+    kind = "Your idea"; title = ideaLine() || data.idea.label; plain = data.idea.text; state = ["Agreed with you", "gold"];
     down = stems.map(s => chip("s:" + s.id, "Feature", s.name)).join("");
     hist = history(j => data.frames[j].activity === "Waiting on you" ? "Waiting on you" : ["Your idea", "Aligning the idea", "Agreeing the stack", "Writing the plan", "Reviewing the plan", "Approving the plan", "Building", "Walking", "Your OK"][data.frames[j].stage]);
   } else if (k === "s") {
@@ -643,6 +714,8 @@ function inspect(id) {
     if (k === "p") {
       kind = "Promise"; title = r.feature.label; plain = r.feature.text; up = chip("s:" + s.id, "Feature", s.name) + chip("idea", "Idea", ideaLine());
       down = r.checks.map((c, j) => chip(`c:${a}:${j}`, "Check", c.label)).join("") + r.walks.map((c, j) => chip(`w:${a}:${j}`, "Walk", c.label)).join("") + r.modules.map((c, j) => chip(`m:${a}:${j}`, "Code", c.label)).join("");
+      if (proofView) down += data.proof.rows.filter(row => row.promises?.includes(a)).map(row =>
+        chip("o:" + row.ref, row.outcome || "Walk", row.test || row.ref)).join("");
       hist = history(j => rowsAt(j).find(x => x.promise === a)?.label || "");
     } else {
       const cell = (k === "c" ? r.checks : k === "w" ? r.walks : r.modules)[b]; if (!cell) return;
@@ -690,6 +763,87 @@ document.addEventListener("input", e => { if (e.target.id === "search") { query 
 document.addEventListener("change", e => { if (e.target.id === "follow") FOLLOW = e.target.checked; });
 
 /* ---- one render for live and replay ---- */
+function showProof(promises) {
+  const evidence = data.proof;
+  $("#proofSummary").textContent = evidence
+    ? `Build ${evidence.candidate.slice(0,8)} · ${evidence.rows.length} observations · ${evidence.gaps.length} missing links`
+    : "Walk evidence will appear here.";
+  if (!proofView) return;
+  const pane = $("#proofView");
+  if (!evidence) {
+    $("#proofBuild").textContent = "The independent walk has yet to record evidence.";
+    return;
+  }
+  const {rows, defects, map, changed, gaps} = evidence;
+  const wired = new Map(map.map(entry => [entry.promise, entry]));
+  const seen = new Set(rows.flatMap(row => row.promises || []));
+  const test = row => chip("o:" + row.ref, row.outcome || "Walk", row.test || row.ref);
+  const promise = row => chip("p:" + row.promise, row.promise.slice(0,8), row.feature.label);
+  const count = promises.filter(row => seen.has(row.promise)).length;
+  const storyCount = Object.keys(evidence.stories).length;
+  const walkedCount = new Set(rows.filter(row => row.outcome === "works" || row.outcome === "broken")
+     .flatMap(row => row.stories || [])).size;
+  const maps = promises.filter(row => wired.get(row.promise)?.modules.length).length;
+  $("#nowText").textContent = reachable ? `Proof trace · build ${evidence.candidate.slice(0,8)}` : "Live status unavailable";
+  $("#proofBuild").textContent = `${data.idea.label} · spec revision ${evidence.revision} · walk ${evidence.walk} · build ${evidence.candidate.slice(0,8)}${evidence.current ? "" : " · earlier build"}`;
+  if (evidence.replay) $("#proofBuild").textContent += ` · Independent recheck needed · ${evidence.replay}`;
+  $("#proofCoverage").innerHTML = [
+    ["Stories exercised", walkedCount, storyCount], ["Promises exercised", count, promises.length],
+    ["Promises with code", maps, promises.length], ["Missing links", gaps.length, null]
+  ].map(([label, value, total]) => `<div class="panel"><b>${value}${total === null ? "" : "/" + total}</b>${label}</div>`).join("");
+  const pair = (left, a, right, b, depth) => `<div class="proof-pair" style="--inset:${depth * 10}px">
+    <div><h3>${left}</h3>${a || "No planned item"}</div><span class="proof-bridge"></span><div><h3>${right}</h3>${b || "Awaiting evidence"}</div></div>`;
+  const storyNodes = [...new Map(promises.filter(r => r.group).map(r => [r.group, r.stories[0]?.label])).values()];
+  pane.innerHTML = `<section class="panel proof-v" aria-label="Proof trace">
+    <div class="proof-pair"><span class="role-chip" title="Planner">Seldon</span><span></span><span class="role-chip checker" title="Independent walker">The Second Foundation</span></div>
+    ${pair("Dream", chip("idea", "Idea", data.idea.label), "Release decision", esc(evidence.approval || "Awaiting your acceptance"), 0)}
+    ${pair("User stories", storyNodes.map(esc).join("<br>"), "Story walks", rows.filter(row => row.outcome).map(test).join(""), 1)}
+    ${pair("Promises", promises.map(promise).join(""), "Promise observations", rows.filter(row => row.promises?.length).map(test).join(""), 2)}
+    ${pair("Design", promises.flatMap(r => r.modules.map((m, i) => chip(`m:${r.promise}:${i}`, "Design", m.label))).join(""),
+      "Actual code", `<span class="role-chip" title="Builder">The Foundation</span><p>${[...new Set(map.flatMap(m => m.modules))].map(esc).join("<br>")}</p>`, 3)}
+    </section>
+    <section class="panel proof-tests"><h2>Promise matrix</h2><table>
+      <thead><tr><th>Promise</th><th>Planned design</th><th>Actual code and tests</th><th>Observed check</th></tr></thead>
+      <tbody>${promises.map(row => {
+        const entry = wired.get(row.promise), matches = rows.filter(obs => obs.promises?.includes(row.promise));
+        return `<tr><td>${promise(row)}</td><td>${row.modules.map(m => esc(m.label)).join("<br>") || "Link missing"}</td>
+          <td>${entry?.modules.map(esc).join("<br>") || "Module link missing"}<p>${entry?.tests.map(esc).join("<br>") || "Test link missing"}</p></td>
+          <td>${matches.map(obs => `${test(obs)} <code>${esc(obs.candidate.slice(0,8))}</code>${obs.candidate === evidence.candidate ? "" : " · carried"}`).join("<br>") || "Observation missing"}</td></tr>`;
+      }).join("")}</tbody></table></section>
+    <section class="panel proof-history"><h2>Defect history</h2>
+      ${Object.entries(defects).map(([key, records]) => `<p><span class="role-chip defect" title="Finding">The Mule</span> ${chip("d:" + key, esc(key), records[0].reason)} · ${esc(records.at(-1).outcome || "Recorded")}</p>`).join("") || "<p>No findings recorded.</p>"}
+      ${changed.length ? `<details><summary>Files changed by the repair</summary><p>${changed.map(esc).join("<br>")}</p></details>` : ""}
+      ${gaps.length ? `<h3 class="proof-gap">Missing proof links</h3><ul>${gaps.map(gap => `<li>${esc(gap)}</li>`).join("")}</ul>` : ""}
+    </section>`;
+  showTime(data.timeCost);
+}
+function showWalk() {
+  const proof = data.proof, hero = $("#walkHero"), pane = $("#walkView");
+  if (!proof) {
+    const message = data.frames.at(-1).stage >= 7 ? "The independent walk is under way." : "The independent walk has yet to start.";
+    hero.innerHTML = `<div><h1>${esc(data.idea.label)}</h1><p>${message}</p></div>`;
+    return;
+  }
+  if (pane.dataset.walk === proof.walk && pane.dataset.notes === (proof.notes?.ref || "")) return;
+  pane.dataset.walk = proof.walk; pane.dataset.notes = proof.notes?.ref || "";
+  const short = proof.candidate.slice(0,8), build = encodeURIComponent(proof.candidate);
+  const results = proof.rows.filter(row => row.story);
+  hero.innerHTML = `<div><span class="role-chip checker" title="Independent walker">The Second Foundation</span>
+    <h1>${esc(data.idea.label)}, walked</h1><p>Walk ${proof.walks} · Build ${esc(short)} · ${results.length}/${Object.keys(proof.stories).length} story results${proof.current ? "" : " · earlier build"}</p></div>
+    <div class="walk-actions">${proof.launch ? `<form method="post" action="walk-preview/${build}"><button type="submit">Open this build</button></form>` : ""}
+    <a href="walk-build/${build}">Download a clean copy</a>${proof.rows.some(row => row.test) ? '<code>node checks/kit/walk.cjs</code>' : ''}</div>`;
+  pane.innerHTML = results.map(row => {
+    const story = proof.stories[row.story], works = row.outcome === "works";
+    const [tone, label] = works ? ["gold", "Works"] : row.outcome === "broken" ? ["red", "Broken"] : ["grey", "Couldn’t test here"];
+    return `<details class="story" ${works ? "" : "open"}><summary><span class="headline">
+      <strong>${esc(story.title)}</strong><span class="badge ${tone} ${works ? "v-ok" : tone === "red" ? "v-bad" : ""}">${label}</span>
+      ${story.roles.map(role => `<span class="role-chip">${esc(role)}</span>`).join("")}</span></summary>
+      <div class="step">${deviceShot(row, story.title)}<p class="walk-meta">${esc(story.priority)} · ${esc(story.roles.join(", "))} · ${esc(row.ref)} · Build ${esc(row.candidate.slice(0,8))}${row.candidate === proof.candidate ? "" : " · carried"}</p>
+      <p>Expected · ${esc(story.story)}</p><p>Saw · ${esc(row.reason)}</p></div></details>`;
+  }).join("") + (proof.guide ? `<details class="limits walk-guide"><summary>How to try it yourself</summary>${proof.guide}</details>` : "");
+  showRelease(proof.notes);
+  showTime(data.timeCost);
+}
 let isBigNow = false;
 function render() {
   if (!data) return;
@@ -702,13 +856,17 @@ function render() {
   const person = owner === "Dream owner" ? "" : `For ${ownerName()} · `;
   $("#sub").textContent = rows.length ? `${person}${stems.length} ${stems.length === 1 ? "feature" : "features"} · ${rows.length} ${rows.length === 1 ? "promise" : "promises"}` : person + "The plan is still being shaped";
   $("#identity").textContent = $("#identity").title = owner === "Dream owner" ? idea.label : `${idea.label} · ${owner}`;
+  showMocks(data.mockups);
+  if (walkView) { showWalk(); showTime(data.timeCost); return; }
+  showProof(rows);
+  if (proofView) return;
   $("#clock").textContent = `${i + 1} / ${data.frames.length}`;
   $("#say").textContent = reachable ? say(i, m) : "Live status unavailable";
   $("#live").hidden = following;
   $("#t").style.setProperty("--p", timeline.max ? i / timeline.max : 1);
   showJourney(frame, m); renderGlance(m, frame, big);
   big ? renderTiles(m) : renderMap(m, frame);
-  showTime(data.timeCost); showMocks(data.mockups); showRelease(i === +timeline.max ? data.releaseNotes : null);
+  showTime(data.timeCost); showRelease(i === +timeline.max ? data.releaseNotes : null);
   if (animate) animate(i, m);
   prevStems = new Map(stems.map(s => [s.id, s]));
 }

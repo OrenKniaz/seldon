@@ -1,5 +1,7 @@
 """C1/C6/C9/C11: the product briefs and typed planning answers."""
 
+import re
+
 from ..questions import labelled
 from ..schema import REFS, TEXT, array, choice, obj
 from .contracts import OPTION_FIELDS, SPEC_EDITS, SPEC_STORY, YES_NO
@@ -18,7 +20,8 @@ ALIGN_CHOICES = array(obj(question=TEXT, default=TEXT, recommended_means=TEXT, a
                           alternative_means=TEXT, her_words_quote={"type": "string"},
                           bet_why=TEXT, would_bet_she_picks_default=YES_NO,
                           wrong_costly_why=TEXT, wrong_costly=YES_NO))
-ALIGN = obj(aligned=YES_NO, product_name=TEXT, size=choice(*SIZES), size_reason=TEXT, questions=ALIGN_CHOICES,
+ALIGN = obj(aligned=YES_NO, product_name=TEXT, idea_sentence=array({"type": "integer", "minimum": 1}),
+            idea_headline={"type": "string"}, size=choice(*SIZES), size_reason=TEXT, questions=ALIGN_CHOICES,
             **{kind: SPEC_EDITS[kind] for kind in ("person", "story", "retire", "link", "unlink")})
 STACK = obj(stack=SPEC_EDITS["design"], questions=QUESTIONS)
 LINKS = "\n".join(f"{kind} → {', '.join(sorted(b for a, b in LINEAGE | CONTEXT if a == kind))}"
@@ -27,7 +30,10 @@ REVIEW = obj(findings=TEXT, unresolved_issue={"type": "string"},
              questions=array(obj(id=TEXT, recommended_id=TEXT, alternative_id=TEXT, **QUESTION_FIELDS)),
              **OPTION_FIELDS)
 TASK = {
-    "LEAD2-ALIGN": """Give the product a short name. Walk one real job end to end: functions, roles, hosting,
+    "LEAD2-ALIGN": """Give the product a short name. Put the number of the sentence that states what the owner
+wants in idea_sentence and leave idea_headline empty. If one sentence cannot express it, give idea_sentence []
+and a short idea_headline using her words. Do not use the opening scene in place of the idea.
+Walk one real job end to end: functions, roles, hosting,
 logins, backup, offline, permission, cost, and the key screen (device, language, direction, accessibility, style).
 Preserve exact values, handoffs, races and recovery. For micro and small dreams, suggest the simplest stack.
 Offer one skippable look question (calm, playful, pro, or an app she loves) unless her words give a vibe.
@@ -44,6 +50,8 @@ For core use nice_why "" and nice false. Give a named delivery with story refs. 
 outcomes, and include every story exactly once, e.g. {"outcome":"Run the bakery order list","stories":["save"]}.
 For a visual product, return three phone-first HTML mocks with inline CSS and real sample data: A clean & simple,
 B refined (type, meaningful colours, empty states and confirmations), C bold (moving CSS, illustration, playful copy).
+In each HTML mock, name one CSS treatment per meaningful action result or saved state. Show opposing outcomes
+together on a populated screen and use the same treatment wherever that state appears.
 In means, say what each adds and C's extra build time. Redraw all three after a mix or a missing screen.
 Give mockups [] for a product without a screen, or when asked to choose: return a shown id and why in pick.
 Only the owner's reply approves a look.""",
@@ -52,6 +60,12 @@ Give unresolved_issue only for an issue still blocking the build, else "". Ask o
 For id "pickup" with recommended_id "counter" or alternative_id "locker", use those IDs in option_id.
 New refs belong to their option. Keep access [] unless changed.""",
 }
+
+def idea_sentences(words):
+    body = re.sub(r"^#[^\n]*\n+", "", words.strip())
+    return [part for part in re.split(r"(?<=[.!?])\s+|\n\s*\n", body) if part.strip()]
+
+
 EDIT_GUIDE = f"""Edit exact refs. Give additions new refs. Brief and replies are dream; locked choices are design:
 {LINKS}
 Retire once and leave old links alone. To copy a shown promise's proof links to a declared replacement,
@@ -80,6 +94,7 @@ def question(kind, words, current, *, qualification=None, **facts):
         elif kind == "LEAD2-ALIGN":
             fields = ALIGN["properties"]
             facts["Size choices by agent effort"] = SIZES
+            facts["Numbered sentences from the brief"] = dict(enumerate(idea_sentences(words), 1))
         else:
             extra = REVIEW["properties"] if kind == "REVIEW" else {"mockups": MOCKUPS, **({"pick": PICK} if "She asked you to choose the look" in facts else {})}
             fields = {**extra, **SPEC_EDITS, "access": ACCESS}
@@ -90,7 +105,6 @@ def question(kind, words, current, *, qualification=None, **facts):
             "renderContext": {"lead2": True},
             "prompt": prompt,
             "facts": {"Owner's words": words, "Current proposal": current, **facts}}
-
 
 def render(question):
     if question["renderContext"].get("flatAnswer"):
