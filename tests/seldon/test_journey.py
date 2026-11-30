@@ -1000,6 +1000,116 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
         run.close()
 
 
+@pytest.mark.fast
+@pytest.mark.parametrize("unknown", [False, True], ids=["amend-and-add", "absent-agreed-ref"])
+def test_spec_correction_addresses_journey(tmp_path, monkeypatch, unknown):
+    """A SPEC retry can repair a named draft row while preserving the A agreement.
+
+    The older ALIGN retry removes a positional link. It never sends a draft-local
+    story ref or distinguishes it from an agreed story omitted from the draft.
+    """
+    from seldon.lead2.planning import UnusableAnswer
+    from seldon.lead2.store import SpecStore
+
+    monkeypatch.setenv("SELDON_OFF", "lead2Skills")
+    agreed = {"done": "Mark a chore complete", "undo": "Undo a completion before the next turn"}
+    amended = "Recover the same rotation after restarting midway through a turn"
+    added = "Export completed chores for the week"
+    draft_stories = {
+        "s1": "", "s3": "See the next person", "s4": "Skip an absent person",
+        "s5": "Find the household history", "s6": "Recover the rotation after restart",
+    }
+    correction_facts = {}
+    absent = None
+
+    def story(ref, behavior):
+        return dict(ref=ref, story=behavior, title="", core_job=True, core_job_why="Part of the rotation",
+                    nice=False, nice_why="")
+
+    def delivery(refs):
+        return dict(outcome="Run the household rotation", stories=refs)
+
+    class Planner:
+        def invoke(self, question, _):
+            nonlocal absent
+            kind = question["kind"]
+            if question["execution"]["session"]:
+                assert kind == "LEAD2-SPEC"
+                correction_facts.update(question["facts"])
+                changes = [
+                    dict(field="retire", id="retire:1", value=None),
+                    dict(field="story", id="s6", value=story("s6", amended)),
+                    (dict(field="story", id="s2", value=story("s2", absent)) if unknown
+                     else dict(field="story", id="", value=story("s7", added))),
+                    dict(field="build_order", id="build_order:1", value=delivery(["s2", *draft_stories, "s7"])),
+                ]
+                answer = dict(changes=changes, correction_note="")
+            elif kind == "LEAD2-ALIGN":
+                answer = dict(reason="Share chore turns", aligned=True, product_name="Chore rotation",
+                              size="small", size_reason="One household", idea_sentence=[1],
+                              story=[dict(ref=ref, story=body, title="") for ref, body in agreed.items()],
+                              link=[dict(source="brief", targets=["done", "undo"])])
+            elif kind == "LEAD2-SPEC":
+                # The persisted A graph assigns call-local handles in ID order.
+                rows = question["facts"]["Current proposal"].splitlines()
+                current = {line[1:3]: json.loads(line.split("] ", 1)[1])["story"]
+                           for line in rows if line.startswith(("[s1] ", "[s2] "))}
+                draft_stories["s1"], absent = current["s1"], current["s2"]
+                answer = dict(reason="Plan the rotation", retire=["s2"],
+                              story=[story(ref, behavior) for ref, behavior in draft_stories.items()],
+                              build_order=[delivery(list(draft_stories))])
+            else:
+                assert kind == "REVIEW"
+                answer = dict(reason="Review the rotation", findings="The agreed stories remain in the plan.")
+            return json.dumps({"answer": answer}), "rotation-planner"
+
+    def user(request):
+        return dict(request=request["request"], replyId=request["gate"], selections=[
+            dict(groupId=group["id"], optionId=group["default"]) for group in request["ask"]["groups"]
+        ])
+
+    product = tmp_path / "product"
+    run = Run(product, tmp_path / "workers", "Share a chore rotation and allow undo.", {"scriptedUser": True},
+              Planner(), user, mode="lead2")
+    try:
+        assert run.step() == "A"
+        assert run.step() == "L2-SPEC"
+        spec = SpecStore(run.store)
+        approved = spec.snapshot(spec.pins()["A"])
+
+        if unknown:
+            with pytest.raises(UnusableAnswer):
+                run.step()
+            first, rejected = [row for _, _, row in run.store.records("consumption_failure")]
+            assert first["field"] == "retire"
+            assert rejected["field"] == "story" and "s2" in rejected["reason"]
+            assert spec.snapshot().revision == approved.revision
+            assert run.store.cursor().B is None
+        else:
+            assert run.step() == "L2-REVIEW"
+            rejected, = [row for _, _, row in run.store.records("consumption_failure")]
+            assert rejected["field"] == "retire"
+            assert run.step() == "B"
+            assert run.step() == "B"
+            assert run.step() == "L2-READY"
+            graph = spec.snapshot(spec.pins()["B"]).graph
+            assert all(graph.nodes[ref] == node for ref, node in approved.graph.nodes.items()
+                       if node["kind"] == "story")
+            assert {node["story"] for node in graph.nodes.values() if node["kind"] == "story"} == {
+                absent, amended, added, *(body for ref, body in draft_stories.items() if ref != "s6"),
+            }
+            plan_ref = run.store.read(run.store.cursor().B)["subject"]["plan"]
+            order, = run.store.read(plan_ref)["build_order"]
+            assert set(order["stories"]) == {ref for ref, node in graph.nodes.items() if node["kind"] == "story"}
+
+        addresses = correction_facts["Rejected draft addresses"]
+        assert addresses["story"] == list(draft_stories)
+        assert addresses["build_order"] == ["build_order:1"]
+        assert all(body not in json.dumps(correction_facts) for body in (*draft_stories.values(), absent))
+    finally:
+        run.close()
+
+
 def _walk_selected_coat_delivery(product, tmp_path, monkeypatch, later_delivery, build_reply):
     """Walk the offered candidate once and hand field-only work to final proof."""
     from contextlib import closing
