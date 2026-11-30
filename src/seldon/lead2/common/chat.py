@@ -82,6 +82,15 @@ def state(store, cursor, run, active, submitted=False, full_spec=False):
         subject = {k: v for k, v in item["subject"].items() if k != "review_groups"}
         result["waitingFor"] = {"request": cursor.decision, "gate": item["gate"], "subject": subject,
                                 "ask": {**ask, "groups": groups}}
+        if cursor.B and item["gate"] in {"C", "Walk decision"}:
+            from seldon.lead2.walk.engine import release_proposal
+            from seldon.lead2.walk.walk_record import matches_offer
+
+            notes = result["releaseNotes"]
+            if matches_offer(walk, notes, subject):
+                waiting = result["waitingFor"]
+                waiting["recordedProposal"] = ask["proposal"]
+                waiting["ask"]["proposal"] = release_proposal(store, walk, notes)
         more = (" Use state with full_spec=true for the full spec." if item["gate"] in {"scope", "B"} else "")
         if not active and not manually_paused(store):
             result["status"] = "WAITING"

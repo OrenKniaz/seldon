@@ -4,12 +4,14 @@ from pathlib import Path
 
 from seldon.shared import gitwork, inference, proof
 from seldon.lead2.build import build_brief
+from seldon.lead2.common.field_access import access_fields
 from . import replay
 from .owner_guide import owner_text
 from .preview import launch_recipe
 
 CATEGORIES = {"quality": "Not high quality", "documentation": "Not documented properly",
               "untested": "Not tested here", "rough": "Known rough edges", "visual": "Visual check"}
+RELEASE_SECTIONS = {"weaker": "What's weaker", "untested": "Not tested here", "history": "Earlier evidence"}
 
 def observation(store, ref):
     row = store.read(ref)
@@ -132,6 +134,8 @@ def release_notes(store, run):
         return None
     attempted = [item["defects"] for ref, _, item in store.records("lead2_walk_repair")
                  if int(ref[1:]) < int(run["ref"][1:])]
+    approval = store.read(store.cursor().B)["subject"]
+    fields = access_fields(store.read(approval["plan"]))
     works, items = [], []
     rows, advice = observations(store, run), record.get("notes", {})
     for key in sorted(rows, key=lambda key: not advice.get(key, {}).get("surprise_later")):
@@ -146,10 +150,22 @@ def release_notes(store, run):
             works.append(base)
         elif outcome != "works" or blocked:
             untested = kind == "untested" or outcome == "can't-test-here"
+            candidate, revision = row.get("candidate"), row.get("revision")
+            field_limit = untested and key in fields
+            # An unresolved agreed field check still applies on the same spec.
+            applies = revision == run["revision"] and (candidate == run["candidate"] or field_limit)
+            section = ("untested" if untested else "weaker") if applies else "history"
             items.append(dict(**base, label=CATEGORIES["untested" if untested else kind],
+                section=section, candidate=candidate, revision=revision,
                 blocked=bool(blocked), repair=bool(blocked), repeated=sum(key in batch for batch in attempted) >= 2,
                 fixable=not untested, stories=row["stories"], observation=row["ref"]))
-    return dict(ref=release, works=works, items=items, gaps=list(trace_gaps(store, run, rows)))
+    return dict(ref=release, candidate=run["candidate"], revision=run["revision"],
+                works=works, items=items, gaps=list(trace_gaps(store, run, rows)))
+
+
+def matches_offer(run, notes, subject):
+    return notes and (run["ref"], run["candidate"], run["revision"], notes["ref"]) == (
+        subject.get("walk"), subject.get("candidate"), subject["lead2_revision"], subject.get("release"))
 
 
 def _artifact(evidence, name):

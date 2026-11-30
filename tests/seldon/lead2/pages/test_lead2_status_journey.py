@@ -467,6 +467,7 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
         notes = [dict(kind="untested", stories=[story], reason="Venue Wi-Fi was unavailable.", finding="field-1",
                       wrong_or_lost_result=False, wrong_result_why="No venue result was observed.")]
         notes.append({**notes[0], "finding": "field-router", "reason": "The actual router needs two real phones."})
+        notes.append({**notes[0], "finding": "", "reason": "Two simultaneous handoffs were not exercised."})
         assert broken
         suite = Path(workspace) / "checks/walk"
         suite.mkdir()
@@ -593,6 +594,16 @@ module.exports = async () => {
         state = tool("state", run=str(product))
         note = state["releaseNotes"]
         assert read_status()["releaseNotes"] == note
+        proposal = state["waitingFor"]["ask"]["proposal"]
+        assert state["waitingFor"]["recordedProposal"] == proposal
+        earlier = repaired[0][0]["candidate"]
+        current = state["waitingFor"]["subject"]["candidate"]
+        current_text, history = proposal.split("### Earlier evidence", 1)
+        assert current in current_text and earlier != current
+        for text in ("The heading could feel warmer.", "Two simultaneous handoffs were not exercised."):
+            assert text not in current_text and any(text in line and earlier in line for line in history.splitlines())
+            row = next(row for row in note["items"] if row["text"] == text)
+            assert row["section"] == "history" and row["candidate"] == earlier
         assert note["works"][0]["text"].startswith("Passed the browser check")
         assert "Missing proof links" in state["waitingFor"]["ask"]["proposal"]
         assert "### Not tested here" in state["waitingFor"]["ask"]["proposal"]
@@ -605,18 +616,46 @@ module.exports = async () => {
         assert item["id"] == "field-1" and item["text"] == "Venue Wi-Fi was unavailable."
         assert state["waitingFor"]["subject"]["release"] == note["ref"]
         assert state["waitingFor"]["ask"]["proposal"].count(item["text"]) == 1
-        assert "The heading could feel warmer." in state["waitingFor"]["ask"]["proposal"]
+        assert hosted["section"] == "untested" and hosted["candidate"] == current
         assert [o["label"] for o in state["waitingFor"]["ask"]["groups"][0]["options"]] == [
             "Accept as is", "Fix these", "Stop here", "Other"]
         assert read_status()["timeCost"]["phases"]["walk"]["rounds"] == 1
-    c = tool("state", run=str(product))
-    optional = next(item for item in c["releaseNotes"]["items"] if item["text"] == "There is no CSV download.")
-    assert not optional["blocked"]
-    tool("answer", run=str(product), request=c["waitingFor"]["request"], replyId="fix-csv",
-         words=optional["id"], selections=[{"groupId": "round", "optionId": "revise"}])
-
     def read_reply(_):
         return frontdoor.read_answer(frontdoor.side(product) / "answer.json")
+
+    waiting = state["waitingFor"]
+    with closing(Store(product)) as store:
+        walk = waiting["subject"]["walk"]
+        saved_walk = store.read(walk)
+        saved_offer = store.read(waiting["request"])
+        # Model a retained walk without optional presentation fields in the disposable journey database.
+        legacy_walk = {key: value for key, value in saved_walk.items() if key not in {"launch", "guide_text"}}
+        update_walk = "UPDATE record SET body = ? WHERE id = ?"
+        with store.transaction():
+            store.db.execute(update_walk, (json.dumps(legacy_walk), int(walk[1:])))
+        try:
+            c = tool("state", run=str(product))
+            reopened = c["waitingFor"]
+            assert reopened["request"] == waiting["request"] and reopened["subject"] == waiting["subject"]
+            assert reopened["recordedProposal"] == saved_offer["ask"]["proposal"]
+            assert "Open the build and walk" in reopened["recordedProposal"]
+            refreshed = reopened["ask"]["proposal"]
+            assert "Open the build and walk" not in refreshed
+            assert "### Earlier evidence" in refreshed and "### Not tested here" in refreshed
+            optional = next(
+                item for item in c["releaseNotes"]["items"] if item["text"] == "There is no CSV download."
+            )
+            assert not optional["blocked"] and optional["section"] == "history" and optional["fixable"]
+            tool("answer", run=str(product), request=reopened["request"], replyId="fix-csv",
+                 words=optional["id"], selections=[{"groupId": "round", "optionId": "revise"}])
+            with closing(Run.reopen(product, Provider(), read_reply)) as run:
+                assert run.step() == "L2-READY"
+                reply, = [row for _, _, row in run.store.records("user_words") if row.get("replyId") == "fix-csv"]
+                assert reply["request"] == waiting["request"] and not reply.get("rejected")
+            assert store.read(waiting["request"]) == saved_offer
+        finally:
+            with store.transaction():
+                store.db.execute(update_walk, (json.dumps(saved_walk), int(walk[1:])))
 
     with closing(Run.reopen(product, Provider(), read_reply)) as run:
         assert run.run().state == "C", run.store.records("lead2_fault")
@@ -654,6 +693,11 @@ browser(process.argv[2], async ({page}) => {
   assert.match(await story.locator('figure figcaption').innerText(), /Door count · the app Seldon built · build [a-f0-9]{8}/);
   assert.equal(await image.evaluate(async img => { await img.decode(); return img.naturalWidth; }), 390);
   assert.match(await page.locator('body').textContent(), /Venue Wi-Fi was unavailable/);
+  const earlier = page.locator('#walkOffer details').filter({hasText:'Earlier evidence'});
+  await earlier.locator('summary').click();
+  await earlier.getByText('The heading could feel warmer.', {exact:false}).waitFor();
+  assert.doesNotMatch(await page.locator('#walkOffer details').filter({hasText:'What’s weaker'}).textContent(),
+    /The heading could feel warmer/);
   for (const theme of ['light', 'dark']) {
     if (await page.locator('html').getAttribute('data-theme') !== theme)
       await page.getByRole('button', {name: 'Switch to ' + theme + ' theme'}).click();

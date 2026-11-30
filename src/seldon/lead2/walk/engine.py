@@ -19,7 +19,9 @@ from . import replay
 from seldon.lead2.build.build_brief import BOOLEAN, STRING as S
 from seldon.lead2.store.graph import PROOF
 from seldon.lead2.common.field_access import access_fields
-from .walk_record import CATEGORIES, current_walk, observation, release_notes, review_findings, save_walk
+from .walk_record import (
+    CATEGORIES, RELEASE_SECTIONS, current_walk, matches_offer, observation, release_notes, review_findings, save_walk,
+)
 
 OBSERVED = dict(outcome=choice("works", "broken", "can't-test-here"), reason=TEXT,
                 screenshot=S, promises=REFS, script=S, wrong_result_why=TEXT, wrong_or_lost_result=BOOLEAN)
@@ -171,28 +173,41 @@ def _repair(store, run, notes, ids, direction=""):
         advance(store, "repair", ref)
 
 def _offer(store, run, notes, gate="C", options=None):
-    from seldon.lead2.pages.status_page import registered_links
-
     choices = options or chat.options(
         (chat.APPROVE, "Accept as is", "Accept the walked build with these release notes."),
         (chat.REVISE, "Fix these", "Enter the item IDs you want fixed, separated by spaces."),
         ("stop", "Stop here", "End with the current build."))
+    chat.request(store, gate, run["revision"], [chat.group(chat.ROUND, "How should we continue?", choices)],
+                 proposal=release_proposal(store, run, notes), summary="Release notes",
+                 candidate=run["candidate"], walk=run["ref"], release=notes["ref"])
+
+
+def release_proposal(store, run, notes):
+    from seldon.lead2.pages.status_page import registered_links
+
     base = registered_links(store.root.parent).get("statusPage", "")
-    lines = ["### What works"]
+    lines = [f"Build `{notes['candidate']}` · spec revision {notes['revision']}", "", "### What works"]
     for row in notes["works"]:
         link = f" [Screenshot]({base}walk-shot/{quote(row['artifact'])})" if row["artifact"] and base else ""
         lines.append(f"- {row['text']}{link}")
-    if (run["launch"] or run["guide_text"]) and base:
+    if (run.get("launch") or run.get("guide_text")) and base:
         lines += ["", f"[Open the build and walk]({base}walk) · [Follow the proof]({base}proof)"]
-    for title, tested in (("What's weaker", True), ("Not tested here", False)):
-        items = [r for r in notes["items"] if r["fixable"] == tested]
-        if items:
-            lines += ["", f"### {title}", *(f"- {r['id']} · {r['text']}" for r in items)]
+    for section, title in RELEASE_SECTIONS.items():
+        items = [row for row in notes["items"] if row["section"] == section]
+        if not items:
+            continue
+        lines += ["", f"### {title}"]
+        for row in items:
+            provenance = ""
+            if section == "history" or row["candidate"] != notes["candidate"]:
+                candidate = f"build `{row['candidate']}`" if row["candidate"] else "build unknown"
+                revision = f" · spec revision {row['revision']}" if row["revision"] is not None else ""
+                provenance = f" ({candidate}{revision})"
+            label = f"{row['label']} · " if section == "history" else ""
+            lines.append(f"- {row['id']} · {label}{row['text']}{provenance}")
     if notes["gaps"]:
         lines += ["", "### Missing proof links", *(f"- {gap}" for gap in notes["gaps"])]
-    chat.request(store, gate, run["revision"], [chat.group(chat.ROUND, "How should we continue?", choices)],
-                 proposal="\n".join(lines), summary="Release notes",
-                 candidate=run["candidate"], walk=run["ref"], release=notes["ref"])
+    return "\n".join(lines)
 
 def _reply(store, spec, user, ref):
     item = store.read(ref)
@@ -200,8 +215,7 @@ def _reply(store, spec, user, ref):
     subject = item["subject"]
     run = current_walk(store, spec.snapshot().revision)
     notes = release_notes(store, run) if run else None
-    bound = notes and (run["ref"], run["candidate"], run["revision"], notes["ref"]) == (
-        subject.get("walk"), subject.get("candidate"), subject["lead2_revision"], subject.get("release"))
+    bound = matches_offer(run, notes, subject)
     with store.transaction():
         picked = next((row["optionId"] for row in choices if row["group"] == chat.ROUND), None)
         if bound and picked in {chat.REVISE, "other"}:

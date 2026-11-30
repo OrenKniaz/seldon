@@ -686,18 +686,27 @@ function showTime(cost) {
   $("#tkBar").innerHTML = [[input, "var(--green)"], [output, "var(--glow)"], [cached, "var(--line)"]].map(([v, c]) => `<span style="flex:${v};background:${c}"></span>`).join("");
   $("#tkLegend").innerHTML = `<span><i style="background:var(--green)"></i>New input <b>${tok(input)}</b></span><span><i style="background:var(--glow)"></i>Output <b>${tok(output)}</b></span><span><i style="background:var(--line)"></i>Cached <b>${tok(cached)}</b></span>`;
 }
+function releaseProvenance(row, notes) {
+  if (!row.observation || (row.section !== "history" && row.candidate === notes.candidate)) return "";
+  const build = row.candidate ? `build <code title="${esc(row.candidate)}">${esc(row.candidate.slice(0,8))}</code>` : "build unknown";
+  return ` · ${build}${row.revision == null ? "" : ` · spec revision ${esc(row.revision)}`}`;
+}
 function showRelease(notes) {
   $("#release").hidden = walkView || !notes;
   if (walkView) return showWalkRelease(notes);
   if (!notes) return;
-  const weak = notes.items.filter(r => r.label !== "Not tested here"), untested = notes.items.filter(r => r.label === "Not tested here");
+  const rows = section => notes.items.filter(row => row.section === section);
   const item = r => { const [first, ...rest] = r.text.split(/\n|(?<=[.!?;])\s+/), more = rest.join(" "),
     shot = r.artifact ? ` <a href="walk-shot/${encodeURIComponent(r.artifact)}">Screenshot</a>` : "";
     const finding = r.observation ? `<code>${esc(r.id)}</code> · ` : "";
-    return `<li>${more ? `<details><summary>${finding}${esc(first.replace(/;$/, ""))}</summary>${esc(more)}${shot}</details>` : finding + esc(first.replace(/;$/, "")) + shot}</li>`; };
+    const summary = finding + esc(first.replace(/;$/, "")) + releaseProvenance(r, notes);
+    return `<li>${more ? `<details><summary>${summary}</summary>${esc(more)}${shot}</details>` : summary + shot}</li>`; };
   const list = (cls, title, rows) => rows.length ? `<div class="rn ${cls}"><h3>${title}</h3><ul>${rows.join("")}</ul></div>` : "";
-  $("#releaseBody").innerHTML = list("w", "What works", notes.works.map(item)) +
-    list("k", "What’s weaker", weak.map(item)) + list("n", "Not tested here", untested.map(item)) +
+  $("#releaseBody").innerHTML =
+    `<p class="walk-meta">Build <code title="${esc(notes.candidate)}">${esc(notes.candidate.slice(0,8))}</code></p>` +
+    list("w", "What works", notes.works.map(item)) +
+    list("k", "What’s weaker", rows("weaker").map(item)) + list("n", "Not tested here", rows("untested").map(item)) +
+    list("n", "Earlier evidence", rows("history").map(item)) +
     list("k", "Missing proof links", notes.gaps.map(gap => `<li>${esc(gap)}</li>`));
 }
 let shownMocks;
@@ -969,16 +978,16 @@ function showWalkRelease(notes) {
   const offer = $("#walkOffer"), proof = data.proof;
   offer.hidden = !notes;
   if (!notes) return;
-  const weak = notes.items.filter(row => row.label !== "Not tested here");
-  const untested = notes.items.filter(row => row.label === "Not tested here");
+  const rows = section => notes.items.filter(row => row.section === section);
   const section = (tone, label, rows) => `<details class="rn ${tone}"><summary data-count="${rows.length}">${label}</summary>
-    ${rows.length ? `<ul>${rows.map(row => `<li>${row.observation ? `<code>${esc(row.id)}</code> · ` : ""}${esc(row.text)}</li>`).join("")}</ul>`
+    ${rows.length ? `<ul>${rows.map(row => `<li>${row.observation ? `<code>${esc(row.id)}</code> · ` : ""}${esc(row.text)}${releaseProvenance(row, notes)}</li>`).join("")}</ul>`
       : "<p>None recorded.</p>"}</details>`;
   offer.innerHTML = `<div class="eyebrow">${proof.approval ? esc(proof.approval) : proof.current && data.waiting?.gate === "C" ? "Ready for your OK" : "Walk notes"}</div>
     <h2 id="walkReleaseTitle">Release notes · ${esc(data.idea.label)}</h2><p class="walk-meta">Build ${esc(proof.candidate.slice(0,8))}</p>
     ${section("w", "What works", notes.works)}
-    ${section("k", "What’s weaker", weak)}
-    ${section("n", "Not tested here", untested)}
+    ${section("k", "What’s weaker", rows("weaker"))}
+    ${section("n", "Not tested here", rows("untested"))}
+    ${rows("history").length ? section("n", "Earlier evidence", rows("history")) : ""}
     ${notes.gaps.length ? `<a href="proof">Missing proof links (${notes.gaps.length})</a>` : ""}
     ${proof.current && data.waiting?.gate === "C" ? `<span class="lbl">Your choice</span>
       <div class="walk-choices"><span class="badge green">Accept</span><span class="badge gold">Fix these</span><span class="badge red">Stop</span></div>
