@@ -1,33 +1,61 @@
-"""C1/C9/C13: the plain builder brief and flat build answers."""
+"""C1/C9/C13: write the builder brief and define its typed answers."""
 
 from collections import Counter
 from pathlib import Path
 
 from ..schema import REFS, TEXT, array, choice, obj
+from .build_fields import field_checks as field_checks
 from .graph import PROOF
 from .views import _details, _stories
 
 STRING = {"type": "string"}
-BOOLEAN = {"type": "boolean"}
-WORK = obj(outcome=choice("done", "partial", "blocked"), note=TEXT, acknowledged=BOOLEAN, delivery_id=STRING,
-           remaining=array(obj(id=STRING, check=STRING)), field_checks=array(obj(id=TEXT, check=TEXT, why=TEXT)),
-           code_map=array(obj(promise=STRING, modules=REFS, tests=REFS)),
-           fixes=array(obj(finding={"type": "string", "pattern": r"^r[0-9]+(?::[0-9]+)?$"},
-                           cause=STRING, modules=REFS, tests=REFS)))
-STEER = obj(work=REFS, questions=array(obj(field_id=STRING, question=TEXT, recommended=TEXT, recommended_means=TEXT,
-                                               alternative=TEXT, alternative_means=TEXT)))
 
-def field_checks(delivery):
-    return {row["id"] if isinstance(row, dict) else f"field-{i}":
-            row if isinstance(row, dict) else {"check": row, "why": "The builder needs access to the real place or device."}
-            for i, row in enumerate(delivery.get("field_checks", []), 1)}
+
+BOOLEAN = {"type": "boolean"}
+
+
+WORK = obj(
+    outcome=choice("done", "partial", "blocked"),
+    note=TEXT,
+    acknowledged=BOOLEAN,
+    delivery_id=STRING,
+    remaining=array(obj(id=STRING, check=STRING)),
+    field_checks=array(obj(id=TEXT, check=TEXT, why=TEXT)),
+    code_map=array(obj(promise=STRING, modules=REFS, tests=REFS)),
+    fixes=array(
+        obj(
+            finding={"type": "string", "pattern": r"^r[0-9]+(?::[0-9]+)?$"},
+            cause=STRING,
+            modules=REFS,
+            tests=REFS,
+        )
+    ),
+)
+
+
+STEER = obj(
+    work=REFS,
+    questions=array(
+        obj(
+            field_id=STRING,
+            question=TEXT,
+            recommended=TEXT,
+            recommended_means=TEXT,
+            alternative=TEXT,
+            alternative_means=TEXT,
+        )
+    ),
+)
+
 
 GUIDE = Path(__file__).with_name("builder-guide.txt").read_text("utf-8")
+
 
 def promise_refs(graph):
     refs = [ref for ref, node in graph.nodes.items() if node["kind"] == "promise"]
     prefixes = Counter(ref[:8] for ref in refs)
     return {ref[:8] if prefixes[ref[:8]] == 1 else ref: ref for ref in refs}
+
 
 def brief(graph, order, demos, kickoff):
     words = {n["words"]: None for n in graph.nodes.values() if n["kind"] == "dream" and n["words"] != kickoff}
@@ -38,35 +66,66 @@ def brief(graph, order, demos, kickoff):
         lines += [story, *roles, *(_details(node) for ref, node in promises.items() if ref in children)]
         linked.update(children)
     lines += [_details(node) for ref, node in promises.items() if ref not in linked]
-    hard = {case for ref, node in graph.nodes.items()
-            if node["kind"] == "story" and node.get("priority", "must") == "must"
-            for case in graph.follow(ref) | {b for a, b in graph.links if a == ref}
-            if graph.nodes[case]["kind"] in ("check", "walk")}
+    hard = {
+        case
+        for ref, node in graph.nodes.items()
+        if node["kind"] == "story" and node.get("priority", "must") == "must"
+        for case in graph.follow(ref) | {b for a, b in graph.links if a == ref}
+        if graph.nodes[case]["kind"] in ("check", "walk")
+    }
     if hard:
-        lines += ["Test these yourself before you return done",
-                  *(f"{r}: {_details(n)}" for r, n in graph.nodes.items() if r in hard)]
-    lines += ["Design and stack", *(f"{n['decision']} — {n['words'] if 'owner_choice' in n else n['reason']}"
-                                    for n in graph.nodes.values() if n["kind"] == "design"),
-              *(n["contract"] for n in graph.nodes.values() if n["kind"] == "interface"),
-              "Promise IDs for your code map"]
+        lines += [
+            "Test these yourself before you return done",
+            *(f"{r}: {_details(n)}" for r, n in graph.nodes.items() if r in hard),
+        ]
+    lines += [
+        "Design and stack",
+        *(
+            f"{n['decision']} — {n['words'] if 'owner_choice' in n else n['reason']}"
+            for n in graph.nodes.values()
+            if n["kind"] == "design"
+        ),
+        *(n["contract"] for n in graph.nodes.values() if n["kind"] == "interface"),
+        "Promise IDs for your code map",
+    ]
     for label, ref in promise_refs(graph).items():
         related = graph.follow(ref, PROOF)
-        lines += [f"{label}: {promises[ref]['result']}",
-                  *(_details(node) for key, node in graph.nodes.items()
-                    if key in related - hard and node["kind"] == "check")]
-    lines += ["Build order", *(f"{ref}: {name}" for ref, name in order.items()),
-              "Chosen demos", *(demos or ["None chosen."]), "How we work", GUIDE]
+        lines += [
+            f"{label}: {promises[ref]['result']}",
+            *(
+                _details(node)
+                for key, node in graph.nodes.items()
+                if key in related - hard and node["kind"] == "check"
+            ),
+        ]
+    lines += [
+        "Build order",
+        *(f"{ref}: {name}" for ref, name in order.items()),
+        "Chosen demos",
+        *(demos or ["None chosen."]),
+        "How we work",
+        GUIDE,
+    ]
     return "\n\n".join(lines)
 
+
 def question(kind, schema, prompt, **facts):
-    return {"kind": kind, "schema": schema, "prompt": prompt, "facts": facts, "execution": {},
-            "renderContext": {"lead2": True, "flatAnswer": True}}
+    return {
+        "kind": kind,
+        "schema": schema,
+        "prompt": prompt,
+        "facts": facts,
+        "execution": {},
+        "renderContext": {"lead2": True, "flatAnswer": True},
+    }
+
 
 def normalise(body, schema):
     """Use reported fields that carry meaning and default omissions before consumption."""
     body = body if isinstance(body, dict) else {"note": str(body or "").strip()}
     body = body["answer"] if isinstance(body.get("answer"), dict) else body
     return {key: _field(body.get(key), field) for key, field in schema["properties"].items()}
+
 
 def _field(value, field):
     if field["type"] == "array":

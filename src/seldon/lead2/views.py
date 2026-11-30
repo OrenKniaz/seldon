@@ -1,9 +1,8 @@
 """C9/C19: person-facing and planner-facing views of the same spec."""
 
-import re
-
 from ..store import encode
 from .contracts import NODE_BODIES
+from .delivery_plan import delivery_name
 from .evidence import promise_status
 from .graph import Delta, review_issues
 from .store import SpecStore
@@ -72,10 +71,6 @@ def b_changes(before, after, prior, current):
     changes.extend(f"- {label} updated." for field, label in labels.items()
                    if prior.get(field, []) != current.get(field, []))
     return "\n".join(changes) or "No changes to promises, build order or access needs."
-
-
-def delivery_name(delivery):
-    return re.sub(r"^\d+[.)]\s+", "", " ".join(delivery["outcome"].split()))
 
 
 def access_fields(plan):

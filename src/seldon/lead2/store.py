@@ -5,10 +5,13 @@ import re
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 
-from ..schema import TEXT, array, choice, obj, validate
+from ..schema import validate
 from ..store import Store, encode
+from .build_status import build_status
 from .contracts import BATCH_SCHEMA
-from .graph import PROOF, Delta, Graph, edited
+from .graph import Delta, Graph, edited
+from .spec_observations import OBSERVATION_BODY as OBSERVATION_BODY
+from .spec_observations import OBSERVATIONS, Observation, read_observations, record_observation
 
 SNAPSHOTS = """
     CREATE TABLE IF NOT EXISTS lead2_spec (
@@ -22,19 +25,6 @@ DECISIONS = """
         PRIMARY KEY(gate, revision)
     )
 """
-OBSERVATIONS = """
-    CREATE TABLE IF NOT EXISTS lead2_observation (
-        id INTEGER PRIMARY KEY, revision INTEGER NOT NULL, body TEXT NOT NULL
-    )
-"""
-
-OBSERVATION_BODY = obj(
-    promises=array(TEXT, 1), witness=TEXT, commit=TEXT, session=TEXT,
-    outcome=choice("built", "passed", "failed", "not-verifiable-here", "pending"), result=TEXT,
-    walk_verdict={"type": "boolean"},
-)
-
-
 @dataclass(frozen=True)
 class Snapshot:
     revision: int = 0
@@ -52,19 +42,6 @@ class EditResult:
     revision: int
     accepted: bool
     names: dict[str, str] = field(default_factory=dict)
-
-
-@dataclass(frozen=True)
-class Observation:
-    id: int
-    revision: int
-    promises: tuple[str, ...]
-    witness: str
-    commit: str
-    session: str
-    outcome: str
-    result: str
-    walk_verdict: bool = False
 
 
 class Conflict(ValueError):
@@ -165,29 +142,7 @@ class SpecStore:
             "SELECT gate, revision FROM lead2_spec_decision WHERE gate IN ('A', 'B')"))
 
     def build_status(self) -> dict:
-        from pathlib import Path
-
-        from ..states import LEAD2_BUILT, LEAD2_WALK
-        from .build import _deliveries, delivery_progress
-
-        store = self._store
-        cursor = store.cursor()
-        if not cursor.B:
-            return {}
-        _, order, _ = _deliveries(store, store.read(cursor.B))
-        last = store.read(cursor.leadReturn) if cursor.leadReturn else {}
-        head, workspace = self.snapshot(), Path(cursor.scratch) / "builder"
-        points = [row for _, _, row in store.records("lead2_demo_point")]
-        features = {order[ref]: state for ref, state in delivery_progress(
-            order, last, {row.get("delivery") for row in points}, cursor.state, workspace.is_dir()).items()}
-        demos = [row["outcome"] for row in points]
-        stages = {LEAD2_BUILT: "built", LEAD2_WALK: "walking", "C": "awaiting acceptance",
-                  "ACCEPTED": "accepted", "SCRIPTED_C": "scripted acceptance", "STOPPED": "stopped"}
-        return {"stage": stages.get(cursor.state, "building"),
-                "features": features, **{key: last.get(key) for key in ("candidate", "session", "note")},
-                "acceptedRevision": head.revision, "acknowledgedRevision": last.get("acknowledged"),
-                "demos": demos, "codeMap": last.get("code_map", []),
-                "workspace": str(workspace) if workspace.is_dir() else None}
+        return build_status(self, self._store)
 
     def bind_decision(self, gate: str, revision: int, approval: str) -> None:
         """Bind the displayed revision and materialize A's accepted defaults in the same transaction."""
@@ -251,38 +206,33 @@ class SpecStore:
                                        ("scope", result.revision, approval))
             return result.revision
 
-    def observe(self, revision: int, *, promises: list[str], witness: str, commit: str,
-                session: str, outcome: str, result: str, walk_verdict=False) -> Observation:
-        body = dict(promises=promises, witness=witness, commit=commit, session=session,
-                    outcome=outcome, result=result, walk_verdict=walk_verdict)
-        validate(body, OBSERVATION_BODY, "observation")
-        if not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", commit, re.IGNORECASE):
-            raise ValueError("Use the observed candidate's full Git commit ID.")
-        body["commit"] = commit.lower()
-        with self._store.transaction():
-            snapshot = self.snapshot(revision)
-            if not snapshot.accepted:
-                raise ValueError("Record an observation against an accepted revision.")
-            graph = snapshot.graph
-            if graph.nodes.get(witness, {}).get("kind") not in {"check", "walk"}:
-                raise ValueError("Name a check or walk in the observed spec revision.")
-            for promise in promises:
-                if (graph.nodes.get(promise, {}).get("kind") != "promise"
-                        or witness not in graph.follow(promise, PROOF)):
-                    raise ValueError(f"Link {witness} to promise {promise} in the observed revision.")
-                origins = graph.follow(promise, upstream=True)
-                if outcome != "not-verifiable-here" and not any(
-                    graph.nodes[ref]["kind"] == "dream" for ref in origins
-                ):
-                    raise ValueError(f"Trace promise {promise} to the person's words before recording proof.")
-            body["promises"] = list(dict.fromkeys(promises))
-            row = self._store.db.execute("INSERT INTO lead2_observation(revision, body) VALUES (?, ?)",
-                                         (revision, encode(body)))
-            return _observation(row.lastrowid, revision, body)
+    def observe(
+        self,
+        revision: int,
+        *,
+        promises: list[str],
+        witness: str,
+        commit: str,
+        session: str,
+        outcome: str,
+        result: str,
+        walk_verdict=False,
+    ) -> Observation:
+        return record_observation(
+            self,
+            self._store,
+            revision,
+            promises=promises,
+            witness=witness,
+            commit=commit,
+            session=session,
+            outcome=outcome,
+            result=result,
+            walk_verdict=walk_verdict,
+        )
 
     def observations(self) -> tuple[Observation, ...]:
-        rows = self._store.db.execute("SELECT id, revision, body FROM lead2_observation ORDER BY id")
-        return tuple(_observation(ref, revision, json.loads(body)) for ref, revision, body in rows)
+        return read_observations(self._store)
 
     def _require_head(self, requested: Snapshot, current: Snapshot) -> None:
         if requested.revision != current.revision:
@@ -352,7 +302,3 @@ def _presentation_only(old, new):
 
     return (old and new and old.get("words") == new.get("words")
             and all(tokens(old[key]) == tokens(value) for key, value in new.items() if key != "title"))
-
-
-def _observation(ref: int, revision: int, body: dict) -> Observation:
-    return Observation(ref, revision, **{**body, "promises": tuple(body["promises"])})

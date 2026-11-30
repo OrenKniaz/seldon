@@ -11,7 +11,8 @@ from string import Template
 from time import time
 
 from ..store import Store, encode
-from .status_read import HOME_STAGES, HomeSummary, last_activity, summary
+from .status_common import HOME_STAGES
+from .status_summary import HomeSummary, last_activity, summary
 
 PAGE_SIZE = 20
 TONES = {"Waiting on you": "wait", "Building": "build", "Walking": "build", "Fixing": "fix", "Review failed": "fix",
@@ -119,10 +120,11 @@ class Home:
             css = "plan active" if active else "plan"
             name, state = escape(plan.name), escape(plan.chip)
             label = f"{name} · {state}"
+            ladder = _ladder(plan, TONES.get(plan.chip))
             content = (f'<span class="pdot {TONES.get(plan.chip, "")}" aria-hidden="true"></span>'
                        f'<span><span class="plan-name">{name}</span>'
                        f'<span class="plan-sub">{escape(plan.label)}</span>'
-                       f'<span class="plan-ladder" aria-hidden="true">{_ladder(plan, TONES.get(plan.chip))}</span></span>')
+                       f'<span class="plan-ladder" aria-hidden="true">{ladder}</span></span>')
             tag = "div" if plan.chip == "Missing" else "a"
             attrs = f' href="../{run}/" aria-label="{label}"{active}' if tag == "a" else ""
             links.append(f'<{tag} class="{css}" title="{label}"{attrs}>{content}</{tag}>')

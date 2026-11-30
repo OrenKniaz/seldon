@@ -4,9 +4,7 @@ import hmac
 import os
 import sqlite3
 import sys
-from collections import OrderedDict
 from contextlib import closing
-from dataclasses import dataclass
 from html import escape
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -14,83 +12,14 @@ from secrets import token_urlsafe
 from string import Template
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from ..store import Store, encode
-from . import preview, walk_page
-from .status_home import Home, read_summary, status_template
-from .status_read import _name, status
+from . import walk_page
+from .status_common import _name
+from .status_run_pages import OPEN_PLAN_CACHE as OPEN_PLAN_CACHE
+from .status_run_pages import Projection as Projection
+from .status_run_pages import RunPages as RunPages
 
-OPEN_PLAN_CACHE = 20
 DEVICE = Template(Path(__file__).with_name("status_device.html").read_text("utf-8"))
 
-@dataclass
-class Projection:
-    identity: tuple
-    store: Store
-    prefix: str
-    revision: str = ""
-    body: bytes = b""
-
-    def read(self, full):
-        with self.store.db:
-            self.store.db.execute("BEGIN")
-            counter, = self.store.db.execute("PRAGMA data_version").fetchone()
-            revision = f"{self.prefix}-{counter}"
-            if full and revision != self.revision:
-                self.body = encode(status(self.store)).encode()
-                self.revision = revision
-        if full:
-            return "application/json", self.body, revision
-        return "text/plain", revision.encode(), revision
-
-class RunPages:
-    def __init__(self, db):
-        self.db = db
-        self.opened = OrderedDict()
-        self.plan = status_template("status_page.html")
-        self.home = Home(db)
-        self.previews = {}
-
-    def stop_preview(self, key):
-        if proc := self.previews.pop(key, None):
-            proc.close()
-
-    def open_preview(self, run, project, candidate):
-        store = self.projection(run, project).store
-        recipe = next((row.get("launch") for _, _, row in reversed(store.records("lead2_walk"))
-                       if row["candidate"] == candidate and row.get("launch")), None)
-        if not recipe:
-            return False
-        key = (run, candidate)
-        if (old := self.previews.get(key)) and old.process.poll() is not None:
-            self.stop_preview(key)
-        if key not in self.previews:
-            self.previews[key] = preview.start(project, store.cursor().scratch, candidate, recipe)
-        return True
-
-    def register(self, project):
-        folder = str(project)
-        row = self.db.execute("SELECT id FROM run WHERE folder = ?", (folder,)).fetchone()
-        if row:
-            return row[0]
-        plan = read_summary(project)
-        with self.db:
-            run = self.db.execute("INSERT INTO run(folder, name, owner) VALUES (?, ?, ?)",
-                                  (folder, plan.name, plan.owner)).lastrowid
-            self.home.save(run, plan)
-        return run
-
-    def projection(self, run, project):
-        info = (project / ".seldon/state.sqlite3").stat()
-        identity = (info.st_dev, info.st_ino, info.st_ctime_ns if os.name == "nt" else None)
-        projection = self.opened.pop(run, None)
-        if projection is None or identity != projection.identity:
-            if projection:
-                projection.store.close()
-            projection = Projection(identity, Store(project, readonly=True), token_urlsafe(9))
-        self.opened[run] = projection
-        if len(self.opened) > OPEN_PLAN_CACHE:
-            self.opened.popitem(last=False)[1].store.close()
-        return projection
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
@@ -118,7 +47,9 @@ class Handler(BaseHTTPRequestHandler):
         if row:
             try:
                 if name in ("state.json", "revision"):
-                    return self.send_body(*pages.projection(int(run), Path(row[0])).read(name == "state.json"))
+                    return self.send_body(
+                        *pages.projection(int(run), Path(row[0])).read(name == "state.json")
+                    )
                 if name.startswith(("walk-shot/", "walk-build/", "walk-preview/")):
                     return self.send_walk(pages, int(run), Path(row[0]), name, url.query)
             except (OSError, sqlite3.Error):
@@ -139,7 +70,9 @@ class Handler(BaseHTTPRequestHandler):
             if query == "image=1":
                 return self.send_body("image/png", body)
             frame = self.device(store, candidate, '<img src="?image=1" alt="Walk screenshot">')
-            return self.send_body("text/html", ('<meta charset="utf-8"><title>Walk screenshot</title>' + frame).encode())
+            return self.send_body(
+                "text/html", ('<meta charset="utf-8"><title>Walk screenshot</title>' + frame).encode()
+            )
         return self.send_error(404)
 
     def device(self, store, candidate, screen):
@@ -150,17 +83,23 @@ class Handler(BaseHTTPRequestHandler):
         head = '<meta charset="utf-8"><title>Build preview</title>'
         stop = f'<form method="post" action="{escape(candidate)}/stop"><button>Stop preview</button></form>'
         if proc.process.poll() is not None:
-            body = '<p>The preview stopped. Return to the walk to try again.</p>'
+            body = "<p>The preview stopped. Return to the walk to try again.</p>"
         elif url := proc.url():
             url = escape(url)
-            body = self.device(store, candidate, f'<iframe title="Running build" src="{url}" referrerpolicy="no-referrer" '
-                    'sandbox="allow-scripts allow-same-origin allow-forms allow-downloads" '
-                    'style="width:100%;height:75vh;border:0"></iframe>')
+            body = self.device(
+                store,
+                candidate,
+                f'<iframe title="Running build" src="{url}" referrerpolicy="no-referrer" '
+                'sandbox="allow-scripts allow-same-origin allow-forms allow-downloads" '
+                'style="width:100%;height:75vh;border:0"></iframe>',
+            )
         else:
             head += '<meta http-equiv="refresh" content="1">'
-            body = '<p>Starting the build from a clean copy…</p>'
-        return self.send_body("text/html", (head + '<p><a href="../walk">← The walk</a></p>'
-                                            '<h1>Build preview</h1>' + stop + body).encode())
+            body = "<p>Starting the build from a clean copy…</p>"
+        return self.send_body(
+            "text/html",
+            (head + '<p><a href="../walk">← The walk</a></p><h1>Build preview</h1>' + stop + body).encode(),
+        )
 
     def do_POST(self):
         if self.path != "/register":
@@ -185,10 +124,16 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_error(501)
         candidate, _, suffix = item.partition("/")
         origin = self.headers.get("Origin")
-        if (not self.local_host() or not self.authorized(key)
-                or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none")
-                or origin not in (None, "null", f"http://127.0.0.1:{self.server.server_port}")
-                or not run.isascii() or not run.isdecimal() or len(run) > 18 or suffix not in ("", "stop")):
+        if (
+            not self.local_host()
+            or not self.authorized(key)
+            or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none")
+            or origin not in (None, "null", f"http://127.0.0.1:{self.server.server_port}")
+            or not run.isascii()
+            or not run.isdecimal()
+            or len(run) > 18
+            or suffix not in ("", "stop")
+        ):
             return self.send_error(404)
         pages = self.server.pages
         row = pages.db.execute("SELECT folder FROM run WHERE id = ?", (run,)).fetchone()
@@ -216,8 +161,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def send_body(self, kind, body, version=None, *, attachment=None):
         self.send_response(200)
-        self.send_header("Content-Type", kind if attachment or kind.startswith("image/")
-                         else f"{kind}; charset=utf-8")
+        self.send_header(
+            "Content-Type", kind if attachment or kind.startswith("image/") else f"{kind}; charset=utf-8"
+        )
         if attachment:
             self.send_header("Content-Disposition", f'attachment; filename="{attachment}"')
         self.send_header("Content-Length", str(len(body)))
@@ -231,6 +177,7 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
 
+
 class StatusServer(HTTPServer):
     allow_reuse_address = os.name != "nt"
 
@@ -238,6 +185,7 @@ class StatusServer(HTTPServer):
         connection, address = super().get_request()
         connection.settimeout(1)
         return connection, address
+
 
 def serve(registry):
     registry.parent.mkdir(parents=True, exist_ok=True)
@@ -268,6 +216,7 @@ def serve(registry):
             finally:
                 for key in tuple(server.pages.previews):
                     server.pages.stop_preview(key)
+
 
 if __name__ == "__main__":
     serve(Path(sys.argv[1]))
