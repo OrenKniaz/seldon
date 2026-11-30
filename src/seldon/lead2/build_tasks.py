@@ -64,7 +64,7 @@ def _answer(store, spec, user, ref):
             store.record("lead2_scope_declined", {"proposal": revision, "reply": raw})
 
 
-def _task(store, provider, last, snapshot, fields):
+def _task(store, provider, last, snapshot, fields, deferred):
     source = store.cursor().leadReturn
     directions = [row for _, _, row in store.records("lead2_build_direction")]
     spent = set(last.get("spentWork", ())) | {key for row in directions for key in row.get("ids", [])}
@@ -78,20 +78,27 @@ def _task(store, provider, last, snapshot, fields):
     local = {key: check for key, check in local.items() if key not in spent}
     if last["outcome"] != "blocked":
         return local
-    return _steer(store, provider, last, snapshot, fields, local, source)
+    remaining = {row["id"] for row in last.get("remaining", ())}
+    if remaining and remaining <= deferred.keys():
+        return {}
+    asked = {key for row in directions for key in row.get("field_question") or ()}
+    return _steer(store, provider, last, snapshot, fields, deferred, local, source, asked)
 
 
-def _steer(store, provider, last, snapshot, fields, local, source):
+def _steer(store, provider, last, snapshot, fields, deferred, local, source, asked):
     facts = {
         "Builder report": last["note"],
         "Local work": local,
         "Field checks": fields,
+        "Field IDs already deferred at B": list(deferred),
+        "Field IDs the owner already answered": sorted(asked),
         "Accepted spec": list(snapshot.graph.nodes.values()),
     }
     task = (
         "Choose only shown local work IDs for newly actionable implementation or executable proof. "
         "Leave the independent walk to the walker. Ask only for an owner decision essential to chosen work "
-        "or to a blocked delivery. Give its field_id when it is a field decision."
+        "or to a blocked delivery. Give its field_id when it is a field decision. "
+        "Carry field checks deferred at B or already answered to C without asking about them again."
     )
     _, answer = inference.call(
         store,
@@ -99,9 +106,10 @@ def _steer(store, provider, last, snapshot, fields, local, source):
         build_brief.question("LEAD2-STEER", build_brief.STEER, task, **facts),
         normalise=build_brief.normalise,
     )
-    fields_asked = {row["field_id"] for row in answer["questions"] if row["field_id"] in fields}
+    questions = [row for row in answer["questions"] if row["field_id"] not in deferred and row["field_id"] not in asked]
+    fields_asked = {row["field_id"] for row in questions if row["field_id"] in fields}
     ids = [] if fields_asked else list(dict.fromkeys(key for key in answer["work"] if key in local))
-    groups = [g for g in chat.product_groups(answer["questions"]) if len(g["options"]) >= 2]
+    groups = [g for g in chat.product_groups(questions) if len(g["options"]) >= 2]
     if groups:
         chat.request(
             store,

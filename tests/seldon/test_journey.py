@@ -471,13 +471,15 @@ def test_grow_align_receipt_and_lock_journey(tmp_path, monkeypatch):
 
 @pytest.mark.fast
 @pytest.mark.parametrize(("loose_answer", "review_reply"),
-                         [(False, "button"), (False, "other"), (True, None)])
+                         [(False, "button"), (False, "other"), (True, None), (True, "repeat")])
 def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, review_reply):
     """A stale reply cannot approve a new vision or undo a review repair before B.
 
     The graph-only journey bypasses kickoff, the provider, displayed options and bind-on-reopen.
     It cannot catch early approval, lost option context, or a trace gap stalling B.
     A review button applies its own edit before B, while Other spends one planner call.
+    The fault twin rephrases the same blocker with a fresh ID. The planner's equivalence verdict
+    moves it to the B offer instead of sending another review call, even after reopening.
     """
     import asyncio
 
@@ -492,7 +494,8 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
     delivery = "Complete product" if loose_answer else "Check in and recover a coat"
     draft = {"build_order": [dict(outcome="Check in and recover a coat", stories=[])]}
     access = [{"need": "Desk tablet", "supplier": "Volunteer lead", "deferred": False},
-              {"need": "Check the label printer at the venue.", "supplier": "", "deferred": True}]
+              {"id": "field-venue-printer", "need": "Check the label printer at the venue.",
+               "supplier": "the venue printer", "stand_in": "Print to a local PDF.", "deferred": True}]
     qualification = "Approve, only if the CSV includes each correction reason."
     review_question = "Where can people claim their coat?"
     counter = "Offer a printed claim lookup beside the existing desk."
@@ -681,8 +684,10 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
                 export = next(line.split("]")[0][1:] for line in proposal.splitlines()
                               if "An export lists each outstanding claim" in line)
                 return json.dumps({"answer": dict(reason="Link the queue", findings="One story gap remains.",
-                                                   unresolved_issue="Confirm the queue link after handover.",
-                                                   link=[dict(source=queue, targets=[export])])})
+                    unresolved_issue=("The export still needs a pickup queue reference." if review_reply == "repeat"
+                                      else "Confirm the queue link after handover."),
+                    finding_id="handover-link", same_as_previous=review_reply == "repeat",
+                    link=[] if review_reply == "repeat" else [dict(source=queue, targets=[export])])})
             walk = next(line.split("]")[0][1:] for line in proposal.splitlines() if '"kind":"walk"' in line)
             edits = [{"op": "amend", "id": walk, "node": {
                 "kind": "walk", "scenario": "Two volunteers recover a claim and return the coat",
@@ -718,10 +723,11 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
             answer = dict(reason="Exercise the original restart constraint", build_order=[], questions=[],
                           findings="The walk misses a tablet restart while the claim is still out.",
                           unresolved_issue="Link the pickup queue to the export." if loose_answer else "",
+                          finding_id="pickup-export" if loose_answer else "",
                           replaces=[{"source": ref[1:], "targets": ["export"] if loose_answer
                                      else ["export", "screen", "csv"]}],
                           **flat(edits))
-            if review_reply:
+            if review_reply in {"button", "other"}:
                 answer["questions"] = [dict(id="claim-desk", question=review_question,
                                             recommended_id="original", alternative_id="either", recommended="Original desk",
                                             recommended_means="Keep claims at their original desk.",
@@ -867,14 +873,23 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
                 assert run.step() == "B"
                 assert counter in render_person(spec, detailed=True)
         else:
-            assert run.step() == "L2-REVIEW"
+            if review_reply == "repeat":
+                run.close()
+                run = Run.reopen(product, provider, stale_user)
+                spec = SpecStore(run.store)
+            else:
+                assert run.step() == "L2-REVIEW"
             assert run.step() == "B"
         assert run.step() == "B"
         offered = frontdoor.state(product)["waitingFor"]["ask"]["proposal"]
         assert f"1. {delivery}" in offered and "1. 1." not in offered
         assert "### Demonstrations\nNone selected." in offered
         assert "Desk tablet — Volunteer lead" in offered
-        assert "field-2: Check the label printer at the venue. — Field check after delivery" in offered
+        assert "field-venue-printer: Check the label printer at the venue. — Field check after delivery" in offered
+        assert "Requires the venue printer. Local check: Print to a local PDF." in offered
+        if review_reply == "repeat":
+            assert frontdoor.state(product)["waitingFor"]["ask"]["delta"] == (
+                "The export still needs a pickup queue reference.")
         assert "field-1: Desk tablet — Volunteer lead" in offered
         if not loose_answer:
             assert "Keep claims in a local database" in offered.split("### Assumptions")[1]
@@ -893,7 +908,7 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
             assert "### Changes since the last offer" in summary and qualification in summary
             assert "The CSV omits any correction reason" in summary
             assert "Desk tablet — Volunteer lead" in summary
-            assert "field-2: Check the label printer at the venue. — Field check after delivery" in summary
+            assert "field-venue-printer: Check the label printer at the venue." in summary
             assert "Story has no promise linked yet: A volunteer can look for a lost claim" in summary
             updated = spec.snapshot().graph
             changed = [ref for ref, node in original_graph.nodes.items() if node != updated.nodes[ref]]
@@ -950,7 +965,9 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
         # The revised export still appears in the approved trace after the conditional B loop.
         assert any(expected_result in row["feature"]["text"] for row in pane["trace"][latest["revision"]])
         assert gitwork.git(product, "rev-parse", "HEAD") == initial_commit
-        expected_calls = ["REVIEW", "REVIEW", "REVIEW", "LEAD2-SPEC"] if loose_answer else ["REVIEW"]
+        expected_calls = ["REVIEW", "REVIEW"] if loose_answer else ["REVIEW"]
+        if loose_answer:
+            expected_calls += ([] if review_reply == "repeat" else ["REVIEW"]) + ["LEAD2-SPEC"]
         if review_reply == "other":
             expected_calls.append("LEAD2-SPEC")
         if loose_answer:

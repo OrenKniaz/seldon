@@ -91,14 +91,15 @@ def _offer_b(store, spec, cursor):
         if prior
         else ""
     )
-    review = store.read(cursor.review)["answer"] if cursor.review else {}
+    note = next((row["reason"] for _, _, row in reversed(store.records("lead2_planning_note"))
+                 if row["review"] == cursor.review), "")
     chat.request(
         store,
         "B",
         snapshot.revision,
         [*groups, chat.gate_group("B")],
         proposal=b_summary(snapshot.graph, plan, groups, {}, changes=changes),
-        summary=changes or review.get("unresolved_issue") or "Reviewed spec",
+        summary=changes or note or "Reviewed spec",
         plan=plan_ref,
         review=cursor.review,
     )

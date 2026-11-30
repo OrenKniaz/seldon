@@ -14,7 +14,7 @@ from ..states import LEAD2_RUN, advance as advance_run
 from . import build_brief, chat, replay
 from .build_brief import BOOLEAN, STRING as S
 from .graph import PROOF
-from .views import access_fields
+from .field_access import access_fields
 from .walk_record import CATEGORIES, current_walk, observation, release_notes, review_findings, save_walk
 
 OBSERVED = dict(outcome=choice("works", "broken", "can't-test-here"), reason=TEXT,

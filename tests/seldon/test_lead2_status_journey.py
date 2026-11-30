@@ -171,7 +171,10 @@ def test_kickoff_page_follows_the_plan_and_keeps_a_replay(tmp_path, monkeypatch,
             poster = next(line.split("]")[0][1:] for line in question["facts"]["Current proposal"].splitlines()
                           if "Print a wall poster" in line)
             answer.update(findings="The receiving lead sees the original count.", retire=[poster],
-                          access=[dict(need="Walk the real venue Wi-Fi.", supplier="Venue lead", deferred=False)],
+                          access=[dict(need="Walk the real venue Wi-Fi.", supplier="Venue lead", deferred=False),
+                                  dict(id="field-managed-login", need="Sign in with the venue identity provider.",
+                                       supplier="a venue identity-provider tenant and test accounts",
+                                       stand_in="Switch between seeded local logins.", deferred=True)],
                           option_retire=[dict(option_id="drop", ref=poster)],
                           questions=[dict(id="poster", recommended_id="keep", alternative_id="drop",
                               question="Do you still want the wall poster?", recommended="Keep the poster",
@@ -354,7 +357,10 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
         if question["kind"] == "LEAD2-STEER":
             assert builds == 3 and "field-router" in question["facts"]["Field checks"]
             steering.append("field")
-            return json.dumps(dict(work=["field-router"], questions=[]))
+            return json.dumps(dict(work=["field-router"], questions=[
+                dict(field_id="field-managed-login", question="Set up the venue identity provider now?",
+                     recommended="Keep local logins", recommended_means="Check the real tenant later.",
+                     alternative="Set up now", alternative_means="Supply a tenant and test accounts.")]))
         if question["kind"] == "WORK":
             if builds == 2 and repair_batch is None:
                 repair_batch, = question["facts"]["Repair records"].values()
@@ -579,6 +585,9 @@ module.exports = async () => {
         assert "### Not tested here" in state["waitingFor"]["ask"]["proposal"]
         assert "field-router · Check the venue router on two real phones. — Only the venue has that router." in state["waitingFor"]["ask"]["proposal"]
         assert "The actual router needs two real phones." not in state["waitingFor"]["ask"]["proposal"]
+        hosted = next(row for row in note["items"] if row["id"] == "field-managed-login")
+        assert hosted["label"] == "Not tested here" and not hosted["blocked"] and not hosted["fixable"]
+        assert "a venue identity-provider tenant and test accounts" in hosted["text"]
         item = next(row for row in note["items"] if row["label"] == "Not tested here")
         assert item["id"] == "field-1" and item["text"] == "Venue Wi-Fi was unavailable."
         assert state["waitingFor"]["subject"]["release"] == note["ref"]

@@ -13,6 +13,7 @@ from .planning_answers import _answer
 from .planning_edits import _add_words, _propose
 from .planning_gates import _offer_b
 from .planning_look import _look_reply
+from .planning_review import focused_findings
 from .store import SpecStore
 from .views import planning_facts
 
@@ -72,6 +73,9 @@ def _plan(store, spec, provider, cursor):
         if cursor.review:
             last_review = store.read(cursor.review)["answer"]
             facts["Focus on this unresolved issue"] = last_review.get("unresolved_issue")
+            previous = focused_findings(store)
+            facts["Previous finding ID"] = next(iter(previous), None)
+            facts["Previously focused findings by ID"] = previous
     if requested:
         reply = store.read(store.read(requested)["userWords"])
         facts["Owner answer ID"] = requested

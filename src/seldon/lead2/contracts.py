@@ -63,9 +63,16 @@ def typed_reply(body, schema):
         for row in answer.get("story", []) if isinstance(answer.get("story"), list) else ():
             if isinstance(row, dict) and row.get("core_job") is True:
                 row.update(nice=False, nice_why="")
-        for key in ("unresolved_issue", "idea_headline", "owner_person", "owner_answer"):
+        for key in ("unresolved_issue", "finding_id", "idea_headline", "owner_person", "owner_answer"):
             if key in fields and answer[key] is None:
                 answer[key] = ""
+        if "same_as_previous" in fields and answer["same_as_previous"] is None:
+            answer["same_as_previous"] = False
+        if isinstance(answer.get("access"), list):
+            answer["access"] = [
+                {"id": "", "stand_in": "", **row} if isinstance(row, dict) else row
+                for row in answer["access"]
+            ]
         for kind, key in (TITLED | {f"option_{k}": v for k, v in TITLED.items()}).items():
             if (isinstance(answer.get(kind), list)
                     and key in fields.get(kind, {}).get("items", {}).get("properties", {})):

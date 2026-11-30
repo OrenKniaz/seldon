@@ -5,6 +5,7 @@ from dataclasses import replace
 from .. import inference
 from ..planner_check import validate
 from . import chat
+from .field_access import merge_access
 from .planning_gates import _offer_a
 from .planning_look import _mock_options, _picked_mock, resolve_look
 from .planning_review import _finish_review
@@ -68,7 +69,7 @@ def _propose(store, spec, snapshot, answer_ref, answer, size, context, look):
     previous = store.read(plan_ref) if plan_ref else {}
     plan = {
         "build_order": previous.get("build_order", []),
-        "access": answer.get("access") or previous.get("access", []),
+        "access": merge_access(previous, answer.get("access", [])),
     }
     if order:
         plan.update(build_order=order, delivery_issues=issues)

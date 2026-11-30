@@ -6,14 +6,14 @@ from pathlib import Path
 from .. import desktop, features, gitwork, inference, lead
 from ..providers import Frozen
 from . import build_brief
-from .build_fields import _fields_for
+from .build_fields import _fields_for, deferred_fields
 from .build_return import _recover, _returned
 from .build_tasks import _answer, _scope_question, _task
 from .build_walk import _walk
 from .delivery_plan import _deliveries, _next_delivery, delivery_after
 from .delivery_plan import delivery_progress as delivery_progress
+from .field_access import access_fields
 from .graph import Delta
-from .views import access_fields
 
 
 def step(store, spec, provider, user):
@@ -46,7 +46,7 @@ def step(store, spec, provider, user):
     later = delivery_after(order, points[-1][2]) if last.get("demo") and points else None
     work = {}
     if last and not (later or done or repairs):
-        work = _task(store, provider, last, snapshot, fields)
+        work = _task(store, provider, last, snapshot, fields, deferred_fields(plan))
     if work is None:
         return
     task = f"Complete {later} · {order[later]}." if later else _work_text(work)

@@ -1,6 +1,6 @@
 """C9/C26: read builder field checks and the field access deferred at B."""
 
-from .views import access_fields
+from .field_access import access_fields
 
 
 def field_checks(delivery):
@@ -16,10 +16,13 @@ def field_checks(delivery):
     return fields
 
 
-def _fields_for(plan, last, answer=None):
-    deferred = {
+def deferred_fields(plan):
+    return {
         ref: {"check": row["need"], "why": row["supplier"] or "Requires field access."}
         for ref, row in access_fields(plan).items()
         if row.get("deferred")
     }
-    return field_checks(answer or {}) | field_checks(last) | deferred
+
+
+def _fields_for(plan, last, answer=None):
+    return field_checks(answer or {}) | field_checks(last) | deferred_fields(plan)

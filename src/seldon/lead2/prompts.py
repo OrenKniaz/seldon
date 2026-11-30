@@ -15,7 +15,7 @@ QUESTIONS = array(obj(**QUESTION_FIELDS))
 MOCKUPS = array(obj(id=TEXT, label=TEXT, means=TEXT, html=TEXT))
 PICK = obj(id={"type": "string"}, reason={"type": "string"})
 DELIVERY = array(obj(outcome=TEXT, stories=REFS))
-ACCESS = array(obj(need=TEXT, supplier={"type": "string"}, deferred={"type": "boolean"}))
+ACCESS = array(obj(id=TITLE, need=TEXT, supplier=TITLE, stand_in=TITLE, deferred=YES_NO))
 ALIGN_CHOICES = array(obj(question=TEXT, default=TEXT, recommended_means=TEXT, alternative=TEXT,
                           alternative_means=TEXT, her_words_quote={"type": "string"},
                           bet_why=TEXT, would_bet_she_picks_default=YES_NO,
@@ -26,7 +26,7 @@ ALIGN = obj(aligned=YES_NO, product_name=TEXT, idea_sentence=array({"type": "int
 STACK = obj(stack=SPEC_EDITS["design"], questions=QUESTIONS)
 LINKS = "\n".join(f"{kind} → {', '.join(sorted(b for a, b in LINEAGE | CONTEXT if a == kind))}"
                   for kind in sorted({a for a, _ in LINEAGE | CONTEXT}))
-REVIEW = obj(findings=TEXT, unresolved_issue={"type": "string"},
+REVIEW = obj(findings=TEXT, unresolved_issue=TITLE, finding_id=TITLE, same_as_previous=YES_NO,
              questions=array(obj(id=TEXT, recommended_id=TEXT, alternative_id=TEXT, **QUESTION_FIELDS)),
              **OPTION_FIELDS)
 TASK = {
@@ -36,6 +36,11 @@ and a short idea_headline using her words. Do not use the opening scene in place
 If the owner gives their name, put it in their person node and return its ref in owner_person. Otherwise use "".
 Walk one real job end to end: functions, roles, hosting,
 logins, backup, offline, permission, cost, and the key screen (device, language, direction, accessibility, style).
+Separate the locally deliverable job from the real setup. For hosting, a domain or HTTPS, third-party
+accounts, off-machine backups, or devices not available here, recommend the closest runnable local
+stand-in and a field check after delivery. Where this is a material choice, include an option to set up
+the real infrastructure now, naming what the owner would need to supply. A desire for eventual hosted
+access does not itself mean the owner has a provider or wants setup now.
 Preserve exact values, handoffs, races and recovery. For micro and small dreams, suggest the simplest stack.
 Offer one skippable look question (calm, playful, pro, or an app she loves) unless her words give a vibe.
 Put choices in questions even when assumed. Ask if a wrong guess matters and her words leave doubt.
@@ -59,11 +64,12 @@ In means, say what each adds and C's extra build time. Redraw all three after a 
 Give mockups [] for a product without a screen, or when asked to choose: return a shown id and why in pick.
 Only the owner's reply approves a look.""",
     "REVIEW": """Fix behavior and proof gaps. Agree executable local checks before Build, with fixtures and results.
-Resolve access before B. Use access for each field check that needs real people, devices or venues. Give the
-exact check in need and who or what can supply it in supplier. If the owner can do an unavailable check after
-delivery, mark it deferred so B can show the field ID they are agreeing to. Raise a material choice if waiting
-would change the scope. Include needs raised by the owner even when local fixtures cover the main story.
-Give unresolved_issue only for an issue still blocking the build, else "". Ask only a material choice.
+Keep agreed field checks out of local proof and build blockers. If a finding concerns an existing field
+check, use its field ID. For a new blocking finding, use a stable short finding_id, reusing shown IDs.
+Answer same_as_previous yes (true) if it is the same unresolved condition as the previous finding, even
+if the wording or proposed fix differs. Give unresolved_issue and finding_id "" when no blocker remains.
+For a repeated finding, carry it to notes or offer a concrete material owner choice that hasn't been asked.
+Use the finding ID as the question ID for an owner choice about that finding.
 For id "pickup" with recommended_id "counter" or alternative_id "locker", use those IDs in option_id.
 New refs belong to their option. Keep access [] unless changed.""",
 }
@@ -84,20 +90,33 @@ PROMISE_GUIDE = """Give each promise an action, result and failure condition. Li
 checks executable with disposable data. Cover every role, real restart and switching accounts for pending actions.
 For every multi-user story, plan simultaneous actions on the same data and verify other open sessions see changes
 without Refresh. Name deliberate exceptions as release-note limits. Fit 44px targets and results at 390 × 844.
-Give access needs and suppliers ("" means unavailable), or [] to keep them. Defer only by agreement."""
+For each unavailable external dependency (hosting, domain/HTTPS, third-party accounts, off-machine
+backup, devices, venues), give access with a stable field ID (e.g. field-hosted-sign-in), exact real-world
+check in need, prerequisite or setup in supplier, and the closest executable local stand_in. Reuse its ID
+in later edits. Mark deferred for B approval unless the owner explicitly elects setup now. Keep local
+promises, failure conditions, build order and walkthrough scoped to the local stand-in. E.g. test four
+real local logins and recovery with disposable data. Put managed authentication, public HTTPS and the
+off-machine restore in their field checks with the actual setup required. Do not count a local check as
+hosted proof. For setup now, surface any missing prerequisite as a concrete owner choice before B.
+Report changed access rows only, or [] to keep them."""
 
 def question(kind, words, current, *, qualification=None, **facts):
     if qualification:
         fields = dict(amendments=array(obj(ref=TEXT, result=TEXT, not_met_if=TEXT)),
-                      assumptions=array(obj(ref=TEXT, decision=TEXT)), retire=REFS, owner_answer=TITLE)
+                      assumptions=array(obj(ref=TEXT, decision=TEXT)), retire=REFS, owner_answer=TITLE,
+                      access=ACCESS)
         prompt = ("Use shown refs for promises and assumptions changed by the B condition. Put the change "
                   "in their result and failure condition or revised decision. For an explicit removal, give its "
-                  "ref in retire and cite the Owner answer ID. Keep unrelated clauses verbatim.")
-        facts = {"B condition": qualification, "Owner answer ID": facts.get("Owner answer ID")}
+                  "ref in retire and cite the Owner answer ID. Keep unrelated clauses verbatim. "
+                  "If the reply changes field access, update only those shown access IDs, naming "
+                  "the prerequisites of any setup the owner elects now.")
+        facts = {"B condition": qualification, "Owner answer ID": facts.get("Owner answer ID"),
+                 "Proposed access needs": facts.get("Proposed access needs")}
     elif "Owner answer ID" in facts:
-        fields = {**SPEC_EDITS, "owner_answer": TITLE}
+        fields = {**SPEC_EDITS, "owner_answer": TITLE, "access": ACCESS}
         prompt = ("Apply only the owner's reply and cite its ID in owner_answer for any explicit removal. Preserve recorded choices "
-                  "and unrelated nodes and links.\n\n" + EDIT_GUIDE)
+                  "and unrelated nodes and links. Change access only for shown field IDs affected by the reply.\n\n"
+                  + EDIT_GUIDE)
     else:
         prompt = TASK[kind]
         if kind == "LEAD2-STACK":

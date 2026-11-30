@@ -4,6 +4,7 @@ from ..store import encode
 from .contracts import NODE_BODIES
 from .delivery_plan import delivery_name
 from .evidence import promise_status
+from .field_access import access_fields
 from .graph import Delta, review_issues
 from .store import SpecStore
 
@@ -73,10 +74,6 @@ def b_changes(before, after, prior, current):
     return "\n".join(changes) or "No changes to promises, build order or access needs."
 
 
-def access_fields(plan):
-    return {f"field-{i}": row for i, row in enumerate(plan.get("access", []), 1)}
-
-
 def b_summary(graph, plan, groups, picked, *, changes=""):
     order = plan["build_order"]
     results = {ref: node for ref, node in graph.nodes.items() if node["kind"] == "promise"}
@@ -90,9 +87,18 @@ def b_summary(graph, plan, groups, picked, *, changes=""):
     defaults = [f"- {node['decision']} — {node['words']}" for node in graph.nodes.values()
                 if node.get("owner_choice") is False]
     gaps = review_issues(graph)
-    access = [f"- {ref}: {row['need']} — " +
-              ("Field check after delivery" if row.get("deferred") else row["supplier"].strip() or "Can't test here")
-              for ref, row in access_fields(plan).items()]
+    access = []
+    for ref, row in access_fields(plan).items():
+        text = f"- {ref}: {row['need']} — "
+        if row.get("deferred"):
+            text += "Field check after delivery"
+            if row["supplier"]:
+                text += f". Requires {row['supplier']}"
+        else:
+            text += row["supplier"].strip() or "Can't test here"
+        if stand_in := row.get("stand_in"):
+            text += f". Local check: {stand_in}"
+        access.append(text)
     return "\n".join(["### Promises", *promises, "", "### Build order",
                       *(f"{i}. {delivery_name(item)}" for i, item in enumerate(order, 1)),
                       "", "### Demonstrations", *(demos or ["None selected."]),

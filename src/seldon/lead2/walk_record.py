@@ -93,6 +93,11 @@ def save_walk(store, target, snapshot, last, stories, chosen, prior, request, ev
     for key, limit in fields.items():
         notes.append(store.record("lead2_release_item", {**stamp, "kind": "untested", "source": request["delivery"],
             "finding": key, "reason": f"{limit['check']} — {limit['why']}", "stories": [], "build_limit": True}))
+    approved_review = store.read(store.cursor().B)["subject"].get("review")
+    for ref, _, finding in store.records("lead2_planning_note"):
+        if finding["review"] == approved_review and finding["id"] not in fields:
+            notes.append(store.record("lead2_release_item", {**stamp, "kind": "untested", "source": ref,
+                "finding": finding["id"], "reason": finding["reason"], "stories": [], "build_limit": True}))
     walk = store.record("lead2_walk", {**stamp, "target": target, "final": last["outcome"] == "done",
         "stories": stories, "results": results, "notes": notes, "suite": replay.capture(workspace, last["candidate"]),
         "guide_text": guide_text, "launch": launch_recipe(evidence, files) or prior.get("launch"),
