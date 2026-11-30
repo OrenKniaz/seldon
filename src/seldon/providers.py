@@ -196,10 +196,14 @@ def codex_command(setup, config, folder, worker, session, images):
     options = ['project_doc_max_bytes=0', 'developer_instructions=""', 'web_search="disabled"',
                'model_instructions_file=' + encode(str(folder / "instructions.txt"))]
     options += [key + '=false' for key in ('skills.include_instructions', 'skills.bundled.enabled',
-        'plugins._default.enabled', 'features.apps', 'features.multi_agent', 'features.memory_tool',
+        'plugins._default.enabled', 'features.apps', 'features.memory_tool',
         'features.sleep_tool', 'tools.update_plan.enabled')]
+    options.append('features.multi_agent=' + encode(bool(config.get("lead") or config.get("nativeHelpers"))))
+    if config.get("nativeHelpers"):
+        options += ['agents.default_subagent_model="gpt-6.1-sol"',
+                    'agents.default_subagent_reasoning_effort="medium"']
     if config.get("lead"):
-        native = ('features.multi_agent', 'skills.include_instructions', 'skills.bundled.enabled')
+        native = ('skills.include_instructions', 'skills.bundled.enabled')
         options = [opt for opt in options if opt.partition("=")[0] not in native]
         options.extend(key + '=true' for key in native)
     if not (worker or config.get("walk") or config.get("persist")):
@@ -326,6 +330,8 @@ class Provider:
         worker = question["kind"] == "WORK"
         if worker:
             cwd = Path(question["execution"]["cwd"])
+            if name == "codex" and fresh and question["execution"].get("nativeHelpers"):
+                config["nativeHelpers"] = True
         if worker and not question.get("renderContext", {}).get("lead2"):
             if question["execution"].get("lead"):
                 config["lead"] = True
@@ -373,6 +379,9 @@ class Provider:
                         SELDON_PREVIEW_RECIPE=str(Path(evidence) / "preview-launch.json"),
                         SELDON_WALK_SILENCE_MS=str(int(silence * 1000)))
             temp.update({key: evidence for key in ("TMP", "TEMP", "TMPDIR")})
+        if question["kind"] == "WORK" and (evidence := question["execution"].get("evidence")):
+            Path(evidence).mkdir(parents=True, exist_ok=True)
+            temp["SELDON_EVIDENCE_DIR"] = evidence
         previous = question["execution"].get("session")
         baseline = codex_total(previous) if silence is not None and name == "codex" else None
         result = execute(invocation["command"], invocation["cwd"], invocation["timeout"],

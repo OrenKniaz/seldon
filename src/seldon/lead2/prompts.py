@@ -56,7 +56,9 @@ together on a populated screen and use the same treatment wherever that state ap
 In means, say what each adds and C's extra build time. Redraw all three after a mix or a missing screen.
 Give mockups [] for a product without a screen, or when asked to choose: return a shown id and why in pick.
 Only the owner's reply approves a look.""",
-    "REVIEW": """Fix behavior and proof gaps. Put future checks in the spec and real venue needs in access.
+    "REVIEW": """Fix behavior and proof gaps. Agree executable local checks before Build, with fixtures and results.
+Use access for field checks that need real people, devices or venues. Use need for the exact check and supplier
+for who or what is missing. Set deferred only when those checks can wait for the owner under the accepted scope.
 Give unresolved_issue only for an issue still blocking the build, else "". Ask only a material choice.
 For id "pickup" with recommended_id "counter" or alternative_id "locker", use those IDs in option_id.
 New refs belong to their option. Keep access [] unless changed.""",
@@ -75,7 +77,7 @@ change only to its option. General plan approval is not a choice to remove a par
 Retire once and leave old links alone. To copy a shown promise's proof links to a declared replacement,
 use replaces: {{"source":"v1","targets":["new-save"]}}. Otherwise use []."""
 PROMISE_GUIDE = """Give each promise an action, result and failure condition. Link it to design and observable
-checks. Cover every role and interruptions, including real restart and switching accounts for pending actions.
+checks executable with disposable data. Cover every role, real restart and switching accounts for pending actions.
 For every multi-user story, plan simultaneous actions on the same data and verify other open sessions see changes
 without Refresh. Name deliberate exceptions as release-note limits. Fit 44px targets and results at 390 × 844.
 Give access needs and suppliers ("" means unavailable), or [] to keep them. Defer only by agreement."""

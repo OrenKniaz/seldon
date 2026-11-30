@@ -3,7 +3,7 @@
 from dataclasses import replace
 from pathlib import Path
 
-from .. import desktop, gitwork, inference, lead
+from .. import desktop, features, gitwork, inference, lead
 from ..processes import reconcile_call
 from ..providers import Frozen
 from ..states import LEAD2_BUILT, LEAD2_READY, LEAD2_RUN, LEAD2_WALK, advance
@@ -35,10 +35,15 @@ def step(store, spec, provider, user):
     if demo and not repairs and last.get("outcome") != "done":
         return _walk(store, store.read(demo).get("return", cursor.leadReturn), demo)
     done = last.get("outcome") == "done"
-    task = "" if done else _task(store, provider, last, snapshot)
+    plan = store.read(approval["subject"]["plan"])
+    order, demos = _deliveries(store, approval)
+    fields = build_brief.field_checks(last) | build_brief.field_checks({"field_checks": build_brief.planned_fields(plan)})
+    later = list(order)[points[-1][2]["index"]:] if last.get("demo") and points else []
+    task = (f"Complete {later[0]} · {order[later[0]]}." if later else
+            _task(store, provider, last, snapshot, fields) if last and not done and not repairs else "")
     if task is None:
         return
-    if not task and snapshot.revision == before.revision and not repairs:
+    if last and not task and snapshot.revision == before.revision and not repairs:
         with store.transaction():
             if spec.snapshot().revision == snapshot.revision and not _scope_question(store, spec):
                 ref = cursor.leadReturn
@@ -47,21 +52,25 @@ def step(store, spec, provider, user):
                     store.cursor(replace(store.cursor(), leadReturn=ref))
                 _walk(store, ref, None, last.get("repairs", []))
         return
-    task = task or "Apply only the approved changes or selected repairs below. Keep field checks for C."
-    order, demos = _deliveries(store, approval)
     next_demo = next((ref for ref in demos if ref not in {row.get("delivery") for _, _, row in points}), None)
     intermediate = next_demo and next_demo != next(reversed(order)) and not repairs
-    prompt = (f"Continue: {task}" if session else
-              build_brief.brief(snapshot.graph, order, demos, store.read(cursor.kickoff)["words"]))
-    facts = {"Delivery references": order, "Chosen demo references": demos,
-             "Already declared field checks": build_brief.field_checks(last)}
+    kickoff = store.read(cursor.kickoff)
+    prompt = ("Finish the local proof for the work below." if session else
+              build_brief.brief(snapshot.graph, order, demos, kickoff["words"]))
+    facts = {"Delivery references": order, "Chosen demo references": demos, "Field checks for C": fields,
+             **({"Local work to finish": task} if task else {})}
+    helpers = features.enabled("lead2Helpers") and kickoff["setup"].get(
+        "providers", {}).get("build", {}).get("provider", "codex") == "codex"
+    if helpers:
+        facts["Native helpers"] = ("Use gpt-6.1-sol at medium for overlapping UI templates, checks/, or read-only review. "
+            "Parent owns shared files, interfaces and integration. Give each helper its own disposable database, "
+            "port and evidence directory. Join all helpers before integrated proof and report their work and elapsed time.")
     if store.records("lead2_approved_mock") and (look := desktop.stage_mock(cursor.scratch, workspace)):
         facts["Approved look"] = look
     if intermediate:
         facts["Next return"] = f"Return partial at {next_demo}, with that ID in delivery_id, before later work."
-        plan = store.read(approval["subject"]["plan"])["build_order"]
         facts["Delivery stories"] = {ref: [snapshot.graph.nodes[s]["story"] for s in row.get("stories", ())
-                                          if s in snapshot.graph.nodes] for ref, row in zip(order, plan)}
+                                          if s in snapshot.graph.nodes] for ref, row in zip(order, plan["build_order"])}
     if repairs:
         facts["Repair records"] = {ref: {**row, "findings": {key: store.read(obs) for key, obs in row["observations"].items()}}
                                    for ref, row in repairs.items()}
@@ -70,7 +79,8 @@ def step(store, spec, provider, user):
             before.graph, snapshot.graph).describe(references=True) or ["Apply the owner's current wording."]
     question = build_brief.question("WORK", build_brief.WORK, prompt, **facts)
     question["execution"] = {"cwd": str(workspace), "session": session, "lead": cursor.B,
-                             "revision": snapshot.revision, "feedback": list(repairs)}
+                             "revision": snapshot.revision, "feedback": list(repairs), "nativeHelpers": helpers,
+                             "evidence": str(Path(cursor.scratch) / "build-evidence")}
     try:
         inference.call(store, provider, question, normalise=build_brief.normalise,
                        consume=lambda ref, answer: _returned(store, spec, ref, answer, session))
@@ -142,7 +152,7 @@ def _answer(store, spec, user, ref):
         if item["gate"] == "Build question":
             field = item["subject"].get("field_question")
             store.record("lead2_build_direction", {"source": item["subject"]["source"], "reply": raw,
-                "work": "" if field else words, "field_question": field})
+                "work": "" if field else words, "field_question": field, "ids": item["subject"].get("work_ids", [])})
         elif (spec.snapshot(revision).parent == spec.snapshot().revision and not reply.get("words")
               and not any(c["text"] for c in choices)
               and any(c["group"] == chat.ROUND and c["optionId"] == chat.APPROVE for c in choices)):
@@ -153,43 +163,34 @@ def _answer(store, spec, user, ref):
         else:
             store.record("lead2_scope_declined", {"proposal": revision, "reply": raw})
 
-def _task(store, provider, last, snapshot):
-    if not last or last["outcome"] == "done":
-        return "finish the remaining work"
-    if last["outcome"] == "partial" and last.get("demo"):
-        return last["note"]
+def _task(store, provider, last, snapshot, fields):
     source = store.cursor().leadReturn
-    for _, _, advice in reversed(store.records("lead2_build_direction")):
-        if advice["source"] == source and "work" in advice:
-            return advice["work"] or ("" if advice.get("field_question") else "Continue the local work.")
-    fields = build_brief.field_checks(last)
-    local = {row["id"]: row["check"] for row in last.get("remaining", ()) if row["id"] not in fields}
+    directions = [row for _, _, row in store.records("lead2_build_direction")]
+    spent = {key for row in directions for key in row.get("ids", [])}
+    local = {row["id"]: row["check"] for row in last.get("remaining", ())
+             if row["id"] and row["check"] and row["id"] not in fields}
+    for advice in reversed(directions):
+        if advice["source"] == source:
+            return "\n".join(f"{key}: {local[key]}\n{advice['work']}" for key in advice.get("ids", []) if key in local)
+    local = {key: check for key, check in local.items() if key not in spent}
+    if not local and last["outcome"] != "blocked":
+        return ""
     facts = {"Builder report": last["note"], "Local work": local, "Field checks": fields,
              "Accepted spec": list(snapshot.graph.nodes.values())}
-    task = ("Return work by shown ID. Field checks go to the walk and C as limits. "
-            "Do not propose the same proof in new words. Use new_checks only for distinct, necessary local checks. "
-            "If nothing local remains, give empty lists. Ask a question with options only when the owner must "
-            "decide. Name its field_id if asking the owner to test on their phone now or accept that limit. "
-            "Either choice keeps field proof with the owner.")
+    task = ("Choose only shown local work IDs for newly actionable implementation or executable proof. "
+            "Leave the independent walk to the walker. Ask only for an owner decision essential to chosen work "
+            "or to a blocked delivery. Give its field_id when it is a field decision.")
     _, answer = inference.call(store, provider, build_brief.question("LEAD2-STEER", build_brief.STEER, task, **facts),
                                normalise=build_brief.normalise)
     fields_asked = {row["field_id"] for row in answer["questions"] if row["field_id"] in fields}
+    ids = [] if fields_asked else list(dict.fromkeys(key for key in answer["work"] if key in local))
     groups = [g for g in chat.product_groups(answer["questions"]) if len(g["options"]) >= 2]
     if groups:
         chat.request(store, "Build question", snapshot.revision, groups, proposal=last["note"],
-                     summary=groups[0]["question"], source=source, field_question=sorted(fields_asked))
+                     summary=groups[0]["question"], source=source, field_question=sorted(fields_asked), work_ids=ids)
         return None
-    new = answer["new_checks"]
-    if fields and new:
-        ask = build_brief.question("LEAD2-STEER", build_brief.obj(matches=build_brief.MATCH),
-            "For each proposed check in order, say equivalent true or false against the field checks. "
-            "If true, return the existing field ID. A different wording does not make a check new.",
-            **{"Proposed checks": new, "Field checks": fields})
-        _, match = inference.call(store, provider, ask)
-        new = [check for check, row in zip(new, match["matches"]) if not row["equivalent"] and not row["field_id"]]
-    work = "\n".join([*(local[key] for key in answer["work"] if key in local), *new])
-    store.record("lead2_build_direction", {"source": source, "work": work, "field_question": bool(fields)})
-    return work if fields or work else "Continue the local work."
+    store.record("lead2_build_direction", {"source": source, "work": "", "ids": ids})
+    return "\n".join(f"{key}: {local[key]}" for key in ids)
 
 def _recover(store, spec, last):
     attempts = lead.attempts(store, store.cursor().B)
@@ -214,8 +215,6 @@ def _returned(store, spec, source, answer, session):
     execution = store.read(store.read(attempt)["question"])["execution"]
     delivered = [] if store.read(source).get("interrupted") else execution["feedback"]
     selected = {key for ref in delivered for key in store.read(ref)["defects"]}
-    if any(row["finding"] not in selected for row in answer["fixes"]):
-        inference.correct(store, source, answer, ["Use the exact finding IDs: " + ", ".join(sorted(selected))])
     session = next((row["session"] for _, _, row in reversed(store.records("call_session"))
                     if row["attempt"] == attempt), session)
     revision = execution["revision"]
@@ -235,12 +234,9 @@ def _returned(store, spec, source, answer, session):
     updated = {row["promise"] for row in code_map}
     retained, _ = _code_map(graph, entries, [row for row in last.get("code_map", []) if row["promise"] not in updated])
     outcome = answer["outcome"]
-    fields = build_brief.field_checks(last) | build_brief.field_checks(answer)
-    if fields and not answer["remaining"] and not demo and outcome == "partial":
-        outcome = "done"
-    if outcome == "partial" and not demo and not answer["remaining"]:
-        inference.correct(store, source, answer,
-                          ["Keep going: return done, or blocked only with a question the person must answer."])
+    plan = store.read(store.read(cursor.B)["subject"]["plan"])
+    fields = build_brief.field_checks(answer) | build_brief.field_checks(last) | build_brief.field_checks(
+        {"field_checks": build_brief.planned_fields(plan)})
     if answer.get("correction_note"):
         errors.append(answer["correction_note"])
     fixes = {key: {"candidate": candidate} for key in sorted(selected)}

@@ -10,13 +10,16 @@ from .views import _details, _stories
 STRING = {"type": "string"}
 BOOLEAN = {"type": "boolean"}
 WORK = obj(outcome=choice("done", "partial", "blocked"), note=TEXT, acknowledged=BOOLEAN, delivery_id=STRING,
-           remaining=array(obj(id=TEXT, check=TEXT)), field_checks=array(obj(id=TEXT, check=TEXT, why=TEXT)),
+           remaining=array(obj(id=STRING, check=STRING)), field_checks=array(obj(id=TEXT, check=TEXT, why=TEXT)),
            code_map=array(obj(promise=STRING, modules=REFS, tests=REFS)),
            fixes=array(obj(finding={"type": "string", "pattern": r"^r[0-9]+(?::[0-9]+)?$"},
                            cause=STRING, modules=REFS, tests=REFS)))
-STEER = obj(work=REFS, new_checks=REFS, questions=array(obj(field_id=STRING, question=TEXT, recommended=TEXT, recommended_means=TEXT,
+STEER = obj(work=REFS, questions=array(obj(field_id=STRING, question=TEXT, recommended=TEXT, recommended_means=TEXT,
                                                alternative=TEXT, alternative_means=TEXT)))
-MATCH = array(obj(equivalent=BOOLEAN, field_id=STRING))
+
+def planned_fields(plan):
+    return [{"id": f"field-{i}", "check": row["need"], "why": row["supplier"] or "Requires field access."}
+            for i, row in enumerate(plan.get("access", []), 1) if row.get("deferred")]
 
 def field_checks(delivery):
     return {row["id"] if isinstance(row, dict) else f"field-{i}":
@@ -44,7 +47,8 @@ def brief(graph, order, demos, kickoff):
             for case in graph.follow(ref) | {b for a, b in graph.links if a == ref}
             if graph.nodes[case]["kind"] in ("check", "walk")}
     if hard:
-        lines += ["Test these yourself before you return done", *(_details(n) for r, n in graph.nodes.items() if r in hard)]
+        lines += ["Test these yourself before you return done",
+                  *(f"{r}: {_details(n)}" for r, n in graph.nodes.items() if r in hard)]
     lines += ["Design and stack", *(f"{n['decision']} — {n['words'] if 'owner_choice' in n else n['reason']}"
                                     for n in graph.nodes.values() if n["kind"] == "design"),
               *(n["contract"] for n in graph.nodes.values() if n["kind"] == "interface"),

@@ -327,19 +327,15 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
     def build_and_walk(question):
         nonlocal builds, repair_batch
         if question["kind"] == "LEAD2-STEER":
-            assert builds == 3
-            fields = question["facts"]["Field checks"]
-            assert "field-router" in fields
-            if "Proposed checks" in question["facts"]:
-                assert question["facts"]["Proposed checks"] == ["Measure the connection at the door."]
-                steering.append("clarified")
-                return json.dumps(dict(matches=[dict(equivalent=True, field_id="field-router")]))
-            steering.append("steered")
-            return json.dumps(dict(work=["field-router"], new_checks=["Measure the connection at the door."], questions=[]))
+            if builds == 1:
+                steering.append("restore")
+                return json.dumps(dict(work=["work-restore", "work-unknown"], questions=[]))
+            assert builds == 3 and "field-router" in question["facts"]["Field checks"]
+            steering.append("field")
+            return json.dumps(dict(work=["field-router"], questions=[]))
         if question["kind"] == "WORK":
             if builds == 2 and repair_batch is None:
                 repair_batch, = question["facts"]["Repair records"].values()
-                return json.dumps(dict(outcome="done", fixes=[dict(finding="the wrong count")]))
             builds += 1
             workspace = Path(question["execution"]["cwd"])
             assert mock in (workspace / ".seldon/design/approved-mock.html").read_text(encoding="utf-8")
@@ -354,11 +350,12 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
                     ref, _, result = line.partition(": ")
                     if result in ("See the same count", "The CSV contains the count"):
                         promises[result] = ref
-                return json.dumps(dict(outcome="partial", acknowledged=True,
-                                       note="Waiting for Seldon's walk."))
+                return json.dumps(dict(outcome="partial", acknowledged=True, note="The fixture is ready.",
+                                       fixes=[dict(finding="r9999")],
+                                       remaining=[dict(id="work-restore", check="Prove the restored count locally.")]))
             if builds == 2:
                 (workspace / ".gitignore").write_text(".seldon/\n", encoding="utf-8")
-                assert "Keep going: return done" in question["prompt"]
+                assert question["facts"]["Local work to finish"] == "work-restore: Prove the restored count locally."
                 live = read_status()
                 assert live["timeCost"]["active"] == "build" and live["timeCost"]["activeStartedAt"]
                 assert ("Safe handoff", "building") in [tuple(x) for x in live["frames"][-1]["features"]]
@@ -373,7 +370,8 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
 """, str(browser), page], check=True)
             if builds == 3:
                 batch = repair_batch
-                assert all(key in question["prompt"] for key in batch["findings"])
+                rendered, _ = providers.render_question(question)
+                assert all(key in rendered for key in batch["findings"])
                 findings = list(batch["findings"].values())
                 assert any(row.get("wrong_or_lost_result") and "14 places instead of 15" in row["reason"]
                            for row in findings)
@@ -390,11 +388,12 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
                 "HTTPServer((sys.argv[1], int(sys.argv[2])), SimpleHTTPRequestHandler).serve_forever()\n",
                 encoding="utf-8")
             (workspace / "export.py").write_text("# CSV export entry point\n", encoding="utf-8")
-            return json.dumps(dict(outcome="blocked" if builds == 3 else "done", acknowledged=True,
+            return json.dumps(dict(outcome={2: "partial", 3: "blocked"}.get(builds, "done"), acknowledged=True,
+                remaining=[dict(id="work-restore", check="Check the restored count again.")] if builds == 2 else [],
                 field_checks=[dict(id="field-router", check="Check the venue router on two real phones.",
                     why="Only the venue has that router.")] if builds in (2, 3) else [], correction_note="",
                 fixes=[dict(finding=key, cause="index.html", modules=["index.html"], tests=[])
-                       for key in batch["findings"]] if builds == 3 else [],
+                       for key in [*batch["findings"], "r9999"]] if builds == 3 else [],
                 code_map=[
                     dict(promise=promises["See the same count"], modules=["index.html", "ledger.py"], tests=[]),
                     dict(promise=promises["The CSV contains the count"],
@@ -438,13 +437,25 @@ module.exports = async () => {
   await session([process.env.SELDON_TEST_PYTHON || 'python', 'ledger.py', '127.0.0.1', '{port}'], {
     name: 'jo', preview: true,
     seed: data => fs.writeFileSync(path.join(data, 'count.txt'), '15'),
-    check: async ({page, dataDir, url}) => {
+    populate: async ({page, url}) => {
       first = url;
       assert.match(await page.locator('h1').innerText(), /places/);
+    },
+    check: async ({dataDir}) => {
+      const proof = path.join(process.env.SELDON_EVIDENCE_DIR, 'jo-390.png');
+      await fs.promises.access(proof);
       fs.appendFileSync(path.join(dataDir, 'count.txt'), ' confirmed');
     },
     afterRestart: async ({page, dataDir}) => {
       await assert.rejects(fetch(first));
+      assert.match(await page.locator('h1').innerText(), /places/);
+      assert.equal(fs.readFileSync(path.join(dataDir, 'count.txt'), 'utf8'), '15 confirmed');
+    },
+    restore: async ({dataDir, restored}) => {
+      assert.notEqual(dataDir, restored);
+      fs.copyFileSync(path.join(dataDir, 'count.txt'), path.join(restored, 'count.txt'));
+    },
+    afterRestore: async ({page, dataDir}) => {
       assert.match(await page.locator('h1').innerText(), /places/);
       assert.equal(fs.readFileSync(path.join(dataDir, 'count.txt'), 'utf8'), '15 confirmed');
     }
@@ -526,7 +537,7 @@ module.exports = async () => {
     with closing(Run.reopen(product, Provider(), wait)) as run:
         assert run.run().state == "C", run.store.records("lead2_fault")
         assert repair_batch and builds == 3 and visits == [{"must", "should"}]
-        assert steering == ["steered", "clarified"]
+        assert steering == ["restore", "field"]
         replay, = run.store.records("lead2_replay")
         assert replay[2]["passed"] and len(replay[2]["observations"]) == 3
         proof = read_status()["proof"]

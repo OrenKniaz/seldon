@@ -18,7 +18,7 @@ import os
 
 
 # Features still on trial: off unless SELDON_ON names them (an A/B has not decided yet).
-TRIAL = {"prompts2", "judgeEvidence", "plannerBrief"}
+TRIAL = {"prompts2", "judgeEvidence", "plannerBrief", "lead2Helpers"}
 
 
 def _names(var):
