@@ -187,7 +187,7 @@ def _rows(spec, revision, commit):
                     if key in children and item["kind"] == "check"],
             walks=[_cell(item, "scenario", "interruption") for key, item in graph.nodes.items()
                    if key in children and item["kind"] == "walk"],
-            modules=[_cell(item, "decision", "reason", "words") for key, item in graph.nodes.items()
+            modules=[{"id": key, **_cell(item, "decision", "reason", "words")} for key, item in graph.nodes.items()
                      if key in children and item["kind"] == "design"],
             status=statuses[ref],
         ))
@@ -302,10 +302,10 @@ def status(store):
                if decision and live["activity"] == "Waiting on you" else None)
     return {"idea": idea, "frames": frames, "waiting": waiting, "timeCost": time_and_cost(store),
             "mockups": mock_cards(cursor.scratch, decision, store.records("lead2_approved_mock")),
-            "releaseNotes": release_notes(store, run) if run else None, "proof": _proof(store, revision, run),
+            "releaseNotes": release_notes(store, run) if run else None, "proof": _proof(store, spec, revision, run),
             "trace": {ref: _rows(spec, ref, cursor.candidate) for ref in {f["revision"] for f in frames}}}
 
-def _proof(store, revision, run):
+def _proof(store, spec, revision, run):
     history = [read_walk(store, ref, row) for ref, _, row in store.records("lead2_walk")
                if row["revision"] == revision and "results" in row]
     if not history:
@@ -314,8 +314,26 @@ def _proof(store, revision, run):
     rows = observations(store, shown)
     target = store.read(shown["target"])
     delivery = store.read(target["delivery"])
-    defects = {}
+    defects, shots = {}, {}
+    for row in sorted(rows.values(), key=lambda row: int(row["ref"][1:])):
+        if artifact := row.get("artifact"):
+            for story in row.get("stories", ()):
+                shots.setdefault(story, {})[artifact] = {"artifact": artifact, "candidate": row["candidate"]}
+    ends = store.records("attempt_end")
+    finished = {body["result"]: body.get("finishedAt") for _, _, body in ends}
+    work = {ref for ref, _, body in store.records("attempt") if body["operation"] == "WORK"}
+    steps = []
     for walked in history:
+        walk_target = store.read(walked["target"])
+        if walk_target.get("prior"):
+            delivery_ref = walk_target["delivery"]
+            number = int(delivery_ref[1:])
+            at = next((body.get("finishedAt") for ref, _, body in ends
+                       if body["attempt"] in work and int(body["attempt"][1:]) < number < int(ref[1:])), None)
+            steps.append(dict(kind="fix", ref=delivery_ref, candidate=walked["candidate"], at=at))
+        steps.append(dict(kind="rewalk" if walk_target.get("prior") else "walk",
+                          ref=walked["ref"], candidate=walked["candidate"],
+                          at=finished.get(walked.get("source"))))
         for key, row in observations(store, walked).items():
             if row.get("outcome") != "broken" and not row.get("wrong_or_lost_result") and key not in defects:
                 continue
@@ -325,17 +343,39 @@ def _proof(store, revision, run):
     recheck = next((row for ref, _, row in reversed(store.records("lead2_replay"))
                     if int(ref[1:]) > int(shown["ref"][1:]) and row["candidate"] == store.cursor().candidate
                     and row["revision"] == revision), {})
+    offer_ref, offer = next(((ref, row) for ref, _, row in reversed(store.records("decision_request"))
+                             if row["gate"] == "C" and row["subject"].get("walk") == shown["ref"]), ("", {}))
+    accepted_at = next((row.get("receivedAt") for _, _, row in reversed(store.records("user_words"))
+                        if accepted and offer_ref and row.get("request") == offer_ref and not row.get("rejected")), None)
+    graph = spec.snapshot(revision).graph
+    people = {}
+    for node in graph.nodes.values():
+        if node["kind"] == "person" and node.get("name"):
+            people.setdefault(node["role"], []).append(node["name"])
+    stories = {ref: {**story, "people": [
+        {"name": name, "role": role} for role in story["roles"] for name in people.get(role, [role])
+    ]} for ref, story in shown["stories"].items()}
+    design = {}
+    for ref, node in graph.nodes.items():
+        if node["kind"] == "design":
+            upstream = graph.follow(ref, upstream=True)
+            design[ref] = {**_cell(node, "decision", "reason", "words"), "decision": node["decision"],
+                           "ownerChoice": node.get("owner_choice") is True,
+                           "stories": sorted(key for key in upstream if graph.nodes[key]["kind"] == "story"),
+                           "promises": sorted(key for key in upstream if graph.nodes[key]["kind"] == "promise")}
     return dict(revision=revision, candidate=shown["candidate"], current=run is not None, walk=shown["ref"],
                 approval="Scripted acceptance" if accepted.get("scripted") else "Accepted by you" if accepted else "",
                 launch=bool(shown["launch"]), guide=owner_steps(shown["guide_text"], store.cursor().scratch),
-                stories=shown["stories"], notes=release_notes(store, shown), walks=len(history),
+                stories=stories, notes=release_notes(store, shown), design=design,
+                steps=steps,
+                shots={story: list(items.values()) for story, items in shots.items()},
+                offer=accepted_at or offer.get("offeredAt"),
                 map=delivery["code_map"], fixes=delivery.get("fixes", {}), changed=target.get("changed", []),
                 gaps=list(trace_gaps(store, shown, rows)), rows=[_observed(store, row) for row in rows.values()],
                 replay=owner_text(recheck.get("reason", ""), store.cursor().scratch),
                 defects={key: list(entries.values()) for key, entries in defects.items()})
-
 def _observed(store, row):
     check = script(store, row)
     return {key: row.get(key) for key in ("id", "ref", "candidate", "promises", "artifact", "outcome",
-                                         "story", "stories", "source")} | {
+                                         "story", "stories", "source", "wrong_or_lost_result")} | {
         "reason": owner_text(row["reason"], store.cursor().scratch), "test": check or ""}
