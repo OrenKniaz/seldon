@@ -131,8 +131,10 @@ Then tell the agent your dream.
 
 Tests are behaviour-only journeys over the golden path (no unit tests, no timing asserts):
 
+From the repository root, use pip 25.1 or newer to install the dev dependencies from `pyproject.toml`. Upgrade pip in your virtual environment if needed.
+
 ```sh
-python -m pip install pytest==8.4.2 pytest-xdist
+python -m pip install --group dev pytest-xdist
 bash scripts/gate.sh local
 ```
 
