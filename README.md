@@ -10,6 +10,16 @@ Claude Code), and then checks the result itself, by walking your path through th
 before it calls anything done. It remembers every promise across sessions, so later milestones
 can't silently break earlier ones.
 
+## What it looks like
+
+A real run (DoorCount, Nov 30 2026, Terra 6.1), shown on Seldon's own read-only pages. You see the idea in the
+owner's words, the plan growing, the approved look, the independent walk through the real app, the release notes
+with the owner's choice, and the proof trace. Labels mark what is Seldon and what is the app Seldon built.
+
+![Seldon planning, building and proving a small app](docs/media/seldon-demo.gif)
+
+[Watch the full 53-second video](docs/media/seldon-demo.mp4)
+
 ## What a real run gives you
 
 Real run, DoorCount, Nov 29 2026, Terra 6.1: an app that lets venue door staff share a live headcount.
