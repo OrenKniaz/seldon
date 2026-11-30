@@ -3,10 +3,20 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
+function activity() {
+  if (process.env.SELDON_WALK_ACTIVITY) fs.writeFileSync(process.env.SELDON_WALK_ACTIVITY, '');
+}
+
 async function main() {
   const root = path.resolve('checks/walk');
   const names = process.argv.slice(2);
   if (!names.length) names.push(...fs.readdirSync(root).filter(name => name.endsWith('.cjs')));
+  try {
+    activity();
+    await require('./runtime.cjs')();
+  } catch (error) {
+    throw new Error(`App runtime setup failed: ${error.message}`, {cause: error});
+  }
   for (const name of names) {
     if (!/^[\w-]+\.cjs$/.test(name)) throw new Error('Use a script basename from checks/walk');
     const file = path.join(root, name);
@@ -14,6 +24,7 @@ async function main() {
     if (fs.realpathSync(file) !== path.join(fs.realpathSync(process.cwd()), 'checks/walk', name)
         || !fs.lstatSync(file).isFile())
       throw new Error(`Use a regular file in checks/walk: ${name}`);
+    activity();
     let outcome = 'passed';
     try {
       await require(file)();

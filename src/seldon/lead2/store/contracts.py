@@ -63,7 +63,8 @@ def typed_reply(body, schema):
         for row in answer.get("story", []) if isinstance(answer.get("story"), list) else ():
             if isinstance(row, dict) and row.get("core_job") is True:
                 row.update(nice=False, nice_why="")
-        for key in ("unresolved_issue", "finding_id", "idea_headline", "owner_person", "owner_answer"):
+        for key in ("unresolved_issue", "finding_id", "idea_headline", "owner_person", "owner_answer",
+                    "mock_content"):
             if key in fields and answer[key] is None:
                 answer[key] = ""
         if "same_as_previous" in fields and answer["same_as_previous"] is None:

@@ -6,6 +6,7 @@ from seldon.shared import desktop, gitwork
 from seldon.shared.processes import UncertainCleanup, execute
 
 SUITE = "checks/walk/"
+RUNNER = Path(desktop.__file__).with_name("kit") / "walk.cjs"
 
 
 def checkout(project, candidate, prior):
@@ -48,15 +49,29 @@ def run(store, workspace, evidence, rows, last, reason=""):
     names = list(dict.fromkeys(filter(None, scripts.values())))
     missing = [key for key, name in scripts.items() if not name]
     reason = reason or ("No saved script for " + ", ".join(missing) if missing else "")
-    result = {} if reason else execute(["node", "checks/kit/walk.cjs", *names], workspace, timeout=60,
-        env=desktop.environment(dict.fromkeys(("TEMP", "TMP", "TMPDIR", "SELDON_EVIDENCE_DIR"), str(evidence))))
+    result = {}
+    if not reason:
+        output_dir = evidence / "replay"
+        output_dir.mkdir(exist_ok=True)
+        env = dict.fromkeys(
+            ("TEMP", "TMP", "TMPDIR", "SELDON_EVIDENCE_DIR", "PIP_CACHE_DIR", "npm_config_cache"), str(evidence))
+        env.update(SELDON_WALK_ACTIVITY=str(output_dir / "activity"), SELDON_WALK_SILENCE_MS="60000")
+        result = execute(["node", str(RUNNER), *names], workspace, silence_window=60,
+                         env=desktop.environment(env), output_dir=output_dir)
     passed = result.get("exitCode") == 0 and result.get("cleanupVerified")
     error = result.get("stderr", b"").decode(errors="replace")
-    reason = reason or ("" if passed else error.strip().partition("\n")[0] or "The saved browser checks did not pass.")
+    output = result.get("stdout", b"").decode(errors="replace")
+    outcomes = {line.rsplit(" ", 1)[0]: line.rsplit(" ", 1)[1]
+                for line in output.splitlines() if line.endswith((" passed", " failed", " unavailable"))}
+    if result.get("timedOut"):
+        reason = "The saved browser checks went quiet before returning a verdict."
+    reason = reason or ("" if passed else next(
+        (line.strip() for line in error.splitlines() if line.strip()), "The saved browser checks did not pass."))
     ref = store.record("lead2_replay", {"candidate": last["candidate"], "revision": last["revision"],
         "observations": [row["ref"] for row in rows if "ref" in row], "seconds": result.get("seconds", 0),
-        "passed": bool(passed), "reason": reason, "output": result.get("stdout", b"").decode(errors="replace"),
-        "error": error})
+        "passed": bool(passed), "reason": reason, "output": output, "error": error,
+        "cleanupVerified": result.get("cleanupVerified", False),
+        "outcomes": {name: outcomes[name] for name in names if name in outcomes}})
     if result.get("executionStarted") and not result["cleanupVerified"]:
         raise UncertainCleanup("Replay cleanup could not be verified. Keep the worktree for diagnosis.")
     return ref, reason

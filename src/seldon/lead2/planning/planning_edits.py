@@ -73,8 +73,8 @@ def _propose(store, spec, snapshot, answer_ref, answer, size, context, look):
     }
     if order:
         plan.update(build_order=order, delivery_issues=issues)
-    if answer.get("mockups") and len(_mock_options(answer["mockups"])) != 3:
-        errors.append("Return all three looks with different IDs and nonempty HTML.")
+    if answer.get("mockups") and len(_mock_options(answer)) != 3:
+        errors.append("Use one populated mock_content block and all three looks with different IDs and CSS.")
     if look and not (
         answer.get("mockups") or look["choice"] == "choose" and _picked_mock(answer, look["mocks"])
     ):

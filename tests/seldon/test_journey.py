@@ -649,10 +649,13 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
             if loose_answer:
                 order[0]["stories"].append("unknown-story")
             answer = dict(reason="Specify the complete handoff", **flat(edits), build_order=order,
+                          mock_content="<h1>Pickup queue</h1><p>3 coats waiting</p>",
                           mockups=[dict(id="queue", label="Queue first", means="Show handoffs at the top",
-                                        html="<h1>Pickup queue</h1><p>3 coats waiting</p>"),
+                                        css="h1 { color: black; }"),
                                    dict(id="lookup", label="Lookup first", means="Lead with receipt lookup",
-                                        html="<h1>Find a receipt</h1><p>Receipt 14</p>")],
+                                        css="h1 { color: navy; }"),
+                                   dict(id="board", label="Board", means="Use a board",
+                                        css="h1 { color: maroon; }")],
                           access=access if calls.count(kind) == 1 else [])
             if not resolving:
                 for line in proposal.splitlines():
@@ -751,10 +754,10 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
             if question["execution"]["session"]:
                 assert question["execution"]["session"] == "coat-planner"
                 assert "unknown-claim" in question["prompt"] and "declared IDs" in question["prompt"]
-                answer = self.previous
-                answer["link"].pop()
-                answer["correction_note"] = "Removed a duplicate role link with a mistyped ID."
-                return json.dumps({"answer": answer}), "coat-planner"
+                return json.dumps({"answer": {
+                    "changes": [{"field": "link", "id": f"link:{len(self.previous['link'])}", "value": None}],
+                    "correction_note": "Removed a duplicate role link with a mistyped ID.",
+                }}), "coat-planner"
             raw = provider(question)
             if loose_answer and calls == ["LEAD2-ALIGN"]:
                 self.previous = json.loads(raw)

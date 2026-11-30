@@ -13,12 +13,13 @@ prompts2 (mission-first briefs; off = original provider rendering). OFF BY DEFAU
 A/B decides: SELDON_ON=prompts2 turns it on.
 judgeEvidence (documented operation observations and an explicit folded code-quality finding).
 plannerBrief (planner-authored WORK briefs; opt in with SELDON_ON=plannerBrief).
+lead2Skills (on-demand coaching recipes for Lead 2 planning, building and walking).
 """
 import os
 
 
 # Features still on trial: off unless SELDON_ON names them (an A/B has not decided yet).
-TRIAL = {"prompts2", "judgeEvidence", "plannerBrief", "lead2Helpers"}
+TRIAL = {"prompts2", "judgeEvidence", "plannerBrief", "lead2Helpers", "lead2Skills"}
 
 
 def _names(var):

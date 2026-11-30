@@ -12,7 +12,7 @@ SIZES = {"micro": "Minutes of agent work.", "small": "An hour or two of agent wo
 QUESTION_FIELDS = dict(question=TEXT, recommended=TEXT, recommended_means=TEXT,
                        alternative=TEXT, alternative_means=TEXT)
 QUESTIONS = array(obj(**QUESTION_FIELDS))
-MOCKUPS = array(obj(id=TEXT, label=TEXT, means=TEXT, html=TEXT))
+MOCKUPS = array(obj(id=TEXT, label=TEXT, means=TEXT, css=TEXT))
 PICK = obj(id={"type": "string"}, reason={"type": "string"})
 DELIVERY = array(obj(outcome=TEXT, stories=REFS))
 ACCESS = array(obj(id=TITLE, need=TEXT, supplier=TITLE, stand_in=TITLE, deferred=YES_NO))
@@ -54,14 +54,15 @@ Offer alternatives only when the answer changes the build. Incorporate the lates
 Give a core_job why then boolean for each story. Saving bakery orders is core; icons are nice, search is should.
 For core use nice_why "" and nice false. Give a named delivery with story refs. Split only independently useful
 outcomes, and include every story exactly once, e.g. {"outcome":"Run the bakery order list","stories":["save"]}.
-For a visual product, return three phone-first HTML mocks with inline CSS and real sample data: A clean & simple,
-B refined (type, meaningful colours, empty states and confirmations), C bold (moving CSS, illustration, playful copy).
-In each HTML mock, name one CSS treatment per meaningful action result or saved state. Show opposing outcomes
+For a visual product, write one populated phone-first HTML fragment in mock_content with real sample data.
+Return three mockups with plain CSS for that same markup: clean and simple, refined, and bold.
+Use the same named state classes in each treatment. Show opposing outcomes
 together on a populated screen and use the same treatment wherever that state appears.
 Keep each core action or waiting item called out by the design visible in the first populated 390px-wide
 viewport. Show representative records and readable local dates and times in the mock.
 In means, say what each adds and C's extra build time. Redraw all three after a mix or a missing screen.
-Give mockups [] for a product without a screen, or when asked to choose: return a shown id and why in pick.
+Leave mockups [] and mock_content "" for a product without a screen, or when asked to choose:
+return a shown id and why in pick.
 Only the owner's reply approves a look.""",
     "REVIEW": """Fix behavior and proof gaps. Agree executable local checks before Build, with fixtures and results.
 Keep agreed field checks out of local proof and build blockers. If a finding concerns an existing field
@@ -81,6 +82,7 @@ def idea_sentences(words):
 
 EDIT_GUIDE = f"""Edit exact refs. Give additions new refs. Brief and replies are dream; locked choices are design:
 {LINKS}
+Return only changed records and links. Leave unchanged arrays empty.
 Keep every agreed behavior through edits, including side jobs and recovery. If you recommend dropping or
 narrowing one, keep it in the plan and ask a specific review question with keep and change options. Attach the
 change only to its option. General plan approval is not a choice to remove a particular behavior.
@@ -126,7 +128,10 @@ def question(kind, words, current, *, qualification=None, **facts):
             facts["Size choices by agent effort"] = SIZES
             facts["Numbered sentences from the brief"] = dict(enumerate(idea_sentences(words), 1))
         else:
-            extra = REVIEW["properties"] if kind == "REVIEW" else {"mockups": MOCKUPS, **({"pick": PICK} if "She asked you to choose the look" in facts else {})}
+            extra = REVIEW["properties"] if kind == "REVIEW" else {
+                "mock_content": TITLE, "mockups": MOCKUPS,
+                **({"pick": PICK} if "She asked you to choose the look" in facts else {}),
+            }
             fields = {**extra, **SPEC_EDITS, "access": ACCESS}
             if kind == "LEAD2-SPEC":
                 fields.update(story=SPEC_STORY, build_order=DELIVERY)

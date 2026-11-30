@@ -7,7 +7,7 @@ from seldon.shared.processes import reconcile_call
 from seldon.shared.questions import AnswerRejected
 from seldon.shared.states import TERMINAL
 from seldon.lead2.common import chat
-from . import prompts
+from . import correction, prompts
 from seldon.lead2.store.contracts import typed_reply
 from seldon.lead2.store.graph import review_issues
 from .planning_answers import _answer
@@ -88,7 +88,11 @@ def _plan(store, spec, provider, cursor):
             facts["Review choices offered"] = chat.visible_groups(offered)
     look = _look_reply(store) if kind == "LEAD2-SPEC" else None
     if look:
-        facts["Mockups shown, to redraw with the owner's reply"] = look["mocks"]
+        facts["Mockups shown, to redraw with the owner's reply"] = [
+            {key: row[key] for key in ("id", "label", "screen_missing")} for row in look["mocks"]
+        ]
+        if look.get("design"):
+            facts["Previous mock design"] = look["design"]
         facts["Owner's look reply"] = look["words"]
         facts["She asked you to choose the look"] = look["choice"] == "choose"
     question = prompts.question(kind, kickoff, proposal, **{k: v for k, v in facts.items() if v})
@@ -99,6 +103,7 @@ def _plan(store, spec, provider, cursor):
             provider,
             question,
             normalise=typed_reply,
+            repair=correction.question,
             consume=lambda ref, answer: _propose(store, spec, snapshot, ref, answer, size, context, look),
         )
     except (AnswerRejected, ConsumptionFailure) as error:

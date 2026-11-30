@@ -113,6 +113,8 @@ def _answer(store, spec, user, cursor):
         elif gate == "Mockups":
             choice = picked.get("mockup", {})
             name = subject.get("mock_files", {}).get(choice.get("optionId"))
+            source = subject.get("mock_answer")
+            design = store.read(source)["answer"] if source else {}
             look = store.record(
                 "lead2_look_reply",
                 dict(
@@ -120,6 +122,7 @@ def _answer(store, spec, user, cursor):
                     choice=choice.get("optionId"),
                     words=words,
                     mocks=desktop.shown_mocks(cursor.scratch, item),
+                    design={key: design[key] for key in ("mock_content", "mockups") if key in design},
                 ),
             )
             if not _approve_look(store, revision, approval, name, choice.get("label")):

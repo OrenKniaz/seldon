@@ -6,6 +6,7 @@ from pathlib import Path
 from seldon.shared import desktop, features, gitwork, inference
 from seldon.orchestrator import lead
 from seldon.shared.providers import Frozen
+from seldon.skills import pointers
 from . import build_brief
 from .build_fields import _fields_for, deferred_fields
 from .build_return import _recover, _returned
@@ -76,6 +77,7 @@ def step(store, spec, provider, user):
         "Field checks for C": fields,
         "Field checks agreed at B": access_fields(plan),
         **({"Local work to finish": task} if task else {}),
+        **pointers("local-app-run", "build-to-mock", "walk-kit", "local-backup-restore"),
     }
     if store.records("lead2_approved_mock") and (look := desktop.stage_mock(cursor.scratch, workspace)):
         facts["Approved look"] = look

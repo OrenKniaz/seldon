@@ -6,11 +6,14 @@ from .planning_state import advance
 from seldon.lead2.store import SpecStore
 
 
-def _mock_options(rows):
+def _mock_options(answer):
+    content = answer.get("mock_content", "").strip()
+    if not content:
+        return {}
     return {
-        row["id"].strip(): row
-        for row in rows
-        if row["html"].strip() and row["id"].strip() not in {"", "choose", "other", "unclear"}
+        row["id"].strip(): {**row, "html": f"<style>{row['css']}</style>{content}"}
+        for row in answer.get("mockups", [])
+        if row["css"].strip() and row["id"].strip() not in {"", "choose", "other", "unclear"}
     }
 
 
@@ -60,7 +63,7 @@ def _approve_look(store, revision, approval, name, label, reason=""):
 
 
 def resolve_look(store, cursor, revision, source, answer):
-    mocks = _mock_options(answer.get("mockups", []))
+    mocks = _mock_options(answer)
     if mocks:
         names = desktop.save_mocks(cursor.scratch, source, mocks)
         options = chat.options(
@@ -75,6 +78,7 @@ def resolve_look(store, cursor, revision, source, answer):
             proposal="Compare the screens on the status page. Pick one or use Other to mix them.",
             summary=answer["reason"],
             mock_files=names,
+            mock_answer=source,
         )
         return True
     if look := _look_reply(store):

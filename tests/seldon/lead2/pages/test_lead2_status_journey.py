@@ -150,10 +150,11 @@ def test_kickoff_page_follows_the_plan_and_keeps_a_replay(tmp_path, monkeypatch,
                 build_order=[dict(outcome="Safe handoff", stories=[stories["Take over the live count"]]),
                              dict(outcome="CSV export", stories=[stories["Download the count"],
                                                                  stories["Print a wall poster"]])],
-                mockups=[dict(id="quiet", label="Quiet", means="Count first", html="<h1>Door count</h1>"),
-                         dict(id="refined", label="Refined", means="Room to read", html="<h1>Handoff</h1>"),
+                mock_content=mock if redraw else "<h1>Safe handoff</h1>",
+                mockups=[dict(id="quiet", label="Quiet", means="Count first", css="h1{color:black}"),
+                         dict(id="refined", label="Refined", means="Room to read", css="h1{color:navy}"),
                          dict(id="bold", label="Bold", means="Handoff first",
-                              html=mock if redraw else "<h1>Safe handoff</h1>")],
+                              css="h1{color:maroon}")],
             )
             if not redraw:
                 draft, asked = tmp_path / "draft.json", tmp_path / "question.json"
@@ -276,8 +277,14 @@ def test_kickoff_page_follows_the_plan_and_keeps_a_replay(tmp_path, monkeypatch,
         browser = Path(frontdoor.__file__).with_name("kit") / "browser.cjs"
         subprocess.run(["node", "-e", """
 require(process.argv[1])(process.argv[2], async ({page}) => {
-  await page.frameLocator('iframe[title="Quiet"]').getByText('Door count').waitFor();
-  await page.frameLocator('iframe[title="Bold"]').getByText('Safe handoff').waitFor();
+  const assert = require('node:assert/strict');
+  for (const [label, color] of [
+    ['Quiet', 'rgb(0, 0, 0)'], ['Refined', 'rgb(0, 0, 128)'], ['Bold', 'rgb(128, 0, 0)']
+  ]) {
+    const heading = page.frameLocator(`iframe[title="${label}"]`).getByText('Safe handoff', {exact:true});
+    await heading.waitFor();
+    assert.equal(await heading.evaluate(node => getComputedStyle(node).color), color);
+  }
   await page.waitForFunction(() => document.querySelector('#title').textContent === 'Door count');
   await page.goto(new URL('?layout=tiles', page.url()).href);  // The one-glance shape for big plans.
   await page.locator('.att', {hasText: 'Waiting on you'}).waitFor();
@@ -382,7 +389,13 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
                                        fixes=[dict(finding="r9999")],
                                        remaining=[dict(id="work-restore", check="Prove the restored count locally.")]))
             if builds == 2:
-                (workspace / ".gitignore").write_text(".seldon/\n", encoding="utf-8")
+                (workspace / ".gitignore").write_text(".seldon/\n.runtime/\n", encoding="utf-8")
+                (workspace / "checks/setup.cjs").write_text(
+                    "const fs = require('node:fs');\n"
+                    "module.exports = () => {\n"
+                    "  fs.mkdirSync('.runtime', {recursive: true});\n"
+                    "  fs.writeFileSync('.runtime/seed.txt', '15');\n"
+                    "};\n", encoding="utf-8")
                 assert question["facts"]["Local work to finish"] == "work-restore: Prove the restored count locally."
                 assert not run.store.records("lead2_build_direction")
                 live = read_status()
@@ -465,7 +478,7 @@ module.exports = async () => {
   let first;
   await session([process.env.SELDON_TEST_PYTHON || 'python', 'ledger.py', '127.0.0.1', '{port}'], {
     name: 'jo', preview: true,
-    seed: data => fs.writeFileSync(path.join(data, 'count.txt'), '15'),
+    seed: data => fs.copyFileSync('.runtime/seed.txt', path.join(data, 'count.txt')),
     populate: async ({page, url}) => {
       first = url;
       assert.match(await page.locator('h1').innerText(), /places/);

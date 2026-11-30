@@ -11,6 +11,7 @@ from seldon.shared.desktop import MOCK, SHOT
 from seldon.shared.processes import UncertainCleanup, reconcile_call
 from seldon.shared.schema import REFS, TEXT, array, choice, obj
 from seldon.shared.states import LEAD2_RUN, advance as advance_run
+from seldon.skills import pointers
 from seldon.lead2.build import build_brief
 from seldon.lead2.common import chat
 from . import replay
@@ -107,6 +108,7 @@ def _walk(store, snapshot, provider, target, request):
         "Owner's words": [node["words"] for node in graph.nodes.values() if node["kind"] == "dream"],
         "Candidate": last["candidate"],
         "Save screenshots here": str(evidence),
+        **pointers("local-app-run", "walk-kit", "local-backup-restore"),
         "Stories to walk": chosen,
         "Not tested here": build_brief.field_checks(last),
         "Field checks agreed at B": agreed,

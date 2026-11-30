@@ -49,7 +49,8 @@ def completed_call(store, after, kind, candidate):
 
 
 def call(store, provider, question, unit=None, check=lambda answer: None, retries=2, binding=None,
-         consume=lambda source, answer: None, field="answer", retained=None, normalise=None, completed=None):
+         consume=lambda source, answer: None, field="answer", retained=None, normalise=None, completed=None,
+         repair=None):
     kickoff = store.read(store.cursor().kickoff)
     setup = kickoff["setup"]
     if kickoff.get("mode") == "lead2":
@@ -166,7 +167,7 @@ def call(store, provider, question, unit=None, check=lambda answer: None, retrie
         changes[:] = body.get("normalisations", [])
         return store.record("provider_reply", {"attempt": attempt, "finishedAt": time.time(), **body})
 
-    original, correction = question, None
+    original, correction, apply_patch = question, None, None
     while True:
         if retained:
             body = store.read(retained)
@@ -175,6 +176,8 @@ def call(store, provider, question, unit=None, check=lambda answer: None, retrie
             answer = questions.ask(invoke, question, recorded, retries=0 if normalise else retries,
                                    normalise=normalise)
         try:
+            if apply_patch:
+                answer = apply_patch(answer)
             # Only answer-to-record work belongs here; provider calls and execution stay outside.
             # Roll back partial records so an exact correction never applies an answer twice.
             with store.transaction():
@@ -234,6 +237,10 @@ def call(store, provider, question, unit=None, check=lambda answer: None, retrie
                 "field": failed_field, "reason": reason, "exceptionType": type(error).__name__,
                 "answer": answer})
             if fresh and isinstance(error, Mismatch) and correction is None and session:
+                correction, retained = reason, None
+                if repair:
+                    question, apply_patch = repair(original, reason, answer)
+                    continue
                 schema = original["schema"]
                 flat = original["renderContext"].get("flatAnswer")
                 fields = (schema if flat else schema["properties"]["answer"])["properties"]
@@ -241,7 +248,6 @@ def call(store, provider, question, unit=None, check=lambda answer: None, retrie
                 prompt = (f"{reason}\nReturn your previous answer with those fixes. If a fix cannot be made, "
                           "omit that item and give the reason and what you observed in correction_note. "
                           "Otherwise leave correction_note empty.")
-                correction, retained = reason, None
                 question = {**original, "prompt": prompt, "schema": corrected if flat else obj(answer=corrected),
                             "facts": {} if flat else {"Owner's words": ""}}
                 continue
