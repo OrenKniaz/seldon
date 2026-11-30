@@ -1,0 +1,220 @@
+"""C9/C20: read the Plan timeline and promise trace from saved revisions."""
+
+from collections import deque
+from datetime import datetime
+
+from seldon.shared.states import LEAD2_BUILT, LEAD2_READY, LEAD2_WALK
+from seldon.lead2.common.delivery_plan import _deliveries, delivery_progress
+from seldon.lead2.store.evidence import promise_status
+from .status_common import BUILD_STATES, HOME_STAGES, STAGE, _cell, _chunk, record_number
+from .status_walk import judgment_rows, walk_rows
+
+ACTIVITY = [
+    "Your idea",
+    "Asking round {round}",
+    "Agreeing the stack",
+    "Writing the plan",
+    "Review round {review}",
+    "Preparing your approval",
+]
+
+
+EVENTS = (
+    "transition",
+    "attempt",
+    "answer",
+    "attempt_end",
+    "decision_request",
+    "user_words",
+    "lead2_demo_point",
+    "lead2_return",
+    "lead2_walk",
+    "lead2_walk_repair",
+)
+
+
+def _frame(state, revision, rounds, reviews, gate="", detail=""):
+    stage = 2 if gate.casefold() == "stack" else STAGE.get(state, 0)
+    if state not in STAGE:
+        activity = state
+    elif stage < len(ACTIVITY):
+        activity = ACTIVITY[stage].format(round=rounds, review=max(1, reviews))
+    else:
+        activity = ""
+    if gate:
+        detail = {
+            "A": f"Align · round {rounds}",
+            "B": "Approve the plan at B",
+            "C": "Try this build and answer in chat",
+        }.get(gate, gate)
+    return dict(
+        stage=stage,
+        revision=revision,
+        rounds=rounds,
+        reviews=reviews,
+        activity="Waiting on you" if gate else detail or activity,
+        detail=detail if gate else "",
+        approved=False,
+    )
+
+
+def _build_activity(state, detail, repair, started, last):
+    if state not in (LEAD2_READY, LEAD2_BUILT):
+        return detail or HOME_STAGES[STAGE[state]]
+    if repair:
+        return "Fixing walk findings"
+    if state == LEAD2_BUILT:
+        return "Build complete"
+    if not started:
+        return "Ready to build"
+    return "Checking deliveries" if last.get("outcome") == "done" else "Building"
+
+
+def _delivery_stems(order, plan, graph):
+    stems = {}
+    for ref, row in zip(order, plan["build_order"], strict=False):
+        stems[ref] = {
+            descendant
+            for story in row.get("stories", ())
+            for descendant in graph.follow(story)
+            if graph.nodes.get(descendant, {}).get("kind") == "promise"
+        }
+    return stems
+
+
+def _timeline(store, spec, revisions):
+    state, gate, revision, rounds, reviews = "NEW", "", 0, 1, 0
+    history = deque((ref, datetime.fromisoformat(when).timestamp()) for ref, when in revisions)
+    records = sorted(
+        (record_number(ref), kind, body) for kind in EVENTS for ref, _, body in store.records(kind)
+    )
+    finished = {
+        body["result"]: body["finishedAt"]
+        for _, kind, body in records
+        if kind == "attempt_end" and "finishedAt" in body
+    }
+    order, last, stems, shown = {}, {}, {}, set()
+    started, walking, repair = False, None, False
+
+    def frame(detail=""):
+        projected = _frame(state, revision, rounds, reviews, gate, detail)
+        if state in BUILD_STATES:
+            progress = delivery_progress(order, last, shown, state, started)
+            complete = state == LEAD2_BUILT
+            projected.update(
+                chunk=_chunk(order, progress),
+                built=complete,
+                features=[(order[ref], value) for ref, value in progress.items()],
+                deliveryTrace={
+                    ref: value for delivery, value in progress.items() for ref in stems.get(delivery, ())
+                },
+            )
+            if not gate:
+                projected["activity"] = _build_activity(state, detail, repair, started, last)
+        if walking or state == LEAD2_WALK:
+            projected["judgment"] = judgment_rows(walking, state, repair, last.get("candidate"), revision)
+        return projected
+
+    frames = [frame()]
+    for number, kind, event in records:
+        detail = ""
+        # A revision written by the answer belongs before the transition it caused.
+        before = finished.get(event.get("cause"), event.get("startedAt", event.get("finishedAt", 0)))
+        subject = event.get("subject", {}).get("lead2_revision", 0) or 0
+        while history and (history[0][1] <= before or history[0][0] <= subject):
+            revision, _ = history.popleft()
+            frames.append(frame())
+
+        if kind == "transition" and event["unit"] is None:
+            if state == "A" and event["next"] == "ALIGN":
+                rounds += 1
+            if state == "B" and event["next"] == "L2-SPEC":
+                reviews = 0
+            gate = ""
+            state = state if event["next"] == "STOPPED" else event["next"]
+            if state == LEAD2_WALK and event["input"] == LEAD2_READY:
+                repair = False
+            if state == LEAD2_READY and event["input"] == "B":
+                revision = spec.pins()["B"]
+                while history and history[0][0] <= revision:
+                    history.popleft()
+                plan, order, _ = _deliveries(store, store.read(event["cause"]))
+                graph = spec.snapshot(revision).graph
+                stems = _delivery_stems(order, plan, graph)
+                frames.append(
+                    {
+                        **_frame("B", revision, rounds, reviews),
+                        "activity": "Plan approved at B",
+                        "approved": True,
+                    }
+                )
+        elif kind == "decision_request":
+            gate = event["gate"]
+        elif kind == "user_words" and not event.get("rejected"):
+            gate = ""
+        elif kind == "attempt" and event["operation"] == "REVIEW" and not event.get("retryOf"):
+            reviews += 1
+        elif kind == "attempt" and state == "L2-REVIEW" and event["operation"] == "LEAD2-SPEC":
+            detail = f"Review round {reviews} · applying your choice"
+        elif kind == "attempt" and state == LEAD2_READY and event["operation"] == "WORK":
+            started = True
+        elif kind == "lead2_demo_point":
+            shown.add(event.get("delivery"))
+        elif kind == "lead2_return":
+            last = event
+        elif kind == "lead2_walk" and "results" in event:
+            walking = walk_rows(store, f"r{number}", event)
+        elif kind == "lead2_walk_repair":
+            repair = True
+        projected = frame(detail)
+        if projected != frames[-1]:
+            frames.append(projected)
+        if kind == "answer" and state == "L2-STACK" and (choices := event["answer"].get("stack")):
+            frames.append(
+                {
+                    **_frame("L2-STACK", revision, rounds, reviews),
+                    "activity": "Stack recommendations recorded",
+                    "detail": " · ".join(choice["decision"] for choice in choices),
+                }
+            )
+    for pending in history:
+        revision, _ = pending
+        frames.append(frame())
+    return state, frames
+
+
+def _rows(spec, revision, commit):
+    if not revision:
+        return []
+    graph = spec.snapshot(revision).graph
+    nodes, rows = graph.nodes, []
+    for ref, status in promise_status(spec, revision, commit).items():
+        ancestors, descendants = graph.follow(ref, upstream=True), graph.follow(ref)
+        stories = {key: node for key, node in nodes.items() if key in ancestors and node["kind"] == "story"}
+        children = {key: node for key, node in nodes.items() if key in descendants}
+        rows.append(
+            dict(
+                promise=ref,
+                status=status,
+                group=next(iter(stories), ""),
+                feature=_cell(nodes[ref], "result", "action", "not_met_if"),
+                stories=[
+                    {**_cell(node, "story"), "priority": node.get("priority", "must")}
+                    for node in stories.values()
+                ],
+                checks=[
+                    _cell(node, "action", "expected") for node in children.values() if node["kind"] == "check"
+                ],
+                walks=[
+                    _cell(node, "scenario", "interruption")
+                    for node in children.values()
+                    if node["kind"] == "walk"
+                ],
+                modules=[
+                    {"id": key, **_cell(node, "decision", "reason", "words")}
+                    for key, node in children.items()
+                    if node["kind"] == "design"
+                ],
+            )
+        )
+    return rows

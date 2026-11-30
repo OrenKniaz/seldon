@@ -2,12 +2,13 @@
 
 from dataclasses import replace
 
-from ..decisions import Waiting
-from ..processes import UncertainCleanup
-from ..providers import Frozen, ProviderFailure
-from ..run import Run
-from ..states import LEAD2_READY, LEAD2_WALK, TERMINAL
-from . import build, chat, planning, walk
+from seldon.shared.decisions import Waiting
+from seldon.shared.processes import UncertainCleanup
+from seldon.shared.providers import Frozen, ProviderFailure
+from seldon.shared.run import Run
+from seldon.shared.states import LEAD2_READY, LEAD2_WALK, TERMINAL
+from . import build, planning, walk
+from .common import chat
 from .store import SpecStore
 
 

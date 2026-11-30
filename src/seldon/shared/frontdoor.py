@@ -1,0 +1,377 @@
+"""C20/C25/C23: relay chat words and derive state; detached controllers own execution."""
+
+import argparse
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+from contextlib import contextmanager
+from functools import wraps
+from pathlib import Path
+from typing import NotRequired, TypedDict
+
+from . import decisions, providers
+from seldon.orchestrator import lead
+from .decisions import Waiting
+from seldon.lead2.common import chat
+from .run import Run
+from .states import TERMINAL
+from .store import Store
+
+
+RELAY = ("Show the question and options as written, recommendation first, using your own ask-user tool "
+         "when you have one; relay the picked label or the user's own words through answer; "
+         "never pick for the user.")
+ROUND_RELAY = ("Show the proposal, change summary, retained choices and defaults. "
+               "Present each group separately with Other, the size override and the round decision. "
+               "Use your multi-question tool or numbered chat. "
+               "Relay actual group and option IDs with verbatim Other text, or relay the user's own words. "
+               "A displayed default or untouched preselection is not a reply. "
+               "Use a fresh replyId per user turn and reuse it on transport retry; never pick for the user.")
+OTHER = {"label": "Other", "means": "Your own words"}
+
+
+class Selection(TypedDict):
+    groupId: str
+    optionId: str
+    text: NotRequired[str]
+
+
+class Refusal(ValueError):
+    """A caller can fix this with the named next action."""
+
+
+def side(run):
+    return Path(str(Path(run).resolve()) + ".seldon")
+
+
+@contextmanager
+def opened(run):
+    project = Path(run).resolve()
+    if not (project / ".seldon/state.sqlite3").is_file():
+        raise Refusal("Unknown folder; start a run first")
+    store = Store(project)
+    try:
+        yield store
+    finally:
+        store.close()
+
+
+def running(store):
+    try:
+        store.claim_controller().close()
+        return False
+    except ValueError:
+        return True
+
+
+def grouped(waiting):
+    return "groups" in waiting.get("ask", {})
+
+
+def state(run: str, full_spec: bool = False):
+    """Show canonical progress and decisions. Request full_spec for the full Fresh Lead spec."""
+    with opened(run) as store:
+        cursor = store.cursor()
+        active = running(store)
+        if store.read(cursor.kickoff).get("mode") == chat.MODE:
+            reply = read_answer(side(run) / "answer.json") if cursor.decision and active else None
+            submitted = bool(reply and reply["request"] == cursor.decision and
+                             not acknowledged(store, reply))
+            return chat.state(store, cursor, run, active, submitted, full_spec)
+        waiting = ({"request": cursor.decision, **store.read(cursor.decision)}
+                   if cursor.decision and cursor.state not in TERMINAL else None)
+        if waiting and (decisions.retired_owner_question(store, waiting)
+                        or waiting["subject"].get("leadRecovery") and "ask" not in waiting):
+            waiting = None
+        relay = RELAY
+        if waiting:
+            is_round = grouped(waiting)
+            ask = waiting.get("ask")
+            waiting = {key: waiting[key] for key in ("request", "gate", "subject")}
+            if is_round:
+                relay = ROUND_RELAY
+                waiting["ask"] = {**ask, "groups": [
+                    {**group, "options": group["options"] + (
+                        [] if any(o["id"] == "other" for o in group["options"])
+                        else [{"id": "other", **OTHER}])}
+                    for group in ask["groups"]
+                ]}
+            elif ask:
+                waiting["ask"] = {"question": ask["question"], "options": [
+                    {"label": option["label"], "means": option["means"]} for option in ask["options"]
+                ] + [OTHER]}
+        outcomes = store.records("outcome")
+        next_step = ("Use start with a new folder for your next dream." if cursor.state in TERMINAL else
+                     f"{relay} Use answer with request {cursor.decision}." if waiting else
+                     "Use pause to pause this run." if active else "Use resume to continue this run.")
+        status = ("ACCEPTED" if cursor.state in ("ACCEPTED", "SCRIPTED_C") else
+                  "STOPPED" if cursor.state == "STOPPED" else
+                  "RUNNING" if waiting and active else "WAITING" if waiting else
+                  "PAUSED" if cursor.failure else "RUNNING")
+        return {"status": status, "reason": cursor.failure, "run": str(Path(run).resolve()), "state": cursor.state,
+                "controller": "running" if active else "idle", "waitingFor": waiting,
+                "units": {ref: {key: getattr(row, key) for key in ("state", "waiting", "failure")}
+                          for ref, row in store.units().items()},
+                "outcome": outcomes[-1][2] if outcomes else None, "next": next_step,
+                **(lead.progress(store) if lead.enabled(store) else {})}
+
+
+def spawn(run):
+    run = str(Path(run).resolve())
+    # A hidden console, not DETACHED_PROCESS: a console-less venv launcher makes Windows open a visible
+    # console for the real interpreter and every console child (T-177).
+    flags = (subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
+             if os.name == "nt" else 0)
+    with (side(run) / "controller.log").open("ab") as log:
+        options = dict(stdin=subprocess.DEVNULL, stdout=log, stderr=log, creationflags=flags)
+        command = [sys.executable, "-m", "seldon.shared.frontdoor", "drive", run]
+        try:
+            child = subprocess.Popen(command, **{**options, "creationflags": flags | 0x01000000}
+                                     if os.name == "nt" else {**options, "start_new_session": True})
+        except OSError as error:
+            if os.name != "nt" or error.winerror != 5:
+                raise
+            child = subprocess.Popen(command, **options)
+        (side(run) / "controller.json").write_text(json.dumps({"pid": child.pid}), encoding="utf-8")
+        deadline = time.monotonic() + 2
+        while child.poll() is None and time.monotonic() < deadline:
+            if state(run)["controller"] == "running":
+                break
+            time.sleep(.02)
+        if child.poll() not in (None, 0):
+            raise Refusal("Controller failed; inspect " + str(side(run) / "controller.log"))
+    return state(run)
+
+
+def pause(run: str):
+    """End the controller and wait for the existing lease to become available."""
+    with opened(run) as store:
+        if running(store):
+            pid = json.loads((side(run) / "controller.json").read_text("utf-8"))["pid"]
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+        deadline = time.monotonic() + 10
+        while running(store):
+            if time.monotonic() >= deadline:
+                raise Refusal("Controller still owns the run; wait for it to exit, then use pause")
+            time.sleep(.02)
+        if store.read(store.cursor().kickoff).get("mode") == chat.MODE:
+            chat.set_paused(store, True)
+    return state(run)
+
+
+def read_answer(path):
+    try:
+        return json.loads(path.read_text("utf-8"))
+    except FileNotFoundError:
+        return None
+
+
+def acknowledged(store, response):
+    """growLoop acknowledges a delivery in user_words when it durably folds that reply."""
+    return any(row["request"] == response["request"] and row.get("replyId") == response["replyId"]
+               for _, _, row in store.records("user_words"))
+
+
+def save_answer(path, response):
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(response), encoding="utf-8")
+    temporary.replace(path)
+
+
+def drive(run):
+    root = side(run)
+    for key in ("TEMP", "TMP", "TMPDIR"):
+        os.environ[key] = str(root / "temp")
+    os.environ["SELDON_EVIDENCE_DIR"] = str(root / "evidence")
+    with opened(run) as store:
+        setup = store.read(store.cursor().kickoff)["setup"]
+    provider = providers.Provider(root / "calls", setup)
+
+    def user(request):
+        answer = root / "answer.json"
+        response = read_answer(answer)
+        if response and response["request"] == request["request"]:
+            if grouped(request):
+                # Return the stable envelope after interruption, until its fold commits.
+                if "replyId" in response:
+                    with opened(run) as store:
+                        if not acknowledged(store, response):
+                            return response
+            else:
+                return response["words"]
+        elif response and "replyId" not in response:
+            answer.unlink(missing_ok=True)
+        raise Waiting()
+
+    deadline = time.monotonic() + 2
+    while True:
+        try:
+            loop = Run.reopen(Path(run), provider, user)
+            break
+        except ValueError as error:
+            if not str(error).startswith("Another controller") or time.monotonic() >= deadline:
+                raise
+            time.sleep(.02)
+    try:
+        loop.run()
+    finally:
+        loop.close()
+
+
+def server(setup=None):
+    from mcp.server import MCPServer
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    app = MCPServer("seldon", instructions=(
+        "Relay the user's dream through start. " + RELAY +
+        " Show the statusPage and statusHome links when returned."
+        " Show state and its next sentence; all decisions happen in this chat."))
+    from seldon.lead2.pages.status_page import links
+
+    def tool(fn):
+        @wraps(fn)
+        def relay(*args, **kwargs):
+            try:
+                return fn(*args, **kwargs)
+            except Refusal as error:
+                raise ToolError(str(error)) from error
+        return app.tool()(relay)
+
+    @app.tool(name="state")
+    def show_state(run: str, full_spec: bool = False):
+        """Read the current run, its pending decision and its status page."""
+        try:
+            result = state(run, full_spec)
+        except Refusal as error:
+            raise ToolError(str(error)) from error
+        if result.get("mode") == chat.MODE:
+            result.update(links(Path(result["run"])))
+        return result
+
+    tool(pause)
+
+    @tool
+    def start(dream: str, folder: str):
+        """Start a new run from the user's dream in a new product folder."""
+        project = Path(folder).resolve()
+        if project.exists():
+            raise Refusal("Folder exists; choose a new folder")
+        root = side(project)
+        for name in ("calls", "evidence", "temp"):
+            (root / name).mkdir(parents=True, exist_ok=True)
+        person = {"scriptedUser": False, "userOrigin": "user's words relayed by the provider chat"}
+        facts = {**providers.setup_facts(), **person} if setup is None else {**person, **setup()}
+        facts["evidenceDirectory"] = str(root / "evidence")
+        Run(project, root / "workers", dream, facts, None, None).close()
+        result = spawn(project)
+        if result.get("mode") == chat.MODE:
+            result.update(links(project))
+        return result
+
+    def available(run):
+        value = state(run)
+        if value["state"] in TERMINAL:
+            raise Refusal("Run is " + value["state"] + "; use start with a new folder")
+        if value["controller"] == "running":
+            raise Refusal("Controller is running; use pause first")
+        return value
+
+    @tool
+    def answer(run: str, request: str, words: str | None = None,
+               replyId: str | None = None, selections: list[Selection] | None = None):
+        """Relay exact words or group/option picks; grouped replies require a stable replyId."""
+        value = state(run)
+        if value["state"] in TERMINAL:
+            raise Refusal("Run is " + value["state"] + "; use start with a new folder")
+        waiting = value["waitingFor"]
+        if not waiting:
+            if value.get("mode") == chat.MODE:
+                raise Refusal(value["next"])
+            raise Refusal("No request is waiting; use resume")
+        if request != waiting["request"]:
+            raise Refusal("Use answer request " + waiting["request"])
+        target = side(run) / "answer.json"
+        if grouped(waiting):
+            if value.get("mode") == chat.MODE:
+                response = chat.answer(request, words, replyId, selections, Refusal)
+            elif not replyId or (words is None) == (not selections):
+                raise Refusal(f"Use answer request {request} with a replyId and either words or selections")
+            else:
+                response = {"request": request, "replyId": replyId,
+                            **({"words": words} if words is not None else {"selections": selections})}
+            with opened(run) as store, store.transaction():
+                current = store.cursor().decision
+                if current != request:
+                    raise Refusal(f"Use answer request {current}" if current
+                                  else "No request is waiting; use state")
+                if acknowledged(store, response):
+                    return state(run)
+                prior = read_answer(target)
+                if (prior and prior["request"] == request and prior != response
+                        and "replyId" in prior and not acknowledged(store, prior)):
+                    raise Refusal(f"Request {request} already has a pending reply; use resume")
+                save_answer(target, response)
+            value = state(run)
+        else:
+            if words is None or replyId is not None or selections is not None:
+                raise Refusal(f"Use answer request {request} with the picked label or your own words")
+            save_answer(target, {"request": request, "words": words})
+        return state(run) if value["controller"] == "running" else spawn(run)
+
+    @tool
+    def resume(run: str):
+        """Continue an idle run; a displayed request needs answer with the user's words."""
+        pause(run)
+        value = available(run)
+        waiting = value["waitingFor"]
+        if waiting:
+            response = read_answer(side(run) / "answer.json")
+            with opened(run) as store:
+                if (not response or response["request"] != waiting["request"]
+                        or (grouped(waiting) and (
+                            "replyId" not in response or acknowledged(store, response)))):
+                    raise Refusal("Use answer request " + waiting["request"])
+        return spawn(run)
+
+    @tool
+    def stop(run: str):
+        """Stop the controller and record the user's stop through the existing lifecycle."""
+        pause(run)
+        available(run)
+        with opened(run) as store, store.claim_controller():
+            decisions.stop(store, "Stopped by the user in chat")
+        return state(run)
+
+    return app
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Seldon chat front door")
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("mcp", help="serve chat tools over stdio")
+    commands.add_parser("status", help="show run state").add_argument("run")
+    commands.add_parser("drive").add_argument("run")
+    check = commands.add_parser("check-answer", help="check a planner draft without changing it")
+    check.add_argument("file")
+    check.add_argument("--question", default="question.json")
+    args = parser.parse_args()
+    if args.command == "mcp":
+        server().run()
+    elif args.command == "status":
+        print(json.dumps(state(args.run), ensure_ascii=False))
+    elif args.command == "check-answer":
+        from seldon.lead2.planning.planner_check import main as check_answer
+
+        raise SystemExit(check_answer(args.file, args.question))
+    else:
+        drive(args.run)
+
+
+if __name__ == "__main__":
+    main()

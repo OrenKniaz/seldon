@@ -9,10 +9,11 @@ from threading import Barrier
 
 import pytest
 
-from seldon import unit_questions
-from seldon import gitwork, plan, questions
-from seldon.providers import ROLES, Codex, ProviderFailure
-from seldon.run import Run
+from seldon.orchestrator import unit_questions
+from seldon.shared import gitwork, questions
+from seldon.orchestrator import plan
+from seldon.shared.providers import ROLES, Codex, ProviderFailure
+from seldon.shared.run import Run
 
 
 
@@ -25,7 +26,7 @@ def test_provider_works_without_disturbing_desktop(tmp_path, monkeypatch, provid
     An inherited failing editor catches a missing override; prompt and browser checks protect
     desktop use, which the existing scripted provider journeys do not exercise.
     """
-    from seldon import providers
+    from seldon.shared import providers
 
     product = tmp_path / "product"
     product.mkdir()
@@ -64,8 +65,9 @@ def test_provider_works_without_disturbing_desktop(tmp_path, monkeypatch, provid
 @pytest.mark.fast
 def test_fresh_lead_native_liveness_journey(tmp_path, monkeypatch):
     """A silent writer is recovered once while an active writer can outlive the quiet window."""
-    from seldon import inference, providers
-    from seldon.lead2 import build_brief, chat
+    from seldon.shared import inference, providers
+    from seldon.lead2.build import build_brief
+    from seldon.lead2.common import chat
 
     home = tmp_path / "native"
     home.mkdir()
@@ -118,7 +120,7 @@ def test_quiet_bench_size_calibration_journey(tmp_path, monkeypatch):
     The staged override journey checks checkpoint retention, so it misses a prompt
     that treats several local surfaces as weeks of work for one agent.
     """
-    from seldon import features, frontdoor, schema
+    from seldon.shared import features, frontdoor, schema
 
     monkeypatch.setattr(features, "enabled", lambda name: name != "plannerBrief")
     monkeypatch.setattr(features, "planning_setup", lambda: {"sizeFirst": True, "split": "auto"})
@@ -200,7 +202,7 @@ def test_recorded_quiet_bench_guide_scope_journey(tmp_path, monkeypatch, guide_o
     wave-two planning boundary, where the established guide owner must survive.
     """
     from dataclasses import replace
-    from seldon import decisions, features, schema
+    from seldon.shared import decisions, features, schema
 
     monkeypatch.setattr(features, "enabled", lambda name: name != "plannerBrief")
     replies = json.loads((Path(__file__).parent / "fixtures/quietbench-q01-guide-scopes.json")
@@ -311,7 +313,7 @@ def test_grow_align_receipt_and_lock_journey(tmp_path, monkeypatch):
     Scalar approval tests miss the interruption between receiving several choices and
     folding them, and cannot catch a draft reaching ARCHITECT or B as the accepted vision.
     """
-    from seldon import decisions, features, frontdoor, schema
+    from seldon.shared import decisions, features, frontdoor, schema
 
     enabled = {"growAlign", "sizeFirst", "answerRepair"}
     monkeypatch.setattr(features, "enabled", enabled.__contains__)
@@ -483,9 +485,10 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
     """
     import asyncio
 
-    from seldon import decisions, frontdoor
-    from seldon.lead2 import SpecStore, render_person
-    from seldon.providers import render_question
+    from seldon.shared import decisions, frontdoor
+    from seldon.lead2.store import SpecStore
+    from seldon.lead2.common.views import render_person
+    from seldon.shared.providers import render_question
 
     dream = "Let volunteers share the coat check. Keep receipts usable when the tablet restarts."
     other = ("A volunteer can also hand off to the next shift while a coat is still out. "
@@ -762,7 +765,7 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
     product = tmp_path / "product"
     monkeypatch.setenv("SELDON_MODE", "lead2")
     with monkeypatch.context() as scoped:
-        from seldon.lead2 import status_page
+        from seldon.lead2.pages import status_page
 
         scoped.setattr(frontdoor, "spawn", frontdoor.state)
         scoped.setattr(status_page, "links", lambda _: {})
@@ -956,7 +959,7 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
         assert status["approvedSpec"]["revision"] == spec.pins()["B"]
         assert status["approvedSpec"]["buildOrder"] == full["buildOrder"]
         assert status["approvedSpec"]["accessNeeds"] == access
-        from seldon.lead2.status_read import status as read_pane
+        from seldon.lead2.pages.status_read import status as read_pane
 
         pane = read_pane(run.store)
         latest = pane["frames"][-1]
@@ -990,8 +993,8 @@ def test_fresh_lead_attempt_and_pause_journey(tmp_path, monkeypatch):
     """
     from types import SimpleNamespace
 
-    from seldon import decisions, frontdoor
-    from seldon.lead2 import chat
+    from seldon.shared import decisions, frontdoor
+    from seldon.lead2.common import chat
 
     warning = '{"type":"warning","message":"private diagnostic"}'
     clock = time.time
@@ -1058,7 +1061,7 @@ def test_fresh_lead_attempt_and_pause_journey(tmp_path, monkeypatch):
 @pytest.mark.fast
 def test_grow_align_tiny_first_done_journey(tmp_path, monkeypatch):
     """A complete tiny proposal locks immediately; revision-only journeys miss forced extra turns."""
-    from seldon import decisions, frontdoor, schema
+    from seldon.shared import decisions, frontdoor, schema
 
     monkeypatch.delenv("SELDON_OFF", raising=False)
     calls = []
@@ -1099,7 +1102,7 @@ def test_quietbench_skeleton_commitments_journey(tmp_path, scalar_align, repeat)
     Unlike duplicate-handle cases, every handle in the saved answer is valid. The bug
     is that DETAIL would ask nobody. The repeated reply must reach planner and user.
     """
-    from seldon import decisions
+    from seldon.shared import decisions
 
     recorded = json.loads((Path(__file__).parent / "fixtures/quietbench-a01-planning.json")
                           .read_text(encoding="utf-8"))
@@ -1178,8 +1181,8 @@ def test_recorded_quiet_bench_planning_journey(tmp_path, monkeypatch, case):
     """
     from dataclasses import replace
 
-    from seldon import decisions, features, recovery, schema
-    from seldon.store import UnitRow
+    from seldon.shared import decisions, features, recovery, schema
+    from seldon.shared.store import UnitRow
 
     fixture = Path(__file__).with_name("fixtures") / "quietbench-c01-planning.json"
     replies = json.loads(fixture.read_text(encoding="utf-8"))
@@ -1293,7 +1296,7 @@ def test_answer_consumption_repair_golden(tmp_path, scalar_align, repeat):
     proves the real COACH/user route recommends a resumable pause. Schema-only twins
     cannot exercise this producer-to-plan boundary.
     """
-    from seldon import decisions
+    from seldon.shared import decisions
 
     slot = tmp_path / "answer-repair"
     run, _ = prepare(slot)
@@ -1406,7 +1409,7 @@ def test_coach_consumption_failure_parks_golden(tmp_path, scalar_align, monkeypa
     Ordinary step-fault twins assume coaching works; a bug applying its guidance used
     to escape the recovery handler itself, leaving no helpful question to resume from.
     """
-    from seldon import decisions
+    from seldon.shared import decisions
     slot = tmp_path / "coach-crash"
     run, _ = prepare(slot)
     record = run.store.record
@@ -1455,7 +1458,7 @@ def test_wave_loop_golden(tmp_path, scalar_align, fault):
     if any nested object makes fields optional. Recorded remaining-only STEER answers must
     preserve completed waves; empty-delta stubs missed the real wave-2 IndexError.
     """
-    from wave_loop_journey import journey
+    from orchestrator.wave_loop_journey import journey
 
     journey(tmp_path / "waves", fault)
 
@@ -1469,9 +1472,9 @@ def test_directed_checkin_architect_continuation_journey(tmp_path, monkeypatch):
     """
     from contextlib import closing
 
-    from seldon import features
-    from seldon.providers import render_question
-    from seldon.states import TERMINAL
+    from seldon.shared import features
+    from seldon.shared.providers import render_question
+    from seldon.shared.states import TERMINAL
 
     monkeypatch.setattr(features, "enabled", {"growAlign", "answerRepair"}.__contains__)
     monkeypatch.setattr(features, "planning_setup", lambda: {})
@@ -1634,8 +1637,8 @@ def test_recorded_shelflife_repair_coaching_journey(tmp_path, scalar_align, miss
     """
     import base64
     import zlib
-    from seldon import decisions
-    from seldon.store import Store
+    from seldon.shared import decisions
+    from seldon.shared.store import Store
 
     fixture = json.loads((Path(__file__).parent / "fixtures/shelflife_not_tree.json").read_text())
     project = tmp_path / "product"
@@ -1716,7 +1719,7 @@ def test_architect_scope_returns_to_vision_journey(tmp_path, scalar_align):
 
     Ordinary wave journeys keep the vision fixed and miss scope text lost at the ALIGN boundary.
     """
-    from seldon.decisions import Waiting
+    from seldon.shared.decisions import Waiting
 
     run, _ = prepare(tmp_path / "scope")
 
@@ -2163,7 +2166,7 @@ class Scripted:
 
 
 def approve(request):
-    from seldon.decisions import Waiting
+    from seldon.shared.decisions import Waiting
 
     if request["gate"] not in ("A", "B", "CHECK-IN", "C"):
         raise Waiting()
@@ -2180,7 +2183,7 @@ def test_lead_sizes_by_builder_session(tmp_path, monkeypatch, staging):
     For a single delivery, an unanswered export choice must keep its displayed default
     when the owner locks A. The staged and tiny Lead cases have no product choice.
     """
-    from seldon.decisions import Waiting
+    from seldon.shared.decisions import Waiting
 
     monkeypatch.setenv("SELDON_OFF", "leadSizeByBuilder" if staging == "switch-off" else "")
     dream = "Build a local reading log with an add-book command, a saved list and CSV export."
@@ -2333,8 +2336,9 @@ def test_lead_milestones_golden(tmp_path, monkeypatch, arm):
     """
     from types import SimpleNamespace
 
-    from seldon import frontdoor, lead
-    from seldon.decisions import Waiting
+    from seldon.shared import frontdoor
+    from seldon.orchestrator import lead
+    from seldon.shared.decisions import Waiting
 
     milestone_count = 2 if arm in ("cumulative-repair", "unchanged", "environment-limit") else 1
     killed_work = arm in ("killed-work", "killed-before-thread")
@@ -2760,7 +2764,7 @@ print(json.dumps({"type": "turn.completed", "usage": {}}), flush=True)
     provider = Codex(tmp_path / "calls", setup)
     invoke = provider.invoke
     if arm == "hello-reopen":
-        from seldon import providers
+        from seldon.shared import providers
 
         execute = providers.execute
 
@@ -3183,15 +3187,15 @@ print(json.dumps({"type": "turn.completed", "usage": {}}), flush=True)
         controller = """
 import json, sys
 from pathlib import Path
-from seldon.providers import Provider
-from seldon.run import Run
+from seldon.shared.providers import Provider
+from seldon.shared.run import Run
 slot = Path(sys.argv[1])
 provider = Provider(slot / 'calls', json.loads(sys.argv[2]))
 def unexpected(request):
     raise AssertionError(request)
 Run.reopen(slot / 'product', provider, unexpected).run()
 """
-        source = Path(gitwork.__file__).resolve().parents[1]
+        source = Path(gitwork.__file__).resolve().parents[2]
         child = subprocess.Popen([sys.executable, "-B", "-c", controller, str(tmp_path), json.dumps(setup)],
                                  env={**os.environ, "PYTHONPATH": str(source)},
                                  creationflags=subprocess.CREATE_NO_WINDOW)
@@ -3458,7 +3462,7 @@ def test_planner_brief_golden(tmp_path, monkeypatch, arm):
     The existing prompt journeys cannot detect a planner answer dropped during compilation,
     a separate guide handed a product brief, or an old plan refused on reopen.
     """
-    from seldon import features, providers
+    from seldon.shared import features, providers
 
     active = arm in ("planner", "continuation")
     enabled = features.enabled
@@ -3537,7 +3541,7 @@ def journey(slot, mode="normal", count=1):
             run.close()
             run = Run.reopen(slot / "product", provider, approve)
         if mode == "see-proof-gap":
-            from seldon import fixups
+            from seldon.orchestrator import fixups
 
             while run.store.cursor().state != "WAVE-VERIFY":
                 run.step()
@@ -3654,8 +3658,8 @@ def journey(slot, mode="normal", count=1):
             assert not run.store.records("unit_fixup")
             assert not any(b.get("next") == "REWORK" for _, _, b in run.store.records("transition"))
             import re
-            from seldon import providers
-            from seldon.store import encode
+            from seldon.shared import providers
+            from seldon.shared.store import encode
 
             for _, _, question in run.store.records("question"):
                 folder, _ = provider.native.prepare(question)
@@ -3663,7 +3667,7 @@ def journey(slot, mode="normal", count=1):
                 instructions = (folder / "instructions.txt").read_text("utf-8")
                 facts = question["facts"]
                 if question["kind"] == "WORK":
-                    from seldon.desktop import WRITE_RULE
+                    from seldon.shared.desktop import WRITE_RULE
                     prompt = prompt.removesuffix("\n\n" + WRITE_RULE)
                 headings = ["Answer schema", "Example", *facts]
                 sections = re.split(r"\n\n(?=(?:" + "|".join(map(re.escape, headings)) + r")\n)", prompt)
@@ -3756,7 +3760,7 @@ def test_quietbench_peer_agreements_journey(tmp_path, route, monkeypatch):
     The approved outline had the agreements but DETAIL had no peer units yet. Existing
     contract journeys already bind their providers, so they miss an outline-only agreement.
     """
-    from seldon import decisions
+    from seldon.shared import decisions
 
     monkeypatch.delenv("SELDON_OFF", raising=False)
     fixture = json.loads((Path(__file__).parent / "fixtures/quietbench-c01-agreements.json").read_text(
@@ -3846,8 +3850,8 @@ def test_repeating_worker_question_journey(tmp_path, scalar_align, monkeypatch):
     The existing question golden answers once without a restart and cannot catch a lost
     receipt or a second WORK dispatch on an acknowledgement after the same question returns.
     """
-    from seldon import units
-    from seldon.decisions import Waiting
+    from seldon.orchestrator import units
+    from seldon.shared.decisions import Waiting
 
     slot = tmp_path / "repeat-question"
     run, provider = prepare(slot, "repeat-question", 3)
@@ -3934,7 +3938,7 @@ def test_repeating_worker_question_journey(tmp_path, scalar_align, monkeypatch):
 @pytest.mark.fast
 def test_hermetic_golden(tmp_path, scalar_align):
     """Runtime writes cannot corrupt final source; read-only checks never exercise this isolation."""
-    from test_proof import hermetic_journey
+    from orchestrator.test_proof import hermetic_journey
 
     hermetic_journey(tmp_path / "hermetic")
 
@@ -3945,7 +3949,7 @@ def test_guide_walkthrough_journey(tmp_path, scalar_align):
 
     The real kit walk also checks ordering, delivered sources and observations in PRODUCT.
     """
-    from kit_journey import kit_journey
+    from shared.kit_journey import kit_journey
 
     kit_journey(tmp_path / "walkthrough", "server")
 
@@ -3959,8 +3963,8 @@ def test_product_judge_converges_after_guide_repair(tmp_path, monkeypatch, unpro
     A rejection must keep its cause across new native threads and reach a resumable question.
     """
     from collections import Counter
-    from seldon import features
-    from seldon.providers import render_question
+    from seldon.shared import features
+    from seldon.shared.providers import render_question
 
     enabled = features.enabled
     arms = {"prompts2": True, "judgeEvidence": True, "growAlign": False, "sizeFirst": False}
@@ -4060,7 +4064,7 @@ def test_recorded_runtime_evidence_reaches_integrated_judge(tmp_path, monkeypatc
     Screenshots and exit checks miss these defects. The two recorded final packets also catch lost
     source-quality coaching, a must-fix that never reaches its owner, or a style nit that blocks C.
     """
-    from evidence_journey import evidence_journey
+    from orchestrator.evidence_journey import evidence_journey
 
     evidence_journey(tmp_path, monkeypatch, product)
 
@@ -4073,7 +4077,7 @@ def test_recorded_code_shape_reaches_integrated_judge(tmp_path, monkeypatch, pac
     Prior quality journeys supply source and rubric alone, so they miss missing measurements,
     check source leaking into those facts, or a cited shape finding losing its owner.
     """
-    from evidence_journey import code_shape_journey
+    from orchestrator.evidence_journey import code_shape_journey
 
     code_shape_journey(tmp_path, monkeypatch, packed)
 
@@ -4087,7 +4091,7 @@ def test_check_kit_golden(tmp_path, scalar_align, surface, monkeypatch):
     Unlinked checks and module commands catch declaration refusals hidden by explicit file commands.
     Guide observations catch local proof of a walkthrough that belongs to the integrated product.
     """
-    from kit_journey import kit_journey
+    from shared.kit_journey import kit_journey
 
     if surface == "broken-guide":
         monkeypatch.setenv("SELDON_TEST_GUIDE_FAULT", str(tmp_path / "guide-fault"))
@@ -4103,8 +4107,8 @@ def test_defect_reaches_owner_journey(tmp_path, scalar_align, outcome):
     proof and forced writer routing. The failed-fix twin protects the owner's recovery
     and durable user wait: an ineffective fix must never publish or loop forever.
     """
-    from seldon.decisions import Waiting
-    from seldon.frontdoor import state
+    from seldon.shared.decisions import Waiting
+    from seldon.shared.frontdoor import state
 
     slot = tmp_path / "defect"
     run, provider = prepare(slot, "defect-" + outcome, 2)
@@ -4285,8 +4289,8 @@ def test_judge_once_golden(tmp_path, scalar_align, fault):
     traced-owner gaps miss routing to DONE peers outside the feature. Resume-only repairs
     miss a new session receiving a delta without the original contracts and requirements.
     """
-    from seldon.providers import ResumeUnavailable
-    from seldon import judgment
+    from seldon.shared.providers import ResumeUnavailable
+    from seldon.orchestrator import judgment
 
     slot = tmp_path / fault
     run, provider = prepare(slot, "contracts", 2)
@@ -4395,7 +4399,8 @@ def test_progressive_wave_plan_journey(tmp_path, scalar_align, steering):
     This planning journey supplies the lead-owned next-wave transition at its boundary.
     """
     from dataclasses import replace
-    from seldon import architecture, detail, inference
+    from seldon.orchestrator import architecture, detail
+    from seldon.shared import inference
 
     slot = tmp_path / steering
     run, provider = prepare(slot, "contracts", 3)
@@ -4522,7 +4527,7 @@ def test_planner_first_recovery_journey(tmp_path, scalar_align, fail_through):
     while a dependent waits. Picking the proposal must resume without DECIDE. The existing
     worker-question twin misses failed checks, planner-first repair and label selection.
     """
-    from seldon.decisions import Waiting
+    from seldon.shared.decisions import Waiting
 
     slot = tmp_path / "planner-first"
     run, original = prepare(slot, count=3)
@@ -4607,10 +4612,10 @@ def test_options_and_unclear_golden(tmp_path, scalar_align, steer_gate):
     Scripted approvals never exercise interpretation, alternatives or acceptance ambiguity.
     The scripted dict path is retained while option labels and own words use real requests.
     """
-    from seldon import decisions
+    from seldon.shared import decisions
 
     slot = tmp_path / "options"
-    from wave_loop_journey import prepared, Waves
+    from orchestrator.wave_loop_journey import prepared, Waves
     run, original = prepared(slot, False)
 
     class Interpreter(Waves):
@@ -4681,7 +4686,7 @@ def test_planner_asks_and_drop_journey(tmp_path, scalar_align, kept_gap):
     starting after omission. A real missing output label still repairs its kept owner;
     omission must not erase accepted work or bypass C judgments.
     """
-    from seldon.decisions import Waiting
+    from seldon.shared.decisions import Waiting
 
     slot = tmp_path / "drop"
     run, _ = prepare(slot, "repeat-question", 3)
@@ -4756,7 +4761,7 @@ def test_step_fault_and_waiver_journey(tmp_path, scalar_align):
     and message-only records hide the owning source location from store triage.
     Reopen and a later successful call must retain the decision and allow waived check-ins.
     """
-    from seldon import decisions
+    from seldon.shared import decisions
 
     slot = tmp_path / "fault"
     run, _ = prepare(slot)
@@ -4787,7 +4792,7 @@ def test_step_fault_and_waiver_journey(tmp_path, scalar_align):
         failures = [body for _, _, body in run.store.records("step_failure")]
         assert failures and all(body["exceptionType"] == "ProviderFailure" for body in failures)
         assert all(body["failure"] == "ProviderFailure: " + body["message"] for body in failures)
-        assert all(body["location"].startswith("src/seldon/inference.py:") and
+        assert all(body["location"].startswith("src/seldon/shared/inference.py:") and
                    int(body["location"].rsplit(":", 1)[1].split()[0]) > 0 for body in failures)
         assert run.store.records("planner_answer")
         assert "Seldon's fault" in item["ask"]["question"]
@@ -4827,7 +4832,7 @@ def test_planning_gap_coaching_journey(tmp_path, scalar_align):
     Worker coaching cannot catch lost planning guidance or reuse of the rejected area answer.
     The success path goes through recovery.planning, the recorded approval and DETAIL's consumer.
     """
-    from seldon import decisions
+    from seldon.shared import decisions
 
     slot = tmp_path / "planning-gap"
     run, _ = prepare(slot)
@@ -4938,8 +4943,8 @@ def test_saved_area_order_does_not_reassign_review_or_validation_journey(tmp_pat
     Ordered scripted plans and promises spanning every area can hide an owner swap.
     Replay u01's saved plan and worker declarations through both question producers.
     """
-    from seldon import judgment, plan_review
-    from seldon.store import RunRow, Store, UnitRow
+    from seldon.orchestrator import judgment, plan_review
+    from seldon.shared.store import RunRow, Store, UnitRow
 
     fixture = json.loads((Path(__file__).parent / "fixtures/shelflife-u01-area-join.json").read_text())
     areas = fixture["architecture"]["areas"]
@@ -5028,7 +5033,7 @@ def test_no_check_final_judgment_journey(tmp_path, scalar_align):
     Existing workers always declare checks, hiding scope-tree lookup and lost FLOW evidence.
     Full C eligibility remains the protected run.py owner's integration responsibility.
     """
-    from seldon import judgment
+    from seldon.orchestrator import judgment
     run, provider = prepare(tmp_path / "no-check", count=2)
     native = NATIVE.replace(
         "print(json.dumps({'type':'item.completed'",
@@ -5083,7 +5088,7 @@ def test_scale_five_wave_golden(tmp_path, scalar_align):
     import subprocess
 
     slot = tmp_path / "scale-five"
-    command = [sys.executable, "-B", str(Path(__file__).with_name("scale_journey.py")), str(slot)]
+    command = [sys.executable, "-B", str(Path(__file__).with_name("orchestrator") / "scale_journey.py"), str(slot)]
     hang_guard = 290  # Each controller launch has its own hang guard.
     log = tmp_path / "scale.log"
 
@@ -5283,7 +5288,7 @@ def test_repeated_unit_failure_pauses_journey(tmp_path, scalar_align):
     ShelfLife t01 offered "Try the planner's new approach" five times for one unchanged failure;
     the step-fault twin covers planning steps only.
     """
-    from seldon.decisions import Waiting
+    from seldon.shared.decisions import Waiting
 
     slot = tmp_path / "repeat"
     run, provider = prepare(slot)
@@ -5364,7 +5369,7 @@ def test_check_contract_journey(tmp_path, scalar_align):
     guarantee from engine. A worker-only fix repeats; the judge-gap twin never exercises
     a failing executable check or requires both endpoint patches to pass it.
     """
-    from seldon.decisions import Waiting
+    from seldon.shared.decisions import Waiting
 
     slot = tmp_path / "check-contract"
     run, _ = prepare(slot, "contracts", 3)
@@ -5440,7 +5445,7 @@ def test_contract_gap_journey(tmp_path, scalar_align, case):
     the provider is reworked and the wave verifies with no user question. unfixable: a judged gap
     no worker fixes reaches the user in plain words with planner-framed options.
     """
-    from seldon.decisions import Waiting
+    from seldon.shared.decisions import Waiting
 
     slot = tmp_path / case
     run, _ = prepare(slot, "contract-gap")
@@ -5497,7 +5502,7 @@ def test_recorded_align_normalisation_journey(tmp_path, monkeypatch, dream, inde
     """
     from contextlib import closing
 
-    from seldon import features, frontdoor
+    from seldon.shared import features, frontdoor
 
     monkeypatch.setattr(features, "enabled", {"growAlign", "sizeFirst", "answerRepair", "prompts2",
                                             "judgeEvidence"}.__contains__)
@@ -5559,8 +5564,8 @@ def test_recorded_shelflife_detail_owner_journey(tmp_path, monkeypatch, collisio
     from contextlib import closing
     from dataclasses import replace
 
-    from seldon import decisions, features, frontdoor
-    from seldon.store import UnitRow
+    from seldon.shared import decisions, features, frontdoor
+    from seldon.shared.store import UnitRow
 
     monkeypatch.setattr(features, "enabled", {"growAlign", "sizeFirst", "answerRepair", "prompts2",
                                             "judgeEvidence"}.__contains__)
@@ -5633,7 +5638,7 @@ def test_answer_bookkeeping_journey(tmp_path, monkeypatch, case):
     twin adds redundant shapes through A/B. A subdivision must carry its normalised
     links through both DETAIL passes, and missing scope still asks the planner.
     """
-    from seldon import features, schema
+    from seldon.shared import features, schema
 
     monkeypatch.setattr(features, "enabled", {"growAlign", "answerRepair"}.__contains__)
     monkeypatch.setattr(features, "planning_setup", lambda: {})

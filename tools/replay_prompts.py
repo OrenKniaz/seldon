@@ -14,10 +14,18 @@ import subprocess
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from seldon import gitwork, providers, schema  # noqa: E402
-
 REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO / "src"))
+if (REPO / "src/seldon/providers.py").is_file():
+    # The recorded WORK/JUDGE experiment runs this tool beside the pinned flat renderer.
+    from seldon import gitwork, providers, schema
+
+    DESIGN = REPO
+else:
+    from seldon.shared import gitwork, providers, schema
+
+    DESIGN = REPO / "docs/design"
+
 PIN = "6f832ee67621d6605ff34ef3533739fbf7fe305f"
 TREE = "8cccbff3dfff2547e37961676a385584a33eda13"
 RENDERER_TREE = "54f949d25f8b19c19009e26b45b80afaaed73a63"
@@ -391,7 +399,7 @@ def invoke(setup, input_dir, workspace, result_dir, record, private, worker):
     # Verify native confinement before inference against the actual private paths.
     old_record = run / "calls" / record["call"] / "question.json"
     other_stages = sorted(workspace.parent.parent.glob("*/input/schema.json"))
-    denied = [private / "key.sealed.json", old_record, REPO / "CHARTER.md",
+    denied = [private / "key.sealed.json", old_record, DESIGN / "CHARTER.md",
               *(path for path in other_stages if path.parent != input_dir)]
     command = [*setup["codexCommand"], *options, "sandbox", "--permission-profile", "replay",
                "--include-managed-config", "--cd", str(workspace), "--", setup["python"],
@@ -825,7 +833,9 @@ def main():
 
 
 def replay_lead2(args):
-    from seldon.lead2 import build_brief, prompts, walk
+    from seldon.lead2.build import build_brief
+    from seldon.lead2.planning import prompts
+    from seldon.lead2.walk import engine as walk
 
     original = read_json(args.recorded)
     kind, facts = original["kind"], dict(original["facts"])

@@ -10,11 +10,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
-from seldon.run import Run
-from seldon import features, questions, schema
-from seldon.decisions import Waiting
-from seldon.frontdoor import state
-from seldon.providers import Provider, ProviderFailure, setup_facts
+from seldon.shared.run import Run
+from seldon.shared import features, questions, schema
+from seldon.shared.decisions import Waiting
+from seldon.shared.frontdoor import state
+from seldon.shared.providers import Provider, ProviderFailure, setup_facts
 
 DREAM = ('Build a tiny web page with one Play button. When I click Play, the page shows '
          'the text "Hello, world!". A single static HTML file is enough. '
@@ -219,7 +219,7 @@ def run(slot, dry_run, dream=DREAM, reopen=False, script=None):
         # A run never fails (R15): it ends with an outcome or waits on one question; print whichever it is.
         outcomes = loop.store.records("outcome")
         if cursor.state == "B" and os.environ.get("SELDON_STOP_AT_B") == "1":
-            from seldon import plan
+            from seldon.orchestrator import plan
             document = loop.store.plan(cursor.revision)
             attempts = [b["startedAt"] for _, _, b in loop.store.records("attempt")]
             ends = [b["finishedAt"] for _, _, b in loop.store.records("attempt_end")]

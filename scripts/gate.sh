@@ -23,7 +23,7 @@ else
   targets=()
   while IFS= read -r target; do targets+=("$target"); done \
     < <(tr -d '\r' < scripts/gate-keep.txt | grep -v '^#' | grep .)
-  targets+=(tests/seldon/test_lead2_*.py)
+  targets+=(tests/seldon/lead2/*/test_lead2_*.py)
   while read -r t; do targets+=("tests/seldon/test_journey.py::$t"); done \
     < <(grep -oE '^def test_[a-z0-9_]*fresh_lead[a-z0-9_]*' tests/seldon/test_journey.py | cut -c5-)
 fi
