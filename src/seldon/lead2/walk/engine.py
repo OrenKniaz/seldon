@@ -14,6 +14,7 @@ from seldon.shared.states import LEAD2_RUN, advance as advance_run
 from seldon.skills import pointers
 from seldon.lead2.build import build_brief
 from seldon.lead2.common import chat
+from seldon.lead2.common.delivery_plan import _deliveries, delivery_index
 from . import replay
 from seldon.lead2.build.build_brief import BOOLEAN, STRING as S
 from seldon.lead2.store.graph import PROOF
@@ -77,10 +78,10 @@ def _walk(store, snapshot, provider, target, request):
     last = store.read(request["delivery"])
     graph = snapshot.graph
     stories = _stories(graph)
-    plan = store.read(store.read(store.cursor().B)["subject"]["plan"])
+    plan, order, _ = _deliveries(store, store.read(store.cursor().B))
     agreed = access_fields(plan)
     if last["outcome"] != "done" and (point := request["demo"]):
-        through = store.read(point)["index"]
+        through = delivery_index(order, store.read(point))
         shown = {ref for row in plan["build_order"][:through] for ref in row.get("stories", ())}
         stories = {ref: row for ref, row in stories.items() if ref in shown}
     prior = store.read(request["prior"]) if request.get("prior") else {}

@@ -18,7 +18,7 @@ WORK = obj(
     outcome=choice("done", "partial", "blocked"),
     note=TEXT,
     acknowledged=BOOLEAN,
-    delivery_id=STRING,
+    ready_delivery_id=STRING,
     remaining=array(obj(id=STRING, check=STRING)),
     field_checks=array(obj(id=TEXT, check=TEXT, why=TEXT)),
     code_map=array(obj(promise=STRING, modules=REFS, tests=REFS)),

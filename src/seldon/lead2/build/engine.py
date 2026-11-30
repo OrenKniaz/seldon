@@ -12,7 +12,7 @@ from .build_fields import _fields_for, deferred_fields
 from .build_return import _recover, _returned
 from .build_tasks import _answer, _scope_question, _task
 from .build_walk import _walk
-from seldon.lead2.common.delivery_plan import _deliveries, _next_delivery, delivery_after
+from seldon.lead2.common.delivery_plan import _deliveries, _next_delivery, delivery_after, delivery_index
 from seldon.lead2.common.delivery_plan import delivery_progress as delivery_progress
 from seldon.lead2.common.field_access import access_fields
 from seldon.lead2.store.graph import Delta
@@ -52,7 +52,12 @@ def step(store, spec, provider, user):
     if work is None:
         return
     task = f"Complete {later} · {order[later]}." if later else _work_text(work)
-    if last and not task and snapshot.revision == before.revision and not repairs:
+    ordered_ids = list(order)
+    shown = {ordered_ids[delivery_index(order, row) - 1] for _, _, row in points}
+    next_demo = _next_delivery(demos, shown)
+    offered_demo = next_demo if next_demo and next_demo != ordered_ids[-1] and not repairs else None
+    continuing = offered_demo and last.get("outcome") == "partial"
+    if last and not task and not repairs and not continuing and snapshot.revision == before.revision:
         with store.transaction():
             if spec.snapshot().revision == snapshot.revision and not _scope_question(store, spec):
                 ref = cursor.leadReturn
@@ -63,11 +68,9 @@ def step(store, spec, provider, user):
                     store.cursor(replace(store.cursor(), leadReturn=ref))
                 _walk(store, ref, None, last.get("repairs", []))
         return
-    next_demo = _next_delivery(demos, {row.get("delivery") for _, _, row in points})
-    intermediate = next_demo and next_demo != next(reversed(order)) and not repairs
     kickoff = store.read(cursor.kickoff)
     prompt = (
-        "Finish the local proof for the work below."
+        "Continue the local work and check it."
         if session
         else build_brief.brief(snapshot.graph, order, demos, kickoff["words"])
     )
@@ -81,9 +84,11 @@ def step(store, spec, provider, user):
     }
     if store.records("lead2_approved_mock") and (look := desktop.stage_mock(cursor.scratch, workspace)):
         facts["Approved look"] = look
-    if intermediate:
+    if offered_demo:
         facts["Next return"] = (
-            f"Return partial at {next_demo}, with that ID in delivery_id, before later work."
+            f"Work toward {offered_demo}. When it is ready for an independent walk, return partial "
+            f"with {offered_demo} in ready_delivery_id before starting later work. "
+            "Leave ready_delivery_id empty while this delivery needs more work."
         )
         facts["Delivery stories"] = {
             ref: [
@@ -106,6 +111,7 @@ def step(store, spec, provider, user):
         "session": session,
         "lead": cursor.B,
         "revision": snapshot.revision,
+        "offeredDemo": offered_demo,
         "feedback": list(repairs),
         "workIds": list(work),
         "nativeHelpers": features.enabled("lead2Helpers"),

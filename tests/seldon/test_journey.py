@@ -472,9 +472,11 @@ def test_grow_align_receipt_and_lock_journey(tmp_path, monkeypatch):
 
 
 @pytest.mark.fast
-@pytest.mark.parametrize(("loose_answer", "review_reply"),
-                         [(False, "button"), (False, "other"), (True, None), (True, "repeat")])
-def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, review_reply):
+@pytest.mark.parametrize(("loose_answer", "review_reply", "build_reply"), [
+    (False, "button", None), (False, "other", None), (True, None, None),
+    (True, "repeat", "ready"), (True, "repeat", "blocked"),
+])
+def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, review_reply, build_reply):
     """A stale reply cannot approve a new vision or undo a review repair before B.
 
     The graph-only journey bypasses kickoff, the provider, displayed options and bind-on-reopen.
@@ -494,7 +496,11 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
     other = ("A volunteer can also hand off to the next shift while a coat is still out. "
              "I'll check the physical label printer later.")
     calls = []
-    delivery = "Complete product" if loose_answer else "Check in and recover a coat"
+    delivery = "Complete product" if loose_answer and not build_reply else "Check in and recover a coat"
+    later_delivery = "Recover claims on a replacement tablet"
+    final_delivery = "Look up a lost claim"
+    build_order = [delivery, later_delivery, final_delivery] if build_reply else [delivery]
+    demos = ["delivery-1", "delivery-2"] if build_reply else ["delivery-1"]
     draft = {"build_order": [dict(outcome="Check in and recover a coat", stories=[])]}
     access = [{"need": "Desk tablet", "supplier": "Volunteer lead", "deferred": False},
               {"id": "field-venue-printer", "need": "Check the label printer at the venue.",
@@ -646,8 +652,12 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
                               link("brief", "lost"), link(role, "lost")])
             order = [{**draft["build_order"][0], "stories": [story, *(
                 row["ref"] for row in flat(edits)["story"] if row["ref"] != story)]}]
-            if loose_answer:
+            if loose_answer and not build_reply:
                 order[0]["stories"].append("unknown-story")
+            if build_reply:
+                for ref, title in (("setup", later_delivery), ("lost", final_delivery)):
+                    order[0]["stories"].remove(ref)
+                    order.append(dict(outcome=title, stories=[ref]))
             answer = dict(reason="Specify the complete handoff", **flat(edits), build_order=order,
                           mock_content="<h1>Pickup queue</h1><p>3 coats waiting</p>",
                           mockups=[dict(id="queue", label="Queue first", means="Show handoffs at the top",
@@ -673,7 +683,7 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
                 answer.update(reason="Pick the look", pick=dict(id="lookup", reason="Lookup is the desk's busiest job."))
         else:
             assert kind == "REVIEW"
-            assert [row["outcome"] for row in facts["Proposed build order"]] == [delivery]
+            assert [row["outcome"] for row in facts["Proposed build order"]] == build_order
             assert facts["Proposed access needs"] == access
             assert other in facts["Earlier replies"] and "A restart loses the receipt" in proposal
             if calls.count(kind) > 1:
@@ -921,16 +931,17 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
             assert len(changed) == 1
             assert "An export lists each outstanding claim" in updated.nodes[changed[0]]["result"]
             assert original_graph.links == updated.links
-        b = reply("demo", ("delivery-1", "show", {}))
+        b = reply("demo", *((ref, "show", {}) for ref in demos))
         groups = {g["id"]: g for g in b["ask"]["groups"]}
-        assert groups["delivery-1"]["default"] == "skip" and "delivery-2" not in groups
+        assert groups["delivery-1"]["default"] == "skip"
+        assert ("delivery-2" in groups) == bool(build_reply)
         assert "1. Check in" not in groups["delivery-1"]["question"]
         assert "Restart the tablet before the second shift scans the receipt" not in b["ask"]["proposal"]
         assert "### Local proof" in b["ask"]["proposal"] and "Claim restart test" in b["ask"]["proposal"]
         full = frontdoor.state(product, full_spec=True)
         assert "Restart the tablet before the second shift scans the receipt" in full["spec"]
         assert "Claim storage module" in full["spec"] and "Claim restart test" in full["spec"]
-        assert [row["outcome"] for row in full["buildOrder"]] == [delivery]
+        assert [row["outcome"] for row in full["buildOrder"]] == build_order
         expected_result = "omits any correction reason" if loose_answer else "The receipt still finds it"
         assert expected_result in b["ask"]["proposal"]
         assert delivery in b["ask"]["proposal"]
@@ -947,7 +958,7 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
         run.close()
         assert cursor.state == "L2-READY"
         receipt = run.store.read(cursor.B)
-        assert receipt["demonstrations"] == ["delivery-1"]
+        assert receipt["demonstrations"] == demos
         assert receipt["scripted"] is True and receipt["request"] == waiting["request"]
         assert spec.pins()["B"] > b["subject"]["lead2_revision"] > spec.pins()["A"]
         assert spec.snapshot(spec.pins()["B"]).graph.nodes[story.removeprefix("priority-")]["priority"] == "should"
@@ -976,15 +987,142 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
             expected_calls += ([] if review_reply == "repeat" else ["REVIEW"]) + ["LEAD2-SPEC"]
         if review_reply == "other":
             expected_calls.append("LEAD2-SPEC")
-        if loose_answer:
+        if loose_answer and not build_reply:
             assert any("unknown-story" in reason for _, _, row in run.store.records("lead2_correction")
                        for reason in row["remaining"])
         assert not any("editable design ID" in reason for _, _, row in run.store.records("lead2_correction")
                        for reason in row["remaining"])
         assert calls == ["LEAD2-ALIGN"] * 3 + ["LEAD2-STACK"] * (2 if loose_answer else 0) + [
             "LEAD2-SPEC", "LEAD2-SPEC", *expected_calls]  # The second picks the look for her.
+        if build_reply:
+            _walk_selected_coat_delivery(product, tmp_path, monkeypatch, later_delivery, build_reply)
     finally:
         run.close()
+
+
+def _walk_selected_coat_delivery(product, tmp_path, monkeypatch, later_delivery, build_reply):
+    """Walk the offered candidate once and hand field-only work to final proof."""
+    from contextlib import closing
+
+    from seldon.lead2.build import build_brief
+    from seldon.shared.schema import obj
+
+    blocked = build_reply == "blocked"
+    field = "field-venue-printer"
+    work = [dict(id="work-claim", check="Recover the coat from its receipt.")]
+    later = [dict(id="work-tablet", check="Recover the claim on a replacement tablet.")]
+    candidates, walked = [], []
+    builds = 0
+
+    class Provider:
+        def invoke(self, question, started):
+            nonlocal builds
+            execution, facts = question["execution"], question["facts"]
+            if question["kind"] == "WORK":
+                assert execution["session"] == ("coat-builder" if builds else None)
+                workspace = Path(execution["cwd"])
+                if builds:
+                    assert gitwork.git(workspace, "rev-parse", "HEAD") == candidates[-1]
+                builds += 1
+                if blocked:
+                    assert builds == 1, "Deferred field work sent the builder a second WORK call"
+                    (workspace / "claim.txt").write_text("Coat recovered", encoding="utf-8")
+                    return json.dumps(dict(outcome="blocked", acknowledged=True, note="The printer is off site.",
+                        remaining=[dict(id=field, check="Try the venue printer.")])), "coat-builder"
+                slot = "delivery-2" if builds == 4 else "delivery-1"
+                assert f"Work toward {slot}." in facts["Next return"]
+                if builds == 4:
+                    assert facts["Local work to finish"] == f"Complete delivery-2 · {later_delivery}."
+                    (workspace / "tablet.txt").write_text("Recovered on replacement", encoding="utf-8")
+                    return json.dumps(dict(outcome="done", acknowledged=True,
+                                           ready_delivery_id="delivery-2")), "coat-builder"
+                recovered = builds in (1, 3)
+                answer = dict(outcome="partial", acknowledged=True, remaining=later if builds == 3 else work)
+                if builds == 1:
+                    answer.update(delivery_id="delivery-1", note="The selected delivery is unfinished.")
+                else:
+                    answer.update(ready_delivery_id="delivery-1" if builds == 3 else "delivery-2",
+                                  note="Later work remains." if builds == 3 else "The receipt still fails.")
+                (workspace / "claim.txt").write_text(
+                    "Coat recovered" if builds == 3 else "Receipt missing", encoding="utf-8")
+                if not recovered:
+                    assert "Recover the coat from its receipt." in facts["Local work to finish"]
+                    return json.dumps(answer), "coat-builder"
+                folder = tmp_path / f"interrupted-work-{builds}"
+                folder.mkdir()
+                started(folder)
+                events = [dict(type="thread.started", thread_id="coat-builder"),
+                          dict(type="item.completed", item=dict(type="agent_message", text=json.dumps(answer))),
+                          dict(type="turn.completed")]
+                (folder / "stdout.bin").write_text("\n".join(map(json.dumps, events)), encoding="utf-8")
+                (folder / "result.json").write_text(json.dumps(dict(cleanupVerified=True, timedOut=False)),
+                                                    encoding="utf-8")
+                raise InterruptedError("Controller stopped after the provider finished")
+            assert question["kind"] == "LEAD2-WALK"
+            workspace = Path(execution["walk"])
+            candidate = gitwork.git(workspace, "rev-parse", "HEAD")
+            assert candidate == facts["Candidate"] == candidates[-1]
+            assert (workspace / "claim.txt").read_text(encoding="utf-8") == "Coat recovered"
+            assert (workspace / "tablet.txt").is_file() == (builds == 4)
+            assert any("replacement tablet" in row["story"] for row in facts["Stories to walk"].values()) == (
+                blocked or builds == 4)
+            assert field in facts["Not tested here"]
+            walked.append(candidate)
+            return json.dumps(dict(stories=[
+                dict(story=ref, outcome="works", reason="The coat was recovered.", screenshot="", promises=[],
+                     script="", wrong_result_why="Found the coat.", wrong_or_lost_result=False)
+                for ref in facts["Stories to walk"]], notes=[], guide_path="")), "independent-walker"
+
+    def finish(run):
+        assert run.step() == "L2-WALK"
+        assert run.step() == "L2-WALK"
+        assert run.step() == "C"
+
+    provider = Provider()
+    if blocked:
+        with closing(Run.reopen(product, provider, None)) as run:
+            assert run.step() == "L2-READY"
+            candidates.append(run.store.cursor().candidate)
+            finish(run)
+            assert walked == candidates and not run.store.records("lead2_demo_point")
+        return
+    with closing(Run.reopen(product, provider, None)) as run, monkeypatch.context() as old:
+        fields = dict(build_brief.WORK["properties"])
+        fields["delivery_id"] = fields.pop("ready_delivery_id", build_brief.STRING)
+        old.setattr(build_brief, "WORK", obj(**fields))
+        with pytest.raises(InterruptedError):
+            run.step()
+    with closing(Run.reopen(product, provider, None)) as run:
+        assert run.step() == "L2-READY"  # Consume the old receipt and retain its patch.
+        candidates.append(run.store.cursor().candidate)
+        assert gitwork.git(product, "show", f"{candidates[-1]}:claim.txt") == "Receipt missing"
+        assert run.step() == "L2-READY"  # Continue the same writer without queuing a Walk.
+        candidates.append(run.store.cursor().candidate)
+        assert builds == 2 and not run.store.records("lead2_demo_point") and not walked
+        with pytest.raises(InterruptedError):
+            run.step()
+    with closing(Run.reopen(product, provider, None)) as run, monkeypatch.context() as old:
+        record = run.store.record
+
+        def ordinal_point(kind, body):
+            if kind == "lead2_demo_point":
+                body = {key: value for key, value in body.items() if key != "delivery"}
+            return record(kind, body)
+
+        old.setattr(run.store, "record", ordinal_point)
+        assert run.step() == "L2-READY"  # Recover the ready receipt and persist a historical point shape.
+        candidates.append(run.store.cursor().candidate)
+        assert candidates[-1] != candidates[0]
+    with closing(Run.reopen(product, provider, None)) as run:
+        assert run.step() == "L2-WALK"
+        assert run.step() == "L2-WALK"
+        assert run.step() == "L2-READY"
+        assert walked == candidates[-1:] and builds == 3
+    with closing(Run.reopen(product, provider, None)) as run:
+        assert run.step() == "L2-READY"
+        candidates.append(run.store.cursor().candidate)
+        finish(run)
+        assert walked == candidates[-2:] and len(run.store.records("lead2_demo_point")) == 1
 
 
 @pytest.mark.fast

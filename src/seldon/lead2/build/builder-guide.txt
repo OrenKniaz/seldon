@@ -8,7 +8,9 @@ Use the approved HTML's named treatments everywhere. The actual action outcome o
 its label and treatment. Show opposing states together on a populated 390px screen and try both.
 Keep the approved first screen intact, including the signed-in name. Tuck away edit, refresh, admin and risky
 controls. Give clear headers, empty states and comfortable touch targets at 390px.
-Return done when checked, partial at a chosen demo with its delivery_id, or blocked with the owner's question.
+Return done when all local work is checked, partial when work remains, or blocked with the owner's question.
+Use ready_delivery_id only for a chosen intermediate delivery you judge ready for an independent walk.
+Leave it empty on other returns.
 List remaining work only when a specific local action became possible and still needs doing. Use the shown
 check ID or a new work- ID for a distinct discovery. Reuse IDs across returns.
 Implement and prove the local stand-ins agreed at B. Carry deferred field checks to C. Give setup steps

@@ -21,8 +21,13 @@ def _next_delivery(order, shown=()):
 
 
 def delivery_after(order, point):
-    completed = point["index"]
-    return _next_delivery(list(order)[completed:])
+    return _next_delivery(list(order)[delivery_index(order, point):])
+
+
+def delivery_index(order, point):
+    if delivery := point.get("delivery"):
+        return list(order).index(delivery) + 1
+    return point["index"]
 
 
 def delivery_progress(order, last, shown, state, started):

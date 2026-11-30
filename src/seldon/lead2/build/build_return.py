@@ -52,10 +52,9 @@ def _returned(store, spec, source, answer, session):
     workspace = execution["cwd"]
     candidate = _capture(workspace)
     acknowledged = revision if answer["acknowledged"] else last.get("acknowledged") or spec.pins()["B"]
-    plan, order, demos = _deliveries(store, store.read(cursor.B))
-    demo = answer.get("delivery_id")
-    shown = {row.get("delivery", row["outcome"]) for _, _, row in store.records("lead2_demo_point")}
-    if demo not in demos or demo in shown or order[demo] in shown:
+    plan, order, _ = _deliveries(store, store.read(cursor.B))
+    demo = execution.get("offeredDemo")
+    if answer["outcome"] != "partial" or answer.get("ready_delivery_id") != demo:
         demo = None
     entries = {
         entry.decode().split("\t", 1)[1]
