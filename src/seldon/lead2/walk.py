@@ -14,6 +14,7 @@ from ..states import LEAD2_RUN, advance as advance_run
 from . import build_brief, chat, replay
 from .build_brief import BOOLEAN, STRING as S
 from .graph import PROOF
+from .views import access_fields
 from .walk_record import CATEGORIES, current_walk, observation, release_notes, review_findings, save_walk
 
 OBSERVED = dict(outcome=choice("works", "broken", "can't-test-here"), reason=TEXT,
@@ -73,11 +74,11 @@ def _walk(store, snapshot, provider, target, request):
     last = store.read(request["delivery"])
     graph = snapshot.graph
     stories = _stories(graph)
-    final = last["outcome"] == "done"
-    if not final and (point := request["demo"]):
-        plan = store.read(store.read(store.cursor().B)["subject"]["plan"])["build_order"]
+    plan = store.read(store.read(store.cursor().B)["subject"]["plan"])
+    agreed = access_fields(plan)
+    if last["outcome"] != "done" and (point := request["demo"]):
         through = store.read(point)["index"]
-        shown = {ref for row in plan[:through] for ref in row.get("stories", ())}
+        shown = {ref for row in plan["build_order"][:through] for ref in row.get("stories", ())}
         stories = {ref: row for ref, row in stories.items() if ref in shown}
     prior = store.read(request["prior"]) if request.get("prior") else {}
     same_spec = prior.get("revision") == snapshot.revision
@@ -88,12 +89,13 @@ def _walk(store, snapshot, provider, target, request):
     previous = recovered.get("execution", {}).get("walk")
     present = previous and Path(previous).is_dir()
     workspace = previous if present else gitwork.admit(store.root.parent, store.cursor().scratch, suite)
-    evidence = Path(recovered["execution"]["evidence"]) if recovered else Path(store.cursor().scratch) / "walk" / Path(workspace).name
-    evidence.mkdir(parents=True, exist_ok=True)
     scratch = Path(store.cursor().scratch)
+    evidence = Path(recovered["execution"]["evidence"]) if recovered else scratch / "walk" / Path(workspace).name
+    evidence.mkdir(parents=True, exist_ok=True)
     look = [str(scratch / path) for path in (MOCK, SHOT) if (scratch / path).is_file()]
     selected = {key: observation(store, ref) for key, ref in request.get("items", {}).items()}
-    save = partial(save_walk, store, target, snapshot, last, stories, chosen, prior, request, evidence, workspace)
+    save = partial(save_walk, store, target, snapshot, last, stories, chosen, prior, request, evidence, workspace,
+                   field_ids=agreed)
     def observe(source, answer):
         if recovered and not present:
             for row in (*answer["stories"], *answer["notes"]):
@@ -105,6 +107,7 @@ def _walk(store, snapshot, provider, target, request):
         "Save screenshots here": str(evidence),
         "Stories to walk": chosen,
         "Not tested here": build_brief.field_checks(last),
+        "Field checks agreed at B": agreed,
         "Agreed behaviors": {ref: graph.nodes[ref] for row in chosen.values() for ref in row["promises"]},
         "Scenarios": {ref: graph.nodes[ref] for row in chosen.values()
                       if row["priority"] == "must" for ref in row["walks"]},

@@ -20,6 +20,7 @@ from seldon import frontdoor, providers
 from seldon.lead2 import SpecStore
 from seldon.lead2 import status_page
 from seldon.run import Run
+from seldon.store import Store
 
 pytestmark = pytest.mark.fast
 
@@ -49,6 +50,29 @@ def status_process(tmp_path, monkeypatch):
     yield stop
     if children:
         stop()
+
+
+def test_status_page_before_any_walk(tmp_path, monkeypatch, status_process):
+    """The kickoff URL can show a new run and a state introduced by a newer writer."""
+    monkeypatch.setenv("SELDON_MODE", "lead2")
+    monkeypatch.setattr(frontdoor, "spawn", frontdoor.state)
+    product = tmp_path / "product"
+    app = frontdoor.server(lambda: {})
+    result = asyncio.run(app.call_tool("start", {"dream": "Keep the doors in sync.", "folder": str(product)}))
+    assert not result.is_error, result
+    page = json.loads(result.content[0].text)["statusPage"]
+    with urlopen(page + "walk", timeout=5) as response:
+        assert "The independent walk has yet to start." in response.read().decode()
+    with urlopen(page + "state.json", timeout=5) as response:
+        assert json.load(response)["releaseNotes"] is None
+
+    with closing(Store(product)) as store, store.transaction():
+        store.record("transition", {"input": store.cursor().state, "next": "L2-FUTURE", "unit": None})
+    with urlopen(page + "state.json", timeout=5) as response:
+        state = json.load(response)
+    future = next(frame for frame in state["frames"] if frame["activity"] == "L2-FUTURE")
+    assert "deliveryTrace" not in future
+    assert state["proof"] is None
 
 
 def test_kickoff_page_follows_the_plan_and_keeps_a_replay(tmp_path, monkeypatch, status_process):
@@ -147,6 +171,7 @@ def test_kickoff_page_follows_the_plan_and_keeps_a_replay(tmp_path, monkeypatch,
             poster = next(line.split("]")[0][1:] for line in question["facts"]["Current proposal"].splitlines()
                           if "Print a wall poster" in line)
             answer.update(findings="The receiving lead sees the original count.", retire=[poster],
+                          access=[dict(need="Walk the real venue Wi-Fi.", supplier="Venue lead", deferred=False)],
                           option_retire=[dict(option_id="drop", ref=poster)],
                           questions=[dict(id="poster", recommended_id="keep", alternative_id="drop",
                               question="Do you still want the wall poster?", recommended="Keep the poster",
@@ -327,9 +352,6 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
     def build_and_walk(question):
         nonlocal builds, repair_batch
         if question["kind"] == "LEAD2-STEER":
-            if builds == 1:
-                steering.append("restore")
-                return json.dumps(dict(work=["work-restore", "work-unknown"], questions=[]))
             assert builds == 3 and "field-router" in question["facts"]["Field checks"]
             steering.append("field")
             return json.dumps(dict(work=["field-router"], questions=[]))
@@ -356,6 +378,7 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
             if builds == 2:
                 (workspace / ".gitignore").write_text(".seldon/\n", encoding="utf-8")
                 assert question["facts"]["Local work to finish"] == "work-restore: Prove the restored count locally."
+                assert not run.store.records("lead2_build_direction")
                 live = read_status()
                 assert live["timeCost"]["active"] == "build" and live["timeCost"]["activeStartedAt"]
                 assert ("Safe handoff", "building") in [tuple(x) for x in live["frames"][-1]["features"]]
@@ -422,7 +445,7 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
         results = [dict(story=story, outcome="works", screenshot="jo-390.png",
                         reason="Both doors can open the count." if broken else reason,
                         wrong_or_lost_result=False, wrong_result_why="The main screen loaded for both roles.")]
-        notes = [dict(kind="untested", stories=[story], reason="Venue Wi-Fi was unavailable.", finding="",
+        notes = [dict(kind="untested", stories=[story], reason="Venue Wi-Fi was unavailable.", finding="field-1",
                       wrong_or_lost_result=False, wrong_result_why="No venue result was observed.")]
         notes.append({**notes[0], "finding": "field-router", "reason": "The actual router needs two real phones."})
         assert broken
@@ -537,7 +560,7 @@ module.exports = async () => {
     with closing(Run.reopen(product, Provider(), wait)) as run:
         assert run.run().state == "C", run.store.records("lead2_fault")
         assert repair_batch and builds == 3 and visits == [{"must", "should"}]
-        assert steering == ["restore", "field"]
+        assert steering == ["field"]
         replay, = run.store.records("lead2_replay")
         assert replay[2]["passed"] and len(replay[2]["observations"]) == 3
         proof = read_status()["proof"]
@@ -557,7 +580,7 @@ module.exports = async () => {
         assert "field-router · Check the venue router on two real phones. — Only the venue has that router." in state["waitingFor"]["ask"]["proposal"]
         assert "The actual router needs two real phones." not in state["waitingFor"]["ask"]["proposal"]
         item = next(row for row in note["items"] if row["label"] == "Not tested here")
-        assert item["text"] == "Venue Wi-Fi was unavailable."
+        assert item["id"] == "field-1" and item["text"] == "Venue Wi-Fi was unavailable."
         assert state["waitingFor"]["subject"]["release"] == note["ref"]
         assert state["waitingFor"]["ask"]["proposal"].count(item["text"]) == 1
         assert "The heading could feel warmer." in state["waitingFor"]["ask"]["proposal"]

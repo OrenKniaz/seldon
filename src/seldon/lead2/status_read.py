@@ -8,7 +8,7 @@ from textwrap import shorten
 
 from ..desktop import mock_cards
 from ..states import LEAD2_BUILT, LEAD2_READY, LEAD2_WALK, TERMINAL
-from .build import _deliveries, delivery_progress
+from .build import _deliveries, _next_delivery, delivery_progress
 from .evidence import promise_status
 from .owner_guide import owner_steps, owner_text
 from .prompts import idea_sentences
@@ -17,9 +17,9 @@ from .store import SpecStore
 from .timing import time_and_cost
 from .walk_record import current_walk, observations, read_walk, release_notes, trace_gaps
 
-BUILD_STAGES = {LEAD2_WALK: 7, "C": 8, "ACCEPTED": 8, "SCRIPTED_C": 8}
 STAGE = {"NEW": 0, "ALIGN": 1, "A": 1, "L2-STACK": 2, "L2-SPEC": 3, "L2-REVIEW": 4,
-         "B": 5, LEAD2_READY: 6, LEAD2_BUILT: 6, **BUILD_STAGES}
+         "B": 5, LEAD2_READY: 6, LEAD2_BUILT: 6, LEAD2_WALK: 7, "C": 8, "ACCEPTED": 8, "SCRIPTED_C": 8}
+BUILD_STATES = {LEAD2_READY, LEAD2_BUILT, LEAD2_WALK, "C", "ACCEPTED", "SCRIPTED_C"}
 ACTIVITY = ["Your idea", "Asking round {round}", "Agreeing the stack", "Writing the plan",
             "Review round {review}", "Preparing your approval"]
 EVENTS = ("transition", "attempt", "answer", "attempt_end", "decision_request", "user_words",
@@ -28,8 +28,9 @@ HOME_STAGES = ("Your idea", "Align the idea", "Agree the stack", "Write the plan
                "You approve", "Build", "Judge walks it", "Your OK")
 
 def _frame(state, revision, rounds, reviews, gate="", detail=""):
-    stage = 2 if gate.casefold() == "stack" else STAGE[state]
-    activity = ACTIVITY[stage].format(round=rounds, review=max(1, reviews)) if stage < 6 else ""
+    stage = 2 if gate.casefold() == "stack" else STAGE.get(state, 0)
+    activity = (state if state not in STAGE else
+                ACTIVITY[stage].format(round=rounds, review=max(1, reviews)) if stage < 6 else "")
     if gate:
         detail = {"A": f"Align · round {rounds}", "B": "Approve the plan at B",
                   "C": "Try this build and answer in chat"}.get(gate, gate)
@@ -37,18 +38,12 @@ def _frame(state, revision, rounds, reviews, gate="", detail=""):
                 activity="Waiting on you" if gate else detail or activity,
                 detail=detail if gate else "", approved=False)
 
-def _build_frame(state, order, last, started, progress):
-    chunk = next((order[ref] for ref, value in progress.items() if value in ("building", "planned")),
-                 next(reversed(order.values()), ""))
-    complete = state == LEAD2_BUILT
-    activity = ("Build complete" if complete else "Ready to build" if not started else
-                "Checking deliveries" if last.get("outcome") == "done" else "Building")
-    return dict(chunk=chunk, features=[(order[ref], value) for ref, value in progress.items()],
-                activity=activity, built=complete)
+def _chunk(order, progress):
+    ref = _next_delivery(ref for ref, value in progress.items() if value in ("building", "planned"))
+    return order[ref] if ref else next(reversed(order.values()), "")
 
 def _timeline(store, spec, revisions):
     state, gate, revision, rounds, reviews = "NEW", "", 0, 1, 0
-    frames = [_frame(state, revision, rounds, reviews)]
     history = deque((ref, datetime.fromisoformat(when).timestamp()) for ref, when in revisions)
     records = sorted((int(ref[1:]), kind, body) for kind in EVENTS for ref, _, body in store.records(kind))
     finished = {body["result"]: body["finishedAt"] for _, kind, body in records
@@ -58,23 +53,23 @@ def _timeline(store, spec, revisions):
 
     def frame(detail=""):
         projected = _frame(state, revision, rounds, reviews, gate, detail)
-        if state in (LEAD2_READY, LEAD2_BUILT) or state in BUILD_STAGES:
+        if state in BUILD_STATES:
             progress = delivery_progress(order, last, shown, state, started)
-            build = _build_frame(state, order, last, started, progress)
-            projected["deliveryTrace"] = {ref: value for delivery, value in progress.items()
-                                          for ref in stems.get(delivery, ())}
-            if gate:
-                build["activity"] = projected["activity"]
-            elif state in BUILD_STAGES:
-                build["activity"] = detail or HOME_STAGES[STAGE[state]]
-            elif repair:
-                build["activity"] = "Fixing walk findings"
-            projected.update(build)
+            complete = state == LEAD2_BUILT
+            projected.update(chunk=_chunk(order, progress), built=complete,
+                             features=[(order[ref], value) for ref, value in progress.items()],
+                             deliveryTrace={ref: value for delivery, value in progress.items()
+                                            for ref in stems.get(delivery, ())})
+            if not gate:
+                projected["activity"] = (detail or HOME_STAGES[STAGE[state]] if state not in (LEAD2_READY, LEAD2_BUILT) else
+                    "Fixing walk findings" if repair else "Build complete" if complete else
+                    "Ready to build" if not started else
+                    "Checking deliveries" if last.get("outcome") == "done" else "Building")
         if walking or state == LEAD2_WALK:
-            candidate = last.get("candidate")
-            projected["judgment"] = _judge_rows(walking, state, repair, candidate, revision)
+            projected["judgment"] = _judge_rows(walking, state, repair, last.get("candidate"), revision)
         return projected
 
+    frames = [frame()]
     for number, kind, event in records:
         detail = ""
         # A revision written by the answer belongs before the transition it caused.
@@ -90,20 +85,18 @@ def _timeline(store, spec, revisions):
             if state == "B" and event["next"] == "L2-SPEC":
                 reviews = 0
             gate = ""
-            state = event["next"] if event["next"] in STAGE else state
+            state = state if event["next"] == "STOPPED" else event["next"]
             if state == LEAD2_WALK and event["input"] == LEAD2_READY:
                 repair = False
             if state == LEAD2_READY and event["input"] == "B":
                 revision = spec.pins()["B"]
                 while history and history[0][0] <= revision:
                     history.popleft()
-                approval = store.read(event["cause"])
-                order, _ = _deliveries(store, approval)
-                plan = store.read(approval["subject"]["plan"])["build_order"]
+                plan, order, _ = _deliveries(store, store.read(event["cause"]))
                 graph = spec.snapshot(revision).graph
                 stems = {ref: {p for story in row.get("stories", ()) for p in graph.follow(story)
                                if graph.nodes.get(p, {}).get("kind") == "promise"}
-                         for ref, row in zip(order, plan)}
+                         for ref, row in zip(order, plan["build_order"])}
                 frames.append({**_frame("B", revision, rounds, reviews),
                                "activity": "Plan approved at B", "approved": True})
         elif kind == "decision_request":
@@ -131,8 +124,7 @@ def _timeline(store, spec, revisions):
             frames.append({**_frame("L2-STACK", revision, rounds, reviews),
                            "activity": "Stack recommendations recorded",
                            "detail": " · ".join(choice["decision"] for choice in choices)})
-    while history:
-        revision, _ = history.popleft()
+    for revision, _ in history:
         frames.append(frame())
     return state, frames
 
@@ -168,29 +160,18 @@ def _rows(spec, revision, commit):
     if not revision:
         return []
     graph = spec.snapshot(revision).graph
-    statuses = promise_status(spec, revision, commit)
-    rows = []
-    for ref, node in graph.nodes.items():
-        if ref not in statuses:
-            continue
-        stories = graph.follow(ref, upstream=True)
-        children = graph.follow(ref)
-        story_nodes = [(key, item) for key, item in graph.nodes.items()
-                       if key in stories and item["kind"] == "story"]
-        rows.append(dict(
-            promise=ref,
-            group=story_nodes[0][0] if story_nodes else "",
-            feature=_cell(node, "result", "action", "not_met_if"),
-            stories=[{**_cell(item, "story"), "priority": item.get("priority", "must")}
-                     for _, item in story_nodes],
-            checks=[_cell(item, "action", "expected") for key, item in graph.nodes.items()
-                    if key in children and item["kind"] == "check"],
-            walks=[_cell(item, "scenario", "interruption") for key, item in graph.nodes.items()
-                   if key in children and item["kind"] == "walk"],
-            modules=[{"id": key, **_cell(item, "decision", "reason", "words")} for key, item in graph.nodes.items()
-                     if key in children and item["kind"] == "design"],
-            status=statuses[ref],
-        ))
+    nodes, rows = graph.nodes, []
+    for ref, status in promise_status(spec, revision, commit).items():
+        ancestors, descendants = graph.follow(ref, upstream=True), graph.follow(ref)
+        stories = {key: node for key, node in nodes.items() if key in ancestors and node["kind"] == "story"}
+        children = {key: node for key, node in nodes.items() if key in descendants}
+        rows.append(dict(promise=ref, status=status, group=next(iter(stories), ""),
+            feature=_cell(nodes[ref], "result", "action", "not_met_if"),
+            stories=[{**_cell(node, "story"), "priority": node.get("priority", "must")} for node in stories.values()],
+            checks=[_cell(node, "action", "expected") for node in children.values() if node["kind"] == "check"],
+            walks=[_cell(node, "scenario", "interruption") for node in children.values() if node["kind"] == "walk"],
+            modules=[{"id": key, **_cell(node, "decision", "reason", "words")}
+                     for key, node in children.items() if node["kind"] == "design"]))
     return rows
 
 @dataclass(frozen=True)
@@ -212,19 +193,16 @@ def summary(store, when):
     kickoff = store.read(cursor.kickoff)
     if kickoff.get("mode") != "lead2":
         raise ValueError("Expected a Fresh Lead run")
-    gate = store.read(cursor.decision)["gate"] if cursor.decision else ""
-    phase = state = cursor.state
-    if state == "STOPPED":
-        phase = store.records("transition")[-1][2]["input"]
+    gate, state = store.read(cursor.decision)["gate"] if cursor.decision else "", cursor.state
+    phase = store.records("transition")[-1][2]["input"] if state == "STOPPED" else state
     stage = 2 if gate == "Stack" else STAGE.get(phase, 0)
     label = HOME_STAGES[stage]
     if phase in (LEAD2_READY, LEAD2_BUILT):
         last = store.read(cursor.leadReturn) if cursor.leadReturn else {}
-        order, _ = _deliveries(store, store.read(cursor.B))
+        _, order, _ = _deliveries(store, store.read(cursor.B))
         shown = {row.get("delivery") for _, _, row in store.records("lead2_demo_point")}
-        build = _build_frame(phase, order, last, True, delivery_progress(order, last, shown, phase, True))
-        if build["chunk"]:
-            label += f" · {build['chunk']}"
+        if chunk := _chunk(order, delivery_progress(order, last, shown, phase, True)):
+            label += f" · {chunk}"
     if state == "L2-REVIEW":
         change = max((int(ref[1:]) for ref, _, row in store.records("transition")
                       if row["input"] == "B" and row["next"] == "L2-SPEC"), default=0)
@@ -233,15 +211,9 @@ def summary(store, when):
         if reviews:
             label += f" · round {reviews}"
     if state in TERMINAL:
-        chip = "Stopped" if state == "STOPPED" else "Done"
-        if state == "STOPPED":
-            label = f"Stopped at {label}"
-        elif state == "ACCEPTED":
-            label = "Done · accepted by you"
-        elif state == "SCRIPTED_C":
-            label = "Done · scripted acceptance"
-        elif state == LEAD2_BUILT:
-            chip = "Built"
+        chip = {"STOPPED": "Stopped", LEAD2_BUILT: "Built"}.get(state, "Done")
+        label = {"STOPPED": f"Stopped at {label}", "ACCEPTED": "Done · accepted by you",
+                 "SCRIPTED_C": "Done · scripted acceptance"}.get(state, label)
     elif gate:
         chip = "Waiting on you"
         if gate == "B":
@@ -249,7 +221,7 @@ def summary(store, when):
     elif cursor.failure or ((pauses := store.records("lead2_pause")) and pauses[-1][2]["paused"]):
         chip = "Paused"
     else:
-        chip = "Walking" if phase == LEAD2_WALK else "Building" if stage >= 6 else "Planning"
+        chip = "Walking" if phase == LEAD2_WALK else "Building" if phase in BUILD_STATES else "Planning"
     words = kickoff["words"].strip()
     spec = SpecStore(store, readonly=True)
     idea = _idea(store, words, spec.snapshot(None if spec.revisions() else 0).graph)
@@ -261,11 +233,9 @@ def last_activity(database):
     modified = database.stat().st_mtime
     try:
         wal = database.with_suffix(".sqlite3-wal").stat()
-        if wal.st_size:
-            modified = max(modified, wal.st_mtime)
     except FileNotFoundError:
-        pass
-    return modified
+        return modified
+    return max(modified, wal.st_mtime) if wal.st_size else modified
 
 def status(store):
     spec = SpecStore(store, readonly=True)
@@ -276,19 +246,18 @@ def status(store):
     revision = decision.get("subject", {}).get("lead2_revision")
     if revision is None:
         revision = spec.snapshot().revision if revisions else 0
-    counts = frames[-1]
-    build_stage = state in (LEAD2_READY, LEAD2_BUILT) or state in BUILD_STAGES
-    live = ({**counts, "revision": revision} if build_stage else
-            _frame(cursor.state if cursor.state in STAGE else state, revision,
-                   counts["rounds"], counts["reviews"], decision.get("gate", "")))
+    latest = frames[-1]
+    phase = state if cursor.state == "STOPPED" else cursor.state
+    live = ({**latest, "revision": revision} if phase in BUILD_STATES and state in BUILD_STATES else
+            _frame(phase, revision, latest["rounds"], latest["reviews"], decision.get("gate", "")))
     if cursor.state == "STOPPED" or not decision and (cursor.failure or (
         (pauses := store.records("lead2_pause")) and pauses[-1][2]["paused"]
     )):
         live.update(activity="Stopped" if cursor.state == "STOPPED" else "Paused",
                     detail=cursor.failure.partition(";")[0] or live["detail"])
-    elif live["stage"] == 4 and not decision and frames[-1]["revision"] == revision:
-        live = frames[-1]
-    if frames[-1] != live:
+    elif live["stage"] == 4 and not decision and latest["revision"] == revision:
+        live = latest
+    if live != latest:
         frames.append(live)
     words = store.read(cursor.kickoff)["words"].strip()
     idea = _idea(store, words, spec.snapshot(revision).graph)
@@ -300,9 +269,10 @@ def status(store):
                     else answer.get("idea_headline", ""))
     waiting = ({"gate": decision["gate"], "title": decision["ask"]["delta"]}
                if decision and live["activity"] == "Waiting on you" else None)
+    proof = _proof(store, spec, revision, run)
     return {"idea": idea, "frames": frames, "waiting": waiting, "timeCost": time_and_cost(store),
             "mockups": mock_cards(cursor.scratch, decision, store.records("lead2_approved_mock")),
-            "releaseNotes": release_notes(store, run) if run else None, "proof": _proof(store, spec, revision, run),
+            "releaseNotes": proof["notes"] if proof and run else None, "proof": proof,
             "trace": {ref: _rows(spec, ref, cursor.candidate) for ref in {f["revision"] for f in frames}}}
 
 def _proof(store, spec, revision, run):
@@ -314,11 +284,7 @@ def _proof(store, spec, revision, run):
     rows = observations(store, shown)
     target = store.read(shown["target"])
     delivery = store.read(target["delivery"])
-    defects, shots = {}, {}
-    for row in sorted(rows.values(), key=lambda row: int(row["ref"][1:])):
-        if artifact := row.get("artifact"):
-            for story in row.get("stories", ()):
-                shots.setdefault(story, {})[artifact] = {"artifact": artifact, "candidate": row["candidate"]}
+    defects = {}
     ends = store.records("attempt_end")
     finished = {body["result"]: body.get("finishedAt") for _, _, body in ends}
     work = {ref for ref, _, body in store.records("attempt") if body["operation"] == "WORK"}
@@ -334,7 +300,7 @@ def _proof(store, spec, revision, run):
         steps.append(dict(kind="rewalk" if walk_target.get("prior") else "walk",
                           ref=walked["ref"], candidate=walked["candidate"],
                           at=finished.get(walked.get("source"))))
-        for key, row in observations(store, walked).items():
+        for key, row in (rows if walked["ref"] == shown["ref"] else observations(store, walked)).items():
             if row.get("outcome") != "broken" and not row.get("wrong_or_lost_result") and key not in defects:
                 continue
             defects.setdefault(key, {})[row["ref"]] = _observed(store, row)
@@ -345,8 +311,9 @@ def _proof(store, spec, revision, run):
                     and row["revision"] == revision), {})
     offer_ref, offer = next(((ref, row) for ref, _, row in reversed(store.records("decision_request"))
                              if row["gate"] == "C" and row["subject"].get("walk") == shown["ref"]), ("", {}))
-    accepted_at = next((row.get("receivedAt") for _, _, row in reversed(store.records("user_words"))
-                        if accepted and offer_ref and row.get("request") == offer_ref and not row.get("rejected")), None)
+    replies = reversed(store.records("user_words")) if accepted and offer_ref else ()
+    accepted_at = next((row.get("receivedAt") for _, _, row in replies
+                        if row.get("request") == offer_ref and not row.get("rejected")), None)
     graph = spec.snapshot(revision).graph
     people = {}
     for node in graph.nodes.values():
@@ -357,25 +324,24 @@ def _proof(store, spec, revision, run):
     ]} for ref, story in shown["stories"].items()}
     design = {}
     for ref, node in graph.nodes.items():
-        if node["kind"] == "design":
-            upstream = graph.follow(ref, upstream=True)
-            design[ref] = {**_cell(node, "decision", "reason", "words"), "decision": node["decision"],
-                           "ownerChoice": node.get("owner_choice") is True,
-                           "stories": sorted(key for key in upstream if graph.nodes[key]["kind"] == "story"),
-                           "promises": sorted(key for key in upstream if graph.nodes[key]["kind"] == "promise")}
+        if node["kind"] != "design":
+            continue
+        upstream = graph.follow(ref, upstream=True)
+        design[ref] = {**_cell(node, "decision", "reason", "words"), "decision": node["decision"],
+                       "ownerChoice": node.get("owner_choice") is True, **{
+            name: sorted(key for key in upstream if graph.nodes[key]["kind"] == kind)
+            for name, kind in (("stories", "story"), ("promises", "promise"))}}
     return dict(revision=revision, candidate=shown["candidate"], current=run is not None, walk=shown["ref"],
                 approval="Scripted acceptance" if accepted.get("scripted") else "Accepted by you" if accepted else "",
                 launch=bool(shown["launch"]), guide=owner_steps(shown["guide_text"], store.cursor().scratch),
                 stories=stories, notes=release_notes(store, shown), design=design,
                 steps=steps,
-                shots={story: list(items.values()) for story, items in shots.items()},
                 offer=accepted_at or offer.get("offeredAt"),
                 map=delivery["code_map"], fixes=delivery.get("fixes", {}), changed=target.get("changed", []),
                 gaps=list(trace_gaps(store, shown, rows)), rows=[_observed(store, row) for row in rows.values()],
                 replay=owner_text(recheck.get("reason", ""), store.cursor().scratch),
                 defects={key: list(entries.values()) for key, entries in defects.items()})
 def _observed(store, row):
-    check = script(store, row)
     return {key: row.get(key) for key in ("id", "ref", "candidate", "promises", "artifact", "outcome",
                                          "story", "stories", "source", "wrong_or_lost_result")} | {
-        "reason": owner_text(row["reason"], store.cursor().scratch), "test": check or ""}
+        "reason": owner_text(row["reason"], store.cursor().scratch), "test": script(store, row) or ""}

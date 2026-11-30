@@ -992,7 +992,15 @@ function showWalk() {
     return;
   }
   const short = proof.candidate.slice(0,8), build = encodeURIComponent(proof.candidate);
-  const shotsFor = row => (proof.shots[row.story] || []).filter(shot => shot.candidate === row.candidate);
+  const shotsByStory = new Map();
+  for (const shot of proof.rows.filter(row => row.artifact).sort((a, b) => a.ref.slice(1) - b.ref.slice(1))) {
+    for (const story of shot.stories || []) {
+      if (!shotsByStory.has(story)) shotsByStory.set(story, new Map());
+      shotsByStory.get(story).set(shot.artifact, shot);
+    }
+  }
+  const shotsFor = row => [...(shotsByStory.get(row.story)?.values() || [])]
+    .filter(shot => shot.candidate === row.candidate);
   const results = proof.rows.filter(row => row.story).map(row => ({row, shots: shotsFor(row)}))
     .sort((a, b) => Number(b.shots.length > 1) - Number(a.shots.length > 1));
   const walked = results.filter(({row}) => row.outcome === "works" || row.outcome === "broken").length;

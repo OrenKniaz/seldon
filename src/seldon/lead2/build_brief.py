@@ -17,10 +17,6 @@ WORK = obj(outcome=choice("done", "partial", "blocked"), note=TEXT, acknowledged
 STEER = obj(work=REFS, questions=array(obj(field_id=STRING, question=TEXT, recommended=TEXT, recommended_means=TEXT,
                                                alternative=TEXT, alternative_means=TEXT)))
 
-def planned_fields(plan):
-    return [{"id": f"field-{i}", "check": row["need"], "why": row["supplier"] or "Requires field access."}
-            for i, row in enumerate(plan.get("access", []), 1) if row.get("deferred")]
-
 def field_checks(delivery):
     return {row["id"] if isinstance(row, dict) else f"field-{i}":
             row if isinstance(row, dict) else {"check": row, "why": "The builder needs access to the real place or device."}

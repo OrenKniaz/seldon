@@ -11,6 +11,7 @@ from html import escape
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from secrets import token_urlsafe
+from string import Template
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from ..store import Store, encode
@@ -19,6 +20,7 @@ from .status_home import Home, read_summary, status_template
 from .status_read import _name, status
 
 OPEN_PLAN_CACHE = 20
+DEVICE = Template(Path(__file__).with_name("status_device.html").read_text("utf-8"))
 
 @dataclass
 class Projection:
@@ -77,9 +79,6 @@ class RunPages:
             self.home.save(run, plan)
         return run
 
-    def plan_state(self, run, project, full):
-        return self.projection(run, project).read(full)
-
     def projection(self, run, project):
         info = (project / ".seldon/state.sqlite3").stat()
         identity = (info.st_dev, info.st_ino, info.st_ctime_ns if os.name == "nt" else None)
@@ -116,14 +115,12 @@ class Handler(BaseHTTPRequestHandler):
         if row and name in ("", "walk", "proof"):
             body = pages.plan.replace("<!-- recent plans -->", pages.home.sidebar(int(run)))
             return self.send_body("text/html", body.encode())
-        if row and name in ("state.json", "revision"):
+        if row:
             try:
-                return self.send_body(*pages.plan_state(int(run), Path(row[0]), full=name == "state.json"))
-            except (OSError, sqlite3.Error):
-                pass
-        if row and name.startswith(("walk-shot/", "walk-build/", "walk-preview/")):
-            try:
-                return self.send_walk(pages, int(run), Path(row[0]), name, url.query)
+                if name in ("state.json", "revision"):
+                    return self.send_body(*pages.projection(int(run), Path(row[0])).read(name == "state.json"))
+                if name.startswith(("walk-shot/", "walk-build/", "walk-preview/")):
+                    return self.send_walk(pages, int(run), Path(row[0]), name, url.query)
             except (OSError, sqlite3.Error):
                 pass
         self.send_error(404)
@@ -147,11 +144,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def device(self, store, candidate, screen):
         label = f"{escape(_name(store, 'App'))} · the app Seldon built · build {escape(candidate[:8])}"
-        return ('<meta name="viewport" content="width=device-width, initial-scale=1">'
-                '<style>body{margin:16px;font:14px system-ui}figure{margin:12px 0;width:min(100%,60rem);box-sizing:border-box;'
-                'border:2px solid #263731;border-radius:16px;padding:8px;overflow:hidden}figcaption{padding:4px 8px 8px}'
-                'img,iframe{display:block;max-width:100%;margin:auto;border-radius:8px}</style>'
-                f'<figure><figcaption>{label}</figcaption>{screen}</figure>')
+        return DEVICE.substitute(label=label, screen=screen)
 
     def preview_page(self, proc, store, candidate):
         head = '<meta charset="utf-8"><title>Build preview</title>'

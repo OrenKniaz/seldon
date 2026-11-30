@@ -53,12 +53,16 @@ For a visual product, return three phone-first HTML mocks with inline CSS and re
 B refined (type, meaningful colours, empty states and confirmations), C bold (moving CSS, illustration, playful copy).
 In each HTML mock, name one CSS treatment per meaningful action result or saved state. Show opposing outcomes
 together on a populated screen and use the same treatment wherever that state appears.
+Keep each core action or waiting item called out by the design visible in the first populated 390px-wide
+viewport. Show representative records and readable local dates and times in the mock.
 In means, say what each adds and C's extra build time. Redraw all three after a mix or a missing screen.
 Give mockups [] for a product without a screen, or when asked to choose: return a shown id and why in pick.
 Only the owner's reply approves a look.""",
     "REVIEW": """Fix behavior and proof gaps. Agree executable local checks before Build, with fixtures and results.
-Use access for field checks that need real people, devices or venues. Use need for the exact check and supplier
-for who or what is missing. Set deferred only when those checks can wait for the owner under the accepted scope.
+Resolve access before B. Use access for each field check that needs real people, devices or venues. Give the
+exact check in need and who or what can supply it in supplier. If the owner can do an unavailable check after
+delivery, mark it deferred so B can show the field ID they are agreeing to. Raise a material choice if waiting
+would change the scope. Include needs raised by the owner even when local fixtures cover the main story.
 Give unresolved_issue only for an issue still blocking the build, else "". Ask only a material choice.
 For id "pickup" with recommended_id "counter" or alternative_id "locker", use those IDs in option_id.
 New refs belong to their option. Keep access [] unless changed.""",

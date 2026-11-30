@@ -200,8 +200,11 @@ def codex_command(setup, config, folder, worker, session, images):
         'features.sleep_tool', 'tools.update_plan.enabled')]
     options.append('features.multi_agent=' + encode(bool(config.get("lead") or config.get("nativeHelpers"))))
     if config.get("nativeHelpers"):
-        options += ['agents.default_subagent_model="gpt-6.1-sol"',
-                    'agents.default_subagent_reasoning_effort="medium"']
+        options += ['agents.default_subagent_model=' + encode(config["model"]),
+                    'agents.default_subagent_reasoning_effort=' + encode(config["effort"])]
+    elif worker and config.get("persist"):
+        # The model can select v2 with the legacy multi_agent flag off.
+        options += ["agents.enabled=false", "features.multi_agent_v2=false"]
     if config.get("lead"):
         native = ('skills.include_instructions', 'skills.bundled.enabled')
         options = [opt for opt in options if opt.partition("=")[0] not in native]
@@ -330,8 +333,9 @@ class Provider:
         worker = question["kind"] == "WORK"
         if worker:
             cwd = Path(question["execution"]["cwd"])
-            if name == "codex" and fresh and question["execution"].get("nativeHelpers"):
-                config["nativeHelpers"] = True
+        config.pop("nativeHelpers", None)
+        if name == "codex" and fresh and worker and question["execution"].get("nativeHelpers"):
+            config["nativeHelpers"] = True
         if worker and not question.get("renderContext", {}).get("lead2"):
             if question["execution"].get("lead"):
                 config["lead"] = True
@@ -348,6 +352,13 @@ class Provider:
             images.append(folder / f"image-{index}.png")
             shutil.copyfile(source, images[-1])
         prompt, instructions = render_question(question, name, images)
+        if config.get("nativeHelpers"):
+            instructions += (
+                f"\nNative helpers use your model ({config['model']}) and effort ({config['effort']}). "
+                "Keep those settings on every spawn. Delegate independent UI, checks, or read-only review. "
+                "Give each helper a separate disposable database, port and evidence directory. "
+                "Own shared files and integration. Join helpers before integrated proof and report their work and time."
+            )
         (folder / "instructions.txt").write_text(instructions, encoding="utf-8")
         (folder / "prompt.txt").write_text(prompt, encoding="utf-8")
         session = question.get("execution", {}).get("session")

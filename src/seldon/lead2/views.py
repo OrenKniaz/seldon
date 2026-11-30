@@ -78,6 +78,10 @@ def delivery_name(delivery):
     return re.sub(r"^\d+[.)]\s+", "", " ".join(delivery["outcome"].split()))
 
 
+def access_fields(plan):
+    return {f"field-{i}": row for i, row in enumerate(plan.get("access", []), 1)}
+
+
 def b_summary(graph, plan, groups, picked, *, changes=""):
     order = plan["build_order"]
     results = {ref: node for ref, node in graph.nodes.items() if node["kind"] == "promise"}
@@ -91,9 +95,9 @@ def b_summary(graph, plan, groups, picked, *, changes=""):
     defaults = [f"- {node['decision']} — {node['words']}" for node in graph.nodes.values()
                 if node.get("owner_choice") is False]
     gaps = review_issues(graph)
-    limit = "Can't test here"
-    access = [f"- {row['need']} — {'Deferred by agreement' if row.get('deferred') else row['supplier'].strip() or limit}"
-              for row in plan.get("access", [])]
+    access = [f"- {ref}: {row['need']} — " +
+              ("Field check after delivery" if row.get("deferred") else row["supplier"].strip() or "Can't test here")
+              for ref, row in access_fields(plan).items()]
     return "\n".join(["### Promises", *promises, "", "### Build order",
                       *(f"{i}. {delivery_name(item)}" for i, item in enumerate(order, 1)),
                       "", "### Demonstrations", *(demos or ["None selected."]),

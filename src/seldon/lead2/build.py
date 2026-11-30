@@ -9,7 +9,7 @@ from ..providers import Frozen
 from ..states import LEAD2_BUILT, LEAD2_READY, LEAD2_RUN, LEAD2_WALK, advance
 from . import build_brief, chat
 from .graph import Delta
-from .views import changed_promises, delivery_name
+from .views import access_fields, changed_promises, delivery_name
 
 def step(store, spec, provider, user):
     cursor = store.cursor()
@@ -32,17 +32,16 @@ def step(store, spec, provider, user):
     offered = {row["demo"] for _, _, row in store.records("lead2_walk_target")}
     points = store.records("lead2_demo_point")
     demo = next((ref for ref, _, _ in points if ref not in offered), None)
-    if demo and not repairs and last.get("outcome") != "done":
-        return _walk(store, store.read(demo).get("return", cursor.leadReturn), demo)
     done = last.get("outcome") == "done"
-    plan = store.read(approval["subject"]["plan"])
-    order, demos = _deliveries(store, approval)
-    fields = build_brief.field_checks(last) | build_brief.field_checks({"field_checks": build_brief.planned_fields(plan)})
-    later = list(order)[points[-1][2]["index"]:] if last.get("demo") and points else []
-    task = (f"Complete {later[0]} · {order[later[0]]}." if later else
-            _task(store, provider, last, snapshot, fields) if last and not done and not repairs else "")
-    if task is None:
+    if demo and not repairs and not done:
+        return _walk(store, store.read(demo).get("return", cursor.leadReturn), demo)
+    plan, order, demos = _deliveries(store, approval)
+    fields = _fields_for(plan, last)
+    later = _next_delivery(list(order)[points[-1][2]["index"]:]) if last.get("demo") and points else None
+    work = _task(store, provider, last, snapshot, fields) if last and not (later or done or repairs) else {}
+    if work is None:
         return
+    task = f"Complete {later} · {order[later]}." if later else "\n".join(f"{key}: {check}" for key, check in work.items())
     if last and not task and snapshot.revision == before.revision and not repairs:
         with store.transaction():
             if spec.snapshot().revision == snapshot.revision and not _scope_question(store, spec):
@@ -52,19 +51,14 @@ def step(store, spec, provider, user):
                     store.cursor(replace(store.cursor(), leadReturn=ref))
                 _walk(store, ref, None, last.get("repairs", []))
         return
-    next_demo = next((ref for ref in demos if ref not in {row.get("delivery") for _, _, row in points}), None)
+    next_demo = _next_delivery(demos, {row.get("delivery") for _, _, row in points})
     intermediate = next_demo and next_demo != next(reversed(order)) and not repairs
     kickoff = store.read(cursor.kickoff)
     prompt = ("Finish the local proof for the work below." if session else
               build_brief.brief(snapshot.graph, order, demos, kickoff["words"]))
     facts = {"Delivery references": order, "Chosen demo references": demos, "Field checks for C": fields,
+             "Field checks agreed at B": access_fields(plan),
              **({"Local work to finish": task} if task else {})}
-    helpers = features.enabled("lead2Helpers") and kickoff["setup"].get(
-        "providers", {}).get("build", {}).get("provider", "codex") == "codex"
-    if helpers:
-        facts["Native helpers"] = ("Use gpt-6.1-sol at medium for overlapping UI templates, checks/, or read-only review. "
-            "Parent owns shared files, interfaces and integration. Give each helper its own disposable database, "
-            "port and evidence directory. Join all helpers before integrated proof and report their work and elapsed time.")
     if store.records("lead2_approved_mock") and (look := desktop.stage_mock(cursor.scratch, workspace)):
         facts["Approved look"] = look
     if intermediate:
@@ -79,7 +73,8 @@ def step(store, spec, provider, user):
             before.graph, snapshot.graph).describe(references=True) or ["Apply the owner's current wording."]
     question = build_brief.question("WORK", build_brief.WORK, prompt, **facts)
     question["execution"] = {"cwd": str(workspace), "session": session, "lead": cursor.B,
-                             "revision": snapshot.revision, "feedback": list(repairs), "nativeHelpers": helpers,
+                             "revision": snapshot.revision, "feedback": list(repairs), "workIds": list(work),
+                             "nativeHelpers": features.enabled("lead2Helpers"),
                              "evidence": str(Path(cursor.scratch) / "build-evidence")}
     try:
         inference.call(store, provider, question, normalise=build_brief.normalise,
@@ -119,10 +114,17 @@ def _walk(store, delivery, demo, repair_refs=()):
         advance(store, "walk", target, transitions=LEAD2_RUN)
 
 def _deliveries(store, approval):
-    plan = store.read(approval["subject"]["plan"])["build_order"]
-    order = {f"delivery-{i}": delivery_name(item) for i, item in enumerate(plan, 1)}
-    demos = [ref for ref in order if ref in approval["demonstrations"]]
-    return order, demos
+    plan = store.read(approval["subject"]["plan"])
+    order = {f"delivery-{i}": delivery_name(item) for i, item in enumerate(plan["build_order"], 1)}
+    return plan, order, [ref for ref in order if ref in approval["demonstrations"]]
+
+def _next_delivery(order, shown=()):
+    return next((ref for ref in order if ref not in shown), None)
+
+def _fields_for(plan, last, answer=None):
+    deferred = {ref: {"check": row["need"], "why": row["supplier"] or "Requires field access."}
+                for ref, row in access_fields(plan).items() if row.get("deferred")}
+    return build_brief.field_checks(answer or {}) | build_brief.field_checks(last) | deferred
 
 def delivery_progress(order, last, shown, state, started):
     reached = max((i for i, ref in enumerate(order, 1) if ref in shown), default=0)
@@ -166,15 +168,17 @@ def _answer(store, spec, user, ref):
 def _task(store, provider, last, snapshot, fields):
     source = store.cursor().leadReturn
     directions = [row for _, _, row in store.records("lead2_build_direction")]
-    spent = {key for row in directions for key in row.get("ids", [])}
+    spent = set(last.get("spentWork", ())) | {key for row in directions for key in row.get("ids", [])}
     local = {row["id"]: row["check"] for row in last.get("remaining", ())
              if row["id"] and row["check"] and row["id"] not in fields}
-    for advice in reversed(directions):
-        if advice["source"] == source:
-            return "\n".join(f"{key}: {local[key]}\n{advice['work']}" for key in advice.get("ids", []) if key in local)
+    if advice := next((row for row in reversed(directions) if row["source"] == source), None):
+        return {key: f"{local[key]}\n{advice['work']}" for key in advice.get("ids", []) if key in local}
     local = {key: check for key, check in local.items() if key not in spent}
-    if not local and last["outcome"] != "blocked":
-        return ""
+    if last["outcome"] != "blocked":
+        return local
+    return _steer(store, provider, last, snapshot, fields, local, source)
+
+def _steer(store, provider, last, snapshot, fields, local, source):
     facts = {"Builder report": last["note"], "Local work": local, "Field checks": fields,
              "Accepted spec": list(snapshot.graph.nodes.values())}
     task = ("Choose only shown local work IDs for newly actionable implementation or executable proof. "
@@ -190,7 +194,7 @@ def _task(store, provider, last, snapshot, fields):
                      summary=groups[0]["question"], source=source, field_question=sorted(fields_asked), work_ids=ids)
         return None
     store.record("lead2_build_direction", {"source": source, "work": "", "ids": ids})
-    return "\n".join(f"{key}: {local[key]}" for key in ids)
+    return {key: local[key] for key in ids}
 
 def _recover(store, spec, last):
     attempts = lead.attempts(store, store.cursor().B)
@@ -223,7 +227,7 @@ def _returned(store, spec, source, answer, session):
     candidate = _capture(workspace)
     acknowledged = (revision if answer["acknowledged"] else
                     last.get("acknowledged") or spec.pins()["B"])
-    order, demos = _deliveries(store, store.read(cursor.B))
+    plan, order, demos = _deliveries(store, store.read(cursor.B))
     demo = answer.get("delivery_id")
     shown = {row.get("delivery", row["outcome"]) for _, _, row in store.records("lead2_demo_point")}
     if demo not in demos or demo in shown or order[demo] in shown:
@@ -233,10 +237,7 @@ def _returned(store, spec, source, answer, session):
     code_map, errors = _code_map(graph, entries, answer["code_map"])
     updated = {row["promise"] for row in code_map}
     retained, _ = _code_map(graph, entries, [row for row in last.get("code_map", []) if row["promise"] not in updated])
-    outcome = answer["outcome"]
-    plan = store.read(store.read(cursor.B)["subject"]["plan"])
-    fields = build_brief.field_checks(answer) | build_brief.field_checks(last) | build_brief.field_checks(
-        {"field_checks": build_brief.planned_fields(plan)})
+    fields = _fields_for(plan, last, answer)
     if answer.get("correction_note"):
         errors.append(answer["correction_note"])
     fixes = {key: {"candidate": candidate} for key in sorted(selected)}
@@ -245,9 +246,10 @@ def _returned(store, spec, source, answer, session):
         if row["finding"] in fixes:
             fixes[row["finding"]].update(cause=row["cause"], **{key: sorted(paths[key].intersection(row[key])) for key in paths})
     body = {"candidate": candidate, "session": session, "revision": revision,
-            "acknowledged": acknowledged, "outcome": outcome, "note": answer["note"],
+            "acknowledged": acknowledged, "outcome": answer["outcome"], "note": answer["note"],
             "field_checks": [{"id": key, **row} for key, row in fields.items()],
-            "remaining": answer["remaining"],
+            "remaining": answer["remaining"], "spentWork": sorted(set(last.get("spentWork", ())) |
+                                                                 set(execution.get("workIds", ()))),
             "fixes": {**last.get("fixes", {}), **fixes},
             "demo": demo,
             "code_map": retained + code_map, "advice": errors,

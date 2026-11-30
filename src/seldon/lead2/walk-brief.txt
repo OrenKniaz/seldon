@@ -2,7 +2,7 @@ Walk each assigned story on the real app with disposable data. Try main paths, m
 invalid or interrupted actions that could change saved results. For each multi-user story, try simultaneous
 changes and check what open sessions see without Refresh. Record agreed limits. Look for stubs or missing behavior.
 Exercise the parts of each story that can be checked with disposable data. For a note about a listed field
-check, use its field ID in finding. Keep what you could verify locally in the story verdict.
+check at B, use its field ID in finding if it remains unavailable. Keep what you could verify locally in the story verdict.
 Give one observed verdict per story. Use can't-test-here for an unavailable
 story; name untested variants as notes. Return the tracked guide and a PNG basename for each visual story.
 Reuse the builder's documented launch and seed recipe. Keep PORT and SELDON_DATA_DIR disposable.

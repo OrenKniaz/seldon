@@ -46,7 +46,8 @@ def _open_id(key, remaining, related=()):
     matches = {ref for ref in remaining if key and ref.startswith(key)} or set(related) or remaining
     return next(iter(matches)) if len(matches) == 1 else ""
 
-def save_walk(store, target, snapshot, last, stories, chosen, prior, request, evidence, workspace, source, answer):
+def save_walk(store, target, snapshot, last, stories, chosen, prior, request, evidence, workspace, source, answer, *,
+              field_ids):
     stamp = dict(source=source, candidate=last["candidate"], revision=snapshot.revision)
     results = {s: ref for s, ref in prior.get("results", {}).items() if s in stories and s not in chosen}
     items = request.get("items", {})
@@ -75,7 +76,8 @@ def save_walk(store, target, snapshot, last, stories, chosen, prior, request, ev
             continue
         available = {key for key in untried if not selected.get(key, {}).get("story")}
         linked = {key for key in available if set(row["stories"]) & set(selected.get(key, {}).get("stories", ()))}
-        key = _open_id(raw, available, linked) if raw else ""
+        key = (raw if raw in field_ids and (row["kind"] == "untested" or row["outcome"] == "can't-test-here")
+               else _open_id(raw, available, linked) if raw else "")
         untried.discard(key)
         refs = [s for s in row["stories"] if s in stories] or [s for s in selected.get(key, {}).get("stories", []) if s in stories]
         notes.append(_row_record(store, stamp, {**row, "finding": key, "stories": refs}, stories, evidence))

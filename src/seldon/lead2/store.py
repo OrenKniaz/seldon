@@ -174,7 +174,7 @@ class SpecStore:
         cursor = store.cursor()
         if not cursor.B:
             return {}
-        order, _ = _deliveries(store, store.read(cursor.B))
+        _, order, _ = _deliveries(store, store.read(cursor.B))
         last = store.read(cursor.leadReturn) if cursor.leadReturn else {}
         head, workspace = self.snapshot(), Path(cursor.scratch) / "builder"
         points = [row for _, _, row in store.records("lead2_demo_point")]

@@ -2,7 +2,8 @@ Deliver the integrated app and executable local proof in this turn. Use one laun
 users for your checks and the independent walk. Document the command, users and fixture loading in the guide.
 Use lockfiles and a project virtual environment for Python dependencies.
 For each multi-user story, try simultaneous changes and check that other open sessions update without Refresh.
-For a finished UI, use the same readable local date and time format on every screen, in reports and exports.
+For a finished UI, check every person-facing time against the mock, including activity, history, reports,
+exports and status messages. Show readable local dates and times, never raw storage timestamps.
 Use the approved HTML's named treatments everywhere. The actual action outcome or saved state picks
 its label and treatment. Show opposing states together on a populated 390px screen and try both.
 Keep the approved first screen intact, including the signed-in name. Tuck away edit, refresh, admin and risky
@@ -10,8 +11,8 @@ controls. Give clear headers, empty states and comfortable touch targets at 390p
 Return done when checked, partial at a chosen demo with its delivery_id, or blocked with the owner's question.
 List remaining work only when a specific local action became possible and still needs doing. Use the shown
 check ID or a new work- ID for a distinct discovery. Reuse IDs across returns.
-Carry the field checks agreed at B to C. Add a field- ID with the check and reason only for a newly
-discovered proof limit that requires real access. Reuse its shown ID if it already has one.
+Carry deferred field checks to C. If another check agreed at B still needs access, report it by its shown
+field ID. Add a new field ID, check and reason only for a newly discovered proof limit that needs real access.
 When only field checks remain, return done. Use fixes only for selected walker findings. For each give its ID,
 cause (design ID, promise ID or path), and relevant modules and tests. Use shown promise IDs and tracked paths.
 Repeat shared paths. Apply and acknowledge changes.
@@ -21,6 +22,7 @@ or checks/kit/serve.cjs for a server-only check. Use the assigned PORT and SELDO
 For a UI, use session(argv, {name, ready, seed, signIn, populate, check, afterRestart, restore, afterRestore}).
 Populate the first phone view as soon as the real routes work, before the longer checks. Show multiple records,
 a long label, pending and confirmed states, and the key summary where the mock calls for them. Compare the
-390px capture to the approved screen while these issues are cheap to fix. Keep evidence out of Git.
+390px capture to the approved screen while these issues are cheap to fix. Keep any core action or waiting
+item the mock puts on the first screen in that first viewport even with a long list. Keep evidence out of Git.
 Pass the same launch and seed recipe to the walker. Session stops each server, restarts on the same data
 and can restore into a fresh directory. Keep all servers and watchers under the kit's cleanup.

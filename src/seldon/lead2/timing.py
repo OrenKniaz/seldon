@@ -10,9 +10,8 @@ USAGE = ("fresh_input_tokens", "cached_input_tokens", "output_tokens")
 
 
 def time_and_cost(store):
-    phases = dict.fromkeys(PHASES.values())
     phases = {key: {"seconds": 0.0, "rounds": 0, "usageMissing": 0, **dict.fromkeys(USAGE, 0)}
-              for key in phases}
+              for key in dict.fromkeys(PHASES.values())}
     metrics = {row["attempt"]: row for _, _, row in store.records("lead2_call_metric")}
     active, started = None, None
     review_rounds = 0

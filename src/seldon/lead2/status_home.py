@@ -38,14 +38,8 @@ def _time(when, now):
         return ""
     local = datetime.fromtimestamp(when).astimezone()
     minutes = int(max(now - when, 0) // 60)
-    if minutes < 1:
-        relative = "Just now"
-    elif minutes < 60:
-        relative = f"{minutes} min ago"
-    elif minutes < 1440:
-        relative = f"{minutes // 60} h ago"
-    else:
-        relative = f"{minutes // 1440} d ago"
+    relative = next((f"{minutes // size} {unit} ago" for size, unit in ((1440, "d"), (60, "h"), (1, "min"))
+                     if minutes >= size), "Just now")
     exact = local.strftime("%d %b %Y, %H:%M:%S")
     return f'<time datetime="{local.isoformat(timespec="seconds")}" title="{exact}">{relative}</time>'
 
@@ -129,11 +123,9 @@ class Home:
                        f'<span><span class="plan-name">{name}</span>'
                        f'<span class="plan-sub">{escape(plan.label)}</span>'
                        f'<span class="plan-ladder" aria-hidden="true">{_ladder(plan, TONES.get(plan.chip))}</span></span>')
-            if plan.chip == "Missing":
-                links.append(f'<div class="{css}" title="{label}">{content}</div>')
-            else:
-                links.append(f'<a class="{css}" href="../{run}/" title="{label}" aria-label="{label}"'
-                             f'{active}>{content}</a>')
+            tag = "div" if plan.chip == "Missing" else "a"
+            attrs = f' href="../{run}/" aria-label="{label}"{active}' if tag == "a" else ""
+            links.append(f'<{tag} class="{css}" title="{label}"{attrs}>{content}</{tag}>')
         return "".join(links)
 
     @staticmethod

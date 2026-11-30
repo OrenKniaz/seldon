@@ -874,7 +874,8 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
         assert f"1. {delivery}" in offered and "1. 1." not in offered
         assert "### Demonstrations\nNone selected." in offered
         assert "Desk tablet — Volunteer lead" in offered
-        assert "Check the label printer at the venue. — Deferred by agreement" in offered
+        assert "field-2: Check the label printer at the venue. — Field check after delivery" in offered
+        assert "field-1: Desk tablet — Volunteer lead" in offered
         if not loose_answer:
             assert "Keep claims in a local database" in offered.split("### Assumptions")[1]
             for result in ("CSV rows", "print rows", "screen rows"):
@@ -892,7 +893,7 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
             assert "### Changes since the last offer" in summary and qualification in summary
             assert "The CSV omits any correction reason" in summary
             assert "Desk tablet — Volunteer lead" in summary
-            assert "Check the label printer at the venue. — Deferred by agreement" in summary
+            assert "field-2: Check the label printer at the venue. — Field check after delivery" in summary
             assert "Story has no promise linked yet: A volunteer can look for a lost claim" in summary
             updated = spec.snapshot().graph
             changed = [ref for ref, node in original_graph.nodes.items() if node != updated.nodes[ref]]
