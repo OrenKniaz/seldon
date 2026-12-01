@@ -525,6 +525,8 @@ def test_grow_align_receipt_and_lock_journey(tmp_path, monkeypatch):
 @pytest.mark.parametrize(("loose_answer", "review_reply", "build_reply"), [
     (False, "button", None), (False, "other", None), (True, None, None),
     (True, "repeat", "ready"), (True, "repeat", "blocked"), (True, "repeat", "capture-feedback"),
+    (True, "repeat", "direction-continue"), (True, "repeat", "direction-other"),
+    (True, "repeat", "direction-scope"), (True, "repeat", "steer-empty"), (True, "repeat", "no-id"),
 ])
 def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, review_reply, build_reply):
     """A stale reply cannot approve a new vision or undo a review repair before B.
@@ -1044,7 +1046,9 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
                        for reason in row["remaining"])
         assert calls == ["LEAD2-ALIGN"] * 3 + ["LEAD2-STACK"] * (2 if loose_answer else 0) + [
             "LEAD2-SPEC", "LEAD2-SPEC", *expected_calls]  # The second picks the look for her.
-        if build_reply:
+        if build_reply and build_reply not in {"ready", "blocked", "capture-feedback"}:
+            _recover_blocked_coat_delivery(product, monkeypatch, build_reply)
+        elif build_reply:
             _walk_selected_coat_delivery(product, tmp_path, monkeypatch, later_delivery, build_reply)
     finally:
         run.close()
@@ -1158,6 +1162,183 @@ def test_spec_correction_addresses_journey(tmp_path, monkeypatch, unknown):
         assert all(body not in json.dumps(correction_facts) for body in (*draft_stories.values(), absent))
     finally:
         run.close()
+
+
+def _recover_blocked_coat_delivery(product, monkeypatch, arm):
+    """An empty direction leaves local work due, and an answer can authorize that exact work."""
+    import asyncio
+    from contextlib import closing
+
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    from seldon.lead2.store import SpecStore
+    from seldon.shared import frontdoor
+
+    work_id = "" if arm == "no-id" else "work-claim"
+    check = "Recover the coat from its receipt."
+    blocked = dict(outcome="blocked", acknowledged=True, remaining=[dict(id=work_id, check=check)],
+                   note="The local receipt lookup fails.")
+    guidance = "Use the receipt index to find the matching coat."
+    changed_result = "The shift export includes each outstanding claim and its storage rail"
+    builds, steering, walked = [], [], []
+    expected_work = None
+    approved_revision = None
+
+    def held(store, ref, revision):
+        cursor = store.cursor()
+        assert (cursor.state, cursor.B, cursor.candidate, cursor.leadReturn) == (
+            "L2-READY", original.B, original.candidate, ref,
+        )
+        assert SpecStore(store).snapshot().revision == revision
+        returns = store.records("lead2_return")
+        assert all(row["outcome"] == "blocked" and not row.get("handoff") for _, _, row in returns)
+        assert store.read(ref)["remaining"] == blocked["remaining"]
+        assert not (store.records("lead2_demo_point") or store.records("lead2_walk_target")
+                    or store.records("lead2_fault") or walked)
+
+    class Provider:
+        def invoke(self, question, _):
+            kind, facts, execution = question["kind"], question["facts"], question["execution"]
+            if kind == "LEAD2-STEER":
+                steering.append(question)
+                assert facts["Local work"] == ({work_id: check} if work_id else {})
+                questions = [] if arm in {"steer-empty", "no-id"} or len(builds) > 1 else [dict(
+                    field_id="", question="How should we handle receipt recovery?",
+                    recommended="Move it to delivery 2", recommended_means="Recover the receipt later.",
+                    alternative="Wait", alternative_means="Wait for the receipt issue to be resolved.",
+                )]
+                return json.dumps(dict(work=[], questions=questions)), "coat-steerer"
+            if kind == "WORK":
+                workspace = Path(execution["cwd"])
+                claim = workspace / "claim.txt"
+                builds.append(question)
+                if len(builds) == 1:
+                    claim.write_text("Receipt missing", encoding="utf-8")
+                    return json.dumps(blocked), "coat-builder"
+                assert len(builds) == 2 and execution["session"] == "coat-builder"
+                assert gitwork.git(workspace, "rev-parse", "HEAD") == original.candidate
+                assert facts["Delivery references"] == builds[0]["facts"]["Delivery references"]
+                assert facts["Chosen demo references"] == builds[0]["facts"]["Chosen demo references"]
+                assert execution["revision"] == (approved_revision or revision)
+                with frontdoor.opened(product) as store:
+                    held(store, original.leadReturn, approved_revision or revision)
+                if approved_revision:
+                    assert not execution["workIds"] and "Local work to finish" not in facts
+                    assert changed_result in "\n".join(facts["Accepted changes since your last acknowledgement"])
+                    return json.dumps({**blocked, "acknowledged": False}), "coat-builder"
+                assert execution["workIds"] == [work_id]
+                assert facts["Local work to finish"] == f"{work_id}: {check}\n{expected_work}"
+                assert "Accepted changes since your last acknowledgement" not in facts
+                claim.write_text("Coat recovered", encoding="utf-8")
+                return json.dumps(dict(outcome="done", acknowledged=True)), "coat-builder"
+            assert kind == "LEAD2-WALK" and expected_work
+            assert (Path(execution["walk"]) / "claim.txt").read_text(encoding="utf-8") == "Coat recovered"
+            walked.append(facts["Candidate"])
+            return json.dumps(dict(stories=[
+                dict(story=ref, outcome="works", reason="The receipt found the coat.", screenshot="",
+                     promises=[], script="", wrong_result_why="Found the coat.", wrong_or_lost_result=False)
+                for ref in facts["Stories to walk"]
+            ], notes=[], guide_path="")), "independent-walker"
+
+    provider = Provider()
+
+    def drive(path):
+        with closing(Run.reopen(path, provider, lambda _: frontdoor.read_answer(
+                frontdoor.side(path) / "answer.json"))) as run:
+            run.run()
+        return frontdoor.state(path)
+
+    def tool(name, **args):
+        return asyncio.run(frontdoor.server().call_tool(name, {"run": str(product), **args}))
+
+    def answer(shown, option, text=None):
+        group = shown["ask"]["groups"][0]
+        selection = dict(groupId=group["id"], optionId=option, **({"text": text} if text else {}))
+        result = tool("answer", request=shown["request"], replyId=f"answer-{shown['request']}",
+                      selections=[selection])
+        assert not result.is_error, result
+        return json.loads(result.content[0].text)
+
+    def recovery_request(status, ref, rev):
+        assert status["status"] == "WAITING", status
+        shown = status["waitingFor"]
+        assert shown["gate"] == "Build question"
+        assert shown["subject"] == dict(lead2_revision=rev, source=ref, field_question=[], work_ids=[work_id])
+        assert [o["label"] for o in shown["ask"]["groups"][0]["options"]] == [
+            "Continue within approved scope", "Other",
+        ]
+        return shown
+
+    monkeypatch.setattr(frontdoor, "spawn", drive)
+    status = drive(product)
+    with frontdoor.opened(product) as store:
+        original = store.cursor()
+        spec = SpecStore(store)
+        revision = spec.snapshot().revision
+        assert len(builds) == len(steering) == 1
+        held(store, original.leadReturn, revision)
+        if arm == "direction-scope":
+            ref, promise = next((ref, row) for ref, row in spec.snapshot().graph.nodes.items()
+                                if row.get("action") == "Export outstanding claims")
+            proposal = spec.apply(dict(
+                revision=revision, mode="scope-proposal", reason="Add the storage rail to the shift export",
+                edits=[dict(op="amend", id=ref, node={**promise, "result": changed_result})],
+            ), author="scripted planner")
+            assert not proposal.accepted and spec.snapshot().revision == revision
+    if arm == "no-id":
+        assert status["status"] == "PAUSED" and status["waitingFor"] is None and "blocked" in status["reason"]
+        reopened = tool("resume")
+        assert not reopened.is_error and json.loads(reopened.content[0].text)["status"] == "PAUSED"
+        stopped = tool("stop")
+        assert not stopped.is_error and json.loads(stopped.content[0].text)["state"] == "STOPPED"
+        with frontdoor.opened(product) as store:
+            assert store.cursor().leadReturn == original.leadReturn
+            assert len(builds) == len(steering) == 1 and not store.records("lead2_walk_target")
+        return
+    if arm == "steer-empty":
+        recovery_request(status, original.leadReturn, revision)
+        return
+
+    original_request = status["waitingFor"]
+    assert original_request["gate"] == "Build question" and original_request["subject"]["work_ids"] == []
+    option = original_request["ask"]["groups"][0]["options"][0]
+    assert option["label"] == "Move it to delivery 2"
+    status = answer(original_request, option["id"])
+    if arm == "direction-scope":
+        scope = status["waitingFor"]
+        assert scope["gate"] == "scope" and scope["subject"]["lead2_revision"] == proposal.revision
+        approved_revision = proposal.revision
+        status = answer(scope, "approve")
+        with frontdoor.opened(product) as store:
+            current = store.cursor().leadReturn
+            assert len(builds) == len(steering) == 2 and current != original.leadReturn
+            assert SpecStore(store).decision("scope", approved_revision)
+            held(store, current, approved_revision)
+        recovery_request(status, current, approved_revision)
+        return
+    recovery = recovery_request(status, original.leadReturn, revision)
+    assert recovery["request"] != original_request["request"]
+    with frontdoor.opened(product) as store:
+        held(store, original.leadReturn, revision)
+        (_, _, direction), = store.records("lead2_build_direction")
+        assert direction["source"] == original.leadReturn and direction["ids"] == []
+    if arm == "direction-continue":
+        with pytest.raises(ToolError, match=f"Use answer request {recovery['request']}"):
+            tool("resume")
+        option = recovery["ask"]["groups"][0]["options"][0]
+        expected_work = option["label"]
+        status = answer(recovery, option["id"])
+    else:
+        expected_work = guidance
+        status = answer(recovery, "other", guidance)
+    with frontdoor.opened(product) as store:
+        assert status["state"] == "C" and len(builds) == 2 and len(steering) == 1
+        (_, _, first), (ref, _, done) = store.records("lead2_return")
+        assert first["outcome"] == "blocked" and done["outcome"] == "done" and not done.get("handoff")
+        assert walked == [done["candidate"]] and done["candidate"] != first["candidate"]
+        (_, _, target), = store.records("lead2_walk_target")
+        assert target == {"delivery": ref, "demo": None}
+        assert not store.records("lead2_demo_point") and not store.records("lead2_fault")
 
 
 def _walk_selected_coat_delivery(product, tmp_path, monkeypatch, later_delivery, build_reply):

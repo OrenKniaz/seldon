@@ -2,7 +2,7 @@
 
 from dataclasses import replace
 
-from seldon.shared import inference
+from seldon.shared import decisions, inference
 from . import build_brief
 from seldon.lead2.common import chat
 from seldon.lead2.common.views import changed_promises
@@ -65,7 +65,7 @@ def _answer(store, spec, user, ref):
             store.record("lead2_scope_declined", {"proposal": revision, "reply": raw})
 
 
-def _task(store, provider, last, snapshot, fields, deferred):
+def _task(store, provider, last, snapshot, fields, deferred, new_spec):
     source = store.cursor().leadReturn
     directions = [row for _, _, row in store.records("lead2_build_direction")]
     spent = set(last.get("spentWork", ())) | {key for row in directions for key in row.get("ids", [])}
@@ -74,16 +74,44 @@ def _task(store, provider, last, snapshot, fields, deferred):
         for row in last.get("remaining", ())
         if row["id"] and row["check"] and row["id"] not in fields
     }
-    if advice := next((row for row in reversed(directions) if row["source"] == source), None):
-        return {key: f"{local[key]}\n{advice['work']}" for key in advice.get("ids", []) if key in local}
-    local = {key: check for key, check in local.items() if key not in spent}
-    if last["outcome"] != "blocked":
-        return local
     remaining = {row["id"] for row in last.get("remaining", ())}
-    if remaining and remaining <= deferred.keys():
+    blocked = last["outcome"] == "blocked"
+    if blocked and remaining and remaining <= deferred.keys():
         return {}
-    asked = {key for row in directions for key in row.get("field_question") or ()}
-    return _steer(store, provider, last, snapshot, fields, deferred, local, source, asked)
+    if advice := next((row for row in reversed(directions) if row["source"] == source), None):
+        work = {key: f"{local[key]}\n{advice['work']}" for key in advice.get("ids", []) if key in local}
+    else:
+        unspent = {key: check for key, check in local.items() if key not in spent}
+        if not blocked:
+            return unspent
+        asked = {key for row in directions for key in row.get("field_question") or ()}
+        work = _steer(store, provider, last, snapshot, fields, deferred, unspent, source, asked)
+    if work is None or work or not blocked:
+        return work
+    if new_spec:
+        # Send the new accepted spec to the builder. This still requires a builder return.
+        return {}
+    if local:
+        summary = "How should we continue the blocked local work?"
+        options = chat.options(("continue", "Continue within approved scope",
+                                "Send the listed local work back to the same builder."))
+        chat.request(
+            store,
+            "Build question",
+            snapshot.revision,
+            [chat.group(chat.ROUND, summary, options)],
+            proposal="\n".join((last["note"], *(f"{key}: {check}" for key, check in local.items()))),
+            summary=summary,
+            source=source,
+            field_question=[],
+            work_ids=list(local),
+        )
+        return None
+    store.cursor(replace(
+        store.cursor(),
+        failure="Build is blocked and has no local work IDs to continue. Use stop to end this run.",
+    ))
+    raise decisions.Waiting()
 
 
 def _steer(store, provider, last, snapshot, fields, deferred, local, source, asked):

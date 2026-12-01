@@ -34,6 +34,7 @@ def step(store, spec, provider, user):
         return
     before = spec.snapshot(last.get("acknowledged") or spec.pins()["B"])
     snapshot = spec.snapshot()
+    new_spec = bool(last) and snapshot.revision != last["revision"]
     repairs = {
         ref: row for ref, _, row in store.records("lead2_walk_repair") if ref not in last.get("feedback", [])
     }
@@ -48,7 +49,7 @@ def step(store, spec, provider, user):
     later = delivery_after(order, points[-1][2]) if last.get("demo") and points else None
     work = {}
     if last and not (later or done or repairs):
-        work = _task(store, provider, last, snapshot, fields, deferred_fields(plan))
+        work = _task(store, provider, last, snapshot, fields, deferred_fields(plan), new_spec)
     if work is None:
         return
     task = f"Complete {later} · {order[later]}." if later else _work_text(work)
@@ -57,7 +58,7 @@ def step(store, spec, provider, user):
     next_demo = _next_delivery(demos, shown)
     offered_demo = next_demo if next_demo and next_demo != ordered_ids[-1] and not repairs else None
     continuing = offered_demo and last.get("outcome") == "partial"
-    if last and not task and not repairs and not continuing and snapshot.revision == before.revision:
+    if last and not (task or repairs or continuing or new_spec) and snapshot.revision == before.revision:
         with store.transaction():
             if spec.snapshot().revision == snapshot.revision and not _scope_question(store, spec):
                 ref = cursor.leadReturn

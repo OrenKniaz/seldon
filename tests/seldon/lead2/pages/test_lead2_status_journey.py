@@ -357,17 +357,10 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
     assert "Another venue" in earlier and "Missing" in earlier
     assert all("Another venue" not in label for _, label, _ in sidebar_links(page))
 
-    builds, visits, promises, repair_batch, steering = 0, [], {}, None, []
+    builds, visits, promises, repair_batch = 0, [], {}, None
 
     def build_and_walk(question):
         nonlocal builds, repair_batch
-        if question["kind"] == "LEAD2-STEER":
-            assert builds == 3 and "field-router" in question["facts"]["Field checks"]
-            steering.append("field")
-            return json.dumps(dict(work=["field-router"], questions=[
-                dict(field_id="field-managed-login", question="Set up the venue identity provider now?",
-                     recommended="Keep local logins", recommended_means="Check the real tenant later.",
-                     alternative="Set up now", alternative_means="Supply a tenant and test accounts.")]))
         if question["kind"] == "WORK":
             if builds == 2 and repair_batch is None:
                 repair_batch, = question["facts"]["Repair records"].values()
@@ -431,7 +424,10 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
                 encoding="utf-8")
             (workspace / "export.py").write_text("# CSV export entry point\n", encoding="utf-8")
             return json.dumps(dict(outcome={2: "partial", 3: "blocked"}.get(builds, "done"), acknowledged=True,
-                remaining=[dict(id="work-restore", check="Check the restored count again.")] if builds == 2 else [],
+                remaining={
+                    2: [dict(id="work-restore", check="Check the restored count again.")],
+                    3: [dict(id="field-managed-login", check="Check the venue identity provider.")],
+                }.get(builds, []),
                 field_checks=[dict(id="field-router", check="Check the venue router on two real phones.",
                     why="Only the venue has that router.")] if builds in (2, 3) else [], correction_note="",
                 fixes=[dict(finding=key, cause="index.html", modules=["index.html"], tests=[])
@@ -580,7 +576,6 @@ module.exports = async () => {
     with closing(Run.reopen(product, Provider(), wait)) as run:
         assert run.run().state == "C", run.store.records("lead2_fault")
         assert repair_batch and builds == 3 and visits == [{"must", "should"}]
-        assert steering == ["field"]
         replay, = run.store.records("lead2_replay")
         assert replay[2]["passed"] and len(replay[2]["observations"]) == 3
         proof = read_status()["proof"]
