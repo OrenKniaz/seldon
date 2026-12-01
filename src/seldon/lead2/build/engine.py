@@ -101,6 +101,23 @@ def step(store, spec, provider, user):
             ref: {**row, "findings": {key: store.read(obs) for key, obs in row["observations"].items()}}
             for ref, row in repairs.items()
         }
+    if (
+        last.get("advice")
+        and not last.get("handoff")
+        and (not later or repairs)
+        and session
+        and session == last.get("session")
+        and snapshot.revision == last.get("revision")
+        and cursor.candidate == last.get("candidate")
+        and gitwork.git(workspace, "rev-parse", "HEAD") == cursor.candidate
+    ):
+        facts["Candidate validation feedback"] = "\n".join((
+            f"Build return {cursor.leadReturn}, writer {session}, candidate {cursor.candidate}, "
+            f"spec revision {snapshot.revision}.",
+            f"Work on product files in your assigned Git checkout at {workspace}. "
+            "Code-map paths are relative to this Git root.",
+            *last["advice"],
+        ))
     if snapshot.revision != before.revision:
         facts["Accepted changes since your last acknowledgement"] = Delta(
             before.graph, snapshot.graph

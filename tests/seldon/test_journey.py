@@ -474,7 +474,7 @@ def test_grow_align_receipt_and_lock_journey(tmp_path, monkeypatch):
 @pytest.mark.fast
 @pytest.mark.parametrize(("loose_answer", "review_reply", "build_reply"), [
     (False, "button", None), (False, "other", None), (True, None, None),
-    (True, "repeat", "ready"), (True, "repeat", "blocked"),
+    (True, "repeat", "ready"), (True, "repeat", "blocked"), (True, "repeat", "capture-feedback"),
 ])
 def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, review_reply, build_reply):
     """A stale reply cannot approve a new vision or undo a review repair before B.
@@ -1115,18 +1115,26 @@ def _walk_selected_coat_delivery(product, tmp_path, monkeypatch, later_delivery,
     from contextlib import closing
 
     from seldon.lead2.build import build_brief
+    from seldon.shared.providers import _render_question
     from seldon.shared.schema import obj
 
     blocked = build_reply == "blocked"
+    feedback = build_reply == "capture-feedback"
+    final_build = 3 if feedback else 4
     field = "field-venue-printer"
     work = [dict(id="work-claim", check="Recover the coat from its receipt.")]
     later = [dict(id="work-tablet", check="Recover the claim on a replacement tablet.")]
+    mapped_path = "claims.py"
+    module = "def recover_claim(receipts, code):\n    return receipts[code]\n"
+    heading = "Candidate validation feedback"
     candidates, walked = [], []
     builds = 0
+    rejection = None
+    promise = None
 
     class Provider:
         def invoke(self, question, started):
-            nonlocal builds
+            nonlocal builds, promise
             execution, facts = question["execution"], question["facts"]
             if question["kind"] == "WORK":
                 assert execution["session"] == ("coat-builder" if builds else None)
@@ -1134,19 +1142,44 @@ def _walk_selected_coat_delivery(product, tmp_path, monkeypatch, later_delivery,
                 if builds:
                     assert gitwork.git(workspace, "rev-parse", "HEAD") == candidates[-1]
                 builds += 1
+                prompt, _ = _render_question(question)
+                if feedback and builds == 2:
+                    ref, previous = rejection
+                    assert heading in prompt, "The next rendered WORK dropped the persisted Build rejection"
+                    for value in (ref, previous["session"], previous["candidate"],
+                                  f"spec revision {previous['revision']}", str(workspace), *previous["advice"]):
+                        assert value in prompt
+                    assert "assigned Git checkout" in prompt
+                else:
+                    assert heading not in prompt
+                    if rejection:
+                        assert all(item not in prompt for item in rejection[1]["advice"])
                 if blocked:
                     assert builds == 1, "Deferred field work sent the builder a second WORK call"
                     (workspace / "claim.txt").write_text("Coat recovered", encoding="utf-8")
                     return json.dumps(dict(outcome="blocked", acknowledged=True, note="The printer is off site.",
                         remaining=[dict(id=field, check="Try the venue printer.")])), "coat-builder"
-                slot = "delivery-2" if builds == 4 else "delivery-1"
+                slot = "delivery-2" if builds == final_build else "delivery-1"
                 assert f"Work toward {slot}." in facts["Next return"]
-                if builds == 4:
+                if builds == final_build:
                     assert facts["Local work to finish"] == f"Complete delivery-2 · {later_delivery}."
                     (workspace / "tablet.txt").write_text("Recovered on replacement", encoding="utf-8")
                     return json.dumps(dict(outcome="done", acknowledged=True,
                                            ready_delivery_id="delivery-2")), "coat-builder"
-                recovered = builds in (1, 3)
+                if feedback:
+                    answer = dict(outcome="partial", acknowledged=True, remaining=[])
+                    if builds == 1:
+                        promise = next(line.split(": ", 1)[0] for line in prompt.splitlines()
+                                       if ": The next shift finds the same outstanding coat" in line)
+                        scratch = tmp_path / "scratch"
+                        scratch.mkdir()
+                        (scratch / mapped_path).write_bytes(module.encode())
+                    else:
+                        (workspace / mapped_path).write_bytes(module.encode())
+                        (workspace / "claim.txt").write_text("Coat recovered", encoding="utf-8")
+                        answer.update(ready_delivery_id="delivery-1", remaining=later)
+                    answer["code_map"] = [dict(promise=promise, modules=[mapped_path], tests=[])]
+                    return json.dumps(answer), "coat-builder"
                 answer = dict(outcome="partial", acknowledged=True, remaining=later if builds == 3 else work)
                 if builds == 1:
                     answer.update(delivery_id="delivery-1", note="The selected delivery is unfinished.")
@@ -1155,7 +1188,7 @@ def _walk_selected_coat_delivery(product, tmp_path, monkeypatch, later_delivery,
                                   note="Later work remains." if builds == 3 else "The receipt still fails.")
                 (workspace / "claim.txt").write_text(
                     "Coat recovered" if builds == 3 else "Receipt missing", encoding="utf-8")
-                if not recovered:
+                if builds == 2:
                     assert "Recover the coat from its receipt." in facts["Local work to finish"]
                     return json.dumps(answer), "coat-builder"
                 folder = tmp_path / f"interrupted-work-{builds}"
@@ -1173,9 +1206,10 @@ def _walk_selected_coat_delivery(product, tmp_path, monkeypatch, later_delivery,
             candidate = gitwork.git(workspace, "rev-parse", "HEAD")
             assert candidate == facts["Candidate"] == candidates[-1]
             assert (workspace / "claim.txt").read_text(encoding="utf-8") == "Coat recovered"
-            assert (workspace / "tablet.txt").is_file() == (builds == 4)
+            final = builds == final_build
+            assert (workspace / "tablet.txt").is_file() == final
             assert any("replacement tablet" in row["story"] for row in facts["Stories to walk"].values()) == (
-                blocked or builds == 4)
+                blocked or final)
             assert field in facts["Not tested here"]
             walked.append(candidate)
             return json.dumps(dict(stories=[
@@ -1195,6 +1229,37 @@ def _walk_selected_coat_delivery(product, tmp_path, monkeypatch, later_delivery,
             candidates.append(run.store.cursor().candidate)
             finish(run)
             assert walked == candidates and not run.store.records("lead2_demo_point")
+        return
+    if feedback:
+        with closing(Run.reopen(product, provider, None)) as run:
+            initial = run.store.cursor().candidate
+            assert run.step() == "L2-READY"  # Ordinary partial return, with a scratch-only mapped file.
+            cursor = run.store.cursor()
+            candidates.append(cursor.candidate)
+            assert cursor.candidate == initial
+            assert not gitwork.git(product, "ls-tree", cursor.candidate, "--", mapped_path)
+            previous = run.store.read(cursor.leadReturn)
+            rejection = cursor.leadReturn, previous
+            entry, = previous["code_map"]
+            assert entry["promise"].startswith(promise) and not entry["modules"]
+            assert previous["advice"] == [
+                f"{entry['promise']} modules: replace {mapped_path!r} with a tracked repository-relative path."
+            ]
+            assert run.step() == "L2-READY"  # Ordinary continuation now writes into the assigned checkout.
+            cursor = run.store.cursor()
+            candidates.append(cursor.candidate)
+            assert gitwork.git(product, "show", f"{cursor.candidate}:{mapped_path}") == module.rstrip()
+            current = run.store.read(cursor.leadReturn)
+            assert current["code_map"] == [{**entry, "modules": [mapped_path]}]
+            assert not current["advice"]
+            assert run.step() == "L2-WALK"
+            assert run.step() == "L2-WALK"
+            assert run.step() == "L2-READY"
+            assert walked == candidates[-1:]
+            assert run.step() == "L2-READY"
+            candidates.append(run.store.cursor().candidate)
+            finish(run)
+            assert walked == candidates[-2:]
         return
     with closing(Run.reopen(product, provider, None)) as run, monkeypatch.context() as old:
         fields = dict(build_brief.WORK["properties"])
