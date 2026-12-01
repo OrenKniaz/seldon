@@ -38,15 +38,25 @@ def set_paused(store, value):
             store.record("lead2_pause", {"paused": value})
 
 
+def current_activity_attempts(store, attempts):
+    """Use the last published pause as the cutoff for live display."""
+    pause = next((ref for ref, _, row in reversed(store.records("lead2_pause")) if row["paused"]), None)
+    if pause is None:
+        return attempts
+    boundary = int(pause[1:])
+    return [attempt for attempt in attempts if int(attempt[0][1:]) > boundary]
+
+
 def state(store, cursor, run, active, submitted=False, full_spec=False):
     result = {"mode": MODE, "reason": cursor.failure.partition(";")[0].split("\n", 1)[0],
               "run": str(Path(run).resolve()), "status": "RUNNING" if active else "PAUSED",
               "state": cursor.state, "controller": "running" if active else "idle",
               "units": {}, "outcome": None, "waitingFor": None}
     metrics = {row["attempt"]: row for _, _, row in store.records("lead2_call_metric")}
+    attempts = store.records("attempt")
     result["calls"] = [metrics.get(ref, {"attempt": ref, "kind": row["operation"],
                                        "elapsedSeconds": None, "freshPlusOutputTokens": None})
-                       for ref, _, row in store.records("attempt")]
+                       for ref, _, row in attempts]
     if cursor.B:
         approval = store.read(cursor.B)
         subject = approval["subject"]
@@ -97,7 +107,7 @@ def state(store, cursor, run, active, submitted=False, full_spec=False):
         result["next"] = f"{RELAY} Use answer with request {cursor.decision}.{more}"
     else:
         if active:
-            _show_attempt(store, cursor, result)
+            _show_attempt(store, cursor, result, attempts)
             result["next"] = "Use pause to pause this run."
         else:
             try:
@@ -113,7 +123,7 @@ def state(store, cursor, run, active, submitted=False, full_spec=False):
     return result
 
 
-def _show_attempt(store, cursor, result):
+def _show_attempt(store, cursor, result, attempts):
     actor = ("builder" if cursor.state == READY else "walker" if cursor.state == WALK else
              "reviewer" if cursor.state == "L2-REVIEW" and not cursor.requestedChange else "planner")
     if cursor.state in ("ALIGN", "A"):
@@ -123,7 +133,7 @@ def _show_attempt(store, cursor, result):
         result["reason"] = f"The {actor} is working."
     ended = {row["attempt"] for kind in ("attempt_end", "lead2_call_metric", "provider_failure")
              for _, _, row in store.records(kind)}
-    latest = {body["operation"]: (ref, body) for ref, _, body in store.records("attempt")}
+    latest = {body["operation"]: (ref, body) for ref, _, body in current_activity_attempts(store, attempts)}
     row = max((body for ref, body in latest.values() if ref not in ended),
               key=lambda body: body["startedAt"], default=None)
     if not row:

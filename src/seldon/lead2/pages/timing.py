@@ -1,5 +1,7 @@
 """C20/P11: project recorded Lead phase time and native usage."""
 
+from seldon.lead2.common.chat import current_activity_attempts
+
 PHASES = {
     "LEAD2-ALIGN": "planning_pre_spec", "LEAD2-STACK": "planning_pre_spec",
     "LEAD2-SPEC": "planning_spec", "REVIEW": "planning_review",
@@ -13,9 +15,9 @@ def time_and_cost(store):
     phases = {key: {"seconds": 0.0, "rounds": 0, "usageMissing": 0, **dict.fromkeys(USAGE, 0)}
               for key in dict.fromkeys(PHASES.values())}
     metrics = {row["attempt"]: row for _, _, row in store.records("lead2_call_metric")}
-    active, started = None, None
+    attempts = store.records("attempt")
     review_rounds = 0
-    for ref, _, row in store.records("attempt"):
+    for ref, _, row in attempts:
         phase = PHASES.get(row["operation"])
         if not phase:
             continue
@@ -23,8 +25,6 @@ def time_and_cost(store):
         metric = metrics.get(ref, {})
         if row["operation"] == "REVIEW" and not row.get("retryOf"):
             review_rounds += 1
-        active = None if metric else phase
-        started = row.get("startedAt") if active else None
         entry["rounds"] += 1
         entry["seconds"] += metric.get("elapsedSeconds") or 0
         if usage := metric.get("usage"):
@@ -38,6 +38,12 @@ def time_and_cost(store):
         if "receivedAt" in row and row.get("request") in offered:
             waited += max(0.0, row["receivedAt"] - offered.pop(row["request"]))
     cursor = store.cursor()
-    if cursor.failure or cursor.decision:
-        active = None
-    return {"phases": phases, "active": active, "activeStartedAt": started if active else None, "ownerWaitSeconds": waited, "reviewRounds": review_rounds}
+    active, started = None, None
+    if not (cursor.failure or cursor.decision):
+        for ref, _, row in reversed(current_activity_attempts(store, attempts)):
+            if phase := PHASES.get(row["operation"]):
+                if ref not in metrics:
+                    active, started = phase, row.get("startedAt")
+                break
+    return {"phases": phases, "active": active, "activeStartedAt": started,
+            "ownerWaitSeconds": waited, "reviewRounds": review_rounds}

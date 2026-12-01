@@ -1375,6 +1375,120 @@ def test_fresh_lead_attempt_and_pause_journey(tmp_path, monkeypatch):
 
 
 @pytest.mark.fast
+def test_fresh_lead_attempt_clock_after_pause_journey(tmp_path, monkeypatch):
+    """An unfinished retry stops ticking at pause and its successor starts a fresh clock.
+
+    The completed-attempt cases cannot catch an interrupted attempt resurfacing at resume.
+    Exercise the front-door pause, controller run loop, and the browser's cached status reader.
+    """
+    import subprocess
+    from contextlib import closing
+    from types import SimpleNamespace
+
+    from seldon.lead2.common import chat
+    from seldon.lead2.pages.status_run_pages import Projection
+    from seldon.shared import frontdoor, inference
+    from seldon.shared.store import Store
+
+    product = tmp_path / "product"
+    marker = tmp_path / "in-retry"
+    side = frontdoor.side(product)
+    side.mkdir()
+    now = time.time()
+    monkeypatch.setenv("PYTHONPATH", str(Path(frontdoor.__file__).resolve().parents[2]))
+    script = """
+import sys
+from contextlib import closing
+from pathlib import Path
+from types import SimpleNamespace
+
+from seldon.shared import inference
+from seldon.shared.providers import ProviderFailure
+from seldon.shared.run import Run
+
+product, workers, marker = map(Path, sys.argv[1:4])
+
+class Planner:
+    calls = 0
+    elapsed = 0
+
+    def invoke(self, question, started):
+        self.calls += 1
+        if self.calls == 1:
+            self.elapsed = 12
+            raise ProviderFailure("Provider timed out.", True, True)
+        marker.touch()
+        sys.stdin.read()
+
+planner = Planner()
+inference.time = SimpleNamespace(time=lambda: float(sys.argv[4]), monotonic=lambda: planner.elapsed)
+with closing(Run(product, workers, "Show a shared shelf.", {}, planner, None, mode="lead2")) as run:
+    run.run()
+"""
+    monkeypatch.setattr(chat, "time", SimpleNamespace(time=lambda: now))
+    with subprocess.Popen([sys.executable, "-c", script, str(product), str(tmp_path / "workers"),
+                           str(marker), str(now - 959)], stdin=subprocess.PIPE) as child:
+        try:
+            side.joinpath("controller.json").write_text(json.dumps({"pid": child.pid}), encoding="utf-8")
+            deadline = time.monotonic() + 10
+            while not marker.exists():
+                assert child.poll() is None and time.monotonic() < deadline
+                time.sleep(.01)
+            with closing(Store(product, readonly=True)) as store:
+                projection = Projection((), store, "journey")
+
+                def browser():
+                    return json.loads(projection.read(full=True)[1])["timeCost"]
+
+                live = frontdoor.state(product)
+                assert live["attempt"] == {"number": 2, "elapsedSeconds": 959, "role": "planner"}
+                assert live["calls"][-1]["elapsedSeconds"] is None
+                before = browser()
+                assert (before["active"], before["activeStartedAt"]) == ("planning_pre_spec", now - 959)
+                booked = before["phases"]["planning_pre_spec"]
+                assert booked["rounds"] == 2 and booked["seconds"] == 12
+
+                paused = frontdoor.pause(str(product))
+                assert paused["status"] == "PAUSED" and "attempt" not in paused
+                at_pause = browser()
+                assert paused["calls"] == live["calls"] and at_pause["phases"] == before["phases"]
+
+                resumed = []
+                monkeypatch.setattr(inference, "time", SimpleNamespace(
+                    time=lambda: now - 7, monotonic=time.monotonic))
+
+                def provider(question):
+                    resumed.append((frontdoor.state(product), browser()))
+                    raise ProviderFailure("Provider timed out.", False, True)
+
+                with closing(Run.reopen(product, provider, None)) as run:
+                    step = run.step
+
+                    def before_step():
+                        # The run loop has published resume and owns the lease. The next
+                        # question and attempt will be published only after these reads.
+                        resumed.append((frontdoor.state(product), browser()))
+                        return step()
+
+                    run.step = before_step
+                    run.run()
+                (gap, at_resume), (current, at_call) = resumed
+                assert gap["status"] == current["status"] == "RUNNING"
+                assert (at_pause["activeStartedAt"], gap.get("attempt"), at_resume["activeStartedAt"]) == (
+                    None, None, None)
+                assert "Attempt" not in gap["reason"] and "Attempt 1, 7 s elapsed." in current["reason"]
+                assert at_pause["active"] is at_resume["active"] is None
+                assert gap["calls"] == live["calls"] and at_resume["phases"] == before["phases"]
+                assert current["attempt"] == {"number": 1, "elapsedSeconds": 7, "role": "planner"}
+                assert current["calls"][:-1] == live["calls"]
+                assert (at_call["active"], at_call["activeStartedAt"]) == ("planning_pre_spec", now - 7)
+                assert at_call["phases"]["planning_pre_spec"] == {**booked, "rounds": 3}
+        finally:
+            if child.poll() is None:
+                child.kill()
+
+
+@pytest.mark.fast
 def test_grow_align_tiny_first_done_journey(tmp_path, monkeypatch):
     """A complete tiny proposal locks immediately; revision-only journeys miss forced extra turns."""
     from seldon.shared import decisions, frontdoor, schema
