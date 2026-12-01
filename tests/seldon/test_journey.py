@@ -16,6 +16,56 @@ from seldon.shared.providers import ROLES, Codex, ProviderFailure
 from seldon.shared.run import Run
 
 
+@pytest.mark.fast
+def test_saved_walk_fallback_names_the_failed_check(tmp_path):
+    """A saved replay names the throwing check even when startup and later logs resemble results."""
+    import shutil
+    from contextlib import closing
+
+    from seldon.lead2.walk import replay
+    from seldon.shared.store import Store
+
+    if not shutil.which("node"):
+        pytest.skip("Saved Walk replay requires Node")
+    suite = tmp_path / "checks/walk"
+    suite.mkdir(parents=True)
+    evidence = tmp_path / "evidence"
+    evidence.mkdir()
+    (suite.parent / "setup.cjs").write_text(
+        "module.exports = () => console.error('Venue hub ready on an ephemeral port');\n", encoding="utf-8")
+    (suite / "trail.cjs").write_text(
+        "module.exports = () => {\n"
+        "  console.log('History is available');\n"
+        "  process.on('exit', () => process.stdout.write('door.cjs passed'));\n"
+        "};\n", encoding="utf-8")
+    (suite / "door.cjs").write_text("""
+const fs = require('node:fs'), path = require('node:path');
+module.exports = () => {
+  const data = fs.mkdtempSync(path.join(process.env.TEMP, 'door-'));
+  try {
+    fs.writeFileSync(path.join(data, 'controls.json'), JSON.stringify(['Report', 'Report history']));
+    const controls = JSON.parse(fs.readFileSync(path.join(data, 'controls.json'), 'utf8'));
+    if (controls.filter(label => label.startsWith('Report')).length !== 1)
+      throw new Error('Report locator matched two controls');
+  } finally {
+    fs.rmSync(data, {recursive: true});
+  }
+};
+""", encoding="utf-8")
+    rows = [{"id": name, "script": name} for name in ("trail.cjs", "door.cjs")]
+    with closing(Store(tmp_path)) as store:
+        ref, reason = replay.run(store, tmp_path, evidence, rows, {"candidate": "build", "revision": 1})
+        receipt = store.read(ref)
+    assert reason == receipt["reason"] == "door.cjs: Report locator matched two controls"
+    assert receipt["outcomes"] == {"trail.cjs": "passed", "door.cjs": "unavailable"}
+    assert not receipt["passed"] and receipt["cleanupVerified"]
+    assert receipt["output"].splitlines() == [
+        "History is available", "trail.cjs passed", "door.cjs unavailable", "door.cjs passed"]
+    assert receipt["error"].splitlines()[:2] == [
+        "Venue hub ready on an ephemeral port", "door.cjs Error: Report locator matched two controls"]
+    assert not list(evidence.glob("door-*"))
+
+
 
 
 @pytest.mark.fast
