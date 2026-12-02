@@ -43,6 +43,14 @@ def commit(root, tree, parent=None):
                *(["-p", parent] if parent else []), "-m", "Seldon candidate")
 
 
+def has_commit(root, revision):
+    try:
+        git(root, "cat-file", "-e", f"{revision}^{{commit}}")
+    except RuntimeError:
+        return False
+    return True
+
+
 def contains(project, commit, base):
     return subprocess.run(["git", "merge-base", "--is-ancestor", commit, base], cwd=project,
                           capture_output=True, timeout=120, env=environment(),

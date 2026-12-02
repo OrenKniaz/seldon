@@ -1,0 +1,118 @@
+"""C8/C10/C23: edit the living spec against the owner's displayed release."""
+
+from dataclasses import replace
+
+from seldon.shared import inference
+from seldon.lead2.common import chat
+from seldon.lead2.common.views import promise_sections
+from seldon.lead2.store.graph import Delta, edited
+from .planner_check import validate
+from .planning_state import advance
+
+
+def direction(store, ref):
+    receipt = store.read(ref) if ref else {}
+    return receipt if "originState" in receipt.get("subject", {}) else None
+
+
+def approved_change(store, spec, snapshot):
+    ref = spec.decision("scope", snapshot.revision)
+    return store.read(ref)["subject"].get("change") if ref else None
+
+
+def owner_words(store, receipt):
+    words = []
+    while receipt:
+        words.append(store.read(receipt["userWords"])["words"])
+        previous = receipt.get("previousDirection")
+        receipt = store.read(previous) if previous else None
+    return words[::-1]
+
+
+def facts(store, change, refs, requested):
+    reply = store.read(change["userWords"])
+    subject = change["subject"]
+    walk = store.read(subject["walk"])
+    result = {
+        "Owner answer ID": requested, "Release change": reply["words"],
+        "Spec ID by displayed handle": refs.copy(), "Displayed release": subject,
+        "Prior walk": {story: store.read(ref) for story, ref in walk["results"].items()},
+    }
+    if change.get("previousDirection"):
+        result.update({"Refining this scope": store.read(reply["request"])["ask"]["proposal"],
+                       "Previous requests": owner_words(store, change)[:-1]})
+    return result
+
+
+def propose(store, spec, before, source, answer, context):
+    change = store.cursor().requestedChange
+    receipt = direction(store, change)
+    words = owner_words(store, receipt)
+    answer = {**answer, "owner_answer": change}
+    proposed = None
+
+    def apply(edits, owner_answer):
+        nonlocal proposed
+        graph, names = edited(before.graph, {"edits": edits})
+        names_by_id = {ref: name for name, ref in names.items()}
+        touched = Delta(before.graph, graph).affected_stories() & graph.nodes.keys()
+        batch = list(edits)
+        for index, message in enumerate(words):
+            name = f"$release-{change}-owner-words-{index}"
+            batch.append({"op": "add", "name": name, "node": {"kind": "dream", "words": message}})
+            batch.extend({"op": "link", "source": name, "target": names_by_id.get(ref, ref)}
+                         for ref in sorted(touched))
+        result = spec.apply({"revision": before.revision, "mode": "scope-proposal",
+                             "reason": answer["reason"], "edits": batch},
+                            author="planner", owner_answer=owner_answer)
+        proposed = spec.snapshot(result.revision)
+        return proposed.graph, result.names
+
+    _, _, _, _, errors = validate(answer, context, apply)
+    if proposed is None:
+        apply([], change)
+    inference.correct(store, source, answer, errors)
+    promises = Delta(before.graph, proposed.graph).promises()
+    lines = ["\n\n".join(words), *promise_sections(promises, kept=True)]
+    choices = chat.options(
+        (chat.APPROVE, "Build this change", "Apply the displayed scope and continue building."),
+        (chat.REVISE, "Refine it", "Describe what should change in this proposal."),
+        ("keep", "Keep the current release", "Return to the release you started from."),
+    )
+    chat.request(store, "scope", proposed.revision, [chat.group(chat.ROUND, "How should we continue?", choices)],
+                 proposal="\n".join(lines), summary=answer["reason"], change=change, plan_answer=source)
+
+
+def reply(store, spec, cursor, item, envelope, words, picks):
+    subject = item["subject"]
+    revision = subject["lead2_revision"]
+    change = direction(store, subject["change"])
+    picked = picks.get(chat.ROUND, {}).get("optionId")
+    text = chat.reply_text(envelope, list(picks.values()))
+    approve = picked == chat.APPROVE and not text
+    with store.transaction():
+        raw = store.record("user_words", {**envelope, "words": words, "origin": item["origin"]})
+        event = store.record("approval", {
+            "request": cursor.decision, "subject": subject, "words": raw, "userWords": raw,
+            "effect": "approve" if approve else "direct", "scripted": change["scripted"],
+        })
+        if approve:
+            spec.bind_decision("scope", revision, event)
+            base = store.read(change["subject"]["walk"])
+            delivery = store.read(base["target"])["delivery"]
+            advance(store, "build-change", event, decision=None, requestedChange=None,
+                    leadReturn=delivery, candidate=base["candidate"], failure="")
+        elif picked == "keep":
+            store.record("lead2_scope_declined", {"proposal": revision, "reply": raw})
+            advance(store, "keep-" + change["subject"]["originState"], event,
+                    requestedChange=None, decision=None, failure="")
+        elif text:
+            store.record("lead2_scope_declined", {"proposal": revision, "reply": raw})
+            refined = store.record("approval", {**change, "userWords": raw, "words": raw,
+                                                "previousDirection": subject["change"]})
+            advance(store, "revise", refined, requestedChange=refined, decision=None, failure="")
+        else:
+            store.cursor(replace(cursor, decision=None))
+            chat.request(store, "scope", revision, item["ask"]["groups"], proposal=item["ask"]["proposal"],
+                         summary="What should change in this proposal?", change=subject["change"],
+                         plan_answer=subject["plan_answer"])

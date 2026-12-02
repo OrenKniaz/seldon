@@ -6,7 +6,7 @@ from seldon.shared.decisions import Waiting
 from seldon.shared.processes import UncertainCleanup
 from seldon.shared.providers import Frozen, ProviderFailure
 from seldon.shared.run import Run
-from seldon.shared.states import LEAD2_READY, LEAD2_WALK, TERMINAL
+from seldon.shared.states import ACCEPTED_RELEASE, LEAD2_READY, LEAD2_WALK, TERMINAL
 from . import build, planning, walk
 from .common import chat
 from .store import SpecStore
@@ -17,7 +17,7 @@ class FreshRun(Run):
         """The selected phase reconciles its own provider work."""
 
     def step(self):
-        if self.store.cursor().state in (LEAD2_WALK, "C"):
+        if self.store.cursor().state in ACCEPTED_RELEASE | {LEAD2_WALK, "C"}:
             walk.step(self.store, SpecStore(self.store), self.provider, self.user)
             return self.store.cursor().state
         if self.store.cursor().state == LEAD2_READY:
@@ -28,8 +28,8 @@ class FreshRun(Run):
     def run(self, wait=None):
         try:
             chat.set_paused(self.store, False)
-            while self.store.cursor().state not in TERMINAL:
-                self.step()
+            while self.step() not in TERMINAL:
+                pass
         except Waiting:
             pass
         except Exception as error:

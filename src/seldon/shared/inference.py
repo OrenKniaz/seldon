@@ -126,19 +126,19 @@ def call(store, provider, question, unit=None, check=lambda answer: None, retrie
                         raise
                     resumed_frozen = True
                     if session and kind == "WORK" and correction is None:
-                        current = {**current,
-                                   "prompt": "Continue from the existing files and your last step."}
+                        current = {**current, "renderContext": {**current["renderContext"],
+                            "resumePrompt": "Continue from the existing files and your last step."}}
                     previous = attempt
+                    continue
+                if (session and (fresh or lead and features.enabled("leadBoundProof"))
+                        and isinstance(error, ResumeUnavailable) and error.cleanup_verified):
+                    session, previous = None, attempt
                     continue
                 if walk:
                     session = session or error.session
                     if not (session and recovery < 2 and isinstance(error, Deadline) and error.cleanup_verified):
                         raise
                     previous = attempt
-                    continue
-                if (lead and session and not fresh and features.enabled("leadBoundProof")
-                        and isinstance(error, ResumeUnavailable) and error.cleanup_verified):
-                    session, previous = None, attempt
                     continue
                 if (isinstance(error, ResumeUnavailable) or not error.transient
                         or not error.cleanup_verified or unit and isinstance(error, Deadline)

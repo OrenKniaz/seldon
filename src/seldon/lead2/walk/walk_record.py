@@ -5,6 +5,8 @@ from pathlib import Path
 from seldon.shared import gitwork, inference, proof
 from seldon.lead2.build import build_brief
 from seldon.lead2.common.field_access import access_fields
+from seldon.lead2.store import SpecStore
+from seldon.lead2.store.graph import Delta
 from . import replay
 from .owner_guide import owner_text
 from .preview import launch_recipe
@@ -31,11 +33,16 @@ def review_findings(store, candidate):
             if row.get("candidate", candidate) == candidate for i, text in enumerate(row["notes"], 1)}
 
 def blocks(row, stories):
-    return row.get("wrong_or_lost_result") or (row.get("outcome") == "broken"
+    return row.get("unresolvedReplay") or row.get("wrong_or_lost_result") or (row.get("outcome") == "broken"
            and row.get("story") in stories and stories[row["story"]]["priority"] == "must")
 
 def observations(store, run):
     return {row["id"]: row for row in (*run["results"].values(), *(observation(store, r) for r in run["notes"]))}
+
+def _evidence(store, run):
+    return [row for row in observations(store, run).values() if not row.get("observations")] + [
+        observation(store, ref) for ref in run.get("evidence", ())]
+
 
 def _row_record(store, stamp, row, stories, evidence):
     allowed = {p for story in row["stories"] for p in stories[story]["promises"]}
@@ -50,15 +57,19 @@ def _open_id(key, remaining, related=()):
     return next(iter(matches)) if len(matches) == 1 else ""
 
 def save_walk(store, target, snapshot, last, stories, chosen, prior, request, evidence, workspace, source, answer, *,
-              field_ids):
+              field_ids, passed=(), followup=None):
+    followup = followup or {}
     stamp = dict(source=source, candidate=last["candidate"], revision=snapshot.revision)
-    results = {s: ref for s, ref in prior.get("results", {}).items() if s in stories and s not in chosen}
     items = request.get("items", {})
-    selected = {key: observation(store, ref) for key, ref in items.items()}
-    notes = [ref for ref in prior.get("notes", []) if ref not in items.values() and not store.read(ref).get("build_limit")]
+    replayed = {row["id"] for row in passed}
+    selected = {key: observation(store, ref) for key, ref in items.items() if key not in replayed}
+    notes = [ref for ref in prior.get("notes", ()) if (row := store.read(ref)).get("finding") in field_ids
+             and row.get("outcome") == "can't-test-here" and row["revision"] == snapshot.revision]
+    results = {}
     fields = build_brief.field_checks(last)
     findings = {} if request.get("prior") or prior else review_findings(store, last["candidate"])
-    missing, expected = set(chosen), set(selected) | set(findings)
+    diagnoses = {row["id"]: row for row in followup.values() if row.get("replayOutcome") == "failed"}
+    missing, expected = set(chosen), set(selected) | set(findings) | diagnoses.keys()
     untried = expected.copy()
     for row in sorted(answer["stories"], key=lambda row: row["story"] not in chosen):
         raw = row["story"]
@@ -68,8 +79,11 @@ def save_walk(store, target, snapshot, last, stories, chosen, prior, request, ev
         if not story:
             continue
         previous = observation(store, ref) if (ref := prior.get("results", {}).get(story)) else {}
-        key = previous.get("id", "") if previous.get("outcome") == "broken" or blocks(previous, stories) else ""
-        untried.discard(key)
+        key = next((key for key, row in selected.items() if row.get("story") == story), "")
+        if not key and (previous.get("outcome") == "broken" or blocks(previous, stories)):
+            key = previous.get("id", "")
+        if key not in diagnoses:
+            untried.discard(key)
         missing.remove(story)
         results[story] = _row_record(store, stamp, {**row, "story": story, "stories": [story], "kind": "rough",
                                                    "finding": key}, stories, evidence)
@@ -77,15 +91,36 @@ def save_walk(store, target, snapshot, last, stories, chosen, prior, request, ev
         raw = row["finding"]
         if raw in fields or raw in expected and raw not in untried:
             continue
-        available = {key for key in untried if not selected.get(key, {}).get("story")}
+        available = {key for key in untried if key in diagnoses or not selected.get(key, {}).get("story")}
         linked = {key for key in available if set(row["stories"]) & set(selected.get(key, {}).get("stories", ()))}
         key = (raw if raw in field_ids and (row["kind"] == "untested" or row["outcome"] == "can't-test-here")
                else _open_id(raw, available, linked) if raw else "")
         untried.discard(key)
-        refs = [s for s in row["stories"] if s in stories] or [s for s in selected.get(key, {}).get("stories", []) if s in stories]
-        notes.append(_row_record(store, stamp, {**row, "finding": key, "stories": refs}, stories, evidence))
+        prior_row = diagnoses.get(key) or selected.get(key, {})
+        refs = [s for s in row["stories"] if s in stories] or prior_row.get("stories", [])
+        witness = {**row, "finding": key, "stories": refs}
+        if key in diagnoses:
+            witness.update(replay=prior_row["replay"], diagnostic=prior_row["diagnostic"],
+                           check=prior_row["check"], earlier=prior_row["ref"])
+            if row["outcome"] == "broken":
+                witness.update(outcome="broken", wrong_or_lost_result=True, promises=prior_row["promises"])
+            elif row["outcome"] != "works" or not set(prior_row["promises"]) <= set(row["promises"]):
+                witness.update(outcome="can't-test-here", unresolvedReplay=True, promises=prior_row["promises"])
+        if key in field_ids:
+            notes = [ref for ref in notes if store.read(ref).get("finding") != key]
+        notes.append(_row_record(store, stamp, witness, stories, evidence))
+    for key in sorted(untried & diagnoses.keys()):
+        row = diagnoses[key]
+        notes.append(_row_record(store, {**stamp, "source": row["replay"]}, {
+            "kind": "rough", "finding": key, "stories": row["stories"], "promises": row["promises"],
+            "reason": row["reason"], "check": row["check"], "diagnostic": row["diagnostic"],
+            "replay": row["replay"], "earlier": row["ref"], "outcome": "can't-test-here", "unresolvedReplay": True,
+        }, stories, evidence))
+        untried.remove(key)
     if missing or untried:
         inference.correct(store, source, answer, ["Give an observation for " + ", ".join(sorted(missing | untried))])
+    evidence_refs = _save_passes(store, snapshot, stamp, passed, stories, evidence, results, notes)
+    results = _story_results(store, stamp, stories, results, evidence_refs, notes)
     files = gitwork.paths(store.root.parent, last["candidate"])
     guide = answer["guide_path"].replace("\\", "/").removeprefix("./")
     guide_text = gitwork.git(store.root.parent, "show", f"{last['candidate']}:{guide}") if guide in files else ""
@@ -101,22 +136,72 @@ def save_walk(store, target, snapshot, last, stories, chosen, prior, request, ev
         if finding["review"] == approved_review and finding["id"] not in fields:
             notes.append(store.record("lead2_release_item", {**stamp, "kind": "untested", "source": ref,
                 "finding": finding["id"], "reason": finding["reason"], "stories": [], "build_limit": True}))
+    suite = replay.capture(workspace, last["candidate"])
+    history = [*prior.get("history", ()), *prior.get("results", {}).values(), *prior.get("notes", ())]
+    replays = sorted({row["replay"] for row in (*passed, *followup.values()) if row.get("replay")})
+    changed = prior.get("changes", {})
+    if prior and prior["revision"] != snapshot.revision:
+        before = SpecStore(store).snapshot(prior["revision"]).graph
+        changed = {key: nodes for key, nodes in Delta(before, snapshot.graph).promises().items()
+                   if key != "kept" and nodes}
     walk = store.record("lead2_walk", {**stamp, "target": target, "final": last["outcome"] == "done",
-        "stories": stories, "results": results, "notes": notes, "suite": replay.capture(workspace, last["candidate"]),
-        "guide_text": guide_text, "launch": launch_recipe(evidence, files) or prior.get("launch"),
-        "missing": sorted(missing | untried)})
+        "stories": stories, "results": results, "notes": notes, "suite": suite, "evidence": evidence_refs,
+        "history": list(dict.fromkeys(history)), "replays": replays, "changes": changed,
+        "guide_text": guide_text, "launch": launch_recipe(evidence, files) or prior.get("launch")})
     store.record("lead2_release_notes", {"walk": walk, "source": source})
 
 
-def trace_gaps(store, run, rows):
+def _save_passes(store, snapshot, stamp, passed, stories, evidence, results, notes):
+    refs = list(results.values())
+    for prior_row in passed:
+        outcomes = [snapshot.graph.nodes[ref]["result"] for ref in prior_row["promises"]]
+        row = {"reason": "Passed the browser check on this build. " + " · ".join(outcomes),
+               "finding": prior_row["id"], "kind": prior_row["kind"], "story": prior_row.get("story"),
+               "stories": prior_row["stories"], "promises": prior_row["promises"],
+               "outcome": "works", "wrong_or_lost_result": False, "script": prior_row["check"],
+               "earlier": prior_row["ref"], "replay": prior_row["replay"],
+               "screenshot": prior_row["screenshot"]}
+        ref = _row_record(store, {**stamp, "source": prior_row["replay"]}, row, stories, evidence)
+        (refs if row["story"] else notes).append(ref)
+    return refs
+
+
+def _story_results(store, stamp, stories, results, evidence_refs, notes):
+    recorded = [(ref, store.read(ref)) for ref in (*evidence_refs, *notes)]
+    combined = {}
+    for story, info in stories.items():
+        witnesses = [(ref, row) for ref, row in recorded if story in row["stories"]
+                     and (row["candidate"], row["revision"]) == (stamp["candidate"], stamp["revision"])]
+        good = [row for _, row in witnesses if row.get("outcome") == "works"]
+        failed = [row for _, row in witnesses if blocks(row, stories)]
+        covered = {p for row in good for p in row.get("promises", ())} & set(info["promises"])
+        unproved = set(info["promises"]) - covered
+        primary = store.read(results[story]) if story in results else next(
+            iter(good), {"reason": "No current observation was available."})
+        status = ("broken" if failed or primary.get("outcome") == "broken" else
+                  "can't-test-here" if unproved or not good else "works")
+        reason = " ".join(dict.fromkeys([primary["reason"], *(row["reason"] for row in good)]))
+        combined[story] = store.record("lead2_story_result", {
+            **primary, **stamp, "kind": "rough", "story": story, "stories": [story], "outcome": status,
+            "source": primary.get("source", stamp["source"]),
+            "reason": failed[0]["reason"] if failed else reason, "promises": sorted(covered),
+            "wrong_or_lost_result": False,
+            "observations": [{"ref": ref, "promises": row.get("promises", [])} for ref, row in witnesses],
+        })
+    return combined
+
+
+def trace_gaps(store, run):
     delivery = store.read(store.read(run["target"])["delivery"])
     mapped = {row["promise"]: row for row in delivery["code_map"]}
-    exercised = {p for row in rows.values() for p in row.get("promises", ())}
+    exercised = {(story, p) for row in _evidence(store, run) if row["candidate"] == run["candidate"]
+                 and row["revision"] == run["revision"] and row.get("outcome") == "works"
+                 for story in row["stories"] for p in row.get("promises", ())}
     for key, story in run["stories"].items():
         for promise in story["promises"]:
             entry = mapped.get(promise, {})
             missing = [name for name in ("modules", "tests") if not entry.get(name)]
-            if promise not in exercised:
+            if (key, promise) not in exercised:
                 missing.append("walk observation")
             if missing:
                 yield f"{story['title']} · {promise[:8]}: missing " + ", ".join(missing) + "."
@@ -138,29 +223,47 @@ def release_notes(store, run):
     fields = access_fields(store.read(approval["plan"]))
     works, items = [], []
     rows, advice = observations(store, run), record.get("notes", {})
+    history = [observation(store, ref) for ref in run.get("history", ())]
     for key in sorted(rows, key=lambda key: not advice.get(key, {}).get("surprise_later")):
         row, note = rows[key], advice.get(key, {})
         outcome, kind = row.get("outcome"), row["kind"]
         text = owner_text(note.get("sentence", row["reason"]), store.cursor().scratch)
-        blocked = blocks(row, run["stories"])
+        current = row["candidate"] == run["candidate"] and row["revision"] == run["revision"]
+        blocked = current and blocks(row, run["stories"]) and not row.get("observations")
+        if row.get("observations") and outcome == "broken":
+            for entry in row["observations"]:
+                witness = observation(store, entry["ref"])
+                if witness.get("story") and blocks(witness, run["stories"]):
+                    blocked = True
+                    row = {**row, "ref": witness["ref"]}
+                    break
         base = dict(id=key, text=text, artifact=row.get("artifact"))
-        if outcome == "works" and not blocked and row.get("story"):
-            if row["candidate"] != run["candidate"]:
-                base["text"] += f" Walked on {row['candidate'][:8]} and carried forward."
+        if current and outcome == "works" and not blocked and row.get("story"):
             works.append(base)
-        elif outcome != "works" or blocked:
+        elif row.get("observations") and outcome == "broken" and not blocked and any(
+                blocks(observation(store, entry["ref"]), run["stories"]) for entry in row["observations"]):
+            continue
+        elif outcome != "works" or blocked or not current:
             untested = kind == "untested" or outcome == "can't-test-here"
             candidate, revision = row.get("candidate"), row.get("revision")
             field_limit = untested and key in fields
             # An unresolved agreed field check still applies on the same spec.
-            applies = revision == run["revision"] and (candidate == run["candidate"] or field_limit)
+            applies = current or revision == run["revision"] and field_limit
             section = ("untested" if untested else "weaker") if applies else "history"
             items.append(dict(**base, label=CATEGORIES["untested" if untested else kind],
                 section=section, candidate=candidate, revision=revision,
-                blocked=bool(blocked), repair=bool(blocked), repeated=sum(key in batch for batch in attempted) >= 2,
+                blocked=bool(blocked), repair=bool(blocked and not row.get("unresolvedReplay")),
+                repeated=sum(key in batch for batch in attempted) >= 2,
                 fixable=not untested, stories=row["stories"], observation=row["ref"]))
+    current_ids = {row["id"] for row in items}
+    items.extend(dict(id=row["id"], text=row["reason"], artifact=row.get("artifact"), label="Earlier observation",
+                      section="history", candidate=row["candidate"], revision=row["revision"], blocked=False,
+                      repair=False, repeated=False, fixable=row.get("outcome") == "broken"
+                      and bool(set(row["stories"]) & run["stories"].keys()),
+                      stories=row["stories"], observation=row["ref"])
+                 for row in history if row["id"] not in current_ids)
     return dict(ref=release, candidate=run["candidate"], revision=run["revision"],
-                works=works, items=items, gaps=list(trace_gaps(store, run, rows)))
+                works=works, items=items, changes=run.get("changes", {}), gaps=list(trace_gaps(store, run)))
 
 
 def matches_offer(run, notes, subject):

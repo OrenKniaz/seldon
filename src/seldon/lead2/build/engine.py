@@ -15,7 +15,9 @@ from .build_walk import _walk
 from seldon.lead2.common.delivery_plan import _deliveries, _next_delivery, delivery_after, delivery_index
 from seldon.lead2.common.delivery_plan import delivery_progress as delivery_progress
 from seldon.lead2.common.field_access import access_fields
+from seldon.lead2.common.chat import pause_run
 from seldon.lead2.store.graph import Delta
+from seldon.lead2.planning.release_change import approved_change, owner_words
 
 
 def step(store, spec, provider, user):
@@ -25,16 +27,22 @@ def step(store, spec, provider, user):
     if _scope_question(store, spec):
         return
     approval = store.read(cursor.B)
-    workspace = Path(cursor.scratch) / "builder"
-    if not workspace.exists():
-        gitwork.git(store.root.parent, "worktree", "add", "--detach", str(workspace), cursor.candidate)
+    snapshot = spec.snapshot()
+    change = approved_change(store, spec, snapshot)
     last = store.read(cursor.leadReturn) if cursor.leadReturn else {}
+    new_spec = bool(last) and snapshot.revision != last["revision"]
+    workspace = Path(last.get("workspace") or Path(cursor.scratch) / "builder")
+    if not gitwork.has_commit(store.root.parent, cursor.candidate):
+        pause_run(store, f"Build {cursor.candidate} is unavailable. Restore its Git objects, then resume.")
     session, recovered = _recover(store, spec, last)
     if recovered:
         return
+    if not workspace.exists():
+        gitwork.git(store.root.parent, "worktree", "add", "--detach", str(workspace), cursor.candidate)
+        session = None
+    elif gitwork.git(workspace, "rev-parse", "HEAD") != cursor.candidate:
+        gitwork.checkout(workspace, cursor.candidate)
     before = spec.snapshot(last.get("acknowledged") or spec.pins()["B"])
-    snapshot = spec.snapshot()
-    new_spec = bool(last) and snapshot.revision != last["revision"]
     repairs = {
         ref: row for ref, _, row in store.records("lead2_walk_repair") if ref not in last.get("feedback", [])
     }
@@ -56,7 +64,7 @@ def step(store, spec, provider, user):
     ordered_ids = list(order)
     shown = {ordered_ids[delivery_index(order, row) - 1] for _, _, row in points}
     next_demo = _next_delivery(demos, shown)
-    offered_demo = next_demo if next_demo and next_demo != ordered_ids[-1] and not repairs else None
+    offered_demo = next_demo if next_demo and next_demo != ordered_ids[-1] and not (repairs or change) else None
     continuing = offered_demo and last.get("outcome") == "partial"
     if last and not (task or repairs or continuing or new_spec) and snapshot.revision == before.revision:
         with store.transaction():
@@ -67,14 +75,10 @@ def step(store, spec, provider, user):
                         "lead2_return", {**last, "outcome": "done", "remaining": [], "handoff": ref}
                     )
                     store.cursor(replace(store.cursor(), leadReturn=ref))
-                _walk(store, ref, None, last.get("repairs", []))
+                _walk(store, ref, None, last.get("repairs", []), change)
         return
     kickoff = store.read(cursor.kickoff)
-    prompt = (
-        "Continue the local work and check it."
-        if session
-        else build_brief.brief(snapshot.graph, order, demos, kickoff["words"])
-    )
+    prompt = build_brief.brief(snapshot.graph, order, demos, kickoff["words"])
     facts = {
         "Delivery references": order,
         "Chosen demo references": demos,
@@ -123,6 +127,17 @@ def step(store, spec, provider, user):
         facts["Accepted changes since your last acknowledgement"] = Delta(
             before.graph, snapshot.graph
         ).describe(references=True) or ["Apply the owner's current wording."]
+    if change:
+        direction = store.read(change)
+        base = direction["subject"]
+        words = owner_words(store, direction)
+        facts["Owner's change"] = words[-1]
+        if words[:-1]:
+            facts["Earlier direction on this change"] = words[:-1]
+        facts["Release being changed"] = base["candidate"]
+        facts["Accepted revision"] = snapshot.revision
+        facts["Agreed outcomes by change"] = Delta(spec.snapshot(base["lead2_revision"]).graph,
+                                                   snapshot.graph).promises()
     question = build_brief.question("WORK", build_brief.WORK, prompt, **facts)
     question["execution"] = {
         "cwd": str(workspace),
@@ -137,11 +152,8 @@ def step(store, spec, provider, user):
     }
     try:
         inference.call(
-            store,
-            provider,
-            question,
-            normalise=build_brief.normalise,
-            consume=lambda ref, answer: _returned(store, spec, ref, answer, session),
+            store, provider, question, normalise=build_brief.normalise,
+            consume=lambda ref, answer: _returned(store, spec, ref, answer),
         )
     except Frozen as error:
         if not error.cleanup_verified:
@@ -150,7 +162,7 @@ def step(store, spec, provider, user):
         answer = build_brief.normalise({"outcome": "blocked", "note": str(error)}, build_brief.WORK)
         with store.transaction():
             source = store.record("answer", {"attempt": attempt, "answer": answer, "interrupted": True})
-            _returned(store, spec, source, answer, error.session or session)
+            _returned(store, spec, source, answer, error.session)
             store.record("attempt_end", {"attempt": attempt, "result": source})
 
 

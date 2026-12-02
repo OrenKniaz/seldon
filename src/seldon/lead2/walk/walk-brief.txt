@@ -14,6 +14,10 @@ if populate is omitted). It stops each server, reuses the same data for restart,
 a fresh directory populated by the real restore procedure. Use your own observations and assertions.
 Write each reason as one plain owner-facing sentence saying who can do what, what fails, or what needs a field check.
 Name the exact promise IDs exercised. Link findings to stories and reuse each selected or review finding ID.
+For a failed saved check, independently exercise the stated outcome and return a note with that observation's ID.
+Say whether the product failed or the check needs replacement. Keep the failing assertion and save a replacement
+when the check was stale. For an unavailable or superseded saved check, exercise its retained outcomes and save
+a replacement against the current obligations. Use individual notes for separate outcomes and scripts in a story.
 New notes use finding "". Record a defect once; use the story verdict if it is the same observation.
 Save each repeatable check as checks/walk/<name>.cjs, exporting an async function. It starts the app on
 fresh data with the kit, walks the browser actions and uses node:assert/strict for the expected result.

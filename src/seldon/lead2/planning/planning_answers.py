@@ -4,7 +4,7 @@ from dataclasses import replace
 
 from seldon.shared import decisions, desktop
 from seldon.lead2.common import chat
-from . import prompts, review_options
+from . import prompts, release_change, review_options
 from seldon.lead2.store.contracts import PRIORITY, normalise_edits
 from .planning_edits import _add_words, _finish_plan
 from .planning_look import _approve_look
@@ -20,6 +20,8 @@ def _answer(store, spec, user, cursor):
     subject, gate, ask = item["subject"], item["gate"], item["ask"]
     revision = subject["lead2_revision"]
     picked = {c["group"]: c for c in [*ask["retained"], *choices]}
+    if gate == "scope" and "change" in subject:
+        return release_change.reply(store, spec, cursor, item, reply, words, picked)
     explicit = picked.get(chat.ROUND, {}).get("optionId") == chat.APPROVE
     review = gate == "Review choices"
     notes = _reply_notes(gate, ask, reply, choices, picked)

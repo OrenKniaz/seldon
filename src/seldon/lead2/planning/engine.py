@@ -1,5 +1,7 @@
 """C1/C23: route the fresh Lead planning step and ask the next planning question."""
 
+from functools import partial
+
 from seldon.shared import inference
 from seldon.shared.answers import ConsumptionFailure
 from .planner_check import check_context
@@ -7,7 +9,7 @@ from seldon.shared.processes import reconcile_call
 from seldon.shared.questions import AnswerRejected
 from seldon.shared.states import TERMINAL
 from seldon.lead2.common import chat
-from . import correction, prompts
+from . import correction, prompts, release_change
 from seldon.lead2.store.contracts import typed_reply
 from seldon.lead2.store.graph import review_issues
 from .planning_answers import _answer
@@ -51,6 +53,7 @@ def _plan(store, spec, provider, cursor):
         "L2-REVIEW": "REVIEW",
     }[cursor.state]
     requested = cursor.requestedChange
+    change = release_change.direction(store, requested)
     if requested:
         kind = "LEAD2-SPEC"
     proposal, quoted_replies, refs = planning_facts(snapshot.graph, kickoff)
@@ -77,26 +80,17 @@ def _plan(store, spec, provider, cursor):
             previous = focused_findings(store)
             facts["Previous finding ID"] = next(iter(previous), None)
             facts["Previously focused findings by ID"] = previous
-    if requested:
-        reply = store.read(store.read(requested)["userWords"])
-        facts["Owner answer ID"] = requested
-        if cursor.state == "L2-SPEC":
-            facts["qualification"] = reply["words"]
-        else:
-            facts["Resolve only this review reply"] = reply["words"]
-            offered = store.read(reply["request"])["ask"]["groups"]
-            facts["Review choices offered"] = chat.visible_groups(offered)
-    look = _look_reply(store) if kind == "LEAD2-SPEC" else None
-    if look:
-        facts["Mockups shown, to redraw with the owner's reply"] = [
-            {key: row[key] for key in ("id", "label", "screen_missing")} for row in look["mocks"]
-        ]
-        if look.get("design"):
-            facts["Previous mock design"] = look["design"]
-        facts["Owner's look reply"] = look["words"]
-        facts["She asked you to choose the look"] = look["choice"] == "choose"
+    if change:
+        facts.update(release_change.facts(store, change, refs, requested))
+        refs |= {ref: ref for ref in refs.values()}
+        context = check_context(spec, snapshot, refs, requested) | {"agreed": sorted(snapshot.graph.nodes)}
+        consume = partial(release_change.propose, store, spec, snapshot, context=context)
+    else:
+        look = _prompt_facts(store, cursor, kind, facts)
+        context = check_context(spec, snapshot, refs, requested)
+        consume = partial(_propose, store, spec, snapshot, size=size, context=context, look=look)
     question = prompts.question(kind, kickoff, proposal, **{k: v for k, v in facts.items() if v})
-    context = question["renderContext"]["answerCheck"] = check_context(spec, snapshot, refs, requested)
+    question["renderContext"]["answerCheck"] = context
     try:
         inference.call(
             store,
@@ -104,7 +98,7 @@ def _plan(store, spec, provider, cursor):
             question,
             normalise=typed_reply,
             repair=correction.question,
-            consume=lambda ref, answer: _propose(store, spec, snapshot, ref, answer, size, context, look),
+            consume=consume,
         )
     except (AnswerRejected, ConsumptionFailure) as error:
         reason = (
@@ -114,3 +108,23 @@ def _plan(store, spec, provider, cursor):
         )
         store.record("lead2_unusable_answer", {"reason": reason})
         raise UnusableAnswer(f"Planning paused. {reason}") from error
+
+
+def _prompt_facts(store, cursor, kind, facts):
+    if requested := cursor.requestedChange:
+        reply = store.read(store.read(requested)["userWords"])
+        facts["Owner answer ID"] = requested
+        if cursor.state == "L2-SPEC":
+            facts["qualification"] = reply["words"]
+        else:
+            facts["Resolve only this review reply"] = reply["words"]
+            facts["Review choices offered"] = chat.visible_groups(store.read(reply["request"])["ask"]["groups"])
+    look = _look_reply(store) if kind == "LEAD2-SPEC" else None
+    if look:
+        facts["Mockups shown, to redraw with the owner's reply"] = [
+            {key: row[key] for key in ("id", "label", "screen_missing")} for row in look["mocks"]
+        ]
+        facts["Previous mock design"] = look.get("design")
+        facts["Owner's look reply"] = look["words"]
+        facts["She asked you to choose the look"] = look["choice"] == "choose"
+    return look

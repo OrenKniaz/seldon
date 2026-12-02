@@ -17,6 +17,10 @@ def read_proof(store, spec, revision, run):
     steps, defects = walk_sequence(store, history, shown, rows)
     approval, offer = _acceptance(store, shown["ref"])
     recheck = _later_replay(store, revision, shown["ref"])
+    replay = "\n".join(
+        f"{name} · {outcome}" for ref in shown.get("replays", ())
+        for name, outcome in store.read(ref)["outcomes"].items()
+    )
     graph = spec.snapshot(revision).graph
     people = {}
     for node in graph.nodes.values():
@@ -61,9 +65,9 @@ def read_proof(store, spec, revision, run):
         map=delivery["code_map"],
         fixes=delivery.get("fixes", {}),
         changed=target.get("changed", []),
-        gaps=list(trace_gaps(store, shown, rows)),
+        gaps=list(trace_gaps(store, shown)),
         rows=[observed_row(store, row) for row in rows.values()],
-        replay=owner_text(recheck.get("reason", ""), store.cursor().scratch),
+        replay=replay or owner_text(recheck.get("reason", ""), store.cursor().scratch),
         defects=defects,
     )
 
@@ -73,7 +77,7 @@ def _acceptance(store, walk_ref):
         (
             row
             for _, _, row in reversed(store.records("approval"))
-            if row.get("subject", {}).get("walk") == walk_ref
+            if row.get("subject", {}).get("walk") == walk_ref and row.get("effect") == "approve"
         ),
         {},
     )

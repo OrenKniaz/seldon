@@ -174,8 +174,7 @@ def read_answer(path):
 
 def acknowledged(store, response):
     """growLoop acknowledges a delivery in user_words when it durably folds that reply."""
-    return any(row["request"] == response["request"] and row.get("replyId") == response["replyId"]
-               for _, _, row in store.records("user_words"))
+    return chat.reply_receipt(store, response["request"], response["replyId"]) is not None
 
 
 def save_answer(path, response):
@@ -287,17 +286,31 @@ def server(setup=None):
                replyId: str | None = None, selections: list[Selection] | None = None):
         """Relay exact words or group/option picks; grouped replies require a stable replyId."""
         value = state(run)
-        if value["state"] in TERMINAL:
-            raise Refusal("Run is " + value["state"] + "; use start with a new folder")
+        if value.get("mode") == chat.MODE and replyId:
+            with opened(run) as store:
+                if receipt := chat.reply_receipt(store, request, replyId):
+                    recorded = store.read(receipt)
+                    approval = next((row for _, _, row in store.records("approval")
+                                     if row.get("userWords") == receipt), {})
+                    return {**value, "replyReceipt": receipt,
+                            "replyDisposition": "rejected" if recorded.get("rejected")
+                            else approval.get("effect", recorded.get("effect", "recorded"))}
         waiting = value["waitingFor"]
-        if not waiting:
-            if value.get("mode") == chat.MODE:
-                raise Refusal(value["next"])
+        release = value.get("releaseApproval")
+        current = release or (waiting or {}).get("request")
+        if value.get("mode") == chat.MODE and request != current:
+            return value
+        if release:
+            if not words or selections:
+                raise Refusal("Relay the new request in the owner's words.")
+        elif value["state"] in TERMINAL:
+            raise Refusal("Run is " + value["state"] + "; use start with a new folder")
+        elif not waiting:
             raise Refusal("No request is waiting; use resume")
-        if request != waiting["request"]:
-            raise Refusal("Use answer request " + waiting["request"])
+        elif request != current:
+            raise Refusal("Use answer request " + current)
         target = side(run) / "answer.json"
-        if grouped(waiting):
+        if release or grouped(waiting):
             if value.get("mode") == chat.MODE:
                 response = chat.answer(request, words, replyId, selections, Refusal)
             elif not replyId or (words is None) == (not selections):
@@ -306,8 +319,10 @@ def server(setup=None):
                 response = {"request": request, "replyId": replyId,
                             **({"words": words} if words is not None else {"selections": selections})}
             with opened(run) as store, store.transaction():
-                current = store.cursor().decision
+                current = store.cursor().decision or (chat.accepted_release(store) if release else None)
                 if current != request:
+                    if value.get("mode") == chat.MODE:
+                        return state(run)
                     raise Refusal(f"Use answer request {current}" if current
                                   else "No request is waiting; use state")
                 if acknowledged(store, response):

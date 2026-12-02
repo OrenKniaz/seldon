@@ -7,6 +7,7 @@ from pathlib import Path
 from seldon.shared import decisions
 from seldon.shared.processes import UncertainCleanup, reconcile_call
 from seldon.shared.providers import role_for
+from seldon.shared.states import ACCEPTED_RELEASE
 from seldon.shared.states import LEAD2_BUILT as BUILT
 from seldon.shared.states import LEAD2_MODE as MODE
 from seldon.shared.states import LEAD2_READY as READY
@@ -18,6 +19,7 @@ ROUND = "round"
 SIZE = "size"
 APPROVE = "approve"
 REVISE = "revise"
+CHANGE = "change"
 RELAY = ("Show the proposal and options. Relay exact choices and words with a fresh replyId reused on retry. "
          "Relay approval as Approve, with the exact condition if qualified.")
 
@@ -76,7 +78,9 @@ def state(store, cursor, run, active, submitted=False, full_spec=False):
     if cursor.state == BUILT:
         result.update(status="BUILT", next="The builder returned the candidate and its code map.")
     elif cursor.state in ("ACCEPTED", "SCRIPTED_C"):
-        result.update(status=cursor.state, next="Acceptance recorded.",
+        address = accepted_release(store)
+        result.update(status=cursor.state, next=f"Acceptance recorded. To change this release, use answer with request {address}.",
+                      releaseApproval=address,
                       outcome={"acceptedByPerson": cursor.state == "ACCEPTED"})
     elif cursor.state == "STOPPED":
         outcomes = store.records("outcome")
@@ -121,6 +125,27 @@ def state(store, cursor, run, active, submitted=False, full_spec=False):
         if cursor.leadPlan:
             result["buildOrder"] = store.read(cursor.leadPlan)["build_order"]
     return result
+
+
+def accepted_release(store):
+    if store.cursor().state not in ACCEPTED_RELEASE:
+        return None
+    return next((row["cause"] for _, _, row in reversed(store.records("transition"))
+                 if row["input"] == "C" and row["event"] in {"approve", "scripted"}), None)
+
+
+def reply_receipt(store, request, reply_id):
+    return next((ref for ref, _, row in store.records("user_words")
+                 if row["request"] == request and row.get("replyId") == reply_id), None)
+
+
+def reply_text(reply, choices):
+    return reply.get("words") or next((c["text"] for c in choices if c["group"] == ROUND), "")
+
+
+def pause_run(store, reason):
+    store.cursor(replace(store.cursor(), failure=reason))
+    raise decisions.Waiting()
 
 
 def _show_attempt(store, cursor, result, attempts):
@@ -198,11 +223,12 @@ def request(store, gate, revision, groups, *, proposal, summary, **subject):
 
 
 def read_reply(store, user, ref, item):
+    if user is None:
+        raise decisions.Waiting()
     reply = user({"request": ref, **item})
     if not isinstance(reply, dict) or reply.get("request") != ref or not reply.get("replyId"):
         raise decisions.Waiting()
-    if any(r["request"] == ref and r.get("replyId") == reply["replyId"]
-           for _, _, r in store.records("user_words")):
+    if reply_receipt(store, ref, reply["replyId"]):
         raise decisions.Waiting()
     ask = item["ask"]
     groups = {g["id"]: g for g in ask["groups"]}

@@ -114,6 +114,13 @@ def question(kind, words, current, *, qualification=None, **facts):
                   "the prerequisites of any setup the owner elects now.")
         facts = {"B condition": qualification, "Owner answer ID": facts.get("Owner answer ID"),
                  "Proposed access needs": facts.get("Proposed access needs")}
+    elif "Release change" in facts:
+        fields = {**SPEC_EDITS, "owner_answer": TITLE}
+        prompt = ("Propose the smallest spec edit that delivers the owner's change against this release. "
+                  "Amend an existing promise under its ID when its obligation changes. "
+                  "Add an ID for a genuinely new obligation. Omitting a node keeps it and its links. "
+                  "Retire only an obligation the owner explicitly removes. "
+                  "Keep the working path and its applicable safeguards.\n\n" + PROMISE_GUIDE + "\n" + EDIT_GUIDE)
     elif "Owner answer ID" in facts:
         fields = {**SPEC_EDITS, "owner_answer": TITLE, "access": ACCESS}
         prompt = ("Apply only the owner's reply and cite its ID in owner_answer for any explicit removal. Preserve recorded choices "
@@ -146,7 +153,10 @@ def render(question):
         prompt, facts = question["prompt"], labelled(question["facts"])
         if question["kind"] == "WORK":
             from seldon.shared.desktop import WRITE_RULE
-            rule = "" if question["execution"].get("session") else WRITE_RULE
+            resumed = question["execution"].get("session")
+            if resumed:
+                prompt = question["renderContext"].get("resumePrompt", "Continue the local work and check it.")
+            rule = "" if resumed else WRITE_RULE
             return "\n\n".join(filter(None, (prompt, facts, rule))), (
                 "Work here. Keep checks headless and generated files out of Git. Do not commit.")
         if question["kind"] == "LEAD2-WALK":

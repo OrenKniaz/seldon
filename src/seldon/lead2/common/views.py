@@ -62,6 +62,15 @@ def changed_promises(prior, current, *, detailed=False):
                 yield f"  - Not met if {new['not_met_if']}"
 
 
+def promise_sections(promises, *, kept=False):
+    headings = {"added": "New outcomes", "changed": "Changed outcomes", "retired": "Retired outcomes"}
+    if kept:
+        headings["kept"] = "What must still work"
+    for kind, heading in headings.items():
+        if nodes := promises.get(kind):
+            yield from ("", f"### {heading}", *(f"- {ref} · {node['result']}" for ref, node in nodes.items()))
+
+
 def b_changes(before, after, prior, current):
     changes = [f"- Your request · {node['words']}" for ref, node in after.graph.nodes.items()
                if node["kind"] == "dream" and ref not in before.graph.nodes]

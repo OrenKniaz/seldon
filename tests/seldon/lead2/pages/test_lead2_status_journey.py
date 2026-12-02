@@ -444,13 +444,19 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
         evidence = question["execution"]["evidence"]
         workspace = question["execution"]["walk"]
         if set(by_priority) == {"should"}:
-            assert (Path(workspace) / "export-settings.csv").read_text() == "inside\n15\n"
+            csv = Path(workspace) / "export-settings.csv"
+            available = csv.is_file()
+            if available:
+                assert csv.read_text() == "inside\n15\n"
             assert not facts["Notes selected for this fix"]
-            assert facts["Why the saved checks need a walker"].startswith("No saved script for")
-            return json.dumps(dict(stories=[dict(story="CSV story", outcome="works",
-                reason="The CSV contains 15.", screenshot="", wrong_or_lost_result=False,
-                promises=[], script="",
-                wrong_result_why="The saved count matches the CSV.")], notes=[], guide_path="",
+            assert any(row["diagnostic"] == "No saved script for this observation."
+                       for row in facts["Saved checks needing independent diagnosis or replacement"].values())
+            return json.dumps(dict(stories=[dict(story="CSV story",
+                outcome="works" if available else "broken",
+                reason="The CSV contains 15." if available else "There is no CSV download.",
+                screenshot="", wrong_or_lost_result=False,
+                promises=list(facts["Agreed behaviors"]) if available else [], script="",
+                wrong_result_why="The independently checked export is optional.")], notes=[], guide_path="",
                 ))
         source = (Path(workspace) / "index.html").read_text()
         selected = facts["Notes selected for this fix"]
@@ -522,8 +528,8 @@ module.exports = async () => {
             launch = json.loads(recipe.read_text(encoding="utf-8"))
             launch["argv"][0] = "py"
             recipe.write_text(json.dumps(launch), encoding="utf-8")
-        results[0].update(promises=[next(p for p, node in facts["Agreed behaviors"].items()
-                                        if node["result"] == "See the same count"), "unexercised-id"],
+        results[0].update(promises=[p for p, node in facts["Agreed behaviors"].items()
+                                   if node["result"] == "See the same count"] + ["unexercised-id"],
                           script="open-count.cjs")
         notes += [dict(kind="rough", outcome="broken", stories=[story], reason=reason, finding="",
                        wrong_or_lost_result=True, wrong_result_why="The saved count is wrong.",
@@ -575,11 +581,12 @@ module.exports = async () => {
 
     with closing(Run.reopen(product, Provider(), wait)) as run:
         assert run.run().state == "C", run.store.records("lead2_fault")
-        assert repair_batch and builds == 3 and visits == [{"must", "should"}]
+        assert repair_batch and builds == 3 and visits == [{"must", "should"}, {"should"}]
         replay, = run.store.records("lead2_replay")
         assert replay[2]["passed"] and len(replay[2]["observations"]) == 3
         proof = read_status()["proof"]
-        repaired = [records for records in proof["defects"].values() if len(records) == 2]
+        repaired = [records for records in proof["defects"].values() if len(records) == 2
+                    and records[-1]["outcome"] == "works"]
         assert {records[0]["test"] for records in repaired} == {"saved-count.cjs", "saved-time.cjs"}
         assert all(a["id"] == b["id"] and a["ref"] != b["ref"] and a["candidate"] != b["candidate"]
                    and (a["outcome"], b["outcome"]) == ("broken", "works") for a, b in repaired)
@@ -613,8 +620,8 @@ module.exports = async () => {
         assert state["waitingFor"]["ask"]["proposal"].count(item["text"]) == 1
         assert hosted["section"] == "untested" and hosted["candidate"] == current
         assert [o["label"] for o in state["waitingFor"]["ask"]["groups"][0]["options"]] == [
-            "Accept as is", "Fix these", "Stop here", "Other"]
-        assert read_status()["timeCost"]["phases"]["walk"]["rounds"] == 1
+            "Accept this build", "Change the app", "Fix these findings", "Stop here", "Other"]
+        assert read_status()["timeCost"]["phases"]["walk"]["rounds"] == 2
     def read_reply(_):
         return frontdoor.read_answer(frontdoor.side(product) / "answer.json")
 
@@ -640,7 +647,7 @@ module.exports = async () => {
             optional = next(
                 item for item in c["releaseNotes"]["items"] if item["text"] == "There is no CSV download."
             )
-            assert not optional["blocked"] and optional["section"] == "history" and optional["fixable"]
+            assert not optional["blocked"] and optional["section"] == "weaker" and optional["fixable"]
             tool("answer", run=str(product), request=reopened["request"], replyId="fix-csv",
                  words=optional["id"], selections=[{"groupId": "round", "optionId": "revise"}])
             with closing(Run.reopen(product, Provider(), read_reply)) as run:
@@ -655,9 +662,10 @@ module.exports = async () => {
     with closing(Run.reopen(product, Provider(), read_reply)) as run:
         assert run.run().state == "C", run.store.records("lead2_fault")
         assert builds == 4 and visits[-1] == {"should"}
-        assert not read_status()["proof"]["replay"]
+        assert "saved-count.cjs · passed" in read_status()["proof"]["replay"]
         assert "The CSV contains 15." in {row["text"] for row in tool("state", run=str(product))["releaseNotes"]["works"]}
-        assert any("carried forward" in row["text"] for row in tool("state", run=str(product))["releaseNotes"]["works"])
+        assert any("Passed the browser check on this build." in row["text"]
+                   for row in tool("state", run=str(product))["releaseNotes"]["works"])
         candidate = tool("state", run=str(product))["waitingFor"]["subject"]["candidate"]
         with urlopen(urljoin(page, f"walk-build/{candidate}"), timeout=5) as response:
             with zipfile.ZipFile(io.BytesIO(response.read())) as archive:

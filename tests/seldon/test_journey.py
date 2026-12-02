@@ -17,6 +17,233 @@ from seldon.shared.run import Run
 
 
 @pytest.mark.fast
+@pytest.mark.parametrize("accepted", [False, True], ids=["offered", "reopened"])
+def test_fresh_lead_day_two_keeps_prior_behavior_on_the_changed_build(tmp_path, monkeypatch, accepted):
+    """An approval covers one displayed edit; the original check catches a same-story regression."""
+    import asyncio
+    import os
+    import subprocess
+    from contextlib import closing
+
+    from seldon.lead2.store import SpecStore
+    from seldon.shared import frontdoor
+    from seldon.shared.decisions import Waiting
+    from seldon.shared.providers import ResumeUnavailable
+
+    change = "Show an export button beside the current count."
+    retained_result = "Always shows a count of 15"
+    changed_result = "An export button is visible"
+    product = tmp_path / "product"
+    side = frontdoor.side(product)
+    side.mkdir()
+    monkeypatch.setenv("SELDON_OFF", "lead2Skills")
+    monkeypatch.setattr(frontdoor, "spawn", frontdoor.state)
+    server = frontdoor.server()
+    builds = []
+
+    def public(name, **args):
+        result = asyncio.run(server.call_tool(name, {"run": str(product), **args}))
+        assert not result.is_error, result
+        return result.structured_content or json.loads(result.content[0].text)
+
+    def send(request, reply_id, option=None, words=None):
+        return public("answer", request=request, replyId=reply_id, words=words, selections=[
+            {"groupId": "round", "optionId": option}
+        ] if option else None)
+
+    def script(workspace, name, selector, text, diagnostic):
+        path = workspace / "checks/walk" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"""
+const fs = require('node:fs');
+const assert = require('node:assert/strict');
+const browser = require('../kit/browser.cjs');
+const html = fs.readFileSync('board.html', 'utf-8');
+module.exports = () => browser('data:text/html,' + encodeURIComponent(html), async ({{page}}) => {{
+  assert.equal(await page.locator({json.dumps(selector)}).textContent(), {json.dumps(text)},
+               {json.dumps(diagnostic)});
+}}, {{viewports: [{{width: 390, height: 844}}]}});
+""", encoding="utf-8")
+
+    def visit(workspace, evidence, name):
+        return subprocess.run(["node", "checks/kit/walk.cjs", name], cwd=workspace,
+                              env={**os.environ, "SELDON_EVIDENCE_DIR": str(evidence)},
+                              capture_output=True)
+
+    def answer(question):
+        kind, facts, execution = (question[key] for key in ("kind", "facts", "execution"))
+        if kind == "LEAD2-ALIGN":
+            return dict(reason="Keep one count visible", aligned=True, product_name="Count board", size="small",
+                        size_reason="One board", idea_sentence=[1],
+                        story=[dict(ref="board", story="See the current count", title="Current board")],
+                        link=[dict(source="brief", targets=["board"])])
+        if kind == "LEAD2-SPEC":
+            if "Release change" in facts:
+                assert facts["Release change"] == change
+                return dict(reason="Add export beside the existing count",
+                            promise=[dict(ref="export", action="Open the board", result=changed_result,
+                                          not_met_if="There is no Export button")],
+                            link=[dict(source="s1", targets=["export"])])
+            return dict(reason="Make the count visible",
+                        promise=[dict(ref="count", action="Open the board", result=retained_result,
+                                      not_met_if="The display changes from 15")],
+                        link=[dict(source="s1", targets=["count"])],
+                        build_order=[dict(outcome="Show the board", stories=["s1"])])
+        if kind == "REVIEW":
+            return dict(reason="Count board review", findings="One visible board.")
+        if kind == "WORK":
+            workspace = Path(execution["cwd"])
+            builds.append(gitwork.git(workspace, "rev-parse", "HEAD"))
+            if len(builds) == 2:
+                assert (workspace / "board.html").read_text() == "<h1>15</h1>"
+                assert facts["Owner's change"] == change
+                if accepted:
+                    assert execution["session"] is None and retained_result in question["prompt"]
+            if len(builds) == 3:
+                batch, = facts["Repair records"].values()
+                finding, = batch["findings"].values()
+                assert finding["check"] == "count.cjs"
+                assert finding["diagnostic"].splitlines() == ["The agreed count is 15", "", "'14' !== '15'"]
+                assert finding["candidate"] == builds[-1] and finding["promises"]
+            (workspace / "board.html").write_text(
+                ("<h1>14</h1>" if len(builds) == 2 else "<h1>15</h1>")
+                + ("<button>Export</button>" if len(builds) > 1 else ""), encoding="utf-8")
+            return dict(outcome="done", note="Board ready", acknowledged=True)
+        assert kind == "LEAD2-WALK"
+        workspace = Path(execution["walk"])
+        evidence = Path(execution["evidence"])
+        story, = facts["Stories to walk"]
+        promises = {node["result"]: key for key, node in facts["Agreed behaviors"].items()}
+        keep = promises[retained_result]
+        if len(builds) == 1:
+            script(workspace, "count.cjs", "h1", "15", "The agreed count is 15")
+            assert visit(workspace, evidence, "count.cjs").returncode == 0
+            notes = [dict(kind="rough", stories=[story], finding="", outcome="works",
+                          reason="A secondary check has the same count coverage.",
+                          promises=[keep], script="missing.cjs")] if accepted else []
+            notes.append(dict(kind="rough", stories=[story], finding="", outcome="works",
+                              reason="The board loaded.", promises=[], script="count.cjs"))
+            verdict = dict(outcome="works", reason="The board shows 15.", promises=[keep], script="count.cjs")
+        else:
+            added = promises[changed_result]
+            script(workspace, "export.cjs", "button", "Export", "Export is visible")
+            assert visit(workspace, evidence, "export.cjs").returncode == 0
+            notes = []
+            assert any(row["script"] == "count.cjs" and not row["promises"] for row in
+                       facts["Saved checks needing independent diagnosis or replacement"].values())
+            for row in facts["Saved checks needing independent diagnosis or replacement"].values():
+                if row.get("check") == "missing.cjs":
+                    assert row["replayOutcome"] == "unavailable"
+                    assert row["diagnostic"] == "Missing walk script: missing.cjs"
+                    continue
+                if row.get("replayOutcome") == "failed":
+                    assert visit(workspace, evidence, "count.cjs").returncode == 1
+                    notes.append(dict(kind="rough", stories=[story], finding=row["id"], outcome="broken",
+                                      reason="The board shows 14.", promises=[keep], script="count.cjs"))
+            verdict = dict(outcome="works", reason="The export button is visible.", promises=[added],
+                           script="export.cjs")
+        def observed(row):
+            return dict(screenshot="", wrong_or_lost_result=row["outcome"] == "broken",
+                        wrong_result_why=row["reason"], **row)
+        return dict(stories=[observed(dict(story=story, **verdict))], notes=list(map(observed, notes)),
+                    guide_path="")
+
+    class Provider:
+        def invoke(self, question, _started):
+            if question["kind"] == "WORK":
+                if accepted and len(builds) == 1 and question["execution"]["session"]:
+                    raise ResumeUnavailable("The previous writer's session expired", False, True)
+                return json.dumps(answer(question)), f"writer-{len(builds)}" if accepted else None
+            return json.dumps(answer(question)), None
+
+    provider = Provider()
+
+    def initial(item):
+        if item["gate"] == "C":
+            raise Waiting()
+        return dict(request=item["request"], replyId=item["gate"], selections=[
+            dict(groupId=group["id"], optionId=group["default"]) for group in item["ask"]["groups"]
+        ])
+
+    def queued(item):
+        answer = frontdoor.read_answer(side / "answer.json")
+        if answer and answer["request"] == item["request"]:
+            return answer
+        raise Waiting()
+
+    def drive():
+        with closing(Run.reopen(product, provider, queued)) as run:
+            row = run.run()
+            assert not row.failure, run.store.records("lead2_fault")
+            return row
+
+    with closing(Run(product, tmp_path / "workers", "Keep a count visible.", {}, provider, initial,
+                     mode="lead2")) as run:
+        assert run.run().state == "C", run.store.records("lead2_fault")
+        initial_pins = SpecStore(run.store).pins()
+    first = frontdoor.state(str(product))["waitingFor"]
+    address = first["request"]
+    if not accepted:
+        send(address, "ask-change", option="change")
+        assert drive().state == "C"
+        waiting = frontdoor.state(str(product))["waitingFor"]
+        assert waiting["ask"]["groups"][0]["question"] == "What would you like to change in this app?"
+        address = waiting["request"]
+    if accepted:
+        send(address, "accepted-v1", option="approve")
+        assert drive().state == "ACCEPTED"
+        fresh = subprocess.check_output([sys.executable, "-c", """
+from contextlib import closing
+import json
+from pathlib import Path
+import sys
+from seldon.shared.frontdoor import state
+from seldon.shared.run import Run
+with closing(Run.reopen(Path(sys.argv[1]), None, None)) as run:
+    assert run.run().state == "ACCEPTED"
+print(json.dumps(state(sys.argv[1])))
+""", str(product)], env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+        address = json.loads(fresh)["releaseApproval"]
+        assert drive().state == "ACCEPTED"
+        send(address, "keep-trial", words=change)
+        assert drive().state == "L2-SPEC"
+        discarded = frontdoor.state(str(product))["waitingFor"]["request"]
+        send(discarded, "keep-v1", option="keep")
+        assert drive().state == "ACCEPTED"
+        assert frontdoor.state(str(product))["releaseApproval"] == address
+
+    send(address, "same-owner-reply", words=change)
+    assert drive().state == "L2-SPEC"
+    offer = frontdoor.state(str(product))["waitingFor"]
+    if accepted:
+        assert send(address, "same-owner-reply", words=change)["replyReceipt"]
+        assert send(discarded, "stale-choice", option="approve")["waitingFor"] == offer
+        assert drive().state == "L2-SPEC"
+    assert len(builds) == 1 and retained_result in offer["ask"]["proposal"]
+    assert changed_result in offer["ask"]["proposal"]
+    with closing(Run.reopen(product, None, None)) as run:
+        spec = SpecStore(run.store)
+        assert spec.snapshot().revision == first["subject"]["lead2_revision"]
+        assert run.store.cursor().candidate == first["subject"]["candidate"]
+        assert len(spec.proposals()) == (2 if accepted else 1)
+    send(offer["request"], "approve-change", option="approve")
+    assert drive().state == "C"
+    final = frontdoor.state(str(product))
+    assert final["waitingFor"]["subject"]["candidate"] != first["subject"]["candidate"]
+    assert len(builds) == 3 and builds[1] == first["subject"]["candidate"]
+    with closing(Run.reopen(product, None, None)) as run:
+        old, new = [row for _, _, row in run.store.records("lead2_replay")]
+        assert old["outcomes"]["count.cjs"] == "failed"
+        assert new["outcomes"]["count.cjs"] == "passed"
+        assert new["candidate"] == final["waitingFor"]["subject"]["candidate"]
+        assert SpecStore(run.store).pins() == initial_pins
+        if accepted:
+            assert new["outcomes"]["missing.cjs"] == "unavailable"
+    assert any("export button" in row["text"] for row in final["releaseNotes"]["works"])
+    assert any(retained_result in row["text"] for row in final["releaseNotes"]["works"])
+
+
+@pytest.mark.fast
 def test_saved_walk_fallback_names_the_failed_check(tmp_path):
     """A saved replay names the throwing check even when startup and later logs resemble results."""
     import shutil

@@ -32,7 +32,7 @@ def _recover(store, spec, last):
     return session or last.get("session"), bool(result)
 
 
-def _returned(store, spec, source, answer, session):
+def _returned(store, spec, source, answer, session=None):
     cursor = store.cursor()
     last = store.read(cursor.leadReturn) if cursor.leadReturn else {}
     attempt = store.read(source)["attempt"]
@@ -45,12 +45,13 @@ def _returned(store, spec, source, answer, session):
             for _, _, row in reversed(store.records("call_session"))
             if row["attempt"] == attempt
         ),
-        session,
+        session or execution.get("session"),
     )
     revision = execution["revision"]
     graph = spec.snapshot(revision).graph
     workspace = execution["cwd"]
     candidate = _capture(workspace)
+    gitwork.git(workspace, "update-ref", f"refs/seldon/product/{candidate}", candidate)
     acknowledged = revision if answer["acknowledged"] else last.get("acknowledged") or spec.pins()["B"]
     plan, order, _ = _deliveries(store, store.read(cursor.B))
     demo = execution.get("offeredDemo")
@@ -79,6 +80,7 @@ def _returned(store, spec, source, answer, session):
     body = {
         "candidate": candidate,
         "session": session,
+        "workspace": workspace,
         "revision": revision,
         "acknowledged": acknowledged,
         "outcome": answer["outcome"],

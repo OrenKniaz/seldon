@@ -3,21 +3,22 @@
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
-import re
 from urllib.parse import quote
 
 from seldon.shared import gitwork, inference
 from seldon.shared.desktop import MOCK, SHOT
 from seldon.shared.processes import UncertainCleanup, reconcile_call
 from seldon.shared.schema import REFS, TEXT, array, choice, obj
-from seldon.shared.states import LEAD2_RUN, advance as advance_run
+from seldon.shared.states import ACCEPTED_RELEASE, LEAD2_RUN, advance as advance_run
 from seldon.skills import pointers
 from seldon.lead2.build import build_brief
 from seldon.lead2.common import chat
 from seldon.lead2.common.delivery_plan import _deliveries, delivery_index
-from . import replay
+from seldon.lead2.common.views import promise_sections
+from . import coverage, replay
 from seldon.lead2.build.build_brief import BOOLEAN, STRING as S
 from seldon.lead2.store.graph import PROOF
+from seldon.lead2.store import SpecStore
 from seldon.lead2.common.field_access import access_fields
 from .walk_record import (
     CATEGORIES, RELEASE_SECTIONS, current_walk, matches_offer, observation, release_notes, review_findings, save_walk,
@@ -36,18 +37,20 @@ BRIEF, LOOK_BRIEF = (Path(__file__).with_name(name).read_text("utf-8")
 
 def step(store, spec, provider, user):
     cursor = store.cursor()
-    if cursor.decision:
-        return _reply(store, spec, user, cursor.decision)
+    if address := cursor.decision or chat.accepted_release(store):
+        return _reply(store, spec, user, address)
+    if cursor.state in ACCEPTED_RELEASE:
+        return
     target, _, request = store.records("lead2_walk_target")[-1]
     snapshot = spec.snapshot()
     run = current_walk(store, snapshot.revision)
-    reconcile_call(store)
     if not run or run["target"] != target:
         if cursor.state == "C":
             return advance(store, "repair", target)
-        return _walk(store, snapshot, provider, target, request)
-    if run["missing"]:
-        raise ValueError("The walk did not return verdicts for " + ", ".join(run["missing"]))
+        try:
+            return _walk(store, snapshot, provider, target, request)
+        except UncertainCleanup as error:
+            chat.pause_run(store, str(error))
     notes = release_notes(store, run)
     broken = [item for item in notes["items"] if item["blocked"]]
     if cursor.state == "C":
@@ -56,7 +59,10 @@ def step(store, spec, provider, user):
     if ids:
         return _repair(store, run, notes, ids)
     if broken:
-        choices = chat.options(("retry", "Try a different approach", "Tell the builder what to try."),
+        retry = ("retry", "Try a different approach", "Tell the builder what to try.") if any(
+            row["repair"] for row in broken) else ("retry", "Retry the independent walk", "Check the unresolved outcome.")
+        choices = chat.options(retry,
+                               (chat.CHANGE, "Change the agreed scope", "Describe what should change."),
                                ("stop", "Stop here", "End with the current build."))
         return _offer(store, run, notes, gate="Walk decision", options=choices)
     advance(store, "proved" if run["final"] else "continue", target)
@@ -87,97 +93,113 @@ def _walk(store, snapshot, provider, target, request):
         shown = {ref for row in plan["build_order"][:through] for ref in row.get("stories", ())}
         stories = {ref: row for ref, row in stories.items() if ref in shown}
     prior = store.read(request["prior"]) if request.get("prior") else {}
-    same_spec = prior.get("revision") == snapshot.revision
-    touched = set(request.get("stories", ())) if same_spec else stories.keys()
-    chosen = {ref: row for ref, row in stories.items() if ref in touched or ref not in prior.get("results", {})}
-    suite = replay.checkout(store.root.parent, last["candidate"], prior)
-    recovered, completed = inference.completed_call(store, target, "LEAD2-WALK", last["candidate"]) or ({}, None)
+    before = SpecStore(store).snapshot(prior["revision"]).graph if prior else graph
+    selected = {key: observation(store, ref) for key, ref in request.get("items", {}).items()}
+    chosen, checks, followup = coverage.plan(store, before, graph, prior, stories, selected)
+    replay_ref, receipt = next(((ref, row) for ref, _, row in reversed(store.records("lead2_replay"))
+                                if row.get("target") == target), (None, {}))
+    cleanup = "Replay cleanup is unverified. Inspect the retained worktree before resuming."
+    if receipt.get("executionStarted") and not receipt["cleanupVerified"]:
+        chat.pause_run(store, cleanup)
+    project = store.root.parent
+    candidate = last["candidate"]
+    if not gitwork.has_commit(project, candidate):
+        chat.pause_run(store, f"Build {candidate} is unavailable. Restore its Git objects, then resume.")
+    reconcile_call(store)
+    suite = replay.checkout(project, candidate, prior)
+    recovered, completed = inference.completed_call(store, target, "LEAD2-WALK", candidate) or ({}, None)
     previous = recovered.get("execution", {}).get("walk")
     present = previous and Path(previous).is_dir()
-    workspace = previous if present else gitwork.admit(store.root.parent, store.cursor().scratch, suite)
+    workspace = previous if present else gitwork.admit(project, store.cursor().scratch, suite or candidate)
     scratch = Path(store.cursor().scratch)
     evidence = Path(recovered["execution"]["evidence"]) if recovered else scratch / "walk" / Path(workspace).name
     evidence.mkdir(parents=True, exist_ok=True)
     look = [str(scratch / path) for path in (MOCK, SHOT) if (scratch / path).is_file()]
-    selected = {key: observation(store, ref) for key, ref in request.get("items", {}).items()}
-    save = partial(save_walk, store, target, snapshot, last, stories, chosen, prior, request, evidence, workspace,
-                   field_ids=agreed)
-    def observe(source, answer):
-        if recovered and not present:
-            for row in (*answer["stories"], *answer["notes"]):
-                row["script"] = ""
-        save(source, answer)
-    question = build_brief.question("LEAD2-WALK", WALK, BRIEF + ("\n" + LOOK_BRIEF if look else ""), **{
-        "Owner's words": [node["words"] for node in graph.nodes.values() if node["kind"] == "dream"],
-        "Candidate": last["candidate"],
-        "Save screenshots here": str(evidence),
-        **pointers("local-app-run", "walk-kit", "local-backup-restore"),
-        "Stories to walk": chosen,
-        "Not tested here": build_brief.field_checks(last),
-        "Field checks agreed at B": agreed,
-        "Agreed behaviors": {ref: graph.nodes[ref] for row in chosen.values() for ref in row["promises"]},
-        "Scenarios": {ref: graph.nodes[ref] for row in chosen.values()
-                      if row["priority"] == "must" for ref in row["walks"]},
-        "Review findings": review_findings(store, last["candidate"]) if not prior else {},
-        "Notes selected for this fix": {key: row["reason"] for key, row in selected.items() if not row.get("story")},
-        "Previous outcomes for these stories": {
-            story: observation(store, ref)["reason"] for story, ref in prior.get("results", {}).items() if story in chosen},
-    })
-    if look:
-        question["facts"]["Approved look"] = look
-    question["execution"] = {"walk": workspace, "evidence": str(evidence)}
-    if recovered:
-        recovered["execution"].update(question["execution"])
     clean = True
     try:
-        if selected and not completed:
-            reason = _replay(store, prior, chosen, selected, workspace, evidence, last, save, same_spec)
-            if not reason:
-                return
-            question["facts"]["Why the saved checks need a walker"] = reason
-        inference.call(store, provider, recovered or question, consume=observe, completed=completed)
-    except UncertainCleanup:
-        clean = False
-        raise
-    finally:
-        reconcile_call(store)
-        if clean:
-            gitwork.git(store.root.parent, "worktree", "remove", "--force", workspace)
+        passed = []
+        if checks:
+            if not replay_ref:
+                replay_ref, _ = replay.run(store, workspace, evidence, checks, last, target=target,
+                                           unavailable="" if suite else "The saved suite commit is unavailable.")
+                record = store.read(replay_ref)
+                if record["executionStarted"] and not record["cleanupVerified"]:
+                    clean = False
+                    chat.pause_run(store, cleanup)
+            passed = coverage.observed(store, replay_ref, checks, followup)
+        chosen = coverage.stories_to_walk(stories, chosen, passed, followup)
+        save = partial(save_walk, store, target, snapshot, last, stories, chosen, prior, request, evidence, workspace,
+                       field_ids=agreed, passed=passed, followup=followup)
 
-def _replay(store, prior, chosen, selected, workspace, evidence, last, save, same_spec):
-    stories = [observation(store, ref) if (ref := prior["results"].get(s)) else {"id": s} for s in chosen]
-    findings = [row for row in selected.values() if not row.get("story")]
-    source, reason = replay.run(store, workspace, evidence, stories + findings, last,
-                                "" if same_spec else "The spec changed since the saved walk.")
-    if reason:
-        return reason
-    def passed(row):
-        fields = {key: row[key] for key in ("promises", "kind", "stories") + (("story",) if row.get("story") else ())}
-        return {**fields, "finding": row["id"], "outcome": "works", "wrong_or_lost_result": False,
-                "reason": "Passed the browser check on this build.", "screenshot": row.get("screenshot", ""),
-                "script": replay.script(store, row)}
-    with store.transaction():
-        save(source, dict(stories=list(map(passed, stories)), notes=list(map(passed, findings)), guide_path=""))
+        def observe(source, answer):
+            if recovered and not present:
+                for row in (*answer["stories"], *answer["notes"]):
+                    row["script"] = ""
+            save(source, answer)
+
+        question = build_brief.question("LEAD2-WALK", WALK, BRIEF + ("\n" + LOOK_BRIEF if look else ""), **{
+            "Owner's words": [node["words"] for node in graph.nodes.values() if node["kind"] == "dream"],
+            "Candidate": last["candidate"],
+            "Save screenshots here": str(evidence),
+            **pointers("local-app-run", "walk-kit", "local-backup-restore"),
+            "Stories to walk": chosen,
+            "Not tested here": build_brief.field_checks(last),
+            "Field checks agreed at B": agreed,
+            "Agreed behaviors": {ref: graph.nodes[ref] for row in chosen.values() for ref in row["promises"]},
+            "Scenarios": {ref: graph.nodes[ref] for row in chosen.values()
+                          for ref in row["walks"]},
+            "Saved checks needing independent diagnosis or replacement": followup,
+            "Owner's direction for this walk": request.get("direction", ""),
+            "Review findings": review_findings(store, last["candidate"]) if not prior else {},
+            "Notes selected for this fix": {key: row["reason"] for key, row in selected.items()
+                                            if not row.get("story") and key not in {p["id"] for p in passed}},
+            "Previous outcomes for these stories": {
+                story: observation(store, ref)["reason"] for story, ref in prior.get("results", {}).items() if story in chosen},
+        })
+        if look:
+            question["facts"]["Approved look"] = look
+        question["execution"] = {"walk": workspace, "evidence": str(evidence)}
+        if recovered:
+            recovered["execution"].update(question["execution"])
+        if replay_ref and not chosen and selected.keys() <= {row["id"] for row in passed}:
+            with store.transaction():
+                save(replay_ref, dict(stories=[], notes=[], guide_path=""))
+            return
+        inference.call(store, provider, recovered or question, consume=observe, completed=completed)
+    finally:
+        if clean:
+            reconcile_call(store)
+            gitwork.git(project, "worktree", "remove", "--force", workspace)
+
 
 def _repair(store, run, notes, ids, direction=""):
     with store.transaction():
+        prior = store.read(run["target"]).get("prior")
+        at_release = store.cursor().state == "C"
+        if at_release or not prior or store.read(prior)["revision"] == run["revision"]:
+            prior = run["ref"]
         items = [row for row in notes["items"] if row["id"] in ids]
+        graph = SpecStore(store).snapshot(run["revision"]).graph
+        promises = {p for row in items for p in store.read(row["observation"]).get("promises", ())}
         ref = store.record("lead2_walk_repair", {
-            "target": run["target"], "prior": run["ref"], "defects": [row["id"] for row in items],
+            "target": run["target"], "prior": prior, "defects": [row["id"] for row in items],
             "stories": sorted({story for row in items for story in row["stories"]}),
             "observations": {row["id"]: row["observation"] for row in items},
+            "candidate": run["candidate"],
+            "expected": {p: graph.nodes[p] for p in sorted(promises & graph.nodes.keys())},
             "direction": direction or "Fix the selected items in one batch. Keep other behavior working.",
         })
-        if store.cursor().state == "C":
+        if at_release:
             advance(store, "repair", ref)
         advance(store, "repair", ref)
 
-def _offer(store, run, notes, gate="C", options=None):
+def _offer(store, run, notes, gate="C", options=None, question="How should we continue?"):
     choices = options or chat.options(
-        (chat.APPROVE, "Accept as is", "Accept the walked build with these release notes."),
-        (chat.REVISE, "Fix these", "Enter the item IDs you want fixed, separated by spaces."),
+        (chat.APPROVE, "Accept this build", "Accept the walked build with these release notes."),
+        (chat.CHANGE, "Change the app", "Describe what should change."),
+        (chat.REVISE, "Fix these findings", "Enter the item IDs you want fixed, separated by spaces."),
         ("stop", "Stop here", "End with the current build."))
-    chat.request(store, gate, run["revision"], [chat.group(chat.ROUND, "How should we continue?", choices)],
+    chat.request(store, gate, run["revision"], [chat.group(chat.ROUND, question, choices)],
                  proposal=release_proposal(store, run, notes), summary="Release notes",
                  candidate=run["candidate"], walk=run["ref"], release=notes["ref"])
 
@@ -190,6 +212,7 @@ def release_proposal(store, run, notes):
     for row in notes["works"]:
         link = f" [Screenshot]({base}walk-shot/{quote(row['artifact'])})" if row["artifact"] and base else ""
         lines.append(f"- {row['text']}{link}")
+    lines.extend(promise_sections(notes["changes"]))
     if (run.get("launch") or run.get("guide_text")) and base:
         lines += ["", f"[Open the build and walk]({base}walk) · [Follow the proof]({base}proof)"]
     for section, title in RELEASE_SECTIONS.items():
@@ -210,17 +233,23 @@ def release_proposal(store, run, notes):
     return "\n".join(lines)
 
 def _reply(store, spec, user, ref):
-    item = store.read(ref)
+    accepted = chat.accepted_release(store) == ref
+    request = store.read(ref)["request"] if accepted else ref
+    item = store.read(request)
     reply, words, choices = chat.read_reply(store, user, ref, item)
     subject = item["subject"]
     run = current_walk(store, spec.snapshot().revision)
     notes = release_notes(store, run) if run else None
     bound = matches_offer(run, notes, subject)
     with store.transaction():
+        if ref != (store.cursor().decision or chat.accepted_release(store)):
+            return
         picked = next((row["optionId"] for row in choices if row["group"] == chat.ROUND), None)
-        if bound and picked in {chat.REVISE, "other"}:
-            text = reply.get("words") or next((row["text"] for row in choices if row["group"] == chat.ROUND), "")
-            ids = set(filter(None, re.split(r"[\s,]+", text.strip())))
+        text = chat.reply_text(reply, choices)
+        if accepted and (not bound or not text):
+            return
+        if bound and picked == chat.REVISE:
+            ids = set(text.replace(",", " ").split())
             valid = {row["id"] for row in notes["items"] if row["fixable"]}
             if not ids or not ids <= valid:
                 store.record("user_words", {**reply, "words": words, "origin": item["origin"], "rejected": True})
@@ -233,15 +262,32 @@ def _reply(store, spec, user, ref):
                 advance(store, "repair", raw)
         elif picked == "stop":
             advance(store, "stop", raw)
-        elif picked == chat.APPROVE and item["gate"] == "C" and not reply.get("words"):
+        elif picked == chat.APPROVE and item["gate"] == "C" and not text:
             scripted = store.read(store.cursor().kickoff)["setup"].get("scriptedUser", False)
             approval = store.record("approval", {"request": ref, "subject": subject,
                 "userWords": raw, "effect": "approve", "scripted": scripted})
             advance(store, "scripted" if scripted else "approve", approval)
-        elif picked in {chat.REVISE, "other"}:
+        elif picked == chat.REVISE:
             _repair(store, run, notes, ids)
-        elif picked == "retry" and item["gate"] == "Walk decision":
-            _repair(store, run, notes, [row["id"] for row in notes["items"] if row.get("blocked")], words)
-        else:
-            store.record("lead2_release_reply", {"release": notes["ref"], "reply": raw})
-            store.cursor(replace(store.cursor(), failure="Choose a release action or give the release-note IDs to fix."))
+        elif text and (accepted or picked == chat.CHANGE or item["gate"] == "C"):
+            _change(store, request, subject, raw)
+        elif picked == chat.CHANGE:
+            _offer(store, run, notes, gate=item["gate"], options=item["ask"]["groups"][0]["options"],
+                   question="What would you like to change in this app?")
+        elif (picked == "retry" or text) and item["gate"] == "Walk decision":
+            defects = [row["id"] for row in notes["items"] if row["repair"]]
+            if defects:
+                _repair(store, run, notes, defects, text)
+            else:
+                previous = store.read(run["target"])
+                store.record("lead2_walk_target", {**previous, "direction": text})
+
+
+def _change(store, request, subject, raw):
+    cursor = store.cursor()
+    receipt = store.record("approval", {
+        "request": request, "subject": {**subject, "originState": cursor.state},
+        "words": raw, "userWords": raw, "effect": "direct",
+        "scripted": store.read(cursor.kickoff)["setup"].get("scriptedUser", False),
+    })
+    advance(store, "change", receipt, decision=None, failure="", requestedChange=receipt)

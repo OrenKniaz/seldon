@@ -27,16 +27,16 @@ async function main() {
     throw new Error(`App runtime setup failed: ${error.message}`, {cause: error});
   }
   for (const name of names) {
-    if (!/^[\w-]+\.cjs$/.test(name)) throw new Error('Use a script basename from checks/walk');
-    const file = path.join(root, name);
-    if (!fs.existsSync(file)) throw new Error(`Missing walk script: ${name}`);
-    if (fs.realpathSync(file) !== path.join(fs.realpathSync(process.cwd()), 'checks/walk', name)
-        || !fs.lstatSync(file).isFile())
-      throw new Error(`Use a regular file in checks/walk: ${name}`);
     activity();
     let outcome = 'passed';
     let diagnostic = '';
     try {
+      if (!/^[\w-]+\.cjs$/.test(name)) throw new Error('Use a script basename from checks/walk');
+      const file = path.join(root, name);
+      if (!fs.existsSync(file)) throw new Error(`Missing walk script: ${name}`);
+      if (fs.realpathSync(file) !== path.join(fs.realpathSync(process.cwd()), 'checks/walk', name)
+          || !fs.lstatSync(file).isFile())
+        throw new Error(`Use a regular file in checks/walk: ${name}`);
       await require(file)();
     } catch (error) {
       outcome = error.code === 'ERR_ASSERTION' ? 'failed' : 'unavailable';

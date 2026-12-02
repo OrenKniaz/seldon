@@ -143,6 +143,22 @@ class Delta:
     def links(self) -> set[tuple[str, str]]:
         return set(self.before.links) ^ set(self.after.links)
 
+    def affected_stories(self) -> set[str]:
+        touched = self.nodes | {ref for link in self.links for ref in link}
+        return {ref for graph in (self.before, self.after) for ref, node in graph.nodes.items()
+                if node["kind"] == "story" and (graph.select(graph.follow(ref)).nodes.keys() & touched)}
+
+    def promises(self):
+        old, new = ({ref: node for ref, node in graph.nodes.items() if node["kind"] == "promise"}
+                    for graph in (self.before, self.after))
+        shared = old.keys() & new.keys()
+        return {
+            "added": {ref: new[ref] for ref in sorted(new.keys() - old.keys())},
+            "changed": {ref: new[ref] for ref in sorted(shared & self.nodes)},
+            "retired": {ref: old[ref] for ref in sorted(old.keys() - new.keys())},
+            "kept": {ref: new[ref] for ref in sorted(shared - self.nodes)},
+        }
+
     def describe(self, *, references=True) -> tuple[str, ...]:
         changes = []
         for ref in sorted(self.nodes):
