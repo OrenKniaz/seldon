@@ -10,5 +10,5 @@ Agreed 2 December 2026, after `C:/seldon` grew to about 160 GB.
 
 - Runs share one pip cache and one npm cache instead of one per run.
 - Every run launcher removes its never-keep folders when the run ends.
-- A cleanup script applies the 7-day rule and warns when `C:/seldon` passes 40 GB. Runs are not launched above that until it has been cleaned.
+- A cleanup script applies the 7-day rule. Above 40 GB, launchers warn and clean the regenerable folders first, and the lead pushes for an expired-evidence cleanup. Runs are never blocked by size.
 - Deleting evidence (anything outside the never-keep list) needs the owner's OK.
