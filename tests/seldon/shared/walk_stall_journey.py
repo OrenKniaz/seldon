@@ -67,8 +67,9 @@ assert progress and process.returncode == 0
 story = Path('story.txt').read_text(encoding='utf-8')
 promise = Path('promise.txt').read_text(encoding='utf-8')
 answer = dict(stories=[dict(story=story, outcome='works', reason='A second reader sees each edit.',
-    screenshot='', promises=[promise], script='edit.cjs', wrong_result_why='Observed each committed revision.',
-    wrong_or_lost_result=False)], notes=[], guide_path='')
+    screenshot='', promises=[promise], coverage=[], script='edit.cjs',
+    wrong_result_why='Observed each committed revision.', wrong_or_lost_result=False)],
+    notes=[], untried=[], guide_path='')
 print(json.dumps({'type': 'item.completed', 'item': {'type': 'agent_message', 'text': json.dumps(answer)}}))
 print(json.dumps({'type': 'turn.completed'}))
 """

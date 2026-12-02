@@ -6,7 +6,7 @@ from zipfile import ZipFile
 
 from seldon.shared import gitwork
 from seldon.lead2.walk.replay import saved_script
-from seldon.lead2.walk.walk_record import observations, read_walk
+from seldon.lead2.walk.observations import observations, read_walk
 
 def shot(store, artifact):
     candidate = next((row["candidate"] for ref, _, raw in store.records("lead2_walk")

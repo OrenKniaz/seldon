@@ -2,9 +2,51 @@
 
 from collections import defaultdict
 
-from seldon.lead2.store.graph import Delta
+from seldon.lead2.store.graph import Delta, PROOF
 from . import replay
-from .walk_record import observation
+from .observations import observation
+
+
+def obligations(graph, story, info):
+    """Derive coverage from accepted links. Scenario roles refine the story's default roles."""
+    roles = defaultdict(set)
+    for source, target in graph.links:
+        if graph.nodes[source]["kind"] == "person":
+            roles[target].add(source)
+    direct = {walk for source, walk in graph.links if source == story and walk in info["walks"]}
+    required, missing = set(), set()
+    if not info["promises"]:
+        missing.add("promise")
+    if not info["walks"]:
+        missing.add("scenario")
+    if not any(roles[ref] for ref in [story, *info["walks"]]):
+        missing.add("role")
+    for promise in info["promises"]:
+        walks = (graph.follow(promise, PROOF) & set(info["walks"])) | direct
+        if not walks:
+            missing.add("scenario")
+        for scenario in walks:
+            actors = roles[scenario] or roles[story]
+            if not actors:
+                missing.add("role")
+            required.update((promise, scenario, role) for role in actors)
+    if roles[story] - {role for _, _, role in required}:
+        missing.add("scenario")
+    return required, sorted(missing)
+
+
+def scope(row, required, *, owner_path=True):
+    observed = {(item["promise"], item["scenario"], item["role"]) for item in row.get("coverage", ())
+                if item["owner_path"] == owner_path}
+    return sorted(observed & required)
+
+
+def witnesses(rows, run):
+    """Release evidence comes from the walk itself, on this revision and commit."""
+    return [row for row in rows if row.get("source") == run.get("source") and not row.get("replay")
+            and not row.get("build_limit") and not row.get("wrong_or_lost_result")
+            and row.get("candidate") == run["candidate"] and row.get("revision") == run["revision"]
+            and row.get("outcome") == "works" and row.get("coverage")]
 
 
 def plan(store, before, after, prior, stories, selected):

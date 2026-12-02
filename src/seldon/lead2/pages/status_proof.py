@@ -3,7 +3,8 @@
 from seldon.lead2.walk.owner_guide import owner_steps, owner_text
 from .status_common import _cell, record_number
 from .status_walk import observed_row, walk_history, walk_sequence
-from seldon.lead2.walk.walk_record import observations, release_notes, trace_gaps
+from seldon.lead2.walk.observations import observations
+from seldon.lead2.walk.walk_record import release_notes, trace_gaps
 
 
 def read_proof(store, spec, revision, run):

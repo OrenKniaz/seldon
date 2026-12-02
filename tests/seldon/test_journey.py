@@ -84,19 +84,25 @@ module.exports = () => browser('data:text/html,' + encodeURIComponent(html), asy
         if kind == "LEAD2-ALIGN":
             return dict(reason="Keep one count visible", aligned=True, product_name="Count board", size="small",
                         size_reason="One board", idea_sentence=[1],
+                        person=[dict(ref="staff", role="Staff"), dict(ref="manager", role="Manager")],
                         story=[dict(ref="board", story="See the current count", title="Current board")],
-                        link=[dict(source="brief", targets=["board"])])
+                        link=[dict(source=ref, targets=["board"]) for ref in ("brief", "staff", "manager")])
         if kind == "LEAD2-SPEC":
             if "Release change" in facts:
                 assert facts["Release change"] == change
                 return dict(reason="Add export beside the existing count",
                             promise=[dict(ref="export", action="Open the board", result=changed_result,
                                           not_met_if="There is no Export button")],
-                            link=[dict(source="s1", targets=["export"])])
+                            walk=[dict(ref="view-export", scenario="Open the board to export",
+                                       interruption="Reopen the board")],
+                            link=[dict(source="s1", targets=["export"]),
+                                  dict(source="export", targets=["view-export"])])
             return dict(reason="Make the count visible",
                         promise=[dict(ref="count", action="Open the board", result=retained_result,
                                       not_met_if="The display changes from 15")],
-                        link=[dict(source="s1", targets=["count"])],
+                        walk=[dict(ref="see-count", scenario="Read the populated board",
+                                   interruption="Reopen the board")],
+                        link=[dict(source="s1", targets=["count"]), dict(source="count", targets=["see-count"])],
                         build_order=[dict(outcome="Show the board", stories=["s1"])])
         if kind == "REVIEW":
             return dict(reason="Count board review", findings="One visible board.")
@@ -124,6 +130,8 @@ module.exports = () => browser('data:text/html,' + encodeURIComponent(html), asy
         story, = facts["Stories to walk"]
         promises = {node["result"]: key for key, node in facts["Agreed behaviors"].items()}
         keep = promises[retained_result]
+        targets = facts["Coverage to check"][story]
+        untried = []
         if len(builds) == 1:
             script(workspace, "count.cjs", "h1", "15", "The agreed count is 15")
             assert visit(workspace, evidence, "count.cjs").returncode == 0
@@ -132,7 +140,14 @@ module.exports = () => browser('data:text/html,' + encodeURIComponent(html), asy
                           promises=[keep], script="missing.cjs")] if accepted else []
             notes.append(dict(kind="rough", stories=[story], finding="", outcome="works",
                               reason="The board loaded.", promises=[], script="count.cjs"))
-            verdict = dict(outcome="works", reason="The board shows 15.", promises=[keep], script="count.cjs")
+            manager, staff = sorted(targets, key=lambda target: facts["Roles"][target["role"]]["role"])
+            notes.append(dict(kind="rough", stories=[story], finding="", outcome="works",
+                              reason="The server denied the manager correction.", promises=[], script="",
+                              coverage=[dict(**manager, owner_path=False)]))
+            verdict = dict(outcome="works", reason="Staff saw 15 on the board.", promises=[keep],
+                           script="count.cjs", coverage=[dict(**staff, owner_path=True)])
+            untried = [dict(scenario=staff["scenario"], role=staff["role"]),
+                       dict(scenario=staff["scenario"], role="unknown-role")]
         else:
             added = promises[changed_result]
             script(workspace, "export.cjs", "button", "Export", "Export is visible")
@@ -150,12 +165,13 @@ module.exports = () => browser('data:text/html,' + encodeURIComponent(html), asy
                     notes.append(dict(kind="rough", stories=[story], finding=row["id"], outcome="broken",
                                       reason="The board shows 14.", promises=[keep], script="count.cjs"))
             verdict = dict(outcome="works", reason="The export button is visible.", promises=[added],
-                           script="export.cjs")
+                           script="export.cjs",
+                           coverage=[dict(**target, owner_path=True) for target in targets if target["promise"] == added])
         def observed(row):
             return dict(screenshot="", wrong_or_lost_result=row["outcome"] == "broken",
-                        wrong_result_why=row["reason"], **row)
+                        wrong_result_why=row["reason"], **{"coverage": [], **row})
         return dict(stories=[observed(dict(story=story, **verdict))], notes=list(map(observed, notes)),
-                    guide_path="")
+                    untried=untried, guide_path="")
 
     class Provider:
         def invoke(self, question, _started):
@@ -190,7 +206,15 @@ module.exports = () => browser('data:text/html,' + encodeURIComponent(html), asy
                      mode="lead2")) as run:
         assert run.run().state == "C", run.store.records("lead2_fault")
         initial_pins = SpecStore(run.store).pins()
-    first = frontdoor.state(str(product))["waitingFor"]
+    state = frontdoor.state(str(product))
+    first = state["waitingFor"]
+    assert not state["releaseNotes"]["works"]
+    unverified, = [row for row in state["releaseNotes"]["items"] if row["section"] == "unverified"]
+    assert unverified["text"] == "Current board"
+    assert unverified["byRole"] == {"Manager": ["Read the populated board"], "Staff": ["Read the populated board"]}
+    assert [row["text"] for row in unverified["observed"]] == ["Staff saw 15 on the board."]
+    assert [row["text"] for row in unverified["supporting"]] == ["The server denied the manager correction."]
+    assert "Manager/Staff — Read the populated board" in first["ask"]["proposal"]
     address = first["request"]
     if not accepted:
         send(address, "ask-change", option="change")
@@ -248,8 +272,10 @@ print(json.dumps(state(sys.argv[1])))
         assert SpecStore(run.store).pins() == initial_pins
         if accepted:
             assert new["outcomes"]["missing.cjs"] == "unavailable"
-    assert any("export button" in row["text"] for row in final["releaseNotes"]["works"])
-    assert any(retained_result in row["text"] for row in final["releaseNotes"]["works"])
+    assert not final["releaseNotes"]["works"]
+    unverified, = [row for row in final["releaseNotes"]["items"] if row["section"] == "unverified"]
+    assert [row["text"] for row in unverified["observed"]] == ["The export button is visible."]
+    assert unverified["byRole"] == {"Manager": ["Read the populated board"], "Staff": ["Read the populated board"]}
 
 
 @pytest.mark.fast
@@ -1472,9 +1498,10 @@ def _recover_blocked_coat_delivery(product, monkeypatch, arm):
             walked.append(facts["Candidate"])
             return json.dumps(dict(stories=[
                 dict(story=ref, outcome="works", reason="The receipt found the coat.", screenshot="",
-                     promises=[], script="", wrong_result_why="Found the coat.", wrong_or_lost_result=False)
+                     promises=[], coverage=[], script="", wrong_result_why="Found the coat.",
+                     wrong_or_lost_result=False)
                 for ref in facts["Stories to walk"]
-            ], notes=[], guide_path="")), "independent-walker"
+            ], notes=[], untried=[], guide_path="")), "independent-walker"
 
     provider = Provider()
 
@@ -1681,8 +1708,8 @@ def _walk_selected_coat_delivery(product, tmp_path, monkeypatch, later_delivery,
             walked.append(candidate)
             return json.dumps(dict(stories=[
                 dict(story=ref, outcome="works", reason="The coat was recovered.", screenshot="", promises=[],
-                     script="", wrong_result_why="Found the coat.", wrong_or_lost_result=False)
-                for ref in facts["Stories to walk"]], notes=[], guide_path="")), "independent-walker"
+                     coverage=[], script="", wrong_result_why="Found the coat.", wrong_or_lost_result=False)
+                for ref in facts["Stories to walk"]], notes=[], untried=[], guide_path="")), "independent-walker"
 
     def finish(run):
         assert run.step() == "L2-WALK"
@@ -1696,6 +1723,12 @@ def _walk_selected_coat_delivery(product, tmp_path, monkeypatch, later_delivery,
             candidates.append(run.store.cursor().candidate)
             finish(run)
             assert walked == candidates and not run.store.records("lead2_demo_point")
+        from seldon.shared.frontdoor import state
+
+        notes = state(str(product))["releaseNotes"]
+        gaps = [row for row in notes["items"] if row["section"] == "spec"]
+        assert gaps and len(gaps) == len({row["id"] for row in gaps})
+        assert all(row["text"].count("Spec gap") == 1 and not row["byRole"] for row in gaps)
         return
     if feedback:
         with closing(Run.reopen(product, provider, None)) as run:

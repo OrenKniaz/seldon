@@ -119,7 +119,7 @@ def test_kickoff_page_follows_the_plan_and_keeps_a_replay(tmp_path, monkeypatch,
                                  {"ref": "export", "story": "Download the count"},
                                  {"ref": "poster", "story": "Print a wall poster"}],
                           link=[{"source": "brief", "targets": ["handoff", "export", "poster"]},
-                                {"source": "lead", "targets": ["handoff"]}])
+                                {"source": "lead", "targets": ["handoff", "export"]}])
         elif question["kind"] == "LEAD2-STACK":
             answer["stack"] = [{"ref": "local", "decision": "Host on the venue laptop",
                                 "reason": "Keep the handoff available on the private Wi-Fi", "words": idea}]
@@ -142,11 +142,13 @@ def test_kickoff_page_follows_the_plan_and_keeps_a_replay(tmp_path, monkeypatch,
                 design=[{"ref": "ledger", "decision": "ledger.py", "reason": "One count", "words": idea}],
                 check=[{"ref": "verify", "action": "Read the live count", "expected": "Both leads see 15"}],
                 walk=[{"ref": "swap", "scenario": "Swap leads while the door is busy",
-                       "interruption": "Lose Wi-Fi just before the swap"}],
+                       "interruption": "Lose Wi-Fi just before the swap"},
+                      {"ref": "csv", "scenario": "Export the closed night", "interruption": "Reopen the report"}],
                 link=[{"source": locked, "targets": [stories["Take over the live count"]]},
                       {"source": stories["Take over the live count"], "targets": ["count"]},
                       {"source": "count", "targets": ["ledger", "verify", "swap"]},
-                      {"source": stories["Download the count"], "targets": ["download"]}],
+                      {"source": stories["Download the count"], "targets": ["download"]},
+                      {"source": "download", "targets": ["csv"]}],
                 build_order=[dict(outcome="Safe handoff", stories=[stories["Take over the live count"]]),
                              dict(outcome="CSV export", stories=[stories["Download the count"],
                                                                  stories["Print a wall poster"]])],
@@ -456,7 +458,9 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
                 reason="The CSV contains 15." if available else "There is no CSV download.",
                 screenshot="", wrong_or_lost_result=False,
                 promises=list(facts["Agreed behaviors"]) if available else [], script="",
-                wrong_result_why="The independently checked export is optional.")], notes=[], guide_path="",
+                coverage=[dict(**target, owner_path=True)
+                          for target in facts["Coverage to check"][by_priority["should"]]] if available else [],
+                wrong_result_why="The independently checked export is optional.")], notes=[], untried=[], guide_path="",
                 ))
         source = (Path(workspace) / "index.html").read_text()
         selected = facts["Notes selected for this fix"]
@@ -550,7 +554,9 @@ module.exports = async () => {
             results.append(dict(story=optional, outcome="broken", reason="There is no CSV download.",
                                 screenshot="", wrong_or_lost_result=False, promises=[], script="",
                                 wrong_result_why="The live count is still available."))
-        return json.dumps(dict(stories=results, notes=notes, guide_path=""))
+        for row in results + notes:
+            row.setdefault("coverage", [])
+        return json.dumps(dict(stories=results, notes=notes, untried=[], guide_path=""))
 
     class Provider:
         def invoke(self, question, _started):
@@ -606,7 +612,7 @@ module.exports = async () => {
             assert text not in current_text and any(text in line and earlier in line for line in history.splitlines())
             row = next(row for row in note["items"] if row["text"] == text)
             assert row["section"] == "history" and row["candidate"] == earlier
-        assert note["works"][0]["text"].startswith("Passed the browser check")
+        assert not note["works"]
         assert "Missing proof links" in state["waitingFor"]["ask"]["proposal"]
         assert "### Not tested here" in state["waitingFor"]["ask"]["proposal"]
         assert "field-router · Check the venue router on two real phones. — Only the venue has that router." in state["waitingFor"]["ask"]["proposal"]
@@ -663,10 +669,12 @@ module.exports = async () => {
         assert run.run().state == "C", run.store.records("lead2_fault")
         assert builds == 4 and visits[-1] == {"should"}
         assert "saved-count.cjs · passed" in read_status()["proof"]["replay"]
-        assert "The CSV contains 15." in {row["text"] for row in tool("state", run=str(product))["releaseNotes"]["works"]}
-        assert any("Passed the browser check on this build." in row["text"]
-                   for row in tool("state", run=str(product))["releaseNotes"]["works"])
-        candidate = tool("state", run=str(product))["waitingFor"]["subject"]["candidate"]
+        state = tool("state", run=str(product))
+        candidate = state["waitingFor"]["subject"]["candidate"]
+        csv, = state["releaseNotes"]["works"]
+        assert csv["text"] == "The CSV contains 15." and csv["candidate"] == candidate
+        assert "Door lead · Export the closed night" in csv["citation"]
+        assert csv["id"] in state["waitingFor"]["ask"]["proposal"]
         with urlopen(urljoin(page, f"walk-build/{candidate}"), timeout=5) as response:
             with zipfile.ZipFile(io.BytesIO(response.read())) as archive:
                 assert "index.html" in archive.namelist()
@@ -690,6 +698,12 @@ browser(process.argv[2], async ({page}) => {
   const story = page.locator('details.story').filter({hasText:'Take over the live count'});
   assert.equal(await story.evaluate(node => node.open), false);
   assert.equal(await page.getByText('What works',{exact:true}).evaluate(node => node.parentNode.open), false);
+  const unverified = page.locator('#walkOffer details.rn').filter({hasText:'Unverified here'});
+  await unverified.locator(':scope > summary').click();
+  const handoff = unverified.locator('details.unverifiedStory').filter({hasText:'Take over the live count'});
+  await handoff.locator('summary').click();
+  await handoff.locator('dt').filter({hasText:/^Mara$/}).waitFor();
+  await handoff.locator('dd').filter({hasText:/^Swap leads while the door is busy$/}).waitFor();
   await story.locator('summary').click();
   const image = story.getByRole('img');
   await image.waitFor();

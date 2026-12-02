@@ -20,15 +20,20 @@ from seldon.lead2.build.build_brief import BOOLEAN, STRING as S
 from seldon.lead2.store.graph import PROOF
 from seldon.lead2.store import SpecStore
 from seldon.lead2.common.field_access import access_fields
+from .observations import observation
 from .walk_record import (
-    CATEGORIES, RELEASE_SECTIONS, current_walk, matches_offer, observation, release_notes, review_findings, save_walk,
+    CATEGORIES, RELEASE_SECTIONS, current_walk, matches_offer, release_notes, review_findings, save_walk,
 )
 
+SCENARIO_ROLE = dict(scenario=TEXT, role=TEXT)
+SCOPE = obj(promise=TEXT, **SCENARIO_ROLE, owner_path=BOOLEAN)
 OBSERVED = dict(outcome=choice("works", "broken", "can't-test-here"), reason=TEXT,
+                coverage=array(SCOPE),
                 screenshot=S, promises=REFS, script=S, wrong_result_why=TEXT, wrong_or_lost_result=BOOLEAN)
 WALK = obj(
     stories=array(obj(story=TEXT, **OBSERVED)),
     notes=array(obj(kind=choice(*CATEGORIES), stories=REFS, finding=S, **OBSERVED)),
+    untried=array(obj(**SCENARIO_ROLE)),
     guide_path=S,
 )
 advance = partial(advance_run, transitions=LEAD2_RUN)
@@ -149,6 +154,10 @@ def _walk(store, snapshot, provider, target, request):
             "Save screenshots here": str(evidence),
             **pointers("local-app-run", "walk-kit", "local-backup-restore"),
             "Stories to walk": chosen,
+            "Coverage to check": {story: [dict(promise=p, scenario=s, role=r)
+                                          for p, s, r in sorted(coverage.obligations(graph, story, info)[0])]
+                                  for story, info in chosen.items()},
+            "Roles": {ref: node for ref, node in graph.nodes.items() if node["kind"] == "person"},
             "Not tested here": build_brief.field_checks(last),
             "Field checks agreed at B": agreed,
             "Agreed behaviors": {ref: graph.nodes[ref] for row in chosen.values() for ref in row["promises"]},
@@ -170,7 +179,7 @@ def _walk(store, snapshot, provider, target, request):
             recovered["execution"].update(question["execution"])
         if replay_ref and not chosen and selected.keys() <= {row["id"] for row in passed}:
             with store.transaction():
-                save(replay_ref, dict(stories=[], notes=[], guide_path=""))
+                save(replay_ref, dict(stories=[], notes=[], untried=[], guide_path=""))
             return
         inference.call(store, provider, recovered or question, consume=observe, completed=completed)
 
@@ -214,7 +223,7 @@ def release_proposal(store, run, notes):
     lines = [f"Build `{notes['candidate']}` · spec revision {notes['revision']}", "", "### What works"]
     for row in notes["works"]:
         link = f" [Screenshot]({base}walk-shot/{quote(row['artifact'])})" if row["artifact"] and base else ""
-        lines.append(f"- {row['text']}{link}")
+        lines.append(f"- {row['text']} [{row['citation']}]{link}")
     lines.extend(promise_sections(notes["changes"]))
     if (run.get("launch") or run.get("guide_text")) and base:
         lines += ["", f"[Open the build and walk]({base}walk) · [Follow the proof]({base}proof)"]
@@ -223,6 +232,18 @@ def release_proposal(store, run, notes):
         if not items:
             continue
         lines += ["", f"### {title}"]
+        if section == "unverified":
+            lines += ["", notes["ownerCheck"], ""]
+            by_role = {}
+            for row in items:
+                for role, scenarios in row["byRole"].items():
+                    by_role.setdefault(role, set()).update(scenarios)
+            role_groups = {}
+            for role, scenarios in by_role.items():
+                role_groups.setdefault(tuple(sorted(scenarios)), []).append(role)
+            lines.extend(f"- {'/'.join(roles)} — {' / '.join(scenarios)}"
+                         for scenarios, roles in role_groups.items())
+            lines += [""]
         for row in items:
             provenance = ""
             if section == "history" or row["candidate"] != notes["candidate"]:
@@ -230,7 +251,13 @@ def release_proposal(store, run, notes):
                 revision = f" · spec revision {row['revision']}" if row["revision"] is not None else ""
                 provenance = f" ({candidate}{revision})"
             label = f"{row['label']} · " if section == "history" else ""
-            lines.append(f"- {row['id']} · {label}{row['text']}{provenance}")
+            address = f"{row['id']} · " if row["observation"] else ""
+            evidence = " ".join(f"{item['text']} [{item['id']}]" for item in row.get("observed", ()))
+            supporting = " ".join(f"{item['text']} [{item['id']}]" for item in row.get("supporting", ()))
+            if supporting:
+                evidence = (evidence + " Supporting evidence. " + supporting).strip()
+            suffix = f" · {evidence}" if evidence else ""
+            lines.append(f"- {address}{label}{row['text']}{provenance}{suffix}")
     if notes["gaps"]:
         lines += ["", "### Missing proof links", *(f"- {gap}" for gap in notes["gaps"])]
     return "\n".join(lines)

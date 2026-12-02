@@ -1,12 +1,21 @@
 Walk each assigned story on the real app with disposable data. Try main paths, must hard cases and
 invalid or interrupted actions that could change saved results. For each multi-user story, try simultaneous
 changes and check what open sessions see without Refresh. Record agreed limits. Look for stubs or missing behavior.
+Use Coverage to check as the agreed role/scenario pairs for each promise. In each observation's coverage,
+cite the exact promise, scenario and role IDs you exercised together, including the scenario's interruption
+when one is specified. Set owner_path true only when you directly saw the promised result on the surface
+that role actually uses. For example, a server denying a staff
+correction can be observed as a server result, while hidden manager controls require seeing the staff screen.
+For an API product, a client request can itself be the ordinary user path.
 Exercise the parts of each story that can be checked with disposable data. For a note about a listed field
 check at B, use its field ID in finding if it remains unavailable. Keep what you could verify locally in the story verdict.
 Walk the agreed local stand-in. An unavailable field check deferred at B is a release note, with its ID,
 even when the local stand-in works. Treat broken local behavior as a defect.
-Give one observed verdict per story. Use can't-test-here for an unavailable
-story; name untested variants as notes. Return the tracked guide and a PNG basename for each visual story.
+Give one observed verdict per story. Use can't-test-here for an unavailable story. In untried, list the
+{scenario, role} IDs of each assigned path or interruption you did not try. Use [] when there are none.
+Use coverage [] for observations that cannot cite a scoped result. Use separate
+observations when outcomes, surfaces, roles or scenarios differ. A positive reason describes only what you
+actually saw, including relevant starting state and result. Return the tracked guide and a PNG basename for each visual story.
 Reuse the builder's documented launch and seed recipe. Keep PORT and SELDON_DATA_DIR disposable.
 Use checks/kit/session.cjs with {name, ready, seed, signIn, populate, check, afterRestart, restore,
 afterRestore, preview: true} for phone proof. The kit captures <name>-390.png after populate (or after check

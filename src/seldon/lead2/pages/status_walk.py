@@ -4,7 +4,7 @@ from seldon.shared.states import LEAD2_WALK
 from seldon.lead2.walk.owner_guide import owner_text
 from seldon.lead2.walk.replay import script
 from .status_common import record_number
-from seldon.lead2.walk.walk_record import observations, read_walk
+from seldon.lead2.walk.observations import observations, read_walk
 
 
 def judgment_rows(run, state, repair, candidate, revision):
