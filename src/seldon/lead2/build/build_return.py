@@ -87,7 +87,6 @@ def _returned(store, spec, source, answer, session=None):
         "note": answer["note"],
         "field_checks": [{"id": key, **row} for key, row in fields.items()],
         "remaining": answer["remaining"],
-        "spentWork": sorted(set(last.get("spentWork", ())) | set(execution.get("workIds", ()))),
         "fixes": {**last.get("fixes", {}), **fixes},
         "demo": demo,
         "code_map": retained + code_map,

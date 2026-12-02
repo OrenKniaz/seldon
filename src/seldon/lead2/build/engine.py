@@ -1,6 +1,5 @@
 """C1/C13: run the builder step and route its work, completion or return."""
 
-from dataclasses import replace
 from pathlib import Path
 
 from seldon.shared import desktop, features, gitwork, inference
@@ -55,27 +54,23 @@ def step(store, spec, provider, user):
     plan, order, demos = _deliveries(store, approval)
     fields = _fields_for(plan, last)
     later = delivery_after(order, points[-1][2]) if last.get("demo") and points else None
-    work = {}
-    if last and not (later or done or repairs):
-        work = _task(store, provider, last, snapshot, fields, deferred_fields(plan), new_spec)
-    if work is None:
-        return
-    task = f"Complete {later} · {order[later]}." if later else _work_text(work)
+    work, direction = {}, ""
+    if last and not done:
+        routed = _task(store, provider, last, snapshot, fields, deferred_fields(plan), new_spec)
+        if routed is None:
+            return
+        work, direction = routed
+    task = _work_text(work)
+    if later:
+        task = "\n".join(filter(None, (f"Complete {later} · {order[later]}.", task)))
     ordered_ids = list(order)
     shown = {ordered_ids[delivery_index(order, row) - 1] for _, _, row in points}
     next_demo = _next_delivery(demos, shown)
     offered_demo = next_demo if next_demo and next_demo != ordered_ids[-1] and not (repairs or change) else None
-    continuing = offered_demo and last.get("outcome") == "partial"
-    if last and not (task or repairs or continuing or new_spec) and snapshot.revision == before.revision:
+    if done and not (later or repairs or new_spec) and snapshot.revision == before.revision:
         with store.transaction():
             if spec.snapshot().revision == snapshot.revision and not _scope_question(store, spec):
-                ref = cursor.leadReturn
-                if not done:
-                    ref = store.record(
-                        "lead2_return", {**last, "outcome": "done", "remaining": [], "handoff": ref}
-                    )
-                    store.cursor(replace(store.cursor(), leadReturn=ref))
-                _walk(store, ref, None, last.get("repairs", []), change)
+                _walk(store, cursor.leadReturn, None, last.get("repairs", []), change)
         return
     kickoff = store.read(cursor.kickoff)
     prompt = build_brief.brief(snapshot.graph, order, demos, kickoff["words"])
@@ -85,6 +80,8 @@ def step(store, spec, provider, user):
         "Field checks for C": fields,
         "Field checks agreed at B": access_fields(plan),
         **({"Local work to finish": task} if task else {}),
+        **({"Owner's build direction": direction} if direction else {}),
+        **({"Last builder report": last["note"]} if last else {}),
         **pointers("local-app-run", "build-to-mock", "walk-kit", "local-backup-restore"),
     }
     if store.records("lead2_approved_mock") and (look := desktop.stage_mock(cursor.scratch, workspace)):
@@ -146,7 +143,6 @@ def step(store, spec, provider, user):
         "revision": snapshot.revision,
         "offeredDemo": offered_demo,
         "feedback": list(repairs),
-        "workIds": list(work),
         "nativeHelpers": features.enabled("lead2Helpers"),
         "evidence": str(Path(cursor.scratch) / "build-evidence"),
     }

@@ -28,17 +28,25 @@ def _answer(store, spec, user, ref):
     item = store.read(ref)
     reply, words, choices = chat.read_reply(store, user, ref, item)
     revision = item["subject"]["lead2_revision"]
+    paused = item["gate"] == "Build question" and any(
+        c["group"] == chat.ROUND and c["optionId"] == "pause" for c in choices
+    )
     with store.transaction():
-        store.cursor(replace(store.cursor(), decision=None, failure=""))
+        store.cursor(replace(
+            store.cursor(), decision=None, failure="Build paused by the owner." if paused else ""
+        ))
         raw = store.record("user_words", {**reply, "words": words, "origin": item["origin"]})
         if item["gate"] == "Build question":
             field = item["subject"].get("field_question")
+            direction = reply.get("words") or "\n".join(
+                c["text"] or ("" if paused else c["meaning"] or c["label"]) for c in choices
+            )
             store.record(
                 "lead2_build_direction",
                 {
                     "source": item["subject"]["source"],
                     "reply": raw,
-                    "work": "" if field else words,
+                    "work": direction,
                     "field_question": field,
                     "ids": item["subject"].get("work_ids", []),
                 },
@@ -63,58 +71,48 @@ def _answer(store, spec, user, ref):
             spec.bind_decision("scope", revision, approval)
         else:
             store.record("lead2_scope_declined", {"proposal": revision, "reply": raw})
+    if paused:
+        raise decisions.Waiting()
+
+
+def _progress(report):
+    ids = {row["id"] for row in report["remaining"] if row["id"]}
+    return ids, *(report[key] for key in ("candidate", "note", "field_checks", "fixes"))
+
+
+def _ask(store, revision, source, proposal, groups=(), field="", ids=()):
+    if not groups:
+        question = "How should we continue this delivery?"
+        groups = [chat.group(chat.ROUND, question, chat.options(
+            ("continue", "Continue as is", "Return the open work to the same builder."),
+            ("pause", "Pause this build", "Save the build here. You can resume it when ready."),
+        ))]
+    chat.request(store, "Build question", revision, groups, proposal=proposal,
+                 summary=groups[0]["question"], source=source, field_question=[field] if field else [],
+                 work_ids=list(ids))
 
 
 def _task(store, provider, last, snapshot, fields, deferred, new_spec):
     source = store.cursor().leadReturn
     directions = [row for _, _, row in store.records("lead2_build_direction")]
-    spent = set(last.get("spentWork", ())) | {key for row in directions for key in row.get("ids", [])}
     local = {
         row["id"]: row["check"]
         for row in last.get("remaining", ())
-        if row["id"] and row["check"] and row["id"] not in fields
+        if row["id"] and row["id"] not in fields
     }
-    remaining = {row["id"] for row in last.get("remaining", ())}
     blocked = last["outcome"] == "blocked"
-    if blocked and remaining and remaining <= deferred.keys():
-        return {}
     if advice := next((row for row in reversed(directions) if row["source"] == source), None):
-        work = {key: f"{local[key]}\n{advice['work']}" for key in advice.get("ids", []) if key in local}
-    else:
-        unspent = {key: check for key, check in local.items() if key not in spent}
-        if not blocked:
-            return unspent
-        asked = {key for row in directions for key in row.get("field_question") or ()}
-        work = _steer(store, provider, last, snapshot, fields, deferred, unspent, source, asked)
-    if work is None or work or not blocked:
-        return work
-    if new_spec:
-        # Send the new accepted spec to the builder. This still requires a builder return.
-        return {}
-    if local:
-        summary = "How should we continue the blocked local work?"
-        options = chat.options(("continue", "Continue within approved scope",
-                                "Send the listed local work back to the same builder."))
-        chat.request(
-            store,
-            "Build question",
-            snapshot.revision,
-            [chat.group(chat.ROUND, summary, options)],
-            proposal="\n".join((last["note"], *(f"{key}: {check}" for key, check in local.items()))),
-            summary=summary,
-            source=source,
-            field_question=[],
-            work_ids=list(local),
-        )
-        return None
-    store.cursor(replace(
-        store.cursor(),
-        failure="Build is blocked and has no local work IDs to continue. Use stop to end this run.",
-    ))
-    raise decisions.Waiting()
-
-
-def _steer(store, provider, last, snapshot, fields, deferred, local, source, asked):
+        ids, words = local.keys() & advice["ids"] or local.keys(), advice["work"]
+        return {key: f"{check}\n{words}" if words and key in ids else check
+                for key, check in local.items()}, words if not local else ""
+    if prior := store.records("lead2_return")[-2:-1]:
+        if _progress(last) == _progress(prior[0][2]):
+            return _ask(store, snapshot.revision, source,
+                        "The builder returned the same open work and evidence.\n" + last["note"])
+    remaining = {row["id"] for row in last.get("remaining", ())}
+    if new_spec or (local and not blocked) or (remaining and remaining <= deferred.keys()):
+        return local, ""
+    asked = {key for row in directions for key in row.get("field_question") or ()}
     facts = {
         "Builder report": last["note"],
         "Local work": local,
@@ -123,34 +121,27 @@ def _steer(store, provider, last, snapshot, fields, deferred, local, source, ask
         "Field IDs the owner already answered": sorted(asked),
         "Accepted spec": list(snapshot.graph.nodes.values()),
     }
-    task = (
-        "Choose only shown local work IDs for newly actionable implementation or executable proof. "
-        "Leave the independent walk to the walker. Ask only for an owner decision essential to chosen work "
-        "or to a blocked delivery. Give its field_id when it is a field decision. "
-        "Carry field checks deferred at B or already answered to C without asking about them again."
-    )
+    task = ("What remains locally, and what decision, if any, do you need? "
+            "Use the reported local work IDs. Continue with the builder when it can move, ask with "
+            "two options when the owner must decide, or pause if an external condition must change. "
+            "Use field_id for a field decision. Leave deferred or already answered field checks to C "
+            "and the independent walk to the walker.")
     _, answer = inference.call(
         store,
         provider,
         build_brief.question("LEAD2-STEER", build_brief.STEER, task, **facts),
         normalise=build_brief.normalise,
     )
-    questions = [row for row in answer["questions"] if row["field_id"] not in deferred and row["field_id"] not in asked]
-    fields_asked = {row["field_id"] for row in questions if row["field_id"] in fields}
-    ids = [] if fields_asked else list(dict.fromkeys(key for key in answer["work"] if key in local))
-    groups = [g for g in chat.product_groups(questions) if len(g["options"]) >= 2]
-    if groups:
-        chat.request(
-            store,
-            "Build question",
-            snapshot.revision,
-            groups,
-            proposal=last["note"],
-            summary=groups[0]["question"],
-            source=source,
-            field_question=sorted(fields_asked),
-            work_ids=ids,
-        )
-        return None
-    store.record("lead2_build_direction", {"source": source, "work": "", "ids": ids})
-    return {key: local[key] for key in ids}
+    disposition, question = answer["disposition"], answer["owner_question"]
+    if disposition == "pause":
+        chat.pause_run(store, f"Build is waiting. {last['note']}")
+    work = {key: local[key] for key in answer["open_work_ids"] if key in local}
+    if disposition == "continue" and (work or not blocked):
+        return work, ""
+    field = question["field_id"]
+    groups = (chat.product_groups([question])
+              if question["question"] and field not in deferred and field not in asked else [])
+    if disposition == "ask" and groups and len(groups[0]["options"]) >= 2:
+        return _ask(store, snapshot.revision, source, last["note"], groups,
+                    field if field in fields else "", answer["open_work_ids"])
+    return _ask(store, snapshot.revision, source, last["note"])

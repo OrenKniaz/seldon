@@ -38,10 +38,10 @@ def _row_record(store, stamp, row, stories, evidence):
     return store.record(kind, {**row, **stamp, "promises": sorted(allowed.intersection(row.get("promises", ()))),
                                "artifact": _artifact(evidence, row.get("screenshot"))})
 
-def _open_id(key, remaining, related=()):
+def _open_id(key, remaining):
     if key in remaining:
         return key
-    matches = {ref for ref in remaining if key and ref.startswith(key)} or set(related) or remaining
+    matches = {ref for ref in remaining if key and ref.startswith(key)}
     return next(iter(matches)) if len(matches) == 1 else ""
 
 def save_walk(store, target, snapshot, last, stories, chosen, prior, request, evidence, workspace, source, answer, *,
@@ -63,8 +63,11 @@ def save_walk(store, target, snapshot, last, stories, chosen, prior, request, ev
         raw = row["story"]
         if raw in stories and raw not in missing:
             continue
-        story = _open_id(raw, missing, [ref for ref in missing if set(row.get("promises", ())) & set(stories[ref]["promises"])])
+        story = _open_id(raw, missing)
         if not story:
+            if not _open_id(raw, stories):
+                notes.append(_row_record(store, stamp, {**row, "story": None, "stories": [], "kind": "rough",
+                                                       "finding": ""}, stories, evidence))
             continue
         previous = observation(store, ref) if (ref := prior.get("results", {}).get(story)) else {}
         key = next((key for key, row in selected.items() if row.get("story") == story), "")
@@ -80,9 +83,8 @@ def save_walk(store, target, snapshot, last, stories, chosen, prior, request, ev
         if raw in fields or raw in expected and raw not in untried:
             continue
         available = {key for key in untried if key in diagnoses or not selected.get(key, {}).get("story")}
-        linked = {key for key in available if set(row["stories"]) & set(selected.get(key, {}).get("stories", ()))}
         key = (raw if raw in field_ids and (row["kind"] == "untested" or row["outcome"] == "can't-test-here")
-               else _open_id(raw, available, linked) if raw else "")
+               else _open_id(raw, available))
         untried.discard(key)
         prior_row = diagnoses.get(key) or selected.get(key, {})
         refs = [s for s in row["stories"] if s in stories] or prior_row.get("stories", [])

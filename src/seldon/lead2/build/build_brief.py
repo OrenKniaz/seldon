@@ -34,16 +34,15 @@ WORK = obj(
 
 
 STEER = obj(
-    work=REFS,
-    questions=array(
-        obj(
-            field_id=STRING,
-            question=TEXT,
-            recommended=TEXT,
-            recommended_means=TEXT,
-            alternative=TEXT,
-            alternative_means=TEXT,
-        )
+    disposition=choice("continue", "ask", "pause"),
+    open_work_ids=REFS,
+    owner_question=obj(
+        field_id=STRING,
+        question=STRING,
+        recommended=STRING,
+        recommended_means=STRING,
+        alternative=STRING,
+        alternative_means=STRING,
     ),
 )
 
@@ -128,6 +127,8 @@ def normalise(body, schema):
 
 
 def _field(value, field):
+    if field["type"] == "object":
+        return normalise(value, field)
     if field["type"] == "array":
         rows = value if isinstance(value, list) else [value]
         item = field["items"]

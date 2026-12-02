@@ -425,11 +425,7 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
                 "HTTPServer((sys.argv[1], int(sys.argv[2])), SimpleHTTPRequestHandler).serve_forever()\n",
                 encoding="utf-8")
             (workspace / "export.py").write_text("# CSV export entry point\n", encoding="utf-8")
-            return json.dumps(dict(outcome={2: "partial", 3: "blocked"}.get(builds, "done"), acknowledged=True,
-                remaining={
-                    2: [dict(id="work-restore", check="Check the restored count again.")],
-                    3: [dict(id="field-managed-login", check="Check the venue identity provider.")],
-                }.get(builds, []),
+            return json.dumps(dict(outcome="done", acknowledged=True,
                 field_checks=[dict(id="field-router", check="Check the venue router on two real phones.",
                     why="Only the venue has that router.")] if builds in (2, 3) else [], correction_note="",
                 fixes=[dict(finding=key, cause="index.html", modules=["index.html"], tests=[])
@@ -453,7 +449,7 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
             assert not facts["Notes selected for this fix"]
             assert any(row["diagnostic"] == "No saved script for this observation."
                        for row in facts["Saved checks needing independent diagnosis or replacement"].values())
-            return json.dumps(dict(stories=[dict(story="CSV story",
+            return json.dumps(dict(stories=[dict(story=by_priority["should"],
                 outcome="works" if available else "broken",
                 reason="The CSV contains 15." if available else "There is no CSV download.",
                 screenshot="", wrong_or_lost_result=False,
@@ -559,7 +555,17 @@ module.exports = async () => {
         return json.dumps(dict(stories=results, notes=notes, untried=[], guide_path=""))
 
     class Provider:
+        interruptions = 0
+
         def invoke(self, question, _started):
+            if question["kind"] == "WORK" and builds == 2 and self.interruptions < 2:
+                assert question["facts"]["Repair records"]
+                self.interruptions += 1
+                raise providers.Frozen("The repair provider stopped.", True, True, session="builder")
+            if question["kind"] == "LEAD2-STEER":
+                assert builds == 2 and self.interruptions == 2
+                assert question["facts"]["Builder report"] == "The repair provider stopped."
+                return json.dumps(dict(disposition="continue")), "steerer"
             raw = build_and_walk(question)
             if question["kind"] == "LEAD2-WALK" and len(visits) == 1:
                 folder = tmp_path / "reconnected-walk"
@@ -582,7 +588,14 @@ module.exports = async () => {
 
     from seldon.shared.decisions import Waiting
 
-    def wait(_):
+    def wait(request):
+        if request["gate"] == "Build question":
+            assert builds == 2 and visits == [{"must", "should"}]
+            returned = run.store.read(request["subject"]["source"])
+            assert returned["outcome"] == "blocked" and returned["feedback"] == []
+            group, = request["ask"]["groups"]
+            return dict(request=request["request"], replyId="resume-repair",
+                        selections=[dict(groupId=group["id"], optionId="continue")])
         raise Waiting()
 
     with closing(Run.reopen(product, Provider(), wait)) as run:

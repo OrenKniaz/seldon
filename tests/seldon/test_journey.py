@@ -834,6 +834,8 @@ def test_grow_align_receipt_and_lock_journey(tmp_path, monkeypatch):
     (True, "repeat", "ready"), (True, "repeat", "blocked"), (True, "repeat", "capture-feedback"),
     (True, "repeat", "direction-continue"), (True, "repeat", "direction-other"),
     (True, "repeat", "direction-scope"), (True, "repeat", "steer-empty"), (True, "repeat", "no-id"),
+    (True, "repeat", "repeat-open"), (True, "repeat", "repeat-empty"),
+    (True, "repeat", "stale-direction"), (True, "repeat", "steer-subset"),
 ])
 def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, review_reply, build_reply):
     """A stale reply cannot approve a new vision or undo a review repair before B.
@@ -1108,9 +1110,9 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
                           **flat(edits))
             if review_reply in {"button", "other"}:
                 answer["questions"] = [dict(id="claim-desk", question=review_question,
-                                            recommended_id="original", alternative_id="either", recommended="Original desk",
+                                            recommended_id="original", alternative_id="either", recommended="Local",
                                             recommended_means="Keep claims at their original desk.",
-                                            alternative="Either desk",
+                                            alternative="Local",
                                             alternative_means="Let both desks claim coats.")]
                 options = (("original", "at the original desk"), ("either", "at either desk"))
                 answer["option_promise"] = [
@@ -1289,7 +1291,8 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
         if not loose_answer:
             if review_reply == "button":
                 choice = reply("where", ("claim-desk", "either", {}))
-                assert choice["ask"]["groups"][0]["options"][1]["label"] == "Either desk"
+                assert [(o["id"], o["label"]) for o in choice["ask"]["groups"][0]["options"][:2]] == [
+                    ("original", "Local"), ("either", "Local")]
                 assert "at either desk" in choice["ask"]["groups"][0]["options"][1]["means"]
                 assert run.step() == "B"
                 assert "The receipt still finds it at either desk" in render_person(spec)
@@ -1447,7 +1450,9 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
                        for reason in row["remaining"])
         assert calls == ["LEAD2-ALIGN"] * 3 + ["LEAD2-STACK"] * (2 if loose_answer else 0) + [
             "LEAD2-SPEC", "LEAD2-SPEC", *expected_calls]  # The second picks the look for her.
-        if build_reply and build_reply not in {"ready", "blocked", "capture-feedback"}:
+        if build_reply in {"repeat-open", "repeat-empty"}:
+            _hold_unchanged_coat_delivery(product, build_reply == "repeat-empty")
+        elif build_reply and build_reply not in {"ready", "blocked", "capture-feedback"}:
             _recover_blocked_coat_delivery(product, monkeypatch, build_reply)
         elif build_reply:
             _walk_selected_coat_delivery(product, tmp_path, monkeypatch, later_delivery, build_reply)
@@ -1566,7 +1571,7 @@ def test_spec_correction_addresses_journey(tmp_path, monkeypatch, unknown):
 
 
 def _recover_blocked_coat_delivery(product, monkeypatch, arm):
-    """An empty direction leaves local work due, and an answer can authorize that exact work."""
+    """A blocked return stays open until the same builder acts on owner direction."""
     import asyncio
     from contextlib import closing
 
@@ -1579,7 +1584,12 @@ def _recover_blocked_coat_delivery(product, monkeypatch, arm):
     check = "Recover the coat from its receipt."
     blocked = dict(outcome="blocked", acknowledged=True, remaining=[dict(id=work_id, check=check)],
                    note="The local receipt lookup fails.")
+    other_work = {"work-tablet": "Recover the tablet's count after restart."}
+    if arm in {"steer-subset", "stale-direction"}:
+        blocked["remaining"].extend(dict(id=key, check=text) for key, text in other_work.items())
+    local = {row["id"]: row["check"] for row in blocked["remaining"] if row["id"]}
     guidance = "Use the receipt index to find the matching coat."
+    lan = "Use the shared receipt index over the LAN."
     changed_result = "The shift export includes each outstanding claim and its storage rail"
     builds, steering, walked = [], [], []
     expected_work = None
@@ -1602,13 +1612,18 @@ def _recover_blocked_coat_delivery(product, monkeypatch, arm):
             kind, facts, execution = question["kind"], question["facts"], question["execution"]
             if kind == "LEAD2-STEER":
                 steering.append(question)
-                assert facts["Local work"] == ({work_id: check} if work_id else {})
-                questions = [] if arm in {"steer-empty", "no-id"} or len(builds) > 1 else [dict(
+                assert facts["Local work"] == local
+                if arm == "steer-subset":
+                    return json.dumps(dict(disposition="continue", open_work_ids=["work-tablet"])), "coat-steerer"
+                owner_question = {} if arm in {"steer-empty", "no-id"} else dict(
                     field_id="", question="How should we handle receipt recovery?",
-                    recommended="Move it to delivery 2", recommended_means="Recover the receipt later.",
-                    alternative="Wait", alternative_means="Wait for the receipt issue to be resolved.",
-                )]
-                return json.dumps(dict(work=[], questions=questions)), "coat-steerer"
+                    recommended="Local", recommended_means="Use the receipt index on this tablet.",
+                    alternative="Local", alternative_means=lan,
+                )
+                assert "What remains locally, and what decision, if any, do you need?" in question["prompt"]
+                ids = ["work-retired"] if arm == "stale-direction" else []
+                return json.dumps(dict(disposition="ask", open_work_ids=ids, owner_question=owner_question)), (
+                    "coat-steerer")
             if kind == "WORK":
                 workspace = Path(execution["cwd"])
                 claim = workspace / "claim.txt"
@@ -1617,6 +1632,10 @@ def _recover_blocked_coat_delivery(product, monkeypatch, arm):
                     claim.write_text("Receipt missing", encoding="utf-8")
                     return json.dumps(blocked), "coat-builder"
                 assert len(builds) == 2 and execution["session"] == "coat-builder"
+                if arm == "steer-subset":
+                    assert facts["Local work to finish"] == "work-tablet: Recover the tablet's count after restart."
+                    claim.write_text("Coat recovered", encoding="utf-8")
+                    return json.dumps(dict(outcome="done", acknowledged=True)), "coat-builder"
                 assert gitwork.git(workspace, "rev-parse", "HEAD") == original.candidate
                 assert facts["Delivery references"] == builds[0]["facts"]["Delivery references"]
                 assert facts["Chosen demo references"] == builds[0]["facts"]["Chosen demo references"]
@@ -1624,15 +1643,18 @@ def _recover_blocked_coat_delivery(product, monkeypatch, arm):
                 with frontdoor.opened(product) as store:
                     held(store, original.leadReturn, approved_revision or revision)
                 if approved_revision:
-                    assert not execution["workIds"] and "Local work to finish" not in facts
                     assert changed_result in "\n".join(facts["Accepted changes since your last acknowledgement"])
                     return json.dumps({**blocked, "acknowledged": False}), "coat-builder"
-                assert execution["workIds"] == [work_id]
-                assert facts["Local work to finish"] == f"{work_id}: {check}\n{expected_work}"
+                if work_id:
+                    assert facts["Local work to finish"] == "\n".join(
+                        f"{key}: {text}\n{expected_work}" for key, text in local.items()
+                    )
+                else:
+                    assert facts["Owner's build direction"] == expected_work
                 assert "Accepted changes since your last acknowledgement" not in facts
                 claim.write_text("Coat recovered", encoding="utf-8")
                 return json.dumps(dict(outcome="done", acknowledged=True)), "coat-builder"
-            assert kind == "LEAD2-WALK" and expected_work
+            assert kind == "LEAD2-WALK"
             assert (Path(execution["walk"]) / "claim.txt").read_text(encoding="utf-8") == "Coat recovered"
             walked.append(facts["Candidate"])
             return json.dumps(dict(stories=[
@@ -1665,14 +1687,17 @@ def _recover_blocked_coat_delivery(product, monkeypatch, arm):
         assert status["status"] == "WAITING", status
         shown = status["waitingFor"]
         assert shown["gate"] == "Build question"
-        assert shown["subject"] == dict(lead2_revision=rev, source=ref, field_question=[], work_ids=[work_id])
+        assert shown["subject"] == dict(lead2_revision=rev, source=ref, field_question=[], work_ids=[])
         assert [o["label"] for o in shown["ask"]["groups"][0]["options"]] == [
-            "Continue within approved scope", "Other",
+            "Continue as is", "Pause this build", "Other",
         ]
         return shown
 
     monkeypatch.setattr(frontdoor, "spawn", drive)
     status = drive(product)
+    if arm == "steer-subset":
+        assert status["state"] == "C" and len(builds) == 2 and len(steering) == 1
+        return
     with frontdoor.opened(product) as store:
         original = store.cursor()
         spec = SpecStore(store)
@@ -1687,60 +1712,93 @@ def _recover_blocked_coat_delivery(product, monkeypatch, arm):
                 edits=[dict(op="amend", id=ref, node={**promise, "result": changed_result})],
             ), author="scripted planner")
             assert not proposal.accepted and spec.snapshot().revision == revision
-    if arm == "no-id":
-        assert status["status"] == "PAUSED" and status["waitingFor"] is None and "blocked" in status["reason"]
-        reopened = tool("resume")
-        assert not reopened.is_error and json.loads(reopened.content[0].text)["status"] == "PAUSED"
-        stopped = tool("stop")
-        assert not stopped.is_error and json.loads(stopped.content[0].text)["state"] == "STOPPED"
-        with frontdoor.opened(product) as store:
-            assert store.cursor().leadReturn == original.leadReturn
-            assert len(builds) == len(steering) == 1 and not store.records("lead2_walk_target")
-        return
-    if arm == "steer-empty":
-        recovery_request(status, original.leadReturn, revision)
-        return
-
     original_request = status["waitingFor"]
-    assert original_request["gate"] == "Build question" and original_request["subject"]["work_ids"] == []
-    option = original_request["ask"]["groups"][0]["options"][0]
-    assert option["label"] == "Move it to delivery 2"
-    status = answer(original_request, option["id"])
+    assert original_request["gate"] == "Build question"
+    assert original_request["subject"]["work_ids"] == (["work-retired"] if arm == "stale-direction" else [])
+    if arm in {"no-id", "steer-empty"}:
+        recovery_request(status, original.leadReturn, revision)
+    else:
+        options = original_request["ask"]["groups"][0]["options"]
+        assert [(o["id"], o["label"]) for o in options] == [("o1", "Local"), ("o2", "Local"), ("other", "Other")]
     if arm == "direction-scope":
+        status = answer(original_request, "o1")
         scope = status["waitingFor"]
         assert scope["gate"] == "scope" and scope["subject"]["lead2_revision"] == proposal.revision
         approved_revision = proposal.revision
         status = answer(scope, "approve")
+        assert status["waitingFor"]["gate"] == "Build question"
         with frontdoor.opened(product) as store:
             current = store.cursor().leadReturn
-            assert len(builds) == len(steering) == 2 and current != original.leadReturn
+            assert len(builds) == 2 and len(steering) == 1 and current != original.leadReturn
             assert SpecStore(store).decision("scope", approved_revision)
             held(store, current, approved_revision)
-        recovery_request(status, current, approved_revision)
         return
-    recovery = recovery_request(status, original.leadReturn, revision)
-    assert recovery["request"] != original_request["request"]
-    with frontdoor.opened(product) as store:
-        held(store, original.leadReturn, revision)
-        (_, _, direction), = store.records("lead2_build_direction")
-        assert direction["source"] == original.leadReturn and direction["ids"] == []
     if arm == "direction-continue":
-        with pytest.raises(ToolError, match=f"Use answer request {recovery['request']}"):
+        with pytest.raises(ToolError, match=f"Use answer request {original_request['request']}"):
             tool("resume")
-        option = recovery["ask"]["groups"][0]["options"][0]
-        expected_work = option["label"]
-        status = answer(recovery, option["id"])
+        expected_work = lan
+        status = answer(original_request, "o2")
     else:
         expected_work = guidance
-        status = answer(recovery, "other", guidance)
+        status = answer(original_request, "other", guidance)
     with frontdoor.opened(product) as store:
         assert status["state"] == "C" and len(builds) == 2 and len(steering) == 1
+        (_, _, direction), = store.records("lead2_build_direction")
+        assert direction["source"] == original.leadReturn and direction["work"] == expected_work
         (_, _, first), (ref, _, done) = store.records("lead2_return")
         assert first["outcome"] == "blocked" and done["outcome"] == "done" and not done.get("handoff")
         assert walked == [done["candidate"]] and done["candidate"] != first["candidate"]
         (_, _, target), = store.records("lead2_walk_target")
         assert target == {"delivery": ref, "demo": None}
         assert not store.records("lead2_demo_point") and not store.records("lead2_fault")
+
+
+def _hold_unchanged_coat_delivery(product, empty):
+    """Identical partials with or without local IDs leave one resumable owner question."""
+    from contextlib import closing
+
+    from seldon.shared import frontdoor
+
+    remaining = [] if empty else [dict(id="work-claim", check="Recover the coat from its receipt.")]
+    report = dict(outcome="partial", acknowledged=True, remaining=remaining, note="The receipt still fails.")
+    calls = []
+
+    class Provider:
+        def invoke(self, question, _):
+            kind = question["kind"]
+            calls.append(kind)
+            if kind == "LEAD2-STEER":
+                assert empty and calls == ["WORK", "LEAD2-STEER"]
+                return json.dumps(dict(disposition="continue")), "coat-steerer"
+            assert kind == "WORK"
+            builds = calls.count("WORK")
+            assert question["execution"]["session"] == ("coat-builder" if builds > 1 else None)
+            if builds <= 2:
+                return json.dumps(report), "coat-builder"
+            assert builds == 3
+            return json.dumps(dict(outcome="done", acknowledged=True)), "coat-builder"
+
+    provider = Provider()
+    with closing(Run.reopen(product, provider, None)) as run:
+        assert run.run().state == "L2-READY"
+        returns = run.store.records("lead2_return")
+        assert [(row["outcome"], row["remaining"]) for _, _, row in returns] == [("partial", remaining)] * 2
+        assert returns[0][2]["candidate"] == returns[1][2]["candidate"]
+        assert not run.store.records("lead2_walk_target")
+        offer = frontdoor.state(product)["waitingFor"]
+    group, = offer["ask"]["groups"]
+    assert offer["gate"] == "Build question" and offer["subject"]["source"] == returns[-1][0]
+    assert [row["id"] for row in group["options"]] == ["continue", "pause", "other"]
+    reply = dict(request=offer["request"], replyId="pause-build",
+                 selections=[dict(groupId=group["id"], optionId="pause")])
+    with closing(Run.reopen(product, provider, lambda _: reply)) as run:
+        run.run()
+        assert calls.count("WORK") == 2
+    paused = frontdoor.state(product)
+    assert paused["status"] == "PAUSED" and paused["waitingFor"] is None
+    with closing(Run.reopen(product, provider, None)) as run:
+        assert run.step() == "L2-READY" and calls.count("WORK") == 3
+        assert run.step() == "L2-WALK"
 
 
 def _walk_selected_coat_delivery(product, tmp_path, monkeypatch, later_delivery, build_reply):
@@ -1753,7 +1811,7 @@ def _walk_selected_coat_delivery(product, tmp_path, monkeypatch, later_delivery,
 
     blocked = build_reply == "blocked"
     feedback = build_reply == "capture-feedback"
-    final_build = 3 if feedback else 4
+    final_build = 2 if blocked else 3 if feedback else 4
     field = "field-venue-printer"
     work = [dict(id="work-claim", check="Recover the coat from its receipt.")]
     later = [dict(id="work-tablet", check="Recover the claim on a replacement tablet.")]
@@ -1764,11 +1822,15 @@ def _walk_selected_coat_delivery(product, tmp_path, monkeypatch, later_delivery,
     builds = 0
     rejection = None
     promise = None
+    unidentified = None
 
     class Provider:
         def invoke(self, question, started):
-            nonlocal builds, promise
+            nonlocal builds, promise, unidentified
             execution, facts = question["execution"], question["facts"]
+            if question["kind"] == "LEAD2-STEER":
+                assert feedback and builds == 1
+                return json.dumps(dict(disposition="continue")), "coat-steerer"
             if question["kind"] == "WORK":
                 assert execution["session"] == ("coat-builder" if builds else None)
                 workspace = Path(execution["cwd"])
@@ -1788,14 +1850,16 @@ def _walk_selected_coat_delivery(product, tmp_path, monkeypatch, later_delivery,
                     if rejection:
                         assert all(item not in prompt for item in rejection[1]["advice"])
                 if blocked:
-                    assert builds == 1, "Deferred field work sent the builder a second WORK call"
                     (workspace / "claim.txt").write_text("Coat recovered", encoding="utf-8")
-                    return json.dumps(dict(outcome="blocked", acknowledged=True, note="The printer is off site.",
+                    return json.dumps(dict(outcome="blocked" if builds == 1 else "done",
+                        acknowledged=True, note="The printer is off site.",
                         remaining=[dict(id=field, check="Try the venue printer.")])), "coat-builder"
                 slot = "delivery-2" if builds == final_build else "delivery-1"
                 assert f"Work toward {slot}." in facts["Next return"]
                 if builds == final_build:
-                    assert facts["Local work to finish"] == f"Complete delivery-2 · {later_delivery}."
+                    assert facts["Local work to finish"] == (
+                        f"Complete delivery-2 · {later_delivery}.\n"
+                        "work-tablet: Recover the claim on a replacement tablet.")
                     (workspace / "tablet.txt").write_text("Recovered on replacement", encoding="utf-8")
                     return json.dumps(dict(outcome="done", acknowledged=True,
                                            ready_delivery_id="delivery-2")), "coat-builder"
@@ -1821,8 +1885,9 @@ def _walk_selected_coat_delivery(product, tmp_path, monkeypatch, later_delivery,
                                   note="Later work remains." if builds == 3 else "The receipt still fails.")
                 (workspace / "claim.txt").write_text(
                     "Coat recovered" if builds == 3 else "Receipt missing", encoding="utf-8")
+                if builds in (2, 3):
+                    assert facts["Local work to finish"] == "work-claim: Recover the coat from its receipt."
                 if builds == 2:
-                    assert "Recover the coat from its receipt." in facts["Local work to finish"]
                     return json.dumps(answer), "coat-builder"
                 folder = tmp_path / f"interrupted-work-{builds}"
                 folder.mkdir()
@@ -1835,20 +1900,31 @@ def _walk_selected_coat_delivery(product, tmp_path, monkeypatch, later_delivery,
                                                     encoding="utf-8")
                 raise InterruptedError("Controller stopped after the provider finished")
             assert question["kind"] == "LEAD2-WALK"
+            if "correction_note" in question["schema"]["properties"]:
+                assert "Give an observation for" in question["prompt"]
+                return json.dumps(dict(stories=[unidentified], notes=[], untried=[], guide_path="",
+                                       correction_note="I could not identify the story from this observation.")), (
+                    "independent-walker")
             workspace = Path(execution["walk"])
             candidate = gitwork.git(workspace, "rev-parse", "HEAD")
             assert candidate == facts["Candidate"] == candidates[-1]
             assert (workspace / "claim.txt").read_text(encoding="utf-8") == "Coat recovered"
             final = builds == final_build
-            assert (workspace / "tablet.txt").is_file() == final
+            assert (workspace / "tablet.txt").is_file() == (final and not blocked)
             assert any("replacement tablet" in row["story"] for row in facts["Stories to walk"].values()) == (
                 blocked or final)
             assert field in facts["Not tested here"]
             walked.append(candidate)
-            return json.dumps(dict(stories=[
-                dict(story=ref, outcome="works", reason="The coat was recovered.", screenshot="", promises=[],
+            stories = [
+                dict(story=ref, outcome="works", reason="The coat was recovered.", screenshot="",
+                     promises=row["promises"] if not (final or feedback or blocked) else [],
                      coverage=[], script="", wrong_result_why="Found the coat.", wrong_or_lost_result=False)
-                for ref in facts["Stories to walk"]], notes=[], untried=[], guide_path="")), "independent-walker"
+                for ref, row in facts["Stories to walk"].items()]
+            if not (final or feedback):
+                unidentified, = stories
+                assert unidentified["promises"]
+                unidentified["story"] = "wrong-story"
+            return json.dumps(dict(stories=stories, notes=[], untried=[], guide_path="")), "independent-walker"
 
     def finish(run):
         assert run.step() == "L2-WALK"
@@ -1860,6 +1936,9 @@ def _walk_selected_coat_delivery(product, tmp_path, monkeypatch, later_delivery,
         with closing(Run.reopen(product, provider, None)) as run:
             assert run.step() == "L2-READY"
             candidates.append(run.store.cursor().candidate)
+            assert not run.store.records("lead2_walk_target")
+            assert run.step() == "L2-READY"
+            assert run.store.cursor().candidate == candidates[-1]
             finish(run)
             assert walked == candidates and not run.store.records("lead2_demo_point")
         from seldon.shared.frontdoor import state
@@ -1912,6 +1991,8 @@ def _walk_selected_coat_delivery(product, tmp_path, monkeypatch, later_delivery,
         assert gitwork.git(product, "show", f"{candidates[-1]}:claim.txt") == "Receipt missing"
         assert run.step() == "L2-READY"  # Continue the same writer without queuing a Walk.
         candidates.append(run.store.cursor().candidate)
+        assert [(row["outcome"], row["remaining"]) for _, _, row in run.store.records("lead2_return")] == [
+            ("partial", work), ("partial", work)]
         assert builds == 2 and not run.store.records("lead2_demo_point") and not walked
         with pytest.raises(InterruptedError):
             run.step()
@@ -1932,6 +2013,12 @@ def _walk_selected_coat_delivery(product, tmp_path, monkeypatch, later_delivery,
         assert run.step() == "L2-WALK"
         assert run.step() == "L2-READY"
         assert walked == candidates[-1:] and builds == 3
+        walk = run.store.records("lead2_walk")[-1][2]
+        assert all(row["outcome"] == "can't-test-here" and not row["promises"]
+                   for ref in walk["results"].values() if (row := run.store.read(ref)))
+        unbound, = (run.store.read(ref) for ref in walk["notes"]
+                    if run.store.read(ref)["reason"] == "The coat was recovered.")
+        assert unbound["stories"] == unbound["promises"] == []
     with closing(Run.reopen(product, provider, None)) as run:
         assert run.step() == "L2-READY"
         candidates.append(run.store.cursor().candidate)

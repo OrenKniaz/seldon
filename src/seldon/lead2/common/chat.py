@@ -193,16 +193,13 @@ def options(*items):
 
 
 def product_groups(questions):
-    grouped = {}
-    for row in questions:
-        for role in ("recommended", "alternative"):
-            label, means = row[role].strip(), row[f"{role}_means"]
-            if label and label.casefold() != "other":
-                picks = grouped.setdefault(row["question"].strip(), {})
-                picks.setdefault(label.casefold(), (label, means))
-    return [group(f"q{i}", question, options(*((f"o{j}", *option)
-             for j, option in enumerate(picks.values(), 1))))
-            for i, (question, picks) in enumerate(grouped.items(), 1)]
+    groups = []
+    for i, row in enumerate(questions, 1):
+        picks = options(*((f"o{j}", row[role].strip(), row[f"{role}_means"])
+                          for j, role in enumerate(("recommended", "alternative"), 1) if row[role].strip()))
+        if picks:
+            groups.append(group(f"q{i}", row["question"].strip(), picks))
+    return groups
 
 
 def gate_group(gate, *, recommend=True):

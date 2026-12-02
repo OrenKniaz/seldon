@@ -12,10 +12,10 @@ def offer(graph, answer, references, errors):
         group_id, title = question["id"].strip(), question["question"].strip()
         if not (group_id and title) or group_id in group_ids:
             continue
-        options, labels = [], {"other"}
+        options = []
         for role in ("recommended", "alternative"):
             ref, label = question[f"{role}_id"].strip(), question[role].strip()
-            if not (ref and label) or ref in option_ids or label.casefold() in labels:
+            if not (ref and label) or ref in option_ids:
                 continue
             rows = {kind: [row["ref"] if kind == "retire" else row
                            for row in answer[f"option_{kind}"] if row["option_id"].strip() == ref]
@@ -27,7 +27,6 @@ def offer(graph, answer, references, errors):
             means = "\n".join((question[f"{role}_means"], *changes))
             options.append({"id": ref, "label": label, "means": means, "edits": edits})
             option_ids.add(ref)
-            labels.add(label.casefold())
         if options:
             group_ids.add(group_id)
             groups.append(chat.group(group_id, title, options))
