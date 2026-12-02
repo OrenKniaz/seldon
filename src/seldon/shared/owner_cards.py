@@ -1,0 +1,195 @@
+"""C8/C23/C29: reserve owner replies and deliver them to the decision consumer."""
+
+import os
+from pathlib import Path
+from uuid import uuid4
+
+from seldon.lead2.common import chat
+from seldon.lead2.store import SpecStore
+
+from . import decisions, desktop
+from .states import TERMINAL
+
+SUBMISSION = "owner_card_submission"
+
+
+def enabled():
+    return "cards" in {name.strip() for name in os.environ.get("SELDON_ON", "").split(",")}
+
+
+def enabled_for(store):
+    return bool(store.read(store.cursor().kickoff)["setup"].get("ownerCards"))
+
+
+def submission(store, request, reply_id=None):
+    return next(((ref, row) for ref, _, row in reversed(store.records(SUBMISSION))
+                 if row["request"] == request and (reply_id is None or row["replyId"] == reply_id)), None)
+
+
+def folded(store, envelope, ref):
+    raw = chat.reply_receipt(store, envelope["request"], envelope["replyId"])
+    if raw or "simple" not in envelope:
+        return raw
+    # The pre-review lane recorded simple words without the transport ID.
+    return next((raw for raw, _, row in store.records("user_words") if int(raw[1:]) > int(ref[1:])
+                 and row["request"] == envelope["request"] and "replyId" not in row
+                 and row["words"] == envelope["payload"]["words"]), None)
+
+
+def receipt(store, entry):
+    ref, envelope = entry
+    raw = folded(store, envelope, ref)
+    approval = (next((row for _, _, row in store.records("approval") if row.get("userWords") == raw), {})
+                if raw else {})
+    record = store.read(raw) if raw else {}
+    rejected = record.get("rejected") or ("simple" in envelope and not approval)
+    return {"id": ref, "replyId": envelope["replyId"], "request": envelope["request"],
+            "status": ("rejected" if rejected else "recorded") if raw else "submitted",
+            "disposition": approval.get("effect", record.get("effect")),
+            "userWords": raw, "revision": envelope.get("revision")}
+
+
+def pending(store, request):
+    if entry := submission(store, request):
+        if not folded(store, entry[1], entry[0]):
+            return entry[1]["payload"]
+    return None
+
+
+def release(store, subject):
+    from seldon.lead2.walk.walk_record import current_walk, matches_offer, release_notes
+
+    walk = current_walk(store, SpecStore(store, readonly=True).snapshot().revision)
+    notes = release_notes(store, walk) if walk else None
+    return notes if matches_offer(walk, notes, subject) else None
+
+
+def bound(store, item):
+    subject, gate = item["subject"], item["gate"]
+    if (revision := subject.get("lead2_revision")) is None:
+        return True
+    spec = SpecStore(store, readonly=True)
+    if gate in {"C", "Walk decision"}:
+        return bool(release(store, subject))
+    expected = spec.snapshot(revision).parent if gate == "scope" else revision
+    return spec.snapshot().revision == expected and (
+        gate != "B" or store.cursor().leadPlan == subject["plan"])
+
+
+def normalise(store, item, payload):
+    ask, gate = item["ask"], item["gate"]
+    selections = payload["selections"]
+    picked = decisions.picked_options(ask["groups"], selections)
+    words = payload.get("words")
+    if gate == "A" and "map" in ask:
+        groups = {group["id"]: group for group in ask["groups"]}
+        notes = []
+        for key, pick in picked.items():
+            if key.startswith(("tile:", "gap:")) and pick["optionId"] != "right":
+                group = groups[key]
+                option = next((option for option in group["options"] if option["id"] == pick["optionId"]), {})
+                label = option.get("label", "Other")
+                text = pick["text"] or words or option.get("means", label)
+                notes.append(f"{key} · {group['question']} · {label} · {text}")
+        if notes:
+            return {**payload, "words": "\n".join(filter(None, [words, *notes]))}
+        if not words and all(key.startswith("tile:") and pick["optionId"] == "right"
+                             for key, pick in picked.items()):
+            return {**payload, "partial": True}
+    if gate in {"C", "Walk decision"}:
+        frames = [row for row in ask.get("frames", ())
+                  if picked.get(row["id"], {}).get("optionId") == "other"]
+        if frames or picked.get(chat.ROUND, {}).get("optionId") == chat.REVISE:
+            ids = (words or "").replace(",", " ").split()
+            valid = {row["id"] for row in release(store, item["subject"])["items"] if row["fixable"]}
+            if not (ids or frames) or not set(ids) <= valid:
+                raise ValueError("Choose current item IDs marked Fix these.")
+            if frames:
+                choices = [row for row in selections if row["groupId"] != chat.ROUND]
+                return {"selections": [{"groupId": chat.ROUND, "optionId": chat.REVISE}, *choices],
+                        "words": " ".join([*ids, *(row["id"] for row in frames)]),
+                        "direction": "\n".join(
+                            f"{row['id']} · {picked[row['id']]['text']}" for row in frames),
+                        "targets": [{"id": row["id"], "observation": row["observation"],
+                                     "stories": [row["story"]], "fixable": True} for row in frames]}
+    if gate == "Mockups":
+        files = item["subject"].get("mock_files", {})
+        if any(pick["optionId"] in files and not mock(store, item, pick["optionId"])
+               for pick in selections):
+            raise ValueError("That preview is missing. Choose another option or use Other.")
+    return payload
+
+
+def submit(store, request, words, reply_id, selections, legacy, refusal):
+    """Reserve the owner's exact payload once, before the controller consumes it."""
+    payload = {}
+    if words is not None:
+        payload["words"] = words
+    if selections is not None:
+        payload["selections"] = selections
+    with store.transaction():
+        if reply_id and (entry := submission(store, request, reply_id)):
+            if entry[1]["payload"] != payload:
+                raise refusal("This replyId was used for different content.")
+            return receipt(store, entry), False
+        cursor = store.cursor()
+        current = cursor.decision if cursor.state not in TERMINAL else None
+        accepted = chat.accepted_release(store) if (
+            not current and store.read(cursor.kickoff).get("mode") == chat.MODE) else None
+        if request != (current or accepted):
+            return {"status": "stale", "currentRequest": current, "state": cursor.state}, False
+        item = store.read(current or store.read(accepted)["request"])
+        if "ask" not in item or not bound(store, item) or decisions.retired_owner_question(store, item):
+            return {"status": "stale", "currentRequest": current, "state": cursor.state}, False
+        prior = submission(store, request)
+        if prior and not folded(store, prior[1], prior[0]):
+            return {**receipt(store, prior), "status": "occupied"}, False
+        if legacy and legacy["request"] == request and not legacy_folded(store, legacy):
+            raise refusal("A chat reply is still pending. Use resume.")
+        if words is not None and not words.strip():
+            raise refusal("Enter your own words or select an offered option.")
+        groups = item.get("ask", {}).get("groups")
+        wire = payload
+        if groups is None or accepted:
+            if words is None or selections is not None:
+                raise refusal("Relay the owner's words for this request.")
+        elif selections is not None:
+            try:
+                wire = normalise(store, item, payload)
+            except ValueError as error:
+                raise refusal(str(error)) from error
+        if not payload:
+            raise refusal("Relay the owner's words or selected options.")
+        if groups is not None and not reply_id:
+            raise refusal("Use a stable replyId with the grouped reply.")
+        envelope = {"request": request, "replyId": reply_id or str(uuid4()), "payload": payload,
+                    "revision": item["subject"].get("lead2_revision"), "state": cursor.state}
+        if wire != payload:
+            envelope["wire"] = wire
+        ref = store.record(SUBMISSION, envelope)
+        return receipt(store, (ref, envelope)), True
+
+
+def legacy_folded(store, envelope):
+    if "replyId" in envelope:
+        return chat.reply_receipt(store, envelope["request"], envelope["replyId"])
+    return any(row["request"] == envelope["request"] and row["words"] == envelope["words"]
+               for _, _, row in store.records("user_words"))
+
+
+def deliver(store, request):
+    ref = request["request"]
+    if (entry := submission(store, ref)) and not folded(store, entry[1], entry[0]):
+        envelope = entry[1]
+        return {"request": ref, "replyId": envelope["replyId"], **envelope.get("wire", envelope["payload"])}
+    return None
+
+
+def mock(store, item, option):
+    name = item["subject"].get("mock_files", {}).get(option)
+    root = (Path(store.cursor().scratch) / "design").resolve()
+    if name and Path(name).name == name:
+        path = (root / name).resolve()
+        if path.parent == root:
+            return desktop.read_mock(path).strip()
+    return ""

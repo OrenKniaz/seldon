@@ -471,6 +471,9 @@ def decide(store, provider, user):
     words = user({"request": ref, **item})
     if "groups" in item["ask"]:
         return decide_round(store, provider, ref, item, words)
+    reply = words if isinstance(words, dict) and words.get("replyId") and "words" in words else None
+    if reply:
+        words = reply["words"]
     scripted = store.read(cursor.kickoff)["setup"].get("scriptedUser", False)
     input_owner = item["subject"].get("inputOwner")
     worker_question = item["subject"].get("workerQuestion")
@@ -483,8 +486,12 @@ def decide(store, provider, user):
                        and ((b["subject"].get("inputOwner") == input_owner
                              and b["subject"].get("failure") == item["subject"]["failure"])
                             or (worker_question and b["subject"].get("workerQuestion") == worker_question))]
-    raw = store.record("user_words", {"request": ref, "words": words, "origin": item["origin"]})
+    observed = {"request": ref, "words": words, "origin": item["origin"]}
+    if reply:
+        observed["replyId"] = reply["replyId"]
+    raw = None if reply else store.record("user_words", observed)
     direction, interpretation = str(words), None
+    why = None
     if isinstance(words, dict):
         if (set(words) != {"request", "subject", "choice"} or words["request"] != ref
                 or words["subject"] != item["subject"]
@@ -519,23 +526,30 @@ def decide(store, provider, user):
             interpretation, _ = inference.call(store, provider, question,
                 consume=consume, field="choice")
             picked, choice, effect = (selection[k] for k in ("picked", "choice", "effect"))
-            if effect is None:
-                if not input_owner:
-                    with store.transaction():
-                        store.cursor(replace(store.cursor(), failure=selection["why"]))
-                raise Waiting()
+            if effect is None and not input_owner:
+                why = selection["why"]
         else:
             choice, effect = picked["label"], picked["effect"]
         if picked:
             direction = picked["label"] + ": " + picked["means"]
-    if effect in ("pause", "direction") or (input_owner and effect == "direct" and
+    if effect in (None, "pause", "direction") or (input_owner and effect == "direct" and
             (words in prior_words or choice != "Other" and not (
                 item["subject"].get("builderStalled") or item["subject"].get("leadRecovery")))):
+        if reply or why is not None:
+            with store.transaction():
+                current = store.cursor()
+                if current.decision == ref:
+                    if reply:
+                        store.record("user_words", {**observed, "rejected": True})
+                    if why is not None:
+                        store.cursor(replace(current, failure=why))
         raise Waiting()  # Keep the displayed request and step intact for a later answer.
     with store.transaction():
         cursor = store.cursor()
         if cursor.decision != ref:
             raise ValueError("Decision changed; obtain a fresh response")
+        if reply:
+            raw = store.record("user_words", observed)
         directed = (store.record("decision_direction", {"words": direction, "verbatim": raw})
                     if effect == "direct" and direction != str(words) else raw)
         approval = store.record("approval", {"request": ref, "subject": item["subject"],

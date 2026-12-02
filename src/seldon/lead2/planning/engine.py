@@ -2,14 +2,14 @@
 
 from functools import partial
 
-from seldon.shared import inference
+from seldon.shared import inference, owner_cards
 from seldon.shared.answers import ConsumptionFailure
 from .planner_check import check_context
 from seldon.shared.processes import reconcile_call
 from seldon.shared.questions import AnswerRejected
 from seldon.shared.states import TERMINAL
 from seldon.lead2.common import chat
-from . import correction, prompts, release_change
+from . import correction, dream_map, prompts, release_change
 from seldon.lead2.store.contracts import typed_reply
 from seldon.lead2.store.graph import review_issues
 from .planning_answers import _answer
@@ -42,7 +42,9 @@ def step(store, provider, user):
 def _plan(store, spec, provider, cursor):
     reconcile_call(store)
     snapshot = spec.snapshot()
-    kickoff = store.read(cursor.kickoff)["words"]
+    initial = store.read(cursor.kickoff)
+    kickoff = initial["words"]
+    cards = owner_cards.enabled_for(store)
     if not snapshot.revision:
         _add_words(spec, snapshot.revision, kickoff, "Record the initial brief")
         snapshot = spec.snapshot()
@@ -61,6 +63,11 @@ def _plan(store, spec, provider, cursor):
     facts = {"Earlier replies": quoted_replies, "Owner's chosen size": size}
     if kind == "LEAD2-ALIGN" and cursor.vision:
         facts["Previous questions and options"] = store.read(cursor.vision)["answer"]["questions"]
+        if cards and (prior_map := dream_map.latest(store)):
+            facts["Previous dream map"] = prior_map
+            facts["Owner map selections by ID"] = [
+                pick for _, _, row in store.records("user_words") for pick in row.get("selections", [])
+                if pick["groupId"].startswith(("tile:", "gap:"))]
     elif cursor.leadPlan and kind != "LEAD2-ALIGN":
         plan = store.read(cursor.leadPlan)
         handles = {ref: label for label, ref in refs.items()}
@@ -89,7 +96,8 @@ def _plan(store, spec, provider, cursor):
         look = _prompt_facts(store, cursor, kind, facts)
         context = check_context(spec, snapshot, refs, requested)
         consume = partial(_propose, store, spec, snapshot, size=size, context=context, look=look)
-    question = prompts.question(kind, kickoff, proposal, **{k: v for k, v in facts.items() if v})
+    question = prompts.question(kind, kickoff, proposal, owner_cards=cards,
+                                **{k: v for k, v in facts.items() if v})
     question["renderContext"]["answerCheck"] = context
     try:
         inference.call(

@@ -16,6 +16,20 @@ from seldon.shared.providers import ROLES, Codex, ProviderFailure
 from seldon.shared.run import Run
 
 
+def card_map():
+    return {
+        "roles": [{"id": "staff", "label": "Staff"}, {"id": "lead", "label": "Shift lead"}],
+        "moments": [{"id": "normal", "label": "A normal shift"}],
+        "tiles": [{"id": "check", "role": "staff", "moment": "normal", "label": "Check the live count"},
+                  {"id": "handoff", "role": "lead", "moment": "normal", "label": "Hand over the count"}],
+        "links": [{"id": "shared", "source": "check", "target": "handoff", "label": "Both see the same count"}],
+        "gaps": [{"id": "offline", "role": "staff", "moment": "failure", "label": "What if Wi-Fi drops?",
+                  "options": [{"id": "keep", "label": "Keep the last count",
+                               "price": {"text": "Adds a replay check", "estimated": True}}]}],
+        "outOfScope": [{"id": "pay", "label": "Payments"}],
+    }
+
+
 @pytest.mark.fast
 @pytest.mark.parametrize("route", ["live-walk", "replay", "unverified-replay"])
 def test_fresh_lead_foreground_stall_journey(tmp_path, monkeypatch, route):
@@ -63,14 +77,16 @@ def test_fresh_lead_day_two_keeps_prior_behavior_on_the_changed_build(tmp_path, 
     def script(workspace, name, selector, text, diagnostic):
         path = workspace / "checks/walk" / name
         path.parent.mkdir(parents=True, exist_ok=True)
+        capture = f"await shot({json.dumps(Path(name).stem)});" if accepted else ""
         path.write_text(f"""
 const fs = require('node:fs');
 const assert = require('node:assert/strict');
 const browser = require('../kit/browser.cjs');
 const html = fs.readFileSync('board.html', 'utf-8');
-module.exports = () => browser('data:text/html,' + encodeURIComponent(html), async ({{page}}) => {{
+module.exports = () => browser('data:text/html,' + encodeURIComponent(html), async ({{page, shot}}) => {{
   assert.equal(await page.locator({json.dumps(selector)}).textContent(), {json.dumps(text)},
                {json.dumps(diagnostic)});
+  {capture}
 }}, {{viewports: [{{width: 390, height: 844}}]}});
 """, encoding="utf-8")
 
@@ -86,7 +102,8 @@ module.exports = () => browser('data:text/html,' + encodeURIComponent(html), asy
                         size_reason="One board", idea_sentence=[1],
                         person=[dict(ref="staff", role="Staff"), dict(ref="manager", role="Manager")],
                         story=[dict(ref="board", story="See the current count", title="Current board")],
-                        link=[dict(source=ref, targets=["board"]) for ref in ("brief", "staff", "manager")])
+                        link=[dict(source=ref, targets=["board"]) for ref in ("brief", "staff", "manager")],
+                        **({"map": card_map()} if accepted else {}))
         if kind == "LEAD2-SPEC":
             if "Release change" in facts:
                 assert facts["Release change"] == change
@@ -168,7 +185,9 @@ module.exports = () => browser('data:text/html,' + encodeURIComponent(html), asy
                            script="export.cjs",
                            coverage=[dict(**target, owner_path=True) for target in targets if target["promise"] == added])
         def observed(row):
-            return dict(screenshot="", wrong_or_lost_result=row["outcome"] == "broken",
+            name = Path(row["script"]).stem + "-390.png"
+            return dict(screenshot=name if accepted and (evidence / name).is_file() else "",
+                        wrong_or_lost_result=row["outcome"] == "broken",
                         wrong_result_why=row["reason"], **{"coverage": [], **row})
         return dict(stories=[observed(dict(story=story, **verdict))], notes=list(map(observed, notes)),
                     untried=untried, guide_path="")
@@ -188,6 +207,7 @@ module.exports = () => browser('data:text/html,' + encodeURIComponent(html), asy
             raise Waiting()
         return dict(request=item["request"], replyId=item["gate"], selections=[
             dict(groupId=group["id"], optionId=group["default"]) for group in item["ask"]["groups"]
+            if not group["id"].startswith(("tile:", "gap:"))
         ])
 
     def queued(item):
@@ -202,7 +222,8 @@ module.exports = () => browser('data:text/html,' + encodeURIComponent(html), asy
             assert not row.failure, run.store.records("lead2_fault")
             return row
 
-    with closing(Run(product, tmp_path / "workers", "Keep a count visible.", {}, provider, initial,
+    setup = {"ownerCards": True} if accepted else {}
+    with closing(Run(product, tmp_path / "workers", "Keep a count visible.", setup, provider, initial,
                      mode="lead2")) as run:
         assert run.run().state == "C", run.store.records("lead2_fault")
         initial_pins = SpecStore(run.store).pins()
@@ -276,6 +297,30 @@ print(json.dumps(state(sys.argv[1])))
     unverified, = [row for row in final["releaseNotes"]["items"] if row["section"] == "unverified"]
     assert [row["text"] for row in unverified["observed"]] == ["The export button is visible."]
     assert unverified["byRole"] == {"Manager": ["Read the populated board"], "Staff": ["Read the populated board"]}
+    if accepted:
+        from seldon.shared import owner_cards
+
+        monkeypatch.setenv("SELDON_ON", "cards")
+        monkeypatch.setenv("SELDON_HOME", str(tmp_path / "settings"))
+        server = frontdoor.server()
+        card = public("state")["card"]
+        frame = next(row for row in card["frames"] if "export" in row["caption"].lower())
+        assert "Manager/Staff — Read the populated board" in card["proposal"]
+        assert frame["observation"] == unverified["observed"][0]["id"]
+        assert f"The export button is visible. [{frame['observation']}]" in card["proposal"]
+        image, = asyncio.run(server.read_resource(frame["uri"]))
+        assert image.mime_type == "image/png" and image.content.startswith(b"\x89PNG")
+        submitted = public("answer", request=card["request"], replyId="marked-frame", selections=[
+            {"groupId": "round", "optionId": "revise"},
+            {"groupId": frame["id"], "optionId": "other", "text": "Bring the Export button above the count."}])
+        with closing(Run.reopen(product, provider, None)) as run:
+            run.user = lambda item: owner_cards.deliver(run.store, item)
+            assert run.step() == "L2-READY"
+            _, _, repair = run.store.records("lead2_walk_repair")[-1]
+            assert repair["observations"] == {frame["id"]: frame["observation"]}
+            assert repair["stories"] == [frame["story"]]
+            assert "Bring the Export button above the count." in repair["direction"]
+        assert public("state", request=card["request"])["receipt"]["id"] == submitted["id"]
 
 
 @pytest.mark.fast
@@ -811,6 +856,7 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
              "I'll check the physical label printer later.")
     calls = []
     delivery = "Complete product" if loose_answer and not build_reply else "Check in and recover a coat"
+    card_case = not loose_answer and review_reply == "button"
     later_delivery = "Recover claims on a replacement tablet"
     final_delivery = "Look up a lost claim"
     build_order = [delivery, later_delivery, final_delivery] if build_reply else [delivery]
@@ -899,6 +945,9 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
                 owner_reply = "Share a live list" if count == 2 else other
                 assert facts["Owner's chosen size"] == ("medium" if loose_answer else "small")
                 assert owner_reply in facts["Earlier replies"]
+                if card_case and count == 2:
+                    assert {"groupId": "gap:offline", "optionId": "other",
+                            "text": "Keep the last count while Wi-Fi is down."} in facts["Owner map selections by ID"]
                 assert any(row["alternative"] == "Use a separate list"
                            for row in facts["Previous questions and options"])
                 sources += [block.splitlines()[0] for block in facts["Earlier replies"].split("\n\n")]
@@ -1069,6 +1118,13 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
                          result=f"The receipt still finds it {place} after a restart", not_met_if=node["not_met_if"])
                     for option, place in options
                 ]
+        fields = q["schema"]["properties"]["answer"]["properties"]
+        if "map" in fields:
+            answer["map"] = card_map()
+            answer["map"]["outOfScope"].append({"id": "private", "label": "C:/private/venue.txt"})
+        if "delivery_prices" in fields:
+            answer["delivery_prices"] = [
+                {"story": story, "price": {"text": "One local restart check", "estimated": True}}]
         return json.dumps({"answer": answer})
 
     class Planner:
@@ -1096,6 +1152,8 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
 
         scoped.setattr(frontdoor, "spawn", frontdoor.state)
         scoped.setattr(status_page, "links", lambda _: {})
+        if card_case:
+            scoped.setenv("SELDON_ON", "cards")
         started = asyncio.run(frontdoor.server(lambda: {
             "scriptedUser": True, "userOrigin": "scripted journey",
         }).call_tool("start", {"dream": dream, "folder": str(product)}))
@@ -1113,6 +1171,11 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
                 # Use the chat tool to prove that grouped ingress preserves both selection and exact words.
                 side = frontdoor.side(product)
                 side.mkdir(exist_ok=True)
+                if card_case and name == "list":
+                    sent = card_tool("answer", run=str(product), **envelope, words=words)
+                    assert sent["status"] == "submitted"
+                    run.user = lambda request: owner_cards.deliver(run.store, request)
+                    return displayed
                 result = asyncio.run(frontdoor.server().call_tool(
                     "answer", {"run": str(product), **envelope, "words": words},
                 ))
@@ -1128,7 +1191,41 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
         assert run.step() == "A"
         spec = SpecStore(run.store)
         assert not spec.pins()  # Planner recommended alignment in the first round.
-        first = reply("list", ("q1", "o1", {}), ("size", "medium" if loose_answer else "small", {}),
+        if card_case:
+            from seldon.lead2.pages.status_read import status as read_pane
+            from seldon.shared import owner_cards
+
+            with monkeypatch.context() as scoped:
+                scoped.setenv("SELDON_ON", "cards")
+                scoped.setenv("SELDON_HOME", str(tmp_path / "settings"))
+                app = frontdoor.server()
+
+                def card_tool(name, **kwargs):
+                    result = asyncio.run(app.call_tool(name, kwargs))
+                    assert not result.is_error
+                    return result.structured_content
+
+                before = card_tool("state", run=str(product))
+                offer = before["card"]
+                assert offer["kind"] == "map" and offer["map"]["gaps"][0]["id"] == "offline"
+                pane_map = read_pane(run.store)["dreamMap"]
+                assert pane_map["svg"] == offer["map"]["grid"]
+                assert pane_map["outOfScope"] == offer["map"]["outOfScope"] == [
+                    {"id": "pay", "label": "Payments"}, {"id": "private", "label": "[local reference]"}]
+                before_layout = run.store.records()
+                assert card_tool("card_layout", run=offer["run"], layout="four") == {"layout": "four"}
+                assert card_tool("state", run=offer["run"])["living"]["layout"] == "four"
+                assert run.store.records() == before_layout
+                result = card_tool("answer", run=offer["run"], request=offer["request"], replyId="confirmed-tile",
+                                   selections=[{"groupId": "tile:check", "optionId": "right"}])
+                assert result["status"] == "submitted"
+                run.user = lambda request: owner_cards.deliver(run.store, request)
+                assert run.step() == "A"
+                renewed = card_tool("state", run=offer["run"])["card"]
+                assert renewed["request"] != offer["request"]
+                assert renewed["retained"][0]["optionId"] == "right"
+        gap = (("gap:offline", "other", {"text": "Keep the last count while Wi-Fi is down."}),) if card_case else ()
+        first = reply("list", ("q1", "o1", {}), ("size", "medium" if loose_answer else "small", {}), *gap,
                       words="Share a live list")
         assert first["ask"]["groups"][0]["options"][-1]["label"] == "Other"
         assert [o["label"] for o in first["ask"]["groups"][0]["options"]] == [
@@ -1156,7 +1253,7 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
             run.step()
         assert not spec.pins()
         a = reply("vision lock", ("round", "approve", {}))
-        assert [g["id"] for g in a["ask"]["groups"]] == ["round"]
+        assert [g["id"] for g in a["ask"]["groups"] if not g["id"].startswith(("tile:", "gap:"))] == ["round"]
         assert a["subject"]["size"] == ("medium" if loose_answer else "small")
         assert run.step() == ("L2-STACK" if loose_answer else "L2-SPEC")
         run.close()
@@ -1263,11 +1360,53 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
         assert "B" not in spec.pins()
         story = next(key for key in groups if key.startswith("priority-"))
         assert groups[story]["default"] == "must"
-        waiting = reply("spec lock", ("round", "approve", {}), (story, "should", {}))
+        if card_case:
+            from seldon.shared import owner_cards
+
+            waiting = frontdoor.state(product)["waitingFor"]
+            with monkeypatch.context() as scoped:
+                scoped.setattr("seldon.lead2.pages.status_page.links", lambda _: {})
+                scoped.delenv("SELDON_ON", raising=False)
+                plain = asyncio.run(frontdoor.server().call_tool("state", {"run": str(product)}))
+                assert json.loads(plain.content[0].text) == frontdoor.state(product)
+            monkeypatch.setenv("SELDON_ON", "cards")
+            app = frontdoor.server()
+
+            def call(name, **kwargs):
+                result = asyncio.run(app.call_tool(name, kwargs))
+                assert not result.is_error
+                return result.structured_content
+
+            shown = call("state", run=str(product))["card"]
+            assert shown["request"] == waiting["request"] and shown["subject"]["plan"] == waiting["subject"]["plan"]
+            assert shown["proposal"] == waiting["ask"]["proposal"]
+            assert shown["prices"][0]["estimated"] and shown["prices"][0]["text"] == "One local restart check"
+            assert [[o["id"] for o in g["options"]] for g in shown["groups"]] == [
+                [o["id"] for o in g["options"]] for g in waiting["ask"]["groups"]]
+            args = dict(run=shown["run"], request=shown["request"], replyId="spec lock", selections=[
+                {"groupId": "round", "optionId": "approve"}, {"groupId": story, "optionId": "should"}])
+            submitted = call("answer", **args)
+            assert submitted["status"] == "submitted"
+            assert call("answer", **args) == submitted
+            competing = call("answer", run=str(product), request=shown["request"],
+                             replyId="competing chat answer", words="Hold the plan.")
+            assert competing["id"] == submitted["id"] and competing["status"] == "occupied"
+            run.user = lambda request: owner_cards.deliver(run.store, request)
+        else:
+            waiting = reply("spec lock", ("round", "approve", {}), (story, "should", {}))
         assert expected_result in waiting["ask"]["proposal"]
         assert waiting["ask"]["retained"][0]["label"] == "Show me this working"
         assert "### Demonstrations\n- Delivery 1" in waiting["ask"]["proposal"]
         assert run.step() == "L2-READY"
+        if card_case:
+            recorded = call("answer", **args)
+            assert recorded["id"] == submitted["id"] and recorded["disposition"] == "approve"
+            assert call("state", run=shown["run"], request=shown["request"])["receipt"] == recorded
+            before_stale = run.store.records()
+            assert call("answer", **{**args, "replyId": "late click"})["status"] == "stale"
+            assert run.store.records() == before_stale
+            assert len([row for _, _, row in run.store.records("user_words")
+                        if row["request"] == shown["request"]]) == 1
         cursor = run.store.cursor()
         run.close()
         assert cursor.state == "L2-READY"

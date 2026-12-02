@@ -1,0 +1,63 @@
+/* Seldon owner cards. Set data-theme on the document or card root. */
+:root, [data-theme="dark"] {
+  color-scheme: dark;
+  --sd-canvas: #0b1119;
+  --sd-surface: #131d28;
+  --sd-raised: #1a2735;
+  --sd-inset: #101923;
+  --sd-ink: #f4efe5;
+  --sd-secondary: #c0c6ca;
+  --sd-muted: #a1acb5;
+  --sd-line: #34414d;
+  --sd-control-line: #63717c;
+  --sd-accent: #ecc17b;
+  --sd-accent-ink: #251b0e;
+  --sd-accent-wash: #30291f;
+  --sd-question: #f1c787;
+  --sd-focus: #ffdc9d;
+  --sd-shadow: 0 16px 55px #03070d30;
+  --sd-serif: Georgia, "Times New Roman", serif;
+  --sd-sans: "Segoe UI", -apple-system, BlinkMacSystemFont, Arial, sans-serif;
+  --sd-mono: "Cascadia Mono", Consolas, "Liberation Mono", monospace;
+  --sd-label: .6875rem;
+  --sd-small: .8125rem;
+  --sd-body: .9375rem;
+  --sd-heading: clamp(1.7rem, 4cqi, 2.1rem);
+  --sd-display: clamp(2.65rem, 7cqi, 4rem);
+  --sd-leading: 1.5;
+  --sd-s1: 4px;
+  --sd-s2: 8px;
+  --sd-s3: 12px;
+  --sd-s4: 16px;
+  --sd-s5: 24px;
+  --sd-s6: 32px;
+  --sd-s7: 48px;
+  --sd-radius-sm: 6px;
+  --sd-radius: 10px;
+  --sd-radius-card: 18px;
+  --sd-pill: 999px;
+  --sd-fast: 150ms;
+  --sd-pulse: 3.8s;
+  --sd-ease: ease-in-out;
+}
+[data-theme="light"] {
+  color-scheme: light;
+  --sd-canvas: #f2efe7;
+  --sd-surface: #fffcf6;
+  --sd-raised: #f2eee5;
+  --sd-inset: #f8f5ed;
+  --sd-ink: #242a2e;
+  --sd-secondary: #474f54;
+  --sd-muted: #5c6569;
+  --sd-line: #d6d1c6;
+  --sd-control-line: #89877d;
+  --sd-accent: #825018;
+  --sd-accent-ink: #fffaf0;
+  --sd-accent-wash: #f8ecd7;
+  --sd-question: #704414;
+  --sd-focus: #81470d;
+  --sd-shadow: 0 16px 55px #56452c0c;
+}
+@media (prefers-reduced-motion: reduce) {
+  :root, [data-theme] { --sd-fast: 0s; --sd-pulse: 0s; }
+}

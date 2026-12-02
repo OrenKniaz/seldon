@@ -1,6 +1,8 @@
 """C20: assemble the read-only status payload for the Plan, Walk and Proof tabs."""
 
 from seldon.lead2.planning.prompts import idea_sentences
+from seldon.lead2.planning import dream_map
+from seldon.shared.owner_card_text import clean
 from .status_common import BUILD_STATES, _idea, _name
 from .status_common import HOME_STAGES as HOME_STAGES
 from .status_look import read_look
@@ -54,6 +56,7 @@ def status(store):
         else None
     )
     proof = read_proof(store, spec, revision, run)
+    expanded = clean(dream_map.latest(store), store)
     return {
         "idea": idea,
         "frames": frames,
@@ -62,6 +65,8 @@ def status(store):
         "mockups": read_look(store, cursor, decision),
         "releaseNotes": proof["notes"] if proof and run else None,
         "proof": proof,
+        **({"dreamMap": {"svg": dream_map.svg(expanded), "outOfScope": expanded["outOfScope"]}}
+           if expanded else {}),
         "trace": {ref: _rows(spec, ref, cursor.candidate) for ref in {f["revision"] for f in frames}},
     }
 

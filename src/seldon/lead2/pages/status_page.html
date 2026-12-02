@@ -316,6 +316,13 @@ body[data-view=walk] .panels{display:flex;flex-direction:column}
  .walk-ladder small{font-size:10px;overflow-wrap:anywhere}
  #proofOverview{display:none}
 }
+#dreamMapPanel .dream-svg{width:100%;min-width:620px;display:block}
+#dreamMapPanel .dream-scroll{overflow:auto}
+#dreamMapPanel .map-tile rect{fill:var(--panel,#202a36);stroke:currentColor;stroke-opacity:.35}
+#dreamMapPanel .map-gap rect{fill:none;stroke:#b67b2b;stroke-dasharray:5 3;stroke-opacity:1}
+#dreamMapPanel text{fill:currentColor;font:14px system-ui,sans-serif}
+#dreamMapPanel .map-label{font-weight:650}
+#dreamMapPanel .map-arrow{fill:none;stroke:#b67b2b}
 </style></head><body>
 <header>
   <div class="brand"><a class="brand-link" href="../"><span class="mark" aria-hidden="true">S</span>seldon</a><a class="all-plans" href="../">← All plans</a><small id="identity"></small></div>
@@ -348,6 +355,8 @@ body[data-view=walk] .panels{display:flex;flex-direction:column}
   </div>
   <div class="runline"><span class="clock" id="clock" title="Step of the recorded run"></span><span id="say"></span><button type="button" id="live" hidden>Live</button></div>
   <input type="range" class="runbar" id="t" min="0" max="0" value="0" aria-label="Replay position">
+  <details class="panel" id="dreamMapPanel" hidden><summary>Dream map</summary>
+    <div class="dream-scroll"></div><p class="dream-shelf"></p></details>
   <div id="body"></div>
   <div class="legend"><span><i style="background:var(--wire2)"></i>Planned</span><span><i style="background:var(--blue)"></i>Building · checked</span><span><i style="background:var(--gold);box-shadow:0 0 6px var(--glow)"></i>Proven by the walker</span><span><i style="background:var(--red)"></i>Bug found</span><span id="legendHint">Click a feature to open it</span></div>
 </section>
@@ -1094,6 +1103,13 @@ function render() {
   if (walkView) { showWalk(); showTime(data.timeCost); return; }
   showProof(rows);
   if (proofView) return;
+  const dream = $("#dreamMapPanel");
+  dream.hidden = !data.dreamMap;
+  if (data.dreamMap) {
+    dream.querySelector(".dream-scroll").innerHTML = data.dreamMap.svg;
+    const excluded = data.dreamMap.outOfScope.map(item => item.label);
+    dream.querySelector(".dream-shelf").textContent = excluded.length ? "Not in this dream · " + excluded.join(", ") : "";
+  }
   $("#clock").textContent = `${i + 1} / ${data.frames.length}`;
   $("#playBuild").hidden = Boolean(timer) || !data.frames.some(frame => frame.stage === 6);
   $("#say").textContent = reachable ? say(i, m) : "Live status unavailable";

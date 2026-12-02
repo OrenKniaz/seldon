@@ -6,6 +6,8 @@ from seldon.shared.questions import labelled
 from seldon.shared.schema import REFS, TEXT, array, choice, obj
 from seldon.lead2.store.contracts import OPTION_FIELDS, SPEC_EDITS, SPEC_STORY, TITLE, YES_NO
 from seldon.lead2.store.graph import CONTEXT, LINEAGE
+from .dream_map import MAP
+from .prices import DELIVERY_PRICES
 
 SIZES = {"micro": "Minutes of agent work.", "small": "An hour or two of agent work.",
          "medium": "Days of agent work across sessions.", "big": "Weeks or months of agent work."}
@@ -102,7 +104,7 @@ off-machine restore in their field checks with the actual setup required. Do not
 hosted proof. For setup now, surface any missing prerequisite as a concrete owner choice before B.
 Report changed access rows only, or [] to keep them."""
 
-def question(kind, words, current, *, qualification=None, **facts):
+def question(kind, words, current, *, qualification=None, owner_cards=False, **facts):
     if qualification:
         fields = dict(amendments=array(obj(ref=TEXT, result=TEXT, not_met_if=TEXT)),
                       assumptions=array(obj(ref=TEXT, decision=TEXT)), retire=REFS, owner_answer=TITLE,
@@ -132,6 +134,13 @@ def question(kind, words, current, *, qualification=None, **facts):
             fields = STACK["properties"]
         elif kind == "LEAD2-ALIGN":
             fields = ALIGN["properties"]
+            if owner_cards:
+                fields = {**fields, "map": MAP}
+                prompt += ("\nMap the whole dream by role and the ordered moments setup, normal, failure and "
+                           "growth. Use stable IDs from the prior map for the same people, tiles and gaps. "
+                           "Link tiles for real handoffs and shared data. Put missing or uncertain steps in gaps, "
+                           "with a recommended option first and each option's price. Put deliberate exclusions "
+                           "on the outOfScope shelf. Keep each tile short and each concept in one place.")
             facts["Size choices by agent effort"] = SIZES
             facts["Numbered sentences from the brief"] = dict(enumerate(idea_sentences(words), 1))
         else:
@@ -142,7 +151,14 @@ def question(kind, words, current, *, qualification=None, **facts):
             fields = {**extra, **SPEC_EDITS, "access": ACCESS}
             if kind == "LEAD2-SPEC":
                 fields.update(story=SPEC_STORY, build_order=DELIVERY)
+                if owner_cards:
+                    fields["delivery_prices"] = DELIVERY_PRICES
+                    prompt += ("\nAttach a delivery price to each story by ref. State the practical consequence "
+                               "for delivery or verification. Mark any time or work forecast as estimated.")
             prompt = "\n\n".join((prompt, PROMISE_GUIDE, EDIT_GUIDE))
+        if owner_cards:
+            prompt += ("\nGive each owner option a concrete consequence in its means field. "
+                       "Explicitly label any forecast in means as an estimate.")
     return {"kind": kind, "execution": {}, "schema": obj(answer=obj(reason=TEXT, **fields)),
             "renderContext": {"lead2": True},
             "prompt": prompt,

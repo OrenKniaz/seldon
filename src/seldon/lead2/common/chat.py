@@ -152,7 +152,9 @@ def _show_attempt(store, cursor, result, attempts):
     actor = ("builder" if cursor.state == READY else "walker" if cursor.state == WALK else
              "reviewer" if cursor.state == "L2-REVIEW" and not cursor.requestedChange else "planner")
     if cursor.state in ("ALIGN", "A"):
-        round_number = 1 + sum(r["gate"] == "A" for _, _, r in store.records("decision_request"))
+        expansions = {r.get("ask", {}).get("expansion", ref)
+                      for ref, _, r in store.records("decision_request") if r["gate"] == "A"}
+        round_number = 1 + len(expansions)
         result["reason"] = f"The planner is working on round {round_number}."
     else:
         result["reason"] = f"The {actor} is working."
@@ -217,9 +219,10 @@ def gate_group(gate, *, recommend=True):
     return group(ROUND, "How should we continue?", choices if recommend else choices[::-1])
 
 
-def request(store, gate, revision, groups, *, proposal, summary, **subject):
+def request(store, gate, revision, groups, *, proposal, summary, details=None, **subject):
     decisions.request(store, gate, {"lead2_revision": revision, **subject},
-                      ask={"proposal": proposal, "delta": summary, "groups": groups, "retained": []})
+                      ask={"proposal": proposal, "delta": summary, "groups": groups, "retained": [],
+                           **(details or {})})
 
 
 def read_reply(store, user, ref, item):

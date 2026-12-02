@@ -10,7 +10,7 @@ import time
 from contextlib import contextmanager
 from functools import wraps
 from pathlib import Path
-from typing import NotRequired, TypedDict
+from typing import Literal, NotRequired, TypedDict
 
 from . import decisions, providers
 from seldon.orchestrator import lead
@@ -48,11 +48,11 @@ def side(run):
 
 
 @contextmanager
-def opened(run):
+def opened(run, *, readonly=False):
     project = Path(run).resolve()
     if not (project / ".seldon/state.sqlite3").is_file():
         raise Refusal("Unknown folder; start a run first")
-    store = Store(project)
+    store = Store(project, readonly=readonly)
     try:
         yield store
     finally:
@@ -184,6 +184,9 @@ def save_answer(path, response):
 
 
 def drive(run):
+    from . import owner_cards
+
+    cards = owner_cards.enabled()
     root = side(run)
     for key in ("TEMP", "TMP", "TMPDIR"):
         os.environ[key] = str(root / "temp")
@@ -193,6 +196,10 @@ def drive(run):
     provider = providers.Provider(root / "calls", setup)
 
     def user(request):
+        if cards:
+            with opened(run, readonly=True) as store:
+                if (response := owner_cards.deliver(store, request)) is not None:
+                    return response
         answer = root / "answer.json"
         response = read_answer(answer)
         if response and response["request"] == request["request"]:
@@ -226,12 +233,20 @@ def drive(run):
 def server(setup=None):
     from mcp.server import MCPServer
     from mcp.server.mcpserver.exceptions import ToolError
+    from mcp.types import CallToolResult, TextContent, ToolAnnotations
 
+    from . import card_run, owner_card_views, owner_cards
+    from .owner_card_text import clean
+
+    cards_enabled = owner_cards.enabled()
     app = MCPServer("seldon", instructions=(
         "Relay the user's dream through start. " + RELAY +
         " Show the statusPage and statusHome links when returned."
-        " Show state and its next sentence; all decisions happen in this chat."))
+        " Show state and its next sentence; all decisions happen in this chat." +
+        (" Show state to open the living run card. In four-card layout open state as a new tool result "
+         "when the owner moves to Dream and look, Plan, Build or Release." if cards_enabled else "")))
     from seldon.lead2.pages.status_page import links
+    views = owner_card_views.Views(app, opened, Refusal) if cards_enabled else None
 
     def tool(fn):
         @wraps(fn)
@@ -240,9 +255,9 @@ def server(setup=None):
                 return fn(*args, **kwargs)
             except Refusal as error:
                 raise ToolError(str(error)) from error
-        return app.tool()(relay)
+        meta = owner_card_views.BOTH if fn.__name__ == "answer" else owner_card_views.MODEL
+        return (app.tool(meta=meta) if views else app.tool())(relay)
 
-    @app.tool(name="state")
     def show_state(run: str, full_spec: bool = False):
         """Read the current run, its pending decision and its status page."""
         try:
@@ -252,6 +267,42 @@ def server(setup=None):
         if result.get("mode") == chat.MODE:
             result.update(links(Path(result["run"])))
         return result
+
+    if views:
+        @app.tool(name="card_layout", meta=owner_card_views.BOTH)
+        def card_layout(run: str, layout: Literal["one", "four"]) -> CallToolResult:
+            """Save the owner's card layout preference. Leave run decisions untouched."""
+            try:
+                with opened(views.path(run), readonly=True):
+                    result = {"layout": card_run.layout(layout)}
+                return CallToolResult(content=[TextContent(type="text", text=json.dumps(result))],
+                                      structuredContent=result)
+            except Refusal as error:
+                raise ToolError(str(error)) from error
+
+        @app.tool(name="state", meta=owner_card_views.PRESENTER, annotations=ToolAnnotations(readOnlyHint=True))
+        def card_state(run: str, full_spec: bool = False, request: str | None = None,
+                       replyId: str | None = None) -> CallToolResult:
+            """Read the run, current owner offer and any receipt for a displayed request."""
+            try:
+                value = views.state(run, request, replyId)
+                if request is None and not run.startswith("run-"):
+                    progress = state(run, full_spec)
+                    progress.pop("run", None)
+                    if "card" in value:
+                        progress.pop("waitingFor", None)
+                    with opened(run, readonly=True) as store:
+                        safe = clean(progress, store)
+                    summary = json.dumps(safe, ensure_ascii=False, indent=2)
+                else:
+                    summary = value["state"]
+            except Refusal as error:
+                raise ToolError(str(error)) from error
+            if offer := value.get("card"):
+                summary += "\n\n" + owner_card_views.describe(offer)
+            return CallToolResult(content=[TextContent(type="text", text=summary)], structuredContent=value)
+    else:
+        app.tool(name="state")(show_state)
 
     tool(pause)
 
@@ -267,6 +318,8 @@ def server(setup=None):
         person = {"scriptedUser": False, "userOrigin": "user's words relayed by the provider chat"}
         facts = {**providers.setup_facts(), **person} if setup is None else {**person, **setup()}
         facts["evidenceDirectory"] = str(root / "evidence")
+        if views:
+            facts.update(ownerCards=True, ownerCardsStartedAt=time.time())
         Run(project, root / "workers", dream, facts, None, None).close()
         result = spawn(project)
         if result.get("mode") == chat.MODE:
@@ -285,6 +338,17 @@ def server(setup=None):
     def answer(run: str, request: str, words: str | None = None,
                replyId: str | None = None, selections: list[Selection] | None = None):
         """Relay exact words or group/option picks; grouped replies require a stable replyId."""
+        if views:
+            run = views.path(run)
+            with opened(run) as store:
+                response, reserved = owner_cards.submit(
+                    store, request, words, replyId, selections,
+                    read_answer(side(run) / "answer.json"), Refusal)
+                active = running(store) if reserved else False
+            if reserved and not active:
+                spawn(run)
+            return CallToolResult(content=[TextContent(type="text", text=json.dumps(response))],
+                                  structuredContent=response)
         value = state(run)
         if value.get("mode") == chat.MODE and replyId:
             with opened(run) as store:
@@ -348,7 +412,8 @@ def server(setup=None):
         if waiting:
             response = read_answer(side(run) / "answer.json")
             with opened(run) as store:
-                if (not response or response["request"] != waiting["request"]
+                if not (views and owner_cards.pending(store, waiting["request"])) and (
+                        not response or response["request"] != waiting["request"]
                         or (grouped(waiting) and (
                             "replyId" not in response or acknowledged(store, response)))):
                     raise Refusal("Use answer request " + waiting["request"])

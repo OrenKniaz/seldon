@@ -4,7 +4,7 @@ from dataclasses import replace
 
 from .planner_check import delivery_plan
 from seldon.lead2.common import chat
-from . import prompts
+from . import dream_map, prompts
 from seldon.lead2.store.contracts import PRIORITY
 from .planning_state import advance
 from seldon.lead2.common.views import b_changes, b_summary, delivery_name, planning_view
@@ -26,6 +26,9 @@ def _offer_a(store, snapshot, source, answer, chosen_size):
     for group in chat.product_groups(row for row in questions if row not in asked):
         assumed[group["question"]] = group
     groups = chat.product_groups(asked)
+    map_data = dream_map.normalise(answer["map"]) if "map" in answer else None
+    if map_data:
+        groups.extend(dream_map.groups(map_data))
     for group in groups:
         assumed.pop(group["question"], None)
     if chosen_size is None:
@@ -49,6 +52,7 @@ def _offer_a(store, snapshot, source, answer, chosen_size):
         planner_aligned=answer["aligned"],
         size=size,
         assumed=list(assumed.values()),
+        details={"map": map_data, "expansion": source} if map_data else None,
     )
 
 
@@ -103,4 +107,5 @@ def _offer_b(store, spec, cursor):
         summary=changes or note or "Reviewed spec",
         plan=plan_ref,
         review=cursor.review,
+        details={"prices": plan["prices"]} if plan.get("prices") else None,
     )

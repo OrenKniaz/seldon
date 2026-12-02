@@ -5,7 +5,7 @@ from functools import partial
 from pathlib import Path
 from urllib.parse import quote
 
-from seldon.shared import gitwork, inference
+from seldon.shared import gitwork, inference, owner_cards
 from seldon.shared.desktop import MOCK, SHOT
 from seldon.shared.processes import UncertainCleanup, reconcile_call
 from seldon.shared.schema import REFS, TEXT, array, choice, obj
@@ -15,7 +15,7 @@ from seldon.lead2.build import build_brief
 from seldon.lead2.common import chat
 from seldon.lead2.common.delivery_plan import _deliveries, delivery_index
 from seldon.lead2.common.views import promise_sections
-from . import coverage, replay, stalls
+from . import coverage, filmstrip, replay, stalls
 from seldon.lead2.build.build_brief import BOOLEAN, STRING as S
 from seldon.lead2.store.graph import PROOF
 from seldon.lead2.store import SpecStore
@@ -64,7 +64,7 @@ def step(store, spec, provider, user):
         return advance(store, "repair", target) if broken else _offer(store, run, notes)
     ids = [row["id"] for row in notes["items"] if row["repair"] and not row["repeated"]]
     if ids:
-        return _repair(store, run, notes, ids)
+        return _repair(store, run, notes["items"], ids)
     if broken:
         retry = ("retry", "Try a different approach", "Tell the builder what to try.") if any(
             row["repair"] for row in broken) else ("retry", "Retry the independent walk", "Check the unresolved outcome.")
@@ -184,13 +184,13 @@ def _walk(store, snapshot, provider, target, request):
         inference.call(store, provider, recovered or question, consume=observe, completed=completed)
 
 
-def _repair(store, run, notes, ids, direction=""):
+def _repair(store, run, targets, ids, direction=""):
     with store.transaction():
         prior = store.read(run["target"]).get("prior")
         at_release = store.cursor().state == "C"
         if at_release or not prior or store.read(prior)["revision"] == run["revision"]:
             prior = run["ref"]
-        items = [row for row in notes["items"] if row["id"] in ids]
+        items = [row for row in targets if row["id"] in ids]
         graph = SpecStore(store).snapshot(run["revision"]).graph
         promises = {p for row in items for p in store.read(row["observation"]).get("promises", ())}
         ref = store.record("lead2_walk_repair", {
@@ -211,9 +211,12 @@ def _offer(store, run, notes, gate="C", options=None, question="How should we co
         (chat.CHANGE, "Change the app", "Describe what should change."),
         (chat.REVISE, "Fix these findings", "Enter the item IDs you want fixed, separated by spaces."),
         ("stop", "Stop here", "End with the current build."))
-    chat.request(store, gate, run["revision"], [chat.group(chat.ROUND, question, choices)],
+    frames = filmstrip.frames(store, run) if gate == "C" and owner_cards.enabled_for(store) else []
+    groups = [chat.group(chat.ROUND, question, choices), *filmstrip.groups(frames)]
+    chat.request(store, gate, run["revision"], groups,
                  proposal=release_proposal(store, run, notes), summary="Release notes",
-                 candidate=run["candidate"], walk=run["ref"], release=notes["ref"])
+                 candidate=run["candidate"], walk=run["ref"], release=notes["ref"],
+                 details={"frames": frames} if frames else None)
 
 
 def release_proposal(store, run, notes):
@@ -280,7 +283,8 @@ def _reply(store, spec, user, ref):
             return
         if bound and picked == chat.REVISE:
             ids = set(text.replace(",", " ").split())
-            valid = {row["id"] for row in notes["items"] if row["fixable"]}
+            targets = [*notes["items"], *reply.get("targets", ())]
+            valid = {row["id"] for row in targets if row["fixable"]}
             if not ids or not ids <= valid:
                 store.record("user_words", {**reply, "words": words, "origin": item["origin"], "rejected": True})
                 store.cursor(replace(store.cursor(), failure="Choose current item IDs marked Fix these."))
@@ -298,7 +302,7 @@ def _reply(store, spec, user, ref):
                 "userWords": raw, "effect": "approve", "scripted": scripted})
             advance(store, "scripted" if scripted else "approve", approval)
         elif picked == chat.REVISE:
-            _repair(store, run, notes, ids)
+            _repair(store, run, targets, ids, reply.get("direction", ""))
         elif text and (accepted or picked == chat.CHANGE or item["gate"] == "C"):
             _change(store, request, subject, raw)
         elif picked == chat.CHANGE:
@@ -307,7 +311,7 @@ def _reply(store, spec, user, ref):
         elif (picked == "retry" or text) and item["gate"] == "Walk decision":
             defects = [row["id"] for row in notes["items"] if row["repair"]]
             if defects:
-                _repair(store, run, notes, defects, text)
+                _repair(store, run, notes["items"], defects, text)
             else:
                 previous = store.read(run["target"])
                 store.record("lead2_walk_target", {**previous, "direction": text})

@@ -6,11 +6,12 @@ from zipfile import ZipFile
 
 from seldon.shared import gitwork
 from seldon.lead2.walk.replay import saved_script
-from seldon.lead2.walk.observations import observations, read_walk
+from seldon.lead2.walk.observations import evidence_rows, observations, read_walk
 
 def shot(store, artifact):
-    candidate = next((row["candidate"] for ref, _, raw in store.records("lead2_walk")
-                      if "results" in raw for row in observations(store, read_walk(store, ref, raw)).values()
+    walks = (read_walk(store, ref, raw) for ref, _, raw in store.records("lead2_walk") if "results" in raw)
+    candidate = next((row["candidate"] for run in walks
+                      for row in (*observations(store, run).values(), *evidence_rows(store, run))
                       if row.get("artifact") == artifact), None)
     if not candidate:
         return None

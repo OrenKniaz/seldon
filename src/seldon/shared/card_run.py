@@ -1,0 +1,76 @@
+"""C19/C29: shared card layout preference and the run's glance."""
+
+import sqlite3
+import time
+from contextlib import closing
+
+from seldon.lead2.pages.status_page import registry_path
+from seldon.lead2.store import SpecStore
+
+STAGES = ("Understand", "Shape", "Build", "Prove")
+SLOTS = ("Dream and look", "Plan", "Build", "Release")
+SHAPING = {"L2-STACK", "L2-SPEC", "L2-REVIEW", "B"}
+PROVING = {"L2-WALK", "C", "L2-BUILT", "ACCEPTED", "SCRIPTED_C"}
+DONE = {"ACCEPTED", "SCRIPTED_C", "STOPPED", "L2-BUILT"}
+
+
+def layout(value=None):
+    path = registry_path().with_name("user-settings.sqlite3")
+    if value is None:
+        if not path.is_file():
+            return "one"
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+            row = db.execute("SELECT value FROM settings WHERE name = 'ownerCardsLayout'").fetchone()
+            return row[0] if row else "one"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("CREATE TABLE IF NOT EXISTS settings(name TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        db.execute("INSERT OR REPLACE INTO settings VALUES ('ownerCardsLayout', ?)", (value,))
+    return value
+
+
+def slot(state, gate=""):
+    if gate in {"C", "Walk decision"} or state in PROVING:
+        return 3
+    if state == "L2-READY":
+        return 2
+    return int(gate == "B" or state == "B")
+
+
+def glance(store, run, item, offers):
+    cursor = store.cursor()
+    state = cursor.state
+    effective = state
+    if state == "STOPPED":
+        effective = next((row["input"] for _, _, row in reversed(store.records("transition"))
+                          if row["next"] == "STOPPED"), state)
+    gate = item.get("gate", "")
+    showing = slot(effective, gate)
+    step = (3 if effective in PROVING else 2 if showing == 2 else
+            1 if effective in SHAPING else 0)
+    setup = store.read(cursor.kickoff)["setup"]
+    vision = store.read(cursor.vision)["answer"] if cursor.vision else {}
+    stamps = [row["startedAt"] for _, _, row in store.records("attempt") if row.get("startedAt")]
+    stamps.extend(row["offeredAt"] for _, row in offers if row.get("offeredAt"))
+    stamps.extend(row["receivedAt"] for _, _, row in store.records("user_words") if row.get("receivedAt"))
+    start = setup.get("ownerCardsStartedAt") or min(stamps, default=time.time())
+    end = max(stamps, default=start) if state in DONE else time.time()
+    progress = SpecStore(store, readonly=True).build_status() if cursor.B else {}
+    features = [{"title": name, "state": status} for name, status in progress.get("features", {}).items()]
+    waiting = {"Mockups": "Choose a look", "A": "Check the expanded dream", "B": "Approve the reviewed plan",
+               "C": "Review the walked release"}
+    activity = {
+               "ALIGN": "Expanding the dream", "A": "Updating the dream map",
+               "L2-STACK": "Shaping the stack", "L2-SPEC": "Writing the plan",
+               "L2-REVIEW": "Reviewing the plan", "B": "Preparing the plan for approval",
+               "L2-READY": "Building the approved plan", "L2-WALK": "Walking the product",
+               "C": "Preparing the release review", "ACCEPTED": "Release accepted",
+               "SCRIPTED_C": "Scripted acceptance recorded", "STOPPED": "Run stopped",
+               "L2-BUILT": "Build ready",
+    }
+    current = waiting.get(gate, gate + " · Waiting for your answer") if gate else activity.get(state, state)
+    now = cursor.failure.split("\n", 1)[0] or current
+    return {"run": run, "title": vision.get("product_name") or "Seldon",
+            "stage": step, "slot": showing, "stages": STAGES, "slots": SLOTS, "now": now,
+            "elapsedSeconds": max(0, int(end - start)), "terminal": state in DONE,
+            "features": features, "layout": layout(), "needsOwner": bool(gate)}

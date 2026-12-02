@@ -47,8 +47,7 @@ def _answer(store, spec, user, cursor):
             store.record("lead2_owner", {"preference": words, "reply": raw})
             return
         if not changes and (
-            gate == "B"
-            and chat.ROUND not in picked
+            (gate == "B" or reply.get("partial")) and chat.ROUND not in picked
             or review
             and any(group["id"] not in picked for group in ask["groups"])
         ):
