@@ -39,7 +39,8 @@ def completed_call(store, after, kind, candidate):
                    if body["attempt"] == ref), None)
     native = NATIVE.get(row["provider"].get("provider"))
     if folder and native and (receipt := folder / "result.json").is_file():
-        if not json.loads(receipt.read_bytes())["cleanupVerified"]:
+        result = json.loads(receipt.read_bytes())
+        if not result["cleanupVerified"] or result.get("walkStall"):
             return None
         try:
             output = (folder / "stdout.bin").read_text("utf-8", errors="replace")

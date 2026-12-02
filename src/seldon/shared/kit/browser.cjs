@@ -1,6 +1,7 @@
 // C14/C26: browser(url, async ({page, shot, errors}) => ..., {viewports, deadline}).
 const fs = require('node:fs'), path = require('node:path'), os = require('node:os');
 const {randomUUID} = require('node:crypto');
+const activity = require('./activity.cjs');
 
 async function observe(page) {
   const visits = [];
@@ -44,8 +45,8 @@ async function observe(page) {
 }
 
 module.exports = async function browser(url, check, {viewports = [{width: 1280, height: 800}],
-                                                       deadline = 30000, silence} = {}) {
-  silence = Number(process.env.SELDON_WALK_SILENCE_MS) || silence;
+                                                       deadline = 30000} = {}) {
+  const supervised = activity.active();
   const links = path.join(process.env.LOCALAPPDATA || os.homedir(), 'ms-playwright', '.links');
   const roots = ['playwright', 'playwright-core'].flatMap(name =>
     require.resolve.paths(name).map(root => path.join(root, name)));
@@ -53,42 +54,31 @@ module.exports = async function browser(url, check, {viewports = [{width: 1280, 
     fs.readFileSync(path.join(links, name), 'utf8').trim()));
   const root = roots.find(root => fs.existsSync(path.join(root, 'package.json')));
   if (!root) throw new Error('Install Playwright locally before running browser checks');
-  let instance, timer, failed = false, finished = false, rejectQuiet, lastSignal = 0;
+  let instance, timer, failed = false;
   let operation = 'starting the browser', page;
   let visits = [];
   const errors = [], tracked = new WeakSet();
-  const stalled = new Promise((_, reject) => { rejectQuiet = reject; });
-  const signal = () => {
-    if (!silence || finished) return;
-    clearTimeout(timer);
-    timer = setTimeout(() => {
-      const pageError = visits.at(-1)?.console.findLast(entry => entry.level === 'pageerror');
-      const detail = pageError ? `; last page error: ${pageError.text}` : '';
-      rejectQuiet(new Error(`Browser silent for ${silence} ms while ${operation}; page: ${page?.url() || url}${detail}`));
-    }, silence);
-    if (process.env.SELDON_WALK_ACTIVITY && Date.now() - lastSignal >= 250) {
-      lastSignal = Date.now();
-      fs.writeFileSync(process.env.SELDON_WALK_ACTIVITY, '');
-    }
-  };
+  const step = activity.step;
   try {
-    signal();
-    const launch = require(root).chromium.launch({channel: 'msedge', headless: true,
-      timeout: silence || deadline});
-    if (silence) launch.then(opened => { if (failed) return opened.close(); }).catch(() => {});
-    instance = silence ? await Promise.race([launch, stalled]) : await launch;
+    instance = await require(root).chromium.launch({channel: 'msedge', headless: true,
+      timeout: supervised ? 0 : deadline});
+    step('@browser-ready');
     const track = view => {
       if (tracked.has(view)) return;
       tracked.add(view);
-      view.setDefaultTimeout(silence ? 0 : deadline);
-      view.setDefaultNavigationTimeout(silence ? 0 : deadline);
-      for (const event of ['request', 'response', 'requestfailed', 'framenavigated', 'console',
-        'pageerror', 'dialog', 'download', 'domcontentloaded', 'load']) view.on(event, signal);
+      view.setDefaultTimeout(supervised ? 0 : deadline);
+      view.setDefaultNavigationTimeout(supervised ? 0 : deadline);
+      if (supervised) view.on('request', request => {
+        const {protocol, pathname} = new URL(request.url());
+        if (protocol === 'http:' || protocol === 'https:') {
+          activity.diagnostic('request', {method: request.method(), path: pathname});
+        }
+      });
       view.on('pageerror', error => errors.push(error.message));
       view.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
     };
     // Playwright exposes extra roles as separate contexts. Track every page as soon as it opens.
-    if (silence) {
+    if (supervised) {
       const create = instance.newContext.bind(instance);
       instance.newContext = async (...args) => {
         const context = await create(...args);
@@ -100,24 +90,23 @@ module.exports = async function browser(url, check, {viewports = [{width: 1280, 
       page = await instance.newPage({viewport: viewports[0]});
       track(page);
       visits = await observe(page);
-      signal();
       operation = `navigating to ${url}`;
       await page.goto(url);
+      step('@initial-page-loaded');
       operation = 'running the check callback';
-      return check({page, shot, errors});
+      return check({page, shot, errors, step});
     };
     const shot = async (name, view = page) => {
       const folder = process.env.SELDON_EVIDENCE_DIR;
       fs.mkdirSync(folder, {recursive: true});
       const original = view.viewportSize();
-      for (const viewport of silence && original ? [original] : viewports) {
+      for (const viewport of supervised && original ? [original] : viewports) {
         await view.setViewportSize(viewport);
-        await view.screenshot({path: path.join(folder, `${name}-${viewport.width}.png`), fullPage: !silence});
-        signal();
+        await view.screenshot({path: path.join(folder, `${name}-${viewport.width}.png`), fullPage: !supervised});
       }
       if (original) await view.setViewportSize(original);
     };
-    if (silence) return await Promise.race([proof(), stalled]);
+    if (supervised) return await proof();
     const deadlineReached = new Promise((_, reject) => {
       timer = setTimeout(() => {
         const pageError = visits.at(-1)?.console.findLast(entry => entry.level === 'pageerror');
@@ -131,7 +120,6 @@ module.exports = async function browser(url, check, {viewports = [{width: 1280, 
     failed = true;
     throw error;
   } finally {
-    finished = true;
     clearTimeout(timer);
     try {
       await (instance?.close() || Promise.resolve()).finally(() => {

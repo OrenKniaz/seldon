@@ -2,6 +2,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const activity = require('./activity.cjs');
 
 const replayFrame = process.env.SELDON_WALK_REPLAY_FRAME;
 
@@ -12,22 +13,19 @@ function observe(script, outcome, diagnostic = '') {
   }
 }
 
-function activity() {
-  if (process.env.SELDON_WALK_ACTIVITY) fs.writeFileSync(process.env.SELDON_WALK_ACTIVITY, '');
-}
-
 async function main() {
   const root = path.resolve('checks/walk');
   const names = process.argv.slice(2);
   if (!names.length) names.push(...fs.readdirSync(root).filter(name => name.endsWith('.cjs')));
   try {
-    activity();
-    await require('./runtime.cjs')();
+    await activity.run('@runtime', 'The documented app runtime is ready.', async () => {
+      await require('./runtime.cjs')();
+      activity.step('@runtime-ready');
+    });
   } catch (error) {
     throw new Error(`App runtime setup failed: ${error.message}`, {cause: error});
   }
   for (const name of names) {
-    activity();
     let outcome = 'passed';
     let diagnostic = '';
     try {
@@ -37,7 +35,8 @@ async function main() {
       if (fs.realpathSync(file) !== path.join(fs.realpathSync(process.cwd()), 'checks/walk', name)
           || !fs.lstatSync(file).isFile())
         throw new Error(`Use a regular file in checks/walk: ${name}`);
-      await require(file)();
+      const {expect, step} = activity;
+      await activity.run(name, 'The saved check returns an observed result.', () => require(file)({expect, step}));
     } catch (error) {
       outcome = error.code === 'ERR_ASSERTION' ? 'failed' : 'unavailable';
       if (replayFrame) diagnostic = String(error.message ?? error);
@@ -50,7 +49,10 @@ async function main() {
 }
 const temporary = process.env.SELDON_EVIDENCE_DIR ? null : fs.mkdtempSync(path.join(os.tmpdir(), 'seldon-walk-'));
 if (temporary) process.env.SELDON_EVIDENCE_DIR = temporary;
+// A pending promise alone cannot keep Node alive. Leave a silent check to the owning watchdog.
+const keepAlive = process.env.SELDON_WALK_ACTIVITY && setInterval(() => {}, 60000);
 main().finally(() => {
+  clearInterval(keepAlive);
   if (temporary) fs.rmSync(temporary, {recursive: true, force: true});
 }).catch(error => {
   console.error(error);

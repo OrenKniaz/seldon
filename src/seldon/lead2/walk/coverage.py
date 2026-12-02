@@ -33,10 +33,11 @@ def plan(store, before, after, prior, stories, selected):
 
 def observed(store, source, checks, followup):
     receipt = store.read(source)
+    stalled = receipt.get("walkStall", {}).get("check")
     passed = []
     for row in checks:
         name = replay.script(store, row)
-        outcome = receipt["outcomes"].get(name, "unavailable")
+        outcome = receipt["outcomes"].get(name, "stalled" if name == stalled else "unavailable")
         current = {**row, "check": name, "replay": source, "replayOutcome": outcome,
                    "diagnostic": receipt["diagnostics"].get(name, receipt["reason"]),
                    "screenshot": row.get("screenshot") if row.get("screenshot") in receipt["artifacts"] else ""}

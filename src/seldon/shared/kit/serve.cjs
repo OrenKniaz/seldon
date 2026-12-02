@@ -4,39 +4,38 @@ const fs = require('node:fs'), os = require('node:os'), path = require('node:pat
 const {randomUUID} = require('node:crypto');
 const net = require('node:net'), {spawn, spawnSync} = require('node:child_process');
 const {once} = require('node:events'), {setTimeout: sleep} = require('node:timers/promises');
+const activity = require('./activity.cjs');
 async function serve(argv, check, {ready = '/', deadline = 30000, preview = false, dataDir: retained} = {}) {
-  const silence = Number(process.env.SELDON_WALK_SILENCE_MS);
+  const supervised = activity.active();
   const evidence = process.env.SELDON_EVIDENCE_DIR;
   const socket = net.createServer();
   socket.listen(0, '127.0.0.1'); await once(socket, 'listening');
   const port = socket.address().port; await new Promise(resolve => socket.close(resolve));
   const dataDir = retained || fs.mkdtempSync(path.join(os.tmpdir(), 'seldon-serve-'));
   const args = argv.map(arg => arg.replaceAll('{port}', String(port)).replaceAll('{data}', dataDir));
-  const child = spawn(args[0], args.slice(1), {detached: process.platform !== 'win32',
-    windowsHide: true, stdio: silence ? ['ignore', 'pipe', 'pipe'] : ['ignore', 'inherit', 'inherit'],
+  const detached = process.platform !== 'win32' && !supervised;
+  const child = spawn(args[0], args.slice(1), {detached,
+    windowsHide: true, stdio: supervised ? ['ignore', 'pipe', 'pipe'] : ['ignore', 'inherit', 'inherit'],
     env: {...process.env, HOST: '127.0.0.1', PORT: String(port), SELDON_DATA_DIR: dataDir}});
   const ended = new Promise(resolve => child.once('close', resolve)), url = `http://127.0.0.1:${port}`;
   let failure; child.on('error', error => { failure = error; });
   try {
-    let until = Date.now() + (silence || deadline);
-    if (silence) for (const stream of [child.stdout, child.stderr]) stream.on('data', data => {
-      until = Date.now() + silence;
-      process.stderr.write(data);
-      if (process.env.SELDON_WALK_ACTIVITY) fs.writeFileSync(process.env.SELDON_WALK_ACTIVITY, '');
-    });
+    const until = supervised ? Infinity : Date.now() + deadline;
+    if (supervised) for (const stream of [child.stdout, child.stderr]) stream.pipe(process.stderr, {end: false});
     for (;;) {
       if (failure) throw failure;
       if (child.exitCode !== null) throw new Error(`Product exited: ${child.exitCode}`);
-      if (Date.now() >= until) throw new Error(silence ? 'App startup went quiet' : 'Server readiness deadline');
+      if (Date.now() >= until) throw new Error('Server readiness deadline');
       try {
         const signal = AbortSignal.timeout(Math.min(500, Math.max(1, until - Date.now())));
         const response = await fetch(url + ready, {signal});
-        if (response.ok) break;
         await response.body?.cancel();
+        if (response.ok) break;
       }
       catch (error) { if (error.name !== 'TypeError' && error.name !== 'TimeoutError') throw error; }
       await sleep(50);
     }
+    activity.step('@server-ready');
     const recipe = process.env.SELDON_PREVIEW_RECIPE || (evidence && path.join(evidence, 'preview-launch.json'));
     if (preview && recipe) {
       fs.mkdirSync(path.dirname(recipe), {recursive: true});
@@ -49,7 +48,7 @@ async function serve(argv, check, {ready = '/', deadline = 30000, preview = fals
         const killed = spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], {windowsHide: true});
         if (killed.status !== 0 && child.exitCode === null) throw new Error('Server tree cleanup failed');
       } else {
-        try { process.kill(-child.pid, 'SIGKILL'); }
+        try { process.kill(detached ? -child.pid : child.pid, 'SIGKILL'); }
         catch (error) { if (error.code !== 'ESRCH') throw error; }
       }
       await ended;

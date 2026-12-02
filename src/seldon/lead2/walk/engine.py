@@ -15,7 +15,7 @@ from seldon.lead2.build import build_brief
 from seldon.lead2.common import chat
 from seldon.lead2.common.delivery_plan import _deliveries, delivery_index
 from seldon.lead2.common.views import promise_sections
-from . import coverage, replay
+from . import coverage, replay, stalls
 from seldon.lead2.build.build_brief import BOOLEAN, STRING as S
 from seldon.lead2.store.graph import PROOF
 from seldon.lead2.store import SpecStore
@@ -38,6 +38,8 @@ BRIEF, LOOK_BRIEF = (Path(__file__).with_name(name).read_text("utf-8")
 def step(store, spec, provider, user):
     cursor = store.cursor()
     if address := cursor.decision or chat.accepted_release(store):
+        if cursor.decision and (item := store.read(address))["gate"] == stalls.GATE:
+            return stalls.reply(store, user, address, item)
         return _reply(store, spec, user, address)
     if cursor.state in ACCEPTED_RELEASE:
         return
@@ -98,34 +100,38 @@ def _walk(store, snapshot, provider, target, request):
     chosen, checks, followup = coverage.plan(store, before, graph, prior, stories, selected)
     replay_ref, receipt = next(((ref, row) for ref, _, row in reversed(store.records("lead2_replay"))
                                 if row.get("target") == target), (None, {}))
-    cleanup = "Replay cleanup is unverified. Inspect the retained worktree before resuming."
-    if receipt.get("executionStarted") and not receipt["cleanupVerified"]:
-        chat.pause_run(store, cleanup)
     project = store.root.parent
     candidate = last["candidate"]
     if not gitwork.has_commit(project, candidate):
         chat.pause_run(store, f"Build {candidate} is unavailable. Restore its Git objects, then resume.")
     reconcile_call(store)
+    stall_ref, retained_suite, guidance = stalls.prepare(store, target, candidate, snapshot.revision,
+                                                         replay_ref, receipt)
     suite = replay.checkout(project, candidate, prior)
     recovered, completed = inference.completed_call(store, target, "LEAD2-WALK", candidate) or ({}, None)
+    if recovered.get("execution", {}).get("stall") != stall_ref:
+        recovered, completed = {}, None
     previous = recovered.get("execution", {}).get("walk")
     present = previous and Path(previous).is_dir()
-    workspace = previous if present else gitwork.admit(project, store.cursor().scratch, suite or candidate)
+    workspace = previous if present else gitwork.admit(project, store.cursor().scratch,
+                                                       retained_suite or suite or candidate)
     scratch = Path(store.cursor().scratch)
-    evidence = Path(recovered["execution"]["evidence"]) if recovered else scratch / "walk" / Path(workspace).name
+    saved_evidence = recovered.get("execution", {}).get("evidence") or receipt.get("evidenceDir")
+    evidence = Path(saved_evidence) if saved_evidence else scratch / "walk" / Path(workspace).name
     evidence.mkdir(parents=True, exist_ok=True)
     look = [str(scratch / path) for path in (MOCK, SHOT) if (scratch / path).is_file()]
-    clean = True
-    try:
+    with stalls.attempt(store, workspace, target, candidate, snapshot.revision):
+        if not completed:
+            replay.stage_kit(workspace)
         passed = []
         if checks:
             if not replay_ref:
                 replay_ref, _ = replay.run(store, workspace, evidence, checks, last, target=target,
                                            unavailable="" if suite else "The saved suite commit is unavailable.")
                 record = store.read(replay_ref)
-                if record["executionStarted"] and not record["cleanupVerified"]:
-                    clean = False
-                    chat.pause_run(store, cleanup)
+                stalls.check_replay_cleanup(replay_ref, record)
+                if record.get("walkStall"):
+                    return
             passed = coverage.observed(store, replay_ref, checks, followup)
         chosen = coverage.stories_to_walk(stories, chosen, passed, followup)
         save = partial(save_walk, store, target, snapshot, last, stories, chosen, prior, request, evidence, workspace,
@@ -158,7 +164,8 @@ def _walk(store, snapshot, provider, target, request):
         })
         if look:
             question["facts"]["Approved look"] = look
-        question["execution"] = {"walk": workspace, "evidence": str(evidence)}
+        question["facts"].update(guidance)
+        question["execution"] = {"walk": workspace, "evidence": str(evidence), "stall": stall_ref}
         if recovered:
             recovered["execution"].update(question["execution"])
         if replay_ref and not chosen and selected.keys() <= {row["id"] for row in passed}:
@@ -166,10 +173,6 @@ def _walk(store, snapshot, provider, target, request):
                 save(replay_ref, dict(stories=[], notes=[], guide_path=""))
             return
         inference.call(store, provider, recovered or question, consume=observe, completed=completed)
-    finally:
-        if clean:
-            reconcile_call(store)
-            gitwork.git(project, "worktree", "remove", "--force", workspace)
 
 
 def _repair(store, run, notes, ids, direction=""):

@@ -229,7 +229,7 @@ class _WindowsJob:
         return False
 
 
-def _quiet_watch(files, output_dir, timeout, silence_window, env=None):
+def _quiet_watch(files, output_dir, timeout, silence_window, watch=None):
     deadline = time.monotonic() + (silence_window if silence_window is not None else timeout)
     if silence_window is None:
         return lambda: time.monotonic() >= deadline
@@ -237,36 +237,28 @@ def _quiet_watch(files, output_dir, timeout, silence_window, env=None):
     stream = files.enter_context((output_dir / "stdout.bin").open("rb"))
     tail = b""
     poll_at = 0
-    activity = (env or {}).get("SELDON_WALK_ACTIVITY")
-    last_signal = None
-
     def quiet():
-        nonlocal deadline, tail, poll_at, last_signal
+        nonlocal deadline, tail, poll_at
         now = time.monotonic()
         if now >= poll_at or now >= deadline:
             poll_at = now + .1
-            if activity:
-                try:
-                    stamp = os.stat(activity).st_mtime_ns
-                except FileNotFoundError:
-                    stamp = None
-                if stamp is not None and stamp != last_signal:
-                    deadline, last_signal = now + silence_window, stamp
+            if watch and watch.poll(now, silence_window):
+                deadline = now + silence_window
             lines = (tail + stream.read()).split(b"\n")
             tail = lines.pop()
-            for line in lines:
+            for line in () if watch and watch.active else lines:
                 try:
                     event = json.loads(line)
                 except ValueError:
                     continue
                 if isinstance(event, dict) and event.get("type"):
                     deadline = now + silence_window
-        return now >= deadline
+        return watch.quiet(now) if watch and watch.active else now >= deadline
 
     return quiet
 
 
-def _run_portable_process(args, cwd, timeout, env, stdin, output_dir, silence_window):
+def _run_portable_process(args, cwd, timeout, env, stdin, output_dir, silence_window, watch):
     import signal
 
     control = dict(
@@ -300,7 +292,7 @@ def _run_portable_process(args, cwd, timeout, env, stdin, output_dir, silence_wi
 
         try:
             try:
-                quiet = _quiet_watch(files, output_dir, timeout, silence_window, env)
+                quiet = _quiet_watch(files, output_dir, timeout, silence_window, watch)
                 process = subprocess.Popen(args, cwd=cwd, env=env, stdin=stdin,
                     stdout=stdout, stderr=stderr, start_new_session=True)
                 control.update(
@@ -308,9 +300,11 @@ def _run_portable_process(args, cwd, timeout, env, stdin, output_dir, silence_wi
                     payloadReleased=True,
                     payloadPid=process.pid,
                 )
-                while not exited() and not quiet():
+                timed_out = False
+                while not exited():
+                    if timed_out := quiet():
+                        break
                     time.sleep(0.01)
-                timed_out = not exited() and quiet()
             finally:
                 if process is not None:
                     control["teardownStarted"] = True
@@ -349,11 +343,11 @@ def _run_portable_process(args, cwd, timeout, env, stdin, output_dir, silence_wi
             raise
 
 
-def _run_process(args, cwd, timeout, env, stdin, output_dir=None, silence_window=None):
+def _run_process(args, cwd, timeout, env, stdin, output_dir=None, silence_window=None, watch=None):
     """The one execution contract: argv, captured bytes, bounded owned lifetime."""
     env = {**(os.environ if env is None else env), "PYTHONDONTWRITEBYTECODE": "1"}
     if sys.platform != "win32":
-        return _run_portable_process(args, cwd, timeout, env, stdin, output_dir, silence_window)
+        return _run_portable_process(args, cwd, timeout, env, stdin, output_dir, silence_window, watch)
     if sys.implementation.name != "cpython":
         raise OSError("Windows process containment requires CPython")
     import msvcrt
@@ -458,10 +452,12 @@ def _run_process(args, cwd, timeout, env, stdin, output_dir=None, silence_window
             gate.write(config)
         control["payloadReleased"] = True
         if silence_window is not None:
-            quiet = _quiet_watch(files, output_dir, timeout, silence_window, env)
-        while not records and not quiet() and not pump():
+            quiet = _quiet_watch(files, output_dir, timeout, silence_window, watch)
+        timed_out = False
+        while not pump() and not records:
+            if timed_out := quiet():
+                break
             time.sleep(0.005)
-        timed_out = not records and quiet()
         record = records[0] if records else None
         job.finish(process, control)
         stdout.seek(0)
@@ -583,7 +579,8 @@ def interrupted_streams_closed(folder):
     return True
 
 
-def execute(command, cwd, timeout=30, input_path=None, env=None, output_dir=None, *, silence_window=None):
+def execute(command, cwd, timeout=30, input_path=None, env=None, output_dir=None, *, silence_window=None,
+            watch=None):
     """Return honest observations; callers stop if descendant cleanup is unverified."""
     start = time.monotonic()
     control = {}
@@ -592,7 +589,7 @@ def execute(command, cwd, timeout=30, input_path=None, env=None, output_dir=None
     with ExitStack() as inputs:
         stdin = inputs.enter_context(open(input_path, "rb")) if input_path else subprocess.DEVNULL
         try:
-            result = _run_process(command, cwd, timeout, env, stdin, output_dir, silence_window)
+            result = _run_process(command, cwd, timeout, env, stdin, output_dir, silence_window, watch)
             control = result.process_control
             stdout, stderr, code = result.stdout, result.stderr, result.returncode
         except subprocess.TimeoutExpired as error:
@@ -604,7 +601,9 @@ def execute(command, cwd, timeout=30, input_path=None, env=None, output_dir=None
             stderr = str(error).encode("utf-8")
         started = (bool(control.get("payloadPid")) if os.name == "nt"
                    else control.get("payloadReleased", False))
-    return {"exitCode": code, "timedOut": timed_out, "executionStarted": started,
+    stall = watch.stalled if watch else None
+    return {"exitCode": code, "timedOut": timed_out or stall is not None, "executionStarted": started,
             "cleanupVerified": control.get("quiescenceVerified", False),
             "seconds": time.monotonic() - start, "processControl": control,
+            **({"walkStall": stall} if stall else {}),
             "stdout": stdout, "stderr": stderr}

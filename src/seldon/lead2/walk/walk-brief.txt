@@ -23,3 +23,7 @@ Save each repeatable check as checks/walk/<name>.cjs, exporting an async functio
 fresh data with the kit, walks the browser actions and uses node:assert/strict for the expected result.
 Run node checks/kit/walk.cjs <name>.cjs and return that basename in script. Use a separate assertion script
 per defect, failing its assertion on the bad build. Leave script empty when judgment or equipment is needed.
+The runner passes {expect, step} to each saved function. Call expect(storyId, expectedObservation) before
+the action, and step(stableStepId, nextExpectedObservation) after a named action completes or a new
+milestone is observed. Reuse IDs for repeated completions and leave background polls in diagnostics.
+If a check stalled, try that action on freshly seeded disposable data. A stalled check has no product verdict.

@@ -3,13 +3,28 @@
 import json
 import re
 from pathlib import Path
+from shutil import copyfile
 from uuid import uuid4
 
 from seldon.shared import desktop, gitwork
 from seldon.shared.processes import execute
+from seldon.shared.walk_activity import WalkActivity
 
 SUITE = "checks/walk/"
 RUNNER = Path(desktop.__file__).with_name("kit") / "walk.cjs"
+
+
+def stage_kit(workspace):
+    """Use the current check transport even with an older product checkout."""
+    directory = Path(workspace) / "checks" / "kit"
+    if not directory.resolve().is_relative_to(Path(workspace).resolve()):
+        raise ValueError("The walk kit must be inside its disposable checkout.")
+    directory.mkdir(parents=True, exist_ok=True)
+    for source in RUNNER.parent.glob("*.cjs"):
+        target = directory / source.name
+        if target.is_symlink() or not target.is_file() or target.read_bytes() != source.read_bytes():
+            target.unlink(missing_ok=True)
+            copyfile(source, target)
 
 
 def checkout(project, candidate, prior):
@@ -85,9 +100,9 @@ def run(store, workspace, evidence, rows, last, *, target=None, unavailable=""):
         output_dir = evidence / "replay"
         output_dir.mkdir(exist_ok=True)
         env = dict.fromkeys(("TEMP", "TMP", "TMPDIR", "SELDON_EVIDENCE_DIR"), str(evidence))
-        env.update(SELDON_WALK_ACTIVITY=str(output_dir / "activity"), SELDON_WALK_SILENCE_MS="60000",
-                   SELDON_WALK_REPLAY_FRAME=frame)
+        env.update(SELDON_WALK_ACTIVITY=str(output_dir / "activity"), SELDON_WALK_REPLAY_FRAME=frame)
         result = execute(["node", str(RUNNER), *names], workspace, silence_window=60,
+                         watch=WalkActivity(env["SELDON_WALK_ACTIVITY"]),
                          env=desktop.environment(env), output_dir=output_dir)
     passed = result.get("exitCode") == 0 and result.get("cleanupVerified")
     output = result.get("stdout", b"").decode(errors="replace")
@@ -101,6 +116,12 @@ def run(store, workspace, evidence, rows, last, *, target=None, unavailable=""):
         diagnostic = error
     if not passed:
         reason = reason or diagnostic or "The saved browser checks did not pass."
+    stall = result.get("walkStall")
+    if stall:
+        check = stall["check"]
+        stories = {story for row, name in scripts if name == check for story in row.get("stories", ())}
+        stall = {**stall, "stories": sorted((stories | {stall["story"]}) - {""}),
+                 "outcome": "stalled", "verdict": None}
     ref = store.record("lead2_replay", {"target": target, "candidate": last["candidate"], "revision": last["revision"],
         "observations": [row["ref"] for row in rows if "ref" in row], "seconds": result.get("seconds", 0),
         "passed": bool(passed), "reason": reason, "output": output, "error": error,
@@ -108,5 +129,8 @@ def run(store, workspace, evidence, rows, last, *, target=None, unavailable=""):
         "executionStarted": result.get("executionStarted", False),
         "artifacts": sorted(path.relative_to(evidence).as_posix() for path in evidence.glob("*.png")),
         "outcomes": outcomes, "diagnostics": {name: value for name, value in diagnostics.items() if name},
-        "checks": {row["ref"]: name for row, name in scripts if "ref" in row}})
+        "checks": {row["ref"]: name for row, name in scripts if "ref" in row},
+        "evidenceDir": str(evidence), **({"walkStall": stall} if stall else {}),
+        **({"processControl": result["processControl"]}
+           if result.get("executionStarted") and not result["cleanupVerified"] else {})})
     return ref, reason

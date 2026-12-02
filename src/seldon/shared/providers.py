@@ -12,6 +12,7 @@ from pathlib import Path
 from . import claude, desktop, features
 from .processes import execute
 from .store import encode
+from .walk_activity import WalkActivity, WalkStalled
 
 
 def roles(provider="codex"):
@@ -385,11 +386,12 @@ class Provider:
         if walk:
             temp["SELDON_EVIDENCE_DIR"] = str(Path(walk).parent / "evidence")
         silence = invocation.get("silenceWindow")
+        watch = {}
         if question["kind"] == "LEAD2-WALK" and (evidence := question["execution"].get("evidence")):
             temp.update(SELDON_EVIDENCE_DIR=evidence, SELDON_WALK_ACTIVITY=str(Path(evidence) / "activity"),
-                        SELDON_PREVIEW_RECIPE=str(Path(evidence) / "preview-launch.json"),
-                        SELDON_WALK_SILENCE_MS=str(int(silence * 1000)))
+                        SELDON_PREVIEW_RECIPE=str(Path(evidence) / "preview-launch.json"))
             temp.update({key: evidence for key in ("TMP", "TEMP", "TMPDIR")})
+            watch["watch"] = WalkActivity(temp["SELDON_WALK_ACTIVITY"])
         if question["kind"] == "WORK" and (evidence := question["execution"].get("evidence")):
             Path(evidence).mkdir(parents=True, exist_ok=True)
             temp["SELDON_EVIDENCE_DIR"] = evidence
@@ -397,7 +399,7 @@ class Provider:
         baseline = codex_total(previous) if silence is not None and name == "codex" else None
         result = execute(invocation["command"], invocation["cwd"], invocation["timeout"],
                          folder / "prompt.txt", env=desktop.environment(temp), output_dir=folder,
-                         **({"silence_window": silence} if silence is not None else {}))
+                         **({"silence_window": silence} if silence is not None else {}), **watch)
         if result["exitCode"] is None and not result["timedOut"]:
             with (folder / "stderr.bin").open("ab") as diagnostics:
                 diagnostics.write(result["stderr"])
@@ -417,7 +419,10 @@ class Provider:
                            freshPlusOutputTokens=fresh if fresh is None or fresh >= 0 else None)
         staging = folder / "result.tmp"
         staging.write_text(encode(receipt), encoding="utf-8")
-        staging.replace(folder / "result.json")
+        saved = folder / "result.json"
+        staging.replace(saved)
+        if result.get("walkStall"):
+            raise WalkStalled(result, saved)
         stderr = result["stderr"].decode("utf-8", errors="replace")
         diagnostics = output + "\n" + stderr
         try:

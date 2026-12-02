@@ -17,6 +17,15 @@ from seldon.shared.run import Run
 
 
 @pytest.mark.fast
+@pytest.mark.parametrize("route", ["live-walk", "replay", "unverified-replay"])
+def test_fresh_lead_foreground_stall_journey(tmp_path, monkeypatch, route):
+    """Polls, child logs and provider events cannot keep one check alive through repeated stalls."""
+    from shared.walk_stall_journey import stall_journey
+
+    stall_journey(tmp_path, monkeypatch, route)
+
+
+@pytest.mark.fast
 @pytest.mark.parametrize("accepted", [False, True], ids=["offered", "reopened"])
 def test_fresh_lead_day_two_keeps_prior_behavior_on_the_changed_build(tmp_path, monkeypatch, accepted):
     """An approval covers one displayed edit; the original check catches a same-story regression."""
