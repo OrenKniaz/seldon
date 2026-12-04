@@ -144,6 +144,7 @@ output directory.
 
 ## Design documents
 
+- [Verification research](docs/research/README.md)
 - [CHARTER.md](docs/design/CHARTER.md): the binding goal and core pieces
 - [CHARTER-LEAD.md](docs/design/CHARTER-LEAD.md) and [BLUEPRINT-LEAD.md](docs/design/BLUEPRINT-LEAD.md): the Lead shape
 - [BLUEPRINT.md](docs/design/BLUEPRINT.md): the Orchestrator shape for large dreams

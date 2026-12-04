@@ -2,6 +2,8 @@
 
 Agreed by Oren and the Claude lead on 2 December 2026, after early benchmarks proved misleading.
 
+The [verification research](../research/README.md) covers the experiment results, the benchmark corrections and the remaining questions.
+
 ## What went wrong before
 
 1. **Expansion was compared with a bare prompt.** Seldon expanded the dream with the owner and built the bigger app. Plain Codex got only the original dream text. The hands-on checks were written from Seldon's expanded app, so Seldon looked better on quality (it was graded on its own scope) and worse on time and tokens (it built more). Some core correctness checks were fair, but we could not tell how much of the gap came from scope.
@@ -39,4 +41,4 @@ Each step adds one Seldon capability, so every difference has a single cause. Al
 
 ## Where things live
 
-The benchmark bank (seeds, frozen B checkpoints, briefs, mocks, sealed intents, scorecards) and the runner scripts live outside the repo, under `C:/seldon/tests/benchmark-bank`. Results go into the scorecard and the efficiency log. Storage rules for test data are in [TEST-DATA.md](TEST-DATA.md).
+The benchmark bank (seeds, frozen B checkpoints, briefs, mocks, sealed intents, scorecards) and the runner scripts live outside the repo, in a local benchmark bank. Results go into the scorecard and the efficiency log. Storage rules for test data are in [TEST-DATA.md](TEST-DATA.md).
