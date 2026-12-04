@@ -25,15 +25,13 @@ from .walk_record import (
     CATEGORIES, RELEASE_SECTIONS, current_walk, matches_offer, release_notes, review_findings, save_walk,
 )
 
-SCENARIO_ROLE = dict(scenario=TEXT, role=TEXT)
-SCOPE = obj(promise=TEXT, **SCENARIO_ROLE, owner_path=BOOLEAN)
+SCOPE = obj(promise=TEXT, scenario=TEXT, role=TEXT, owner_path=BOOLEAN)
 OBSERVED = dict(outcome=choice("works", "broken", "can't-test-here"), reason=TEXT,
                 coverage=array(SCOPE),
-                screenshot=S, promises=REFS, script=S, wrong_result_why=TEXT, wrong_or_lost_result=BOOLEAN)
+                screenshot=S, script=S, wrong_result_why=TEXT, wrong_or_lost_result=BOOLEAN)
 WALK = obj(
     stories=array(obj(story=TEXT, **OBSERVED)),
     notes=array(obj(kind=choice(*CATEGORIES), stories=REFS, finding=S, **OBSERVED)),
-    untried=array(obj(**SCENARIO_ROLE)),
     guide_path=S,
 )
 advance = partial(advance_run, transitions=LEAD2_RUN)
@@ -102,7 +100,7 @@ def _walk(store, snapshot, provider, target, request):
     prior = store.read(request["prior"]) if request.get("prior") else {}
     before = SpecStore(store).snapshot(prior["revision"]).graph if prior else graph
     selected = {key: observation(store, ref) for key, ref in request.get("items", {}).items()}
-    chosen, checks, followup = coverage.plan(store, before, graph, prior, stories, selected)
+    affected, checks, followup = coverage.plan(store, before, graph, prior, stories, selected)
     replay_ref, receipt = next(((ref, row) for ref, _, row in reversed(store.records("lead2_replay"))
                                 if row.get("target") == target), (None, {}))
     project = store.root.parent
@@ -138,7 +136,8 @@ def _walk(store, snapshot, provider, target, request):
                 if record.get("walkStall"):
                     return
             passed = coverage.observed(store, replay_ref, checks, followup)
-        chosen = coverage.stories_to_walk(stories, chosen, passed, followup)
+        due = coverage.assignment(graph, stories, passed, followup, affected)
+        chosen = {story: stories[story] for story in due}
         save = partial(save_walk, store, target, snapshot, last, stories, chosen, prior, request, evidence, workspace,
                        field_ids=agreed, passed=passed, followup=followup)
 
@@ -154,9 +153,7 @@ def _walk(store, snapshot, provider, target, request):
             "Save screenshots here": str(evidence),
             **pointers("local-app-run", "walk-kit", "local-backup-restore"),
             "Stories to walk": chosen,
-            "Coverage to check": {story: [dict(promise=p, scenario=s, role=r)
-                                          for p, s, r in sorted(coverage.obligations(graph, story, info)[0])]
-                                  for story, info in chosen.items()},
+            "Coverage to check": due,
             "Roles": {ref: node for ref, node in graph.nodes.items() if node["kind"] == "person"},
             "Not tested here": build_brief.field_checks(last),
             "Field checks agreed at B": agreed,
@@ -179,7 +176,7 @@ def _walk(store, snapshot, provider, target, request):
             recovered["execution"].update(question["execution"])
         if replay_ref and not chosen and selected.keys() <= {row["id"] for row in passed}:
             with store.transaction():
-                save(replay_ref, dict(stories=[], notes=[], untried=[], guide_path=""))
+                save(replay_ref, dict(stories=[], notes=[], guide_path=""))
             return
         inference.call(store, provider, recovered or question, consume=observe, completed=completed)
 
@@ -255,7 +252,7 @@ def release_proposal(store, run, notes):
                 provenance = f" ({candidate}{revision})"
             label = f"{row['label']} · " if section == "history" else ""
             address = f"{row['id']} · " if row["observation"] else ""
-            evidence = " ".join(f"{item['text']} [{item['id']}]" for item in row.get("observed", ()))
+            evidence = " ".join(f"{item['text']} [{item['citation']}]" for item in row.get("observed", ()))
             supporting = " ".join(f"{item['text']} [{item['id']}]" for item in row.get("supporting", ()))
             if supporting:
                 evidence = (evidence + " Supporting evidence. " + supporting).strip()

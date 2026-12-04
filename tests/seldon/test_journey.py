@@ -40,9 +40,164 @@ def test_fresh_lead_foreground_stall_journey(tmp_path, monkeypatch, route):
 
 
 @pytest.mark.fast
+@pytest.mark.parametrize("second_role", [
+    "fresh", "replayed", "blocked", "replay-with-blocked-walk", "amended-story", "supporting-diagnosis",
+])
+def test_fresh_lead_routes_only_unobserved_role_coverage(tmp_path, second_role):
+    """A passing Staff check must neither skip Manager nor send Staff back to the walker."""
+    import subprocess
+    from contextlib import closing
+    from dataclasses import replace
+
+    from seldon.lead2.store import SpecStore
+    from seldon.lead2.walk.walk_record import current_walk, release_notes
+
+    product = tmp_path / "product"
+    calls = []
+    failed_replay = second_role == "supporting-diagnosis"
+    both_saved = second_role in {"replayed", "replay-with-blocked-walk", "amended-story"}
+
+    class Walker:
+        def invoke(self, question, _started):
+            assert question["kind"] == "LEAD2-WALK"
+            due = question["facts"]["Coverage to check"]
+            assert set(due) == {story}
+            first = not calls
+            calls.append(due[story])
+            expected = [staff, manager] if first or failed_replay or second_role == "amended-story" else [manager]
+            if not first and second_role == "replay-with-blocked-walk":
+                expected = []
+                followup, = question["facts"]["Saved checks needing independent diagnosis or replacement"].values()
+                assert followup["script"] == "legacy.cjs"
+            assert sorted(due[story], key=lambda row: row["role"]) == sorted(expected, key=lambda row: row["role"])
+            workspace = Path(question["execution"]["walk"])
+
+            def observe(scope, role, saved, blocked=False):
+                script = role + ".cjs"
+                if blocked:
+                    return dict(outcome="can't-test-here", reason=blocked_reason, coverage=[], script="", **details)
+                path = workspace / "checks/walk" / script
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(
+                    "const assert = require('node:assert/strict');\n"
+                    "const fs = require('node:fs');\n"
+                    f"module.exports = () => assert.equal(fs.readFileSync('{role}.txt', 'utf8'), '15');\n",
+                    encoding="utf-8")
+                subprocess.run(["node", "checks/kit/walk.cjs", script], cwd=workspace, check=True,
+                               capture_output=True)
+                if not saved:
+                    path.unlink()
+                return dict(outcome="works", reason=f"{role.title()} reopened the board and saw 15.",
+                            coverage=[dict(**scope, owner_path=True)], script=script if saved else "", **details)
+
+            if first or second_role == "amended-story":
+                verdict = observe(staff, "staff", saved=first)
+                notes = [dict(kind="rough", stories=[story], finding="", **observe(
+                    manager, "manager", saved=first))] if both_saved else []
+            else:
+                assert second_role != "replayed"
+                verdict = observe(manager, "manager", saved=False,
+                                  blocked=second_role in {"blocked", "replay-with-blocked-walk"})
+                notes = []
+                if failed_replay:
+                    item, = question["facts"]["Saved checks needing independent diagnosis or replacement"].values()
+                    assert item["check"] == "staff.cjs" and item["replayOutcome"] == "failed"
+                    assert (workspace / "ledger.txt").read_text() == "15"
+                    notes.append(dict(kind="rough", stories=[story], finding=item["id"], outcome="works",
+                        reason="The backing record still contains 15.", coverage=[dict(**staff, owner_path=False)],
+                        script="", **details))
+            return json.dumps(dict(stories=[dict(story=story, **verdict)], notes=notes, guide_path="")), None
+
+    details = dict(screenshot="", wrong_result_why="No wrong count was observed.", wrong_or_lost_result=False)
+    blocked_reason = "The manager session expired before the board reopened."
+    with closing(Run(product, tmp_path / "workers", "Keep the count visible.", {}, Walker(), None,
+                     mode="lead2")) as run:
+        store = run.store
+        spec = SpecStore(store)
+        nodes = {
+            "staff": dict(kind="person", role="Staff"), "manager": dict(kind="person", role="Manager"),
+            "board": dict(kind="story", title="Count board", story="Read the board", priority="must"),
+            "count": dict(kind="promise", action="Reopen the board", result="The count stays at 15",
+                          not_met_if="The count changes"),
+            "reopen": dict(kind="walk", scenario="Recover the count", interruption="Reopen the board"),
+        }
+        edits = [dict(op="add", name=name, node=node) for name, node in nodes.items()]
+        edits += [dict(op="link", source=a, target=b) for a, b in (
+            ("staff", "board"), ("manager", "board"), ("board", "count"), ("count", "reopen"))]
+        agreed = spec.apply(dict(revision=0, reason="Agree on count recovery.", mode="substantive",
+                                 edits=edits), author="owner")
+        story, promise, walk = (agreed.names[key] for key in ("$board", "$count", "$reopen"))
+        staff, manager = (dict(promise=promise, scenario=walk, role=agreed.names[key])
+                          for key in ("$staff", "$manager"))
+        plan = store.record("lead2_plan", {"build_order": [{"outcome": "Read the count"}]})
+        approval = store.record("approval", {"subject": {"plan": plan, "lead2_revision": agreed.revision},
+                                            "demonstrations": [], "scripted": True})
+        for file in ("staff.txt", "manager.txt", "ledger.txt"):
+            (product / file).write_text("15", encoding="utf-8")
+        previous = None
+        for version in ("1", "2"):
+            if version == "2" and second_role == "amended-story":
+                agreed = spec.apply(dict(revision=agreed.revision, reason="Require the count on shift handoff.",
+                    mode="substantive", edits=[dict(op="amend", id=story,
+                        node={**nodes["board"], "story": "Read the reopened board during a shift handoff."})]),
+                    author="owner")
+            (product / "version.txt").write_text(version, encoding="utf-8")
+            if version == "2" and failed_replay:
+                (product / "staff.txt").write_text("14", encoding="utf-8")
+            gitwork.git(product, "add", "staff.txt", "manager.txt", "version.txt", "ledger.txt")
+            candidate = gitwork.commit(product, gitwork.git(product, "write-tree"), store.cursor().candidate)
+            delivery = store.record("lead2_return", dict(candidate=candidate, revision=agreed.revision,
+                                                        outcome="done", code_map=[]))
+            store.record("lead2_walk_target", dict(delivery=delivery, demo=None, prior=previous))
+            store.cursor(replace(store.cursor(), state="L2-WALK", candidate=candidate, B=approval,
+                                 leadReturn=delivery, decision=None))
+            held = version == "2" and failed_replay
+            assert run.run().state == ("L2-WALK" if held else "C"), store.records("lead2_fault")
+            previous = store.records("lead2_walk")[-1][0]
+            if version == "1" and second_role == "replay-with-blocked-walk":
+                legacy = store.record("lead2_release_item", dict(kind="rough", stories=[story],
+                    promises=[promise], script="legacy.cjs", outcome="works", reason="Legacy board check."))
+                store.record("lead2_walk", {**store.read(previous),
+                    "notes": [*store.read(previous)["notes"], legacy]})
+                previous = store.records("lead2_walk")[-1][0]
+        walk_result = current_walk(store, agreed.revision)
+        notes = release_notes(store, walk_result)
+        decision = store.read(store.cursor().decision)
+        proposal = decision["ask"]["proposal"]
+        if failed_replay:
+            assert decision["gate"] == "Walk decision"
+            pending, = [row for row in notes["items"] if row["blocked"]]
+            assert pending["text"] == "The backing record still contains 15."
+            return
+        assert len(calls) == (1 if second_role == "replayed" else 2)
+        gaps = [row for row in notes["items"] if row["section"] == "unverified"]
+        if second_role == "blocked":
+            gap, = gaps
+            assert gap["byRole"] == {"Manager": ["Recover the count"]}
+            assert blocked_reason in proposal
+        else:
+            assert not gaps
+            assert {row["coverage"][0]["role"] for row in notes["works"]} == {staff["role"], manager["role"]}
+            expected = ("Saved check manager.cjs passed on this build."
+                        if second_role in {"replayed", "replay-with-blocked-walk"}
+                        else "Manager reopened the board and saw 15.")
+            assert expected in proposal
+        if second_role == "amended-story":
+            assert not store.records("lead2_replay")
+        else:
+            (receipt, _, replay), = store.records("lead2_replay")
+            assert replay["candidate"] == candidate and replay["outcomes"]["staff.cjs"] == "passed"
+            assert "legacy.cjs" not in replay["outcomes"]
+            assert f"replay {receipt}" in proposal
+        if second_role == "replay-with-blocked-walk":
+            assert walk_result["results"][story]["outcome"] == "works"
+            assert blocked_reason in walk_result["results"][story]["reason"]
+
+
+@pytest.mark.fast
 @pytest.mark.parametrize("accepted", [False, True], ids=["offered", "reopened"])
 def test_fresh_lead_day_two_keeps_prior_behavior_on_the_changed_build(tmp_path, monkeypatch, accepted):
-    """An approval covers one displayed edit; the original check catches a same-story regression."""
+    """An approval covers one displayed edit; the fresh walk catches a same-story regression."""
     import asyncio
     import os
     import subprocess
@@ -134,8 +289,7 @@ module.exports = () => browser('data:text/html,' + encodeURIComponent(html), asy
             if len(builds) == 3:
                 batch, = facts["Repair records"].values()
                 finding, = batch["findings"].values()
-                assert finding["check"] == "count.cjs"
-                assert finding["diagnostic"].splitlines() == ["The agreed count is 15", "", "'14' !== '15'"]
+                assert finding["script"] == "count.cjs" and finding["reason"] == "The board shows 14."
                 assert finding["candidate"] == builds[-1] and finding["promises"]
             (workspace / "board.html").write_text(
                 ("<h1>14</h1>" if len(builds) == 2 else "<h1>15</h1>")
@@ -148,40 +302,29 @@ module.exports = () => browser('data:text/html,' + encodeURIComponent(html), asy
         promises = {node["result"]: key for key, node in facts["Agreed behaviors"].items()}
         keep = promises[retained_result]
         targets = facts["Coverage to check"][story]
-        untried = []
+        manager, staff = sorted((target for target in targets if target["promise"] == keep),
+                                key=lambda target: facts["Roles"][target["role"]]["role"])
         if len(builds) == 1:
             script(workspace, "count.cjs", "h1", "15", "The agreed count is 15")
             assert visit(workspace, evidence, "count.cjs").returncode == 0
             notes = [dict(kind="rough", stories=[story], finding="", outcome="works",
-                          reason="A secondary check has the same count coverage.",
-                          promises=[keep], script="missing.cjs")] if accepted else []
-            notes.append(dict(kind="rough", stories=[story], finding="", outcome="works",
-                              reason="The board loaded.", promises=[], script="count.cjs"))
-            manager, staff = sorted(targets, key=lambda target: facts["Roles"][target["role"]]["role"])
-            notes.append(dict(kind="rough", stories=[story], finding="", outcome="works",
-                              reason="The server denied the manager correction.", promises=[], script="",
-                              coverage=[dict(**manager, owner_path=False)]))
-            verdict = dict(outcome="works", reason="Staff saw 15 on the board.", promises=[keep],
+                          reason="The server denied the manager correction.", script="",
+                          coverage=[dict(**manager, owner_path=False)])]
+            verdict = dict(outcome="works", reason="Staff saw 15 on the board.",
                            script="count.cjs", coverage=[dict(**staff, owner_path=True)])
-            untried = [dict(scenario=staff["scenario"], role=staff["role"]),
-                       dict(scenario=staff["scenario"], role="unknown-role")]
         else:
             added = promises[changed_result]
             script(workspace, "export.cjs", "button", "Export", "Export is visible")
             assert visit(workspace, evidence, "export.cjs").returncode == 0
-            notes = []
-            assert any(row["script"] == "count.cjs" and not row["promises"] for row in
-                       facts["Saved checks needing independent diagnosis or replacement"].values())
-            for row in facts["Saved checks needing independent diagnosis or replacement"].values():
-                if row.get("check") == "missing.cjs":
-                    assert row["replayOutcome"] == "unavailable"
-                    assert row["diagnostic"] == "Missing walk script: missing.cjs"
-                    continue
-                if row.get("replayOutcome") == "failed":
-                    assert visit(workspace, evidence, "count.cjs").returncode == 1
-                    notes.append(dict(kind="rough", stories=[story], finding=row["id"], outcome="broken",
-                                      reason="The board shows 14.", promises=[keep], script="count.cjs"))
-            verdict = dict(outcome="works", reason="The export button is visible.", promises=[added],
+            broken = len(builds) == 2
+            count = visit(workspace, evidence, "count.cjs")
+            assert count.returncode == int(broken)
+            if broken:
+                assert b"The agreed count is 15" in count.stderr
+            notes = [dict(kind="rough", stories=[story], finding="", outcome="broken" if broken else "works",
+                          reason="The board shows 14." if broken else "Staff saw 15 on the board.",
+                          script="count.cjs", coverage=[dict(**staff, owner_path=True)])]
+            verdict = dict(outcome="works", reason="The export button is visible.",
                            script="export.cjs",
                            coverage=[dict(**target, owner_path=True) for target in targets if target["promise"] == added])
         def observed(row):
@@ -190,7 +333,7 @@ module.exports = () => browser('data:text/html,' + encodeURIComponent(html), asy
                         wrong_or_lost_result=row["outcome"] == "broken",
                         wrong_result_why=row["reason"], **{"coverage": [], **row})
         return dict(stories=[observed(dict(story=story, **verdict))], notes=list(map(observed, notes)),
-                    untried=untried, guide_path="")
+                    guide_path="")
 
     class Provider:
         def invoke(self, question, _started):
@@ -232,10 +375,10 @@ module.exports = () => browser('data:text/html,' + encodeURIComponent(html), asy
     assert not state["releaseNotes"]["works"]
     unverified, = [row for row in state["releaseNotes"]["items"] if row["section"] == "unverified"]
     assert unverified["text"] == "Current board"
-    assert unverified["byRole"] == {"Manager": ["Read the populated board"], "Staff": ["Read the populated board"]}
+    assert unverified["byRole"] == {"Manager": ["Read the populated board"]}
     assert [row["text"] for row in unverified["observed"]] == ["Staff saw 15 on the board."]
     assert [row["text"] for row in unverified["supporting"]] == ["The server denied the manager correction."]
-    assert "Manager/Staff — Read the populated board" in first["ask"]["proposal"]
+    assert "Manager — Read the populated board" in first["ask"]["proposal"]
     address = first["request"]
     if not accepted:
         send(address, "ask-change", option="change")
@@ -286,17 +429,13 @@ print(json.dumps(state(sys.argv[1])))
     assert final["waitingFor"]["subject"]["candidate"] != first["subject"]["candidate"]
     assert len(builds) == 3 and builds[1] == first["subject"]["candidate"]
     with closing(Run.reopen(product, None, None)) as run:
-        old, new = [row for _, _, row in run.store.records("lead2_replay")]
-        assert old["outcomes"]["count.cjs"] == "failed"
-        assert new["outcomes"]["count.cjs"] == "passed"
-        assert new["candidate"] == final["waitingFor"]["subject"]["candidate"]
+        assert not run.store.records("lead2_replay")
         assert SpecStore(run.store).pins() == initial_pins
-        if accepted:
-            assert new["outcomes"]["missing.cjs"] == "unavailable"
     assert not final["releaseNotes"]["works"]
     unverified, = [row for row in final["releaseNotes"]["items"] if row["section"] == "unverified"]
-    assert [row["text"] for row in unverified["observed"]] == ["The export button is visible."]
-    assert unverified["byRole"] == {"Manager": ["Read the populated board"], "Staff": ["Read the populated board"]}
+    observed = {row["text"]: row for row in unverified["observed"]}
+    assert observed.keys() == {"The export button is visible.", "Staff saw 15 on the board."}
+    assert unverified["byRole"] == {"Manager": ["Read the populated board"]}
     if accepted:
         from seldon.shared import owner_cards
 
@@ -305,9 +444,9 @@ print(json.dumps(state(sys.argv[1])))
         server = frontdoor.server()
         card = public("state")["card"]
         frame = next(row for row in card["frames"] if "export" in row["caption"].lower())
-        assert "Manager/Staff — Read the populated board" in card["proposal"]
-        assert frame["observation"] == unverified["observed"][0]["id"]
-        assert f"The export button is visible. [{frame['observation']}]" in card["proposal"]
+        assert "Manager — Read the populated board" in card["proposal"]
+        assert frame["observation"] == observed["The export button is visible."]["id"]
+        assert f"The export button is visible. [{frame['observation']} ·" in card["proposal"]
         image, = asyncio.run(server.read_resource(frame["uri"]))
         assert image.mime_type == "image/png" and image.content.startswith(b"\x89PNG")
         submitted = public("answer", request=card["request"], replyId="marked-frame", selections=[
@@ -1659,10 +1798,10 @@ def _recover_blocked_coat_delivery(product, monkeypatch, arm):
             walked.append(facts["Candidate"])
             return json.dumps(dict(stories=[
                 dict(story=ref, outcome="works", reason="The receipt found the coat.", screenshot="",
-                     promises=[], coverage=[], script="", wrong_result_why="Found the coat.",
+                     coverage=[], script="", wrong_result_why="Found the coat.",
                      wrong_or_lost_result=False)
                 for ref in facts["Stories to walk"]
-            ], notes=[], untried=[], guide_path="")), "independent-walker"
+            ], notes=[], guide_path="")), "independent-walker"
 
     provider = Provider()
 
@@ -1902,7 +2041,7 @@ def _walk_selected_coat_delivery(product, tmp_path, monkeypatch, later_delivery,
             assert question["kind"] == "LEAD2-WALK"
             if "correction_note" in question["schema"]["properties"]:
                 assert "Give an observation for" in question["prompt"]
-                return json.dumps(dict(stories=[unidentified], notes=[], untried=[], guide_path="",
+                return json.dumps(dict(stories=[unidentified], notes=[], guide_path="",
                                        correction_note="I could not identify the story from this observation.")), (
                     "independent-walker")
             workspace = Path(execution["walk"])
@@ -1917,14 +2056,15 @@ def _walk_selected_coat_delivery(product, tmp_path, monkeypatch, later_delivery,
             walked.append(candidate)
             stories = [
                 dict(story=ref, outcome="works", reason="The coat was recovered.", screenshot="",
-                     promises=row["promises"] if not (final or feedback or blocked) else [],
                      coverage=[], script="", wrong_result_why="Found the coat.", wrong_or_lost_result=False)
                 for ref, row in facts["Stories to walk"].items()]
             if not (final or feedback):
                 unidentified, = stories
-                assert unidentified["promises"]
+                unidentified["coverage"] = [dict(**target, owner_path=True)
+                                            for target in facts["Coverage to check"][unidentified["story"]]]
+                assert unidentified["coverage"]
                 unidentified["story"] = "wrong-story"
-            return json.dumps(dict(stories=stories, notes=[], untried=[], guide_path="")), "independent-walker"
+            return json.dumps(dict(stories=stories, notes=[], guide_path="")), "independent-walker"
 
     def finish(run):
         assert run.step() == "L2-WALK"

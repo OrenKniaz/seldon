@@ -34,8 +34,9 @@ def blocks(row, stories):
 
 def _row_record(store, stamp, row, stories, evidence):
     allowed = {p for story in row["stories"] for p in stories[story]["promises"]}
+    linked = {item["promise"] for item in row.get("coverage", ())}
     kind = "lead2_story_result" if row.get("story") else "lead2_release_item"
-    return store.record(kind, {**row, **stamp, "promises": sorted(allowed.intersection(row.get("promises", ()))),
+    return store.record(kind, {**row, **stamp, "promises": sorted(allowed & linked),
                                "artifact": _artifact(evidence, row.get("screenshot"))})
 
 def _open_id(key, remaining):
@@ -92,17 +93,18 @@ def save_walk(store, target, snapshot, last, stories, chosen, prior, request, ev
         if key in diagnoses:
             witness.update(replay=prior_row["replay"], diagnostic=prior_row["diagnostic"],
                            check=prior_row["check"], earlier=prior_row["ref"])
+            owner_paths = coverage.tuples(prior_row, owner_path=True)
             if row["outcome"] == "broken":
-                witness.update(outcome="broken", wrong_or_lost_result=True, promises=prior_row["promises"])
-            elif row["outcome"] != "works" or not set(prior_row["promises"]) <= set(row["promises"]):
-                witness.update(outcome="can't-test-here", unresolvedReplay=True, promises=prior_row["promises"])
+                witness.update(outcome="broken", wrong_or_lost_result=True)
+            elif row["outcome"] != "works" or owner_paths - coverage.tuples(row, owner_path=True):
+                witness.update(outcome="can't-test-here", unresolvedReplay=True)
         if key in field_ids:
             notes = [ref for ref in notes if store.read(ref).get("finding") != key]
         notes.append(_row_record(store, stamp, witness, stories, evidence))
     for key in sorted(untried & diagnoses.keys()):
         row = diagnoses[key]
         notes.append(_row_record(store, {**stamp, "source": row["replay"]}, {
-            "kind": "rough", "finding": key, "stories": row["stories"], "promises": row["promises"],
+            "kind": "rough", "finding": key, "stories": row["stories"],
             "reason": row["reason"], "check": row["check"], "diagnostic": row["diagnostic"],
             "replay": row["replay"], "earlier": row["ref"], "outcome": "can't-test-here", "unresolvedReplay": True,
         }, stories, evidence))
@@ -110,7 +112,7 @@ def save_walk(store, target, snapshot, last, stories, chosen, prior, request, ev
     if missing or untried:
         inference.correct(store, source, answer, ["Give an observation for " + ", ".join(sorted(missing | untried))])
     evidence_refs = _save_passes(store, stamp, passed, stories, evidence, results, notes)
-    results = _story_results(store, stamp, stories, results, evidence_refs, notes)
+    results = _story_results(store, stamp, snapshot.graph, stories, results, evidence_refs, notes)
     files = gitwork.paths(store.root.parent, last["candidate"])
     guide = answer["guide_path"].replace("\\", "/").removeprefix("./")
     guide_text = gitwork.git(store.root.parent, "show", f"{last['candidate']}:{guide}") if guide in files else ""
@@ -136,7 +138,6 @@ def save_walk(store, target, snapshot, last, stories, chosen, prior, request, ev
                    if key != "kept" and nodes}
     walk = store.record("lead2_walk", {**stamp, "target": target, "final": last["outcome"] == "done",
         "stories": stories, "results": results, "notes": notes, "suite": suite, "evidence": evidence_refs,
-        "untried": answer.get("untried", []),
         "history": list(dict.fromkeys(history)), "replays": replays, "changes": changed,
         "guide_text": guide_text, "launch": launch_recipe(evidence, files) or prior.get("launch")})
     store.record("lead2_release_notes", {"walk": walk, "source": source})
@@ -147,7 +148,8 @@ def _save_passes(store, stamp, passed, stories, evidence, results, notes):
     for prior_row in passed:
         row = {"reason": f"Saved check {prior_row['check']} passed on this build.",
                "finding": prior_row["id"], "kind": prior_row["kind"], "story": prior_row.get("story"),
-               "stories": prior_row["stories"], "promises": prior_row["promises"],
+               "stories": prior_row["stories"],
+               "coverage": prior_row["coverage"],
                "outcome": "works", "wrong_or_lost_result": False, "script": prior_row["check"],
                "earlier": prior_row["ref"], "replay": prior_row["replay"],
                "screenshot": prior_row["screenshot"]}
@@ -156,7 +158,7 @@ def _save_passes(store, stamp, passed, stories, evidence, results, notes):
     return refs
 
 
-def _story_results(store, stamp, stories, results, evidence_refs, notes):
+def _story_results(store, stamp, graph, stories, results, evidence_refs, notes):
     recorded = [(ref, store.read(ref)) for ref in (*evidence_refs, *notes)]
     combined = {}
     for story, info in stories.items():
@@ -164,17 +166,21 @@ def _story_results(store, stamp, stories, results, evidence_refs, notes):
                      and (row["candidate"], row["revision"]) == (stamp["candidate"], stamp["revision"])]
         good = [row for _, row in witnesses if row.get("outcome") == "works"]
         failed = [row for _, row in witnesses if blocks(row, stories)]
-        covered = {p for row in good for p in row.get("promises", ())} & set(info["promises"])
-        unproved = set(info["promises"]) - covered
+        required, _ = coverage.obligations(graph, story, info)
+        observed = coverage.scoped([row for row in good if not blocks(row, stories)], story, required)
+        missing = coverage.outstanding(required, observed)
         primary = store.read(results[story]) if story in results else next(
             iter(good), {"reason": "No current observation was available."})
         status = ("broken" if failed or primary.get("outcome") == "broken" else
-                  "can't-test-here" if unproved or not good else "works")
+                  "works" if observed and not missing else "can't-test-here")
+        promises = {p for _, row in witnesses for p in row.get("promises", ())}
         reason = " ".join(dict.fromkeys([primary["reason"], *(row["reason"] for row in good)]))
+        artifact = next((row["artifact"] for row in [primary, *good] if row.get("artifact")), None)
         combined[story] = store.record("lead2_story_result", {
             **primary, **stamp, "kind": "rough", "story": story, "stories": [story], "outcome": status,
             "source": primary.get("source", stamp["source"]),
-            "reason": failed[0]["reason"] if failed else reason, "promises": sorted(covered),
+            "artifact": artifact,
+            "reason": failed[0]["reason"] if failed else reason, "promises": sorted(promises),
             "wrong_or_lost_result": False,
             "observations": [{"ref": ref, "promises": row.get("promises", [])} for ref, row in witnesses],
         })
@@ -184,20 +190,19 @@ def _story_results(store, stamp, stories, results, evidence_refs, notes):
 def trace_gaps(store, run, *, include_walk=True):
     delivery = store.read(store.read(run["target"])["delivery"])
     mapped = {row["promise"]: row for row in delivery["code_map"]}
-    due, exercised = set(), set()
+    unobserved = set()
     if include_walk:
         graph = SpecStore(store, readonly=True).snapshot(run["revision"]).graph
         witnesses = coverage.witnesses(evidence_rows(store, run), run)
         for story, info in run["stories"].items():
             required, _ = coverage.obligations(graph, story, info)
-            due.update((story, p) for p, _, _ in required)
-            exercised.update((story, p) for row in witnesses if story in row["stories"]
-                             for p, _, _ in coverage.scope(row, required))
+            observed = coverage.scoped(witnesses, story, required)
+            unobserved.update((story, p) for p, _, _ in coverage.outstanding(required, observed))
     for key, story in run["stories"].items():
         for promise in story["promises"]:
             entry = mapped.get(promise, {})
             missing = [name for name in ("modules", "tests") if not entry.get(name)]
-            if (key, promise) in due - exercised:
+            if (key, promise) in unobserved:
                 missing.append("walk observation")
             if missing:
                 yield f"{story['title']} · {promise[:8]}: missing " + ", ".join(missing) + "."

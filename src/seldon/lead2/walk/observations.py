@@ -3,7 +3,7 @@
 
 def observation(store, ref):
     row = store.read(ref)
-    return {**row, "ref": ref, "id": row.get("finding") or ref}
+    return {"coverage": [], **row, "ref": ref, "id": row.get("finding") or ref}
 
 
 def read_walk(store, ref, run):

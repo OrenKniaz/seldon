@@ -441,7 +441,7 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
         assert mock in Path(facts["Approved look"][0]).read_text(encoding="utf-8")
         evidence = question["execution"]["evidence"]
         workspace = question["execution"]["walk"]
-        if set(by_priority) == {"should"}:
+        if builds > 2:
             csv = Path(workspace) / "export-settings.csv"
             available = csv.is_file()
             if available:
@@ -449,15 +449,21 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
             assert not facts["Notes selected for this fix"]
             assert any(row["diagnostic"] == "No saved script for this observation."
                        for row in facts["Saved checks needing independent diagnosis or replacement"].values())
-            return json.dumps(dict(stories=[dict(story=by_priority["should"],
+            results = [dict(story=by_priority["should"],
                 outcome="works" if available else "broken",
                 reason="The CSV contains 15." if available else "There is no CSV download.",
                 screenshot="", wrong_or_lost_result=False,
-                promises=list(facts["Agreed behaviors"]) if available else [], script="",
+                script="",
                 coverage=[dict(**target, owner_path=True)
                           for target in facts["Coverage to check"][by_priority["should"]]] if available else [],
-                wrong_result_why="The independently checked export is optional.")], notes=[], untried=[], guide_path="",
-                ))
+                wrong_result_why="The independently checked export is optional.")]
+            # The older scripts never observed the handoff after an interrupted connection.
+            assert facts["Coverage to check"][by_priority["must"]]
+            assert "<h1>15 places</h1>" in (Path(workspace) / "index.html").read_text()
+            results.append(dict(story=by_priority["must"], outcome="works",
+                reason="The count shows 15 places before the swap.", screenshot="", script="", coverage=[],
+                wrong_or_lost_result=False, wrong_result_why="Only the starting count was observed."))
+            return json.dumps(dict(stories=results, notes=[], guide_path=""))
         source = (Path(workspace) / "index.html").read_text()
         selected = facts["Notes selected for this fix"]
         story = by_priority["must"]
@@ -528,31 +534,29 @@ module.exports = async () => {
             launch = json.loads(recipe.read_text(encoding="utf-8"))
             launch["argv"][0] = "py"
             recipe.write_text(json.dumps(launch), encoding="utf-8")
-        results[0].update(promises=[p for p, node in facts["Agreed behaviors"].items()
-                                   if node["result"] == "See the same count"] + ["unexercised-id"],
-                          script="open-count.cjs")
+        scope = [dict(**target, owner_path=False) for target in facts["Coverage to check"][story]]
+        results[0].update(coverage=scope, script="open-count.cjs")
         notes += [dict(kind="rough", outcome="broken", stories=[story], reason=reason, finding="",
                        wrong_or_lost_result=True, wrong_result_why="The saved count is wrong.",
-                       promises=results[0]["promises"], script="saved-count.cjs"),
+                       coverage=scope, script="saved-count.cjs"),
                   dict(kind="rough", outcome="broken", stories=[story],
                        reason="Correction history shows raw timestamps.", finding="",
                        wrong_or_lost_result=True, wrong_result_why="The saved time is wrong.",
-                       promises=results[0]["promises"], script="saved-time.cjs"),
+                       coverage=scope, script="saved-time.cjs"),
                   dict(kind="visual", outcome="broken", stories=[story], reason="The heading could feel warmer.",
                        finding="", wrong_or_lost_result=False, wrong_result_why="The count is correct.")]
         for row in notes:
             row.setdefault("screenshot", "")
             row.setdefault("script", "")
             row.setdefault("outcome", "can't-test-here")
-            row.setdefault("promises", [])
         if optional := by_priority.get("should"):
             assert not (Path(workspace) / "export-settings.csv").exists()
             results.append(dict(story=optional, outcome="broken", reason="There is no CSV download.",
-                                screenshot="", wrong_or_lost_result=False, promises=[], script="",
+                                screenshot="", wrong_or_lost_result=False, script="",
                                 wrong_result_why="The live count is still available."))
         for row in results + notes:
             row.setdefault("coverage", [])
-        return json.dumps(dict(stories=results, notes=notes, untried=[], guide_path=""))
+        return json.dumps(dict(stories=results, notes=notes, guide_path=""))
 
     class Provider:
         interruptions = 0
@@ -600,7 +604,7 @@ module.exports = async () => {
 
     with closing(Run.reopen(product, Provider(), wait)) as run:
         assert run.run().state == "C", run.store.records("lead2_fault")
-        assert repair_batch and builds == 3 and visits == [{"must", "should"}, {"should"}]
+        assert repair_batch and builds == 3 and visits == [{"must", "should"}, {"must", "should"}]
         replay, = run.store.records("lead2_replay")
         assert replay[2]["passed"] and len(replay[2]["observations"]) == 3
         proof = read_status()["proof"]
@@ -609,7 +613,6 @@ module.exports = async () => {
         assert {records[0]["test"] for records in repaired} == {"saved-count.cjs", "saved-time.cjs"}
         assert all(a["id"] == b["id"] and a["ref"] != b["ref"] and a["candidate"] != b["candidate"]
                    and (a["outcome"], b["outcome"]) == ("broken", "works") for a, b in repaired)
-        assert all("unexercised-id" not in item["promises"] for item in proof["rows"] if item["promises"])
         assert proof["gaps"]
         assert not run.store.records("lead2_chunk_review")
         state = tool("state", run=str(product))
@@ -680,7 +683,7 @@ module.exports = async () => {
 
     with closing(Run.reopen(product, Provider(), read_reply)) as run:
         assert run.run().state == "C", run.store.records("lead2_fault")
-        assert builds == 4 and visits[-1] == {"should"}
+        assert builds == 4 and visits[-1] == {"must", "should"}
         assert "saved-count.cjs · passed" in read_status()["proof"]["replay"]
         state = tool("state", run=str(product))
         candidate = state["waitingFor"]["subject"]["candidate"]

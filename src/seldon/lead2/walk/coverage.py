@@ -35,15 +35,27 @@ def obligations(graph, story, info):
     return required, sorted(missing)
 
 
-def scope(row, required, *, owner_path=True):
-    observed = {(item["promise"], item["scenario"], item["role"]) for item in row.get("coverage", ())
-                if item["owner_path"] == owner_path}
-    return sorted(observed & required)
+def scope_id(item):
+    return item["promise"], item["scenario"], item["role"]
+
+
+def tuples(row, *, owner_path=True):
+    return {scope_id(item) for item in row.get("coverage", ()) if item["owner_path"] == owner_path}
+
+
+def scoped(rows, story, required, *, owner_path=True):
+    return [(row, scopes) for row in rows if story in row["stories"]
+            if (scopes := tuples(row, owner_path=owner_path) & required)]
+
+
+def outstanding(required, observations):
+    return required.difference(*(scopes for _, scopes in observations))
 
 
 def witnesses(rows, run):
-    """Release evidence comes from the walk itself, on this revision and commit."""
-    return [row for row in rows if row.get("source") == run.get("source") and not row.get("replay")
+    """Use fresh observations and saved checks that passed on this revision and commit."""
+    sources = {run["source"], *run.get("replays", ())}
+    return [row for row in rows if row.get("source") in sources
             and not row.get("build_limit") and not row.get("wrong_or_lost_result")
             and row.get("candidate") == run["candidate"] and row.get("revision") == run["revision"]
             and row.get("outcome") == "works" and row.get("coverage")]
@@ -51,7 +63,9 @@ def witnesses(rows, run):
 
 def plan(store, before, after, prior, stories, selected):
     delta = Delta(before, after)
-    kept = delta.promises()["kept"].keys()
+    affected, changed = delta.affected_stories(), delta.nodes
+    reusable = {story: obligations(after, story, info)[0]
+                for story, info in stories.items() if story not in affected}
     checks, followup = [], {}
     for ref in dict.fromkeys((*prior.get("results", {}).values(), *prior.get("notes", ()),
                              *prior.get("evidence", ()), *(row["ref"] for row in selected.values()))):
@@ -59,18 +73,21 @@ def plan(store, before, after, prior, stories, selected):
         if row.get("observations") or row.get("build_limit"):
             continue
         related = sorted(set(row["stories"]) & stories.keys())
-        promises = set(row.get("promises", ()))
         script = replay.script(store, row)
-        if not related or not (script or promises or row.get("story") or row["id"] in selected):
+        if not related or not (script or row.get("coverage") or row.get("story") or row["id"] in selected):
             continue
         row["stories"] = related
+        allowed = {scope for story in related for scope in reusable.get(story, ())}
+        retained = [item for item in row["coverage"]
+                    if scope_id(item) in allowed and not changed.intersection(scope_id(item))]
         if not script:
             followup[ref] = {**row, "diagnostic": "No saved script for this observation."}
-        elif not promises or not promises <= kept:
-            followup[ref] = {**row, "diagnostic": "Saved check coverage is unknown or includes a superseded outcome."}
+        elif not retained:
+            followup[ref] = {**row, "diagnostic": "The saved check has no current coverage."}
         else:
-            checks.append(row)
-    return delta.affected_stories(), checks, followup
+            checks.append({**row, "coverage": retained,
+                           "stories": [story for story in related if story in reusable]})
+    return affected, checks, followup
 
 
 def observed(store, source, checks, followup):
@@ -84,18 +101,18 @@ def observed(store, source, checks, followup):
                    "diagnostic": receipt["diagnostics"].get(name, receipt["reason"]),
                    "screenshot": row.get("screenshot") if row.get("screenshot") in receipt["artifacts"] else ""}
         if outcome == "passed":
-            passed.append(current)
+            passed.append({**current, "outcome": "works", "wrong_or_lost_result": False})
         else:
             followup[row["ref"]] = current
     return passed
 
 
-def stories_to_walk(stories, chosen, passed, followup):
-    """A story is covered when each of its promises has a current passing check."""
-    due = chosen | {story for row in followup.values() for story in row["stories"]}
-    covered = defaultdict(set)
-    for row in passed:
-        for story in row["stories"]:
-            covered[story].update(row["promises"])
-    return {story: row for story, row in stories.items()
-            if story in due or not set(row["promises"]) <= covered[story]}
+def assignment(graph, stories, passed, followup, affected):
+    due_stories = affected | {story for row in followup.values() for story in row["stories"]}
+    due = {}
+    for story, info in stories.items():
+        required, gaps = obligations(graph, story, info)
+        missing = outstanding(required, scoped(passed, story, required))
+        if missing or (gaps and info["promises"]) or story in due_stories:
+            due[story] = [dict(promise=p, scenario=s, role=r) for p, s, r in sorted(missing)]
+    return due

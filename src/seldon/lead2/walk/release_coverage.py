@@ -16,11 +16,12 @@ def _scenario(graph, ref):
 
 
 def _claim(graph, row, scopes, candidate, scratch):
-    labels = (f"{graph.nodes[r]['role']} · {_scenario(graph, s)}" for _, s, r in scopes)
+    labels = [f"{graph.nodes[r]['role']} · {_scenario(graph, s)}" for _, s, r in sorted(scopes)]
+    replay = [f"replay {row['replay']}"] if row.get("earlier") and row["source"] == row.get("replay") else []
     return dict(id=row["ref"], text=owner_text(row["reason"], scratch),
-                citation=row["ref"] + " · " + " / ".join(dict.fromkeys(labels)),
+                citation=" · ".join([row["ref"], *replay, " / ".join(dict.fromkeys(labels))]),
                 artifact=row.get("artifact"), candidate=candidate,
-                coverage=[dict(promise=p, scenario=s, role=r) for p, s, r in scopes])
+                coverage=[dict(promise=p, scenario=s, role=r) for p, s, r in sorted(scopes)])
 
 
 def _by_role(graph, pairs):
@@ -35,21 +36,14 @@ def release_coverage(store, run):
     graph = SpecStore(store, readonly=True).snapshot(run["revision"]).graph
     witnesses = coverage.witnesses(evidence_rows(store, run), run)
     scratch = store.cursor().scratch
-    untried = {(row["scenario"], row["role"]) for row in run.get("untried", ())}
     works, gaps = {}, []
     for story, info in sorted(run["stories"].items(), key=lambda pair: PRIORITY.get(pair[1]["priority"], 2)):
         required, spec_gap = coverage.obligations(graph, story, info)
-        seen, supporting, covered = {}, [], set()
-        for row in witnesses:
-            if story not in row["stories"]:
-                continue
-            if scopes := coverage.scope(row, required):
-                covered.update(scopes)
-                seen[row["ref"]] = _claim(graph, row, scopes, run["candidate"], scratch)
-            if scopes := coverage.scope(row, required, owner_path=False):
-                supporting.append(_claim(graph, row, scopes, run["candidate"], scratch))
-        pairs = {(s, r) for _, s, r in required}
-        missing = {(s, r) for _, s, r in required - covered} | (pairs & untried)
+        observed = coverage.scoped(witnesses, story, required)
+        seen = {row["ref"]: _claim(graph, row, scopes, run["candidate"], scratch) for row, scopes in observed}
+        supporting = [_claim(graph, row, scopes, run["candidate"], scratch)
+                      for row, scopes in coverage.scoped(witnesses, story, required, owner_path=False)]
+        missing = {(s, r) for _, s, r in coverage.outstanding(required, observed)}
         if missing or spec_gap:
             by_role = _by_role(graph, missing)
             detail = f" · Spec gap — missing {' and '.join(spec_gap)} links" if spec_gap else ""

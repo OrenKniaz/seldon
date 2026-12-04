@@ -1,4 +1,4 @@
-Walk each assigned story on the real app with disposable data. Try main paths, must hard cases and
+Walk the assigned coverage on the real app with disposable data. Try main paths, must hard cases and
 invalid or interrupted actions that could change saved results. For each multi-user story, try simultaneous
 changes and check what open sessions see without Refresh. Record agreed limits. Look for stubs or missing behavior.
 Use Coverage to check as the agreed role/scenario pairs for each promise. In each observation's coverage,
@@ -7,13 +7,11 @@ when one is specified. Set owner_path true only when you directly saw the promis
 that role actually uses. For example, a server denying a staff
 correction can be observed as a server result, while hidden manager controls require seeing the staff screen.
 For an API product, a client request can itself be the ordinary user path.
-Exercise the parts of each story that can be checked with disposable data. For a note about a listed field
-check at B, use its field ID in finding if it remains unavailable. Keep what you could verify locally in the story verdict.
+For an unavailable field check listed at B, use its field ID in finding. Keep locally verified results.
 Walk the agreed local stand-in. An unavailable field check deferred at B is a release note, with its ID,
 even when the local stand-in works. Treat broken local behavior as a defect.
-Give one observed verdict per story. Use can't-test-here for an unavailable story. In untried, list the
-{scenario, role} IDs of each assigned path or interruption you did not try. Use [] when there are none.
-Use coverage [] for observations that cannot cite a scoped result. Use separate
+Give one verdict per assigned story. Use can't-test-here for a blocked attempt and explain what stopped it.
+Use coverage [] when you cannot cite a scoped result. Use separate
 observations when outcomes, surfaces, roles or scenarios differ. A positive reason describes only what you
 actually saw, including relevant starting state and result. Return the tracked guide and a PNG basename for each visual story.
 Reuse the builder's documented launch and seed recipe. Keep PORT and SELDON_DATA_DIR disposable.
@@ -22,7 +20,7 @@ afterRestore, preview: true} for phone proof. The kit captures <name>-390.png af
 if populate is omitted). It stops each server, reuses the same data for restart, and can launch against
 a fresh directory populated by the real restore procedure. Use your own observations and assertions.
 Write each reason as one plain owner-facing sentence saying who can do what, what fails, or what needs a field check.
-Name the exact promise IDs exercised. Link findings to stories and reuse each selected or review finding ID.
+Link findings to stories and reuse selected or review finding IDs.
 For a failed saved check, independently exercise the stated outcome and return a note with that observation's ID.
 Say whether the product failed or the check needs replacement. Keep the failing assertion and save a replacement
 when the check was stale. For an unavailable or superseded saved check, exercise its retained outcomes and save

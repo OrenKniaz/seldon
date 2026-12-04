@@ -1,5 +1,6 @@
 """A real HTTP poller on a disposable Lead2 walk and replay."""
 
+import json
 import sys
 from contextlib import closing
 from dataclasses import replace
@@ -65,11 +66,10 @@ while process.poll() is None:
     time.sleep(.08)
 assert progress and process.returncode == 0
 story = Path('story.txt').read_text(encoding='utf-8')
-promise = Path('promise.txt').read_text(encoding='utf-8')
 answer = dict(stories=[dict(story=story, outcome='works', reason='A second reader sees each edit.',
-    screenshot='', promises=[promise], coverage=[], script='edit.cjs',
+    screenshot='', coverage=[json.loads(Path('scope.json').read_text())], script='edit.cjs',
     wrong_result_why='Observed each committed revision.', wrong_or_lost_result=False)],
-    notes=[], untried=[], guide_path='')
+    notes=[], guide_path='')
 print(json.dumps({'type': 'item.completed', 'item': {'type': 'agent_message', 'text': json.dumps(answer)}}))
 print(json.dumps({'type': 'turn.completed'}))
 """
@@ -101,24 +101,32 @@ def stall_journey(tmp_path, monkeypatch, route):
                 dict(op="add", name=name, node=dict(kind="story", title=name, priority="must", story=text)),
                 dict(op="add", name=name + "-promise", node=dict(kind="promise", title=name,
                     action="Read the revision", result=text, not_met_if="The displayed revision differs.")),
+                dict(op="add", name=name + "-walk", node=dict(kind="walk", scenario=text,
+                                                              interruption="Reconnect the reader")),
                 dict(op="link", source=name, target=name + "-promise"),
+                dict(op="link", source=name + "-promise", target=name + "-walk"),
+                dict(op="link", source="reader", target=name),
             ]
 
-        edits = outcome("edit", "A second reader sees an edit.")
+        edits = [dict(op="add", name="reader", node=dict(kind="person", role="Reader"))]
+        edits += outcome("edit", "A second reader sees an edit.")
         if start_with_replay:
             edits += outcome("initial", "The first reader sees revision zero.")
         result = spec.apply(dict(revision=0, reason="Record the expected revisions.", mode="substantive",
                                  edits=edits), author="owner")
         story = result.names["$edit"]
-        promise = result.names["$edit-promise"]
+        def scope(name):
+            return dict(promise=result.names[f"${name}-promise"], scenario=result.names[f"${name}-walk"],
+                        role=result.names["$reader"], owner_path=True)
+
         suite = project / "checks" / "walk"
         suite.mkdir()
         (suite / "edit.cjs").write_text(CHECK, encoding="utf-8")
         (suite / "read.cjs").write_text(READ, encoding="utf-8")
         (project / "app.cjs").write_text(APP, encoding="utf-8")
         (project / "story.txt").write_text(story, encoding="utf-8")
-        (project / "promise.txt").write_text(promise, encoding="utf-8")
-        gitwork.git(project, "add", "app.cjs", "story.txt", "promise.txt", "checks/walk")
+        (project / "scope.json").write_text(json.dumps(scope("edit")), encoding="utf-8")
+        gitwork.git(project, "add", "app.cjs", "story.txt", "scope.json", "checks/walk")
         candidate = gitwork.commit(project, gitwork.git(project, "write-tree"), store.cursor().candidate)
         last = dict(candidate=candidate, revision=result.revision, outcome="done", code_map=[])
         delivery = store.record("lead2_return", last)
@@ -130,8 +138,10 @@ def stall_journey(tmp_path, monkeypatch, route):
             initial = result.names["$initial"]
             baseline = store.record("lead2_story_result", {"story": initial, "stories": [initial],
                 "promises": [result.names["$initial-promise"]], "reason": "Revision zero was visible.",
+                "coverage": [scope("initial")],
                 "kind": "rough", "script": "read.cjs", "outcome": "works"})
-            previous = store.record("lead2_story_result", {"story": story, "stories": [story], "promises": [promise],
+            previous = store.record("lead2_story_result", {"story": story, "stories": [story],
+                "coverage": [scope("edit")],
                 "reason": "Earlier edit check.", "kind": "rough", "script": "edit.cjs", "outcome": "broken"})
             prior = store.record("lead2_walk", {**last, "target": "initial-walk",
                                                "suite": candidate, "results": {}, "notes": [],
