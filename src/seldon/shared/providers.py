@@ -58,7 +58,7 @@ class ProviderFailure(RuntimeError):
 
 def role_for(kind, context):
     return {"REVIEW": "reviewer", "LEAD2-CHUNK": "reviewer", "WORK": "build", "JUDGE": "judge",
-            "LEAD2-WALK": "judge",
+            "LEAD2-WALK": "judge", "LEAD2-HUNT": "judge",
             "RECEIPT": "judge", "FLOW": "demo", "PRODUCT": "demo",
             "DECIDE": "decider"}.get(kind, "planner")
 
@@ -356,7 +356,7 @@ class Provider:
         if fresh:
             config["persist"] = True
         if (name == "codex" and fresh and features.checker_diagnostics()
-                and (role in {"planner", "build"} or question["kind"] == "LEAD2-WALK")):
+                and (role in {"planner", "build"} or question["kind"] in {"LEAD2-WALK", "LEAD2-HUNT"})):
             config["reasoningSummary"] = "detailed" if self._summary_supported else "unsupported"
         setup = self.setup
         if name == "copilot" and not setup.get("copilotCommand"):
@@ -439,7 +439,7 @@ class Provider:
             temp["SELDON_EVIDENCE_DIR"] = str(Path(walk).parent / "evidence")
         silence = invocation.get("silenceWindow")
         watch = {}
-        if question["kind"] == "LEAD2-WALK" and (evidence := question["execution"].get("evidence")):
+        if question["kind"] in {"LEAD2-WALK", "LEAD2-HUNT"} and (evidence := question["execution"].get("evidence")):
             temp.update(SELDON_EVIDENCE_DIR=evidence, SELDON_WALK_ACTIVITY=str(Path(evidence) / "activity"),
                         SELDON_PREVIEW_RECIPE=str(Path(evidence) / "preview-launch.json"))
             temp.update({key: evidence for key in ("TMP", "TEMP", "TMPDIR")})

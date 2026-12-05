@@ -7,6 +7,10 @@ def observation(store, ref):
 
 
 def read_walk(store, ref, run):
+    from .bug_hunt import recorded
+
+    if hunt := recorded(store, ref):
+        run = {**run, "notes": [*run["notes"], *hunt["notes"]]}
     return {**run, "ref": ref, "results": {key: observation(store, value) for key, value in run["results"].items()}}
 
 

@@ -66,6 +66,14 @@ def test_fresh_lead_checker2_uses_b_observables_at_release(tmp_path, monkeypatch
 
 
 @pytest.mark.fast
+def test_fresh_lead_bug_hunt_repairs_a_gap_after_coverage(tmp_path, monkeypatch):
+    """Route a separately replayed defect to the builder after the agreed checks pass."""
+    from shared.checker2_journey import checker_journey
+
+    checker_journey(tmp_path, monkeypatch, "pull", 1, hunt=True)
+
+
+@pytest.mark.fast
 @pytest.mark.parametrize("second_role", [
     "fresh", "replayed", "blocked", "replay-with-blocked-walk", "amended-story", "supporting-diagnosis",
 ])

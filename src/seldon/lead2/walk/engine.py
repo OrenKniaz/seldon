@@ -59,6 +59,16 @@ def step(store, spec, provider, user):
             return _walk(store, snapshot, provider, target, request)
         except UncertainCleanup as error:
             chat.pause_run(store, str(error))
+    if run["final"] and features.enabled("bugHunt"):
+        from . import bug_hunt
+
+        if not bug_hunt.recorded(store, run["ref"]):
+            plan, _, _ = _deliveries(store, store.read(cursor.B))
+            try:
+                bug_hunt.attach(store, provider, run, plan, request.get("prior"))
+            except UncertainCleanup as error:
+                chat.pause_run(store, str(error))
+            return
     notes = release_notes(store, run)
     broken = [item for item in notes["items"] if item["blocked"]]
     if cursor.state == "C":
@@ -86,6 +96,11 @@ def _walk(store, snapshot, provider, target, request):
         shown = {ref for row in plan["build_order"][:through] for ref in row.get("stories", ())}
         stories = {ref: row for ref, row in stories.items() if ref in shown}
     prior = store.read(request["prior"]) if request.get("prior") else {}
+    if prior and features.enabled("bugHunt"):
+        from .bug_hunt import recorded
+
+        if hunt := recorded(store, request["prior"]):
+            prior = {**prior, "notes": [*prior["notes"], *hunt["notes"]]}
     candidate = last["candidate"]
     if features.enabled("checker2") or features.enabled("linkObservables"):
         from .checker2 import walk

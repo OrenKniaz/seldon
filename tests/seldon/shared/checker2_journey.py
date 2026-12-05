@@ -19,8 +19,9 @@ from seldon.shared.run import Run
 from seldon.shared.store import Store
 
 
-def checker_journey(tmp_path, monkeypatch, mode, workers, *, planner_observables=False, struggle=False):
-    monkeypatch.setenv("SELDON_ON", "linkObservables" if planner_observables else "checker2")
+def checker_journey(tmp_path, monkeypatch, mode, workers, *, planner_observables=False, struggle=False, hunt=False):
+    enabled = "linkObservables" if planner_observables else "checker2"
+    monkeypatch.setenv("SELDON_ON", enabled + (",bugHunt" if hunt else ""))
     monkeypatch.setenv("SELDON_CHECKER2_MODE", mode)
     monkeypatch.setenv("SELDON_CHECKER2_WORKERS", str(workers))
     product = tmp_path / "product"
@@ -158,7 +159,7 @@ def checker_journey(tmp_path, monkeypatch, mode, workers, *, planner_observables
                             f"  await check('inconsistent', {json.dumps([key])}, () => check.waitFor(() => false, 100));\n"
                             "  throw new Error('Crash after assertions');\n"
                             "};\n", encoding="utf-8")
-                        red = file == "board" and len(builds) == 1
+                        red = not hunt and file == "board" and len(builds) == 1
                         late = await call("run_check", test_file=script) if mode == "nudge" and red else None
                         expectation = await call("expect_observations", observations={key: expected})
                         expected_ref = expectation["observations"][key]["id"]
@@ -256,7 +257,9 @@ def checker_journey(tmp_path, monkeypatch, mode, workers, *, planner_observables
                     batch, = facts["Repair records"].values()
                     finding, = batch["findings"].values()
                     repro = finding["reproduction"]
-                    name, want, actual = ("board", "15", "14") if len(builds) == 1 else ("export", "ready", "held")
+                    name, want, actual = (("reopen", "15", "0") if hunt else
+                                          ("board", "15", "14") if len(builds) == 1 else
+                                          ("export", "ready", "held"))
                     assert repro["file"] == f"checks/walk/{name}.cjs" and repro["suite"]
                     assert repro["assertionOutput"]["outcome"] == "failed"
                     criterion = f"Staff reads {want} from {name}.txt." if planner_observables else want
@@ -270,11 +273,35 @@ def checker_journey(tmp_path, monkeypatch, mode, workers, *, planner_observables
                     finally:
                         gitwork.git(product, "worktree", "remove", "--force", cold)
                 builds.append(workspace)
-                (workspace / "board.txt").write_text("14" if len(builds) == 1 else "15", encoding="utf-8")
+                (workspace / "board.txt").write_text("14" if len(builds) == 1 and not hunt else "15",
+                                                      encoding="utf-8")
+                if hunt:
+                    (workspace / "reopen.txt").write_text("0" if len(builds) == 1 else "15", encoding="utf-8")
+                    builder_tests = workspace / "tests"
+                    builder_tests.mkdir(exist_ok=True)
+                    (builder_tests / "board.cjs").write_text("module.exports = async () => {};", encoding="utf-8")
                 (workspace / "export.txt").write_text(
                     "held" if mode == "nudge" and len(builds) == 2 else "ready", encoding="utf-8")
                 (workspace / "probe.txt").write_text("ready", encoding="utf-8")
                 answer = dict(outcome="done", note="Board and export are ready.", acknowledged=True)
+            elif kind == "LEAD2-HUNT":
+                assert hunt and len(builds) == 1 and (1, "integrated") in visited
+                assert not execution["session"] and "Accepted plan" in facts
+                assert not (Path(execution["walk"]) / "tests/board.cjs").exists()
+                suite = Path(execution["walk"]) / "checks/walk"
+                suite.mkdir(parents=True, exist_ok=True)
+                (suite / "reopen.cjs").write_text(
+                    "const check = require('../kit/checker-assert.cjs');\n"
+                    "const assert = require('node:assert/strict');\n"
+                    "const fs = require('node:fs');\n"
+                    "module.exports = async () => {\n"
+                    "  await check('reopen', () => assert.equal(fs.readFileSync('reopen.txt', 'utf8'), '15'));\n"
+                    "  await check('open', () => assert.equal(fs.readFileSync('board.txt', 'utf8'), '15'));\n"
+                    "};\n", encoding="utf-8")
+                claim = dict(file="reopen.cjs", reason="Reopening loses the visible count.",
+                             expected="15", observed="0", actions=["Reopen the board."], severity="Major")
+                answer = dict(note="Tried opening and reopening the board.", findings=[
+                    dict(claim, assertion="reopen"), dict(claim, assertion="open")])
             elif "Accepted plan" in facts:
                 return json.dumps(dict(flows="Open the board as Staff and Manager; open export as Staff.",
                                        bindings=[])), "checker-" + str(len(builds))
@@ -317,6 +344,13 @@ def checker_journey(tmp_path, monkeypatch, mode, workers, *, planner_observables
             models={"gpt-6.1-sol": ["low", "medium", "high"]})}}
     with closing(Run(product, tmp_path / "workers", "Keep the count and export status visible.",
                      setup, provider, user, mode="lead2")) as run:
+        if hunt:
+            end = run.run()
+            assert end.state == "C", (end.failure, run.store.records("lead2_fault"))
+            assert len(builds) == 2
+            assert frontdoor.state(product)["waitingFor"]["gate"] == "C"
+            assert all(not row["blocked"] for row in frontdoor.state(product)["releaseNotes"]["items"])
+            return
         if struggle:
             from seldon.shared import model_settings
             options = model_settings.view(run.store, setup["providerCatalog"])
