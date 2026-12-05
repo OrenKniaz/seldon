@@ -1,5 +1,7 @@
 """C20/C26: the artifacts cited by an independent walk."""
 
+import re
+from html import escape
 from io import BytesIO
 from pathlib import Path
 from zipfile import ZipFile
@@ -7,6 +9,32 @@ from zipfile import ZipFile
 from seldon.shared import gitwork
 from seldon.lead2.walk.replay import saved_script
 from seldon.lead2.walk.observations import evidence_rows, observations, read_walk
+from seldon.lead2.walk import walk_digest, checker_events
+
+
+def digest(store, route):
+    ref, _, name = route.partition("/")
+    if not re.fullmatch(r"r[0-9]+", ref):
+        return None
+    files = next((row["files"] for _, _, row in store.records(walk_digest.RECORD) if row["walk"] == ref), ())
+    if (name or walk_digest.DIGEST) not in files:
+        return None
+    root = store.root if name == checker_events.EVENTS else store.root / walk_digest.DIRECTORY / ref
+    path = (root / (name or walk_digest.DIGEST)).resolve()
+    if (not root.resolve().is_relative_to(store.root.resolve()) or path.parent != root.resolve()
+            or path.name != (name or walk_digest.DIGEST) or not path.is_file()):
+        return None
+    if name:
+        return "text/plain", path.read_bytes()
+
+    def link(match):
+        label, file = match.groups()
+        return f'<a href="{file}">{label}</a>' if file in files else match[0]
+
+    body = re.sub(r"\[([^\]\n]+)\]\(([\w.-]+)\)", link, escape(path.read_text("utf-8")))
+    return "text/html", ('<meta charset="utf-8"><title>Walk digest</title>'
+                         '<p><a href="../../walk">Back to the walk</a> · <a href="DIGEST.md">Markdown</a></p>'
+                         f'<pre style="white-space:pre-wrap">{body}</pre>').encode()
 
 def shot(store, artifact):
     walks = (read_walk(store, ref, raw) for ref, _, raw in store.records("lead2_walk") if "results" in raw)

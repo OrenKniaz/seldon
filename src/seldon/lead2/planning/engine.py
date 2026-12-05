@@ -33,7 +33,7 @@ def step(store, provider, user):
     if cursor.decision:
         _answer(store, spec, user, cursor)
     elif cursor.state == "B":
-        _offer_b(store, spec, cursor)
+        _offer_b(store, spec, cursor, provider)
     else:
         _plan(store, spec, provider, cursor)
     return store.cursor().state

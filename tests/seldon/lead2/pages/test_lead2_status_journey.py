@@ -85,6 +85,7 @@ def test_kickoff_page_follows_the_plan_and_keeps_a_replay(tmp_path, monkeypatch,
     mock = "<h1>15 places</h1><p>Safe handoff</p>"
     idea = "# Keep one shared door count while the door\n\nMara here. Keep one shared door count. I want either door to take over safely."
     monkeypatch.setenv("SELDON_MODE", "lead2")
+    monkeypatch.setenv("SELDON_ON", "checkerDiagnostics")
     monkeypatch.setattr(frontdoor, "spawn", frontdoor.state)  # Drive the controller in-process.
     app = frontdoor.server(lambda: {})
 
@@ -685,6 +686,11 @@ module.exports = async () => {
         assert run.run().state == "C", run.store.records("lead2_fault")
         assert builds == 4 and visits[-1] == {"must", "should"}
         assert "saved-count.cjs · passed" in read_status()["proof"]["replay"]
+        digest = read_status()["proof"]["digest"]
+        with urlopen(urljoin(page, digest), timeout=5) as response:
+            assert "Walk digest" in response.read().decode()
+        with urlopen(urljoin(page, digest + "DIGEST.md"), timeout=5) as response:
+            assert "Provider time and tokens by phase" in response.read().decode()
         state = tool("state", run=str(product))
         candidate = state["waitingFor"]["subject"]["candidate"]
         csv, = state["releaseNotes"]["works"]

@@ -25,6 +25,7 @@ def roles(provider="codex"):
 
 
 ROLES = roles()
+DETAILED_SUMMARY = 'model_reasoning_summary="detailed"'
 # Pause, never charge: the provider's own terminal event says the account, login or network is unavailable.
 PAUSE_WORDS = ("unauthorized", "unauthenticated", "authentication", "not authenticated", "not logged in",
     "invalid_api_key", "invalid api key", "failed to authenticate", "forbidden", "log in", "login",
@@ -196,6 +197,8 @@ def codex_command(setup, config, folder, worker, session, images):
     # enforced by Seldon from the observed diff (R6), proof runs in disposable checkouts.
     options = ['project_doc_max_bytes=0', 'developer_instructions=""', 'web_search="disabled"',
                'model_instructions_file=' + encode(str(folder / "instructions.txt"))]
+    if config.get("reasoningSummary") == "detailed":
+        options.append(DETAILED_SUMMARY)
     options += [key + '=false' for key in ('skills.include_instructions', 'skills.bundled.enabled',
         'plugins._default.enabled', 'features.apps', 'features.memory_tool',
         'features.sleep_tool', 'tools.update_plan.enabled')]
@@ -214,6 +217,8 @@ def codex_command(setup, config, folder, worker, session, images):
         command.append("--ephemeral")
     if not (worker or config.get("walk")):
         options += ['features.shell_tool=false', 'features.code_mode_host=false']
+    if server := config.get("planTool"):
+        options += [f"mcp_servers.plan.{key}=" + encode(value) for key, value in server.items()]
     command += [arg for option in options for arg in ("-c", option)]
     return command + [f"--image={path}" for path in images] + ["-"]
 
@@ -305,6 +310,7 @@ def _render_question(question, provider="codex", images=(), *, prompts2=None, pl
 class Provider:
     def __init__(self, root, setup, timeout=None):
         self.root, self.setup, self.timeout = Path(root), setup, timeout
+        self._summary_supported = True
         self.root.mkdir(exist_ok=True)
 
     def timeout_for(self, kind, context):
@@ -322,6 +328,9 @@ class Provider:
         fresh = lead2_call(question)
         if fresh:
             config["persist"] = True
+        if (name == "codex" and fresh and features.checker_diagnostics()
+                and (role in {"planner", "build"} or question["kind"] == "LEAD2-WALK")):
+            config["reasoningSummary"] = "detailed" if self._summary_supported else "unsupported"
         if not self.setup.get(name + "Command"):
             raise ProviderFailure(f"{name.title()} executable unavailable; install/authenticate {name} "
                                   "before resuming", False, True)
@@ -334,6 +343,13 @@ class Provider:
         worker = question["kind"] == "WORK"
         if worker:
             cwd = Path(question["execution"]["cwd"])
+        if scope := question["execution"].get("planTool"):
+            config["planTool"] = {
+                "command": sys.executable,
+                "args": ["-B", "-c", "import sys; sys.path.insert(0, sys.argv.pop(1)); "
+                         "from seldon.lead2.plan_tool import main; main()",
+                         str(Path(__file__).resolve().parents[2]), encode(scope)],
+            }
         config.pop("nativeHelpers", None)
         if name == "codex" and fresh and worker and question["execution"].get("nativeHelpers"):
             config["nativeHelpers"] = True
@@ -397,9 +413,25 @@ class Provider:
             temp["SELDON_EVIDENCE_DIR"] = evidence
         previous = question["execution"].get("session")
         baseline = codex_total(previous) if silence is not None and name == "codex" else None
-        result = execute(invocation["command"], invocation["cwd"], invocation["timeout"],
-                         folder / "prompt.txt", env=desktop.environment(temp), output_dir=folder,
-                         **({"silence_window": silence} if silence is not None else {}), **watch)
+        def launch(command):
+            return execute(command, invocation["cwd"], invocation["timeout"], folder / "prompt.txt",
+                           env=desktop.environment(temp), output_dir=folder,
+                           **({"silence_window": silence} if silence is not None else {}), **watch)
+
+        command = invocation["command"]
+        result = launch(command)
+        summary = invocation["provider"].get("reasoningSummary")
+        fallback = None
+        if summary == "detailed" and summary_rejected(result):
+            self._summary_supported = False
+            index = command.index(DETAILED_SUMMARY)
+            for stream in ("stdout", "stderr"):
+                (folder / f"summary-rejected-{stream}.bin").write_bytes(result[stream])
+            fallback = {"exitCode": result["exitCode"], "seconds": result["seconds"],
+                        "stderr": "summary-rejected-stderr.bin"}
+            command = command[:index - 1] + command[index + 1:]
+            result = launch(command)
+            summary = "unsupported"
         if result["exitCode"] is None and not result["timedOut"]:
             with (folder / "stderr.bin").open("ab") as diagnostics:
                 diagnostics.write(result["stderr"])
@@ -407,6 +439,11 @@ class Provider:
         session = native.session(output)
         receipt = {k: v for k, v in result.items() if k not in ("stdout", "stderr")}
         receipt.update(role=invocation["role"], timeout=invocation["timeout"])
+        if summary:
+            receipt["reasoningSummary"] = summary
+        if fallback:
+            receipt["reasoningSummaryFallback"] = {**fallback, "command": command}
+            receipt["seconds"] += fallback["seconds"]
         if used := native.usage(output):
             receipt["usage"] = used
         if silence is not None:
@@ -459,3 +496,13 @@ class Provider:
 
 
 Codex = Provider  # earlier name, kept for callers that patch or build it
+
+
+def summary_rejected(result):
+    """Only retry a rejected configuration that never started a native turn."""
+    if (not result["cleanupVerified"] or result["timedOut"] or result["exitCode"] in (None, 0)
+            or b'"thread.started"' in result["stdout"] or b'"turn.started"' in result["stdout"]):
+        return False
+    diagnostic = (result["stderr"] + b"\n" + result["stdout"]).lower()
+    return b"model_reasoning_summary" in diagnostic and any(
+        word in diagnostic for word in (b"unknown", b"unsupported", b"invalid", b"unrecognized"))

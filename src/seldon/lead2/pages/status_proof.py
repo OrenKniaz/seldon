@@ -4,6 +4,7 @@ from seldon.lead2.walk.owner_guide import owner_steps, owner_text
 from .status_common import _cell, record_number
 from .status_walk import observed_row, walk_history, walk_sequence
 from seldon.lead2.walk.observations import observations
+from seldon.lead2.walk.walk_digest import RECORD as DIGEST_RECORD
 from seldon.lead2.walk.walk_record import release_notes, trace_gaps
 
 
@@ -20,7 +21,7 @@ def read_proof(store, spec, revision, run):
     recheck = _later_replay(store, revision, shown["ref"])
     replay = "\n".join(
         f"{name} · {outcome}" for ref in shown.get("replays", ())
-        for name, outcome in store.read(ref)["outcomes"].items()
+        for name, outcome in _replay_outcomes(store.read(ref)).items()
     )
     graph = spec.snapshot(revision).graph
     people = {}
@@ -55,6 +56,8 @@ def read_proof(store, spec, revision, run):
         candidate=shown["candidate"],
         current=run is not None,
         walk=shown["ref"],
+        **({"digest": f"walk-digest/{shown['ref']}/"}
+           if any(row["walk"] == shown["ref"] for _, _, row in store.records(DIGEST_RECORD)) else {}),
         approval=approval,
         launch=bool(shown["launch"]),
         guide=owner_steps(shown["guide_text"], store.cursor().scratch),
@@ -71,6 +74,12 @@ def read_proof(store, spec, revision, run):
         replay=replay or owner_text(recheck.get("reason", ""), store.cursor().scratch),
         defects=defects,
     )
+
+
+def _replay_outcomes(output):
+    if "assertions" in output and output["assertions"]:
+        return {name: row["outcome"] for name, row in output["assertions"].items()}
+    return output["outcomes"]
 
 
 def _acceptance(store, walk_ref):

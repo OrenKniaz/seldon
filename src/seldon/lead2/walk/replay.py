@@ -27,7 +27,7 @@ def stage_kit(workspace):
             copyfile(source, target)
 
 
-def checkout(project, candidate, prior):
+def checkout(project, candidate, prior, *, extra=()):
     """Use the prior suite with the new product tree, keeping the build ID separate."""
     suite = prior.get("suite")
     if not suite or not gitwork.has_commit(project, suite):
@@ -37,7 +37,7 @@ def checkout(project, candidate, prior):
     scripts = [(path.decode(), mode.decode(), oid.decode())
                for entry in gitwork.tree_entries(project, suite)
                for header, path in [entry.split(b"\t", 1)] for mode, _, oid in [header.split()]
-               if path.startswith(SUITE.encode())]
+               if path.startswith(SUITE.encode()) or path.decode() in extra]
     written = {path for path, _, _ in scripts}
     scripts += [(path, "000000", "") for path in gitwork.paths(project, candidate)
                 if path.startswith(SUITE) and path not in written]
@@ -65,7 +65,11 @@ def script(store, row):
     return value["name"] if isinstance(value, dict) else value
 
 
-def _observations(stderr, frame, names):
+def assertion_id(name):
+    return name.strip().casefold()
+
+
+def _observations(stderr, frame, names, assertions=None, attempted=None):
     """Separate runner frames from the diagnostic log without interpreting its prose."""
     outcomes, diagnostics = {}, {}
 
@@ -74,7 +78,24 @@ def _observations(stderr, frame, names):
             row = json.loads(match[1])
         except ValueError:
             return match[0]
-        if not isinstance(row, dict) or "script" not in row or not isinstance(row.get("diagnostic"), str):
+        if not isinstance(row, dict) or not isinstance(row.get("diagnostic"), str):
+            return match[0]
+        if assertions is not None and isinstance(label := row.get("assertion"), str):
+            key = assertion_id(label)
+            tags = row.get("tupleIds")
+            ids = {tag.strip().lower() for tag in (tags if isinstance(tags, list) else ())
+                   if isinstance(tag, str) and tag.strip()}
+            if attempted is not None and key:
+                attempted.update(ids)
+            if key and row.get("outcome") in ("passed", "failed"):
+                previous = assertions.setdefault(key, {**row, "assertion": key, "tupleIds": []})
+                if previous["outcome"] != row["outcome"]:
+                    assertions[key] = dict(assertion=key, outcome="ambiguous",
+                                           diagnostic="This assertion recorded conflicting outcomes.")
+                else:
+                    previous["tupleIds"] = sorted(ids.union(previous["tupleIds"]))
+            return b""
+        if "script" not in row:
             return match[0]
         name, outcome, diagnostic = row.get("script"), row.get("outcome"), row["diagnostic"]
         if (name not in names and name is not None) or outcome not in ("passed", "failed", "unavailable"):
@@ -90,7 +111,7 @@ def _observations(stderr, frame, names):
     return error_log, outcomes, diagnostics, "\n".join(failed) or diagnostics.get(None, "")
 
 
-def run(store, workspace, evidence, rows, last, *, target=None, unavailable=""):
+def run(store, workspace, evidence, rows, last, *, target=None, unavailable="", checker=False):
     scripts = [(row, script(store, row)) for row in rows]
     names = list(dict.fromkeys(name for _, name in scripts if name))
     reason = unavailable
@@ -106,7 +127,10 @@ def run(store, workspace, evidence, rows, last, *, target=None, unavailable=""):
                          env=desktop.environment(env), output_dir=output_dir)
     passed = result.get("exitCode") == 0 and result.get("cleanupVerified")
     output = result.get("stdout", b"").decode(errors="replace")
-    stderr, outcomes, diagnostics, diagnostic = _observations(result.get("stderr", b""), frame, names)
+    assertions = {} if checker else None
+    attempted = set() if checker else None
+    stderr, outcomes, diagnostics, diagnostic = _observations(result.get("stderr", b""), frame, names,
+                                                               assertions, attempted)
     if unavailable:
         outcomes = dict.fromkeys(names, "unavailable")
     error = stderr.decode(errors="replace")
@@ -122,7 +146,8 @@ def run(store, workspace, evidence, rows, last, *, target=None, unavailable=""):
         stories = {story for row, name in scripts if name == check for story in row.get("stories", ())}
         stall = {**stall, "stories": sorted((stories | {stall["story"]}) - {""}),
                  "outcome": "stalled", "verdict": None}
-    ref = store.record("lead2_replay", {"target": target, "candidate": last["candidate"], "revision": last["revision"],
+    ref = store.record("lead2_checker_execution" if checker else "lead2_replay", {
+        "target": target, "candidate": last["candidate"], "revision": last["revision"],
         "observations": [row["ref"] for row in rows if "ref" in row], "seconds": result.get("seconds", 0),
         "passed": bool(passed), "reason": reason, "output": output, "error": error,
         "cleanupVerified": result.get("cleanupVerified", False),
@@ -130,6 +155,7 @@ def run(store, workspace, evidence, rows, last, *, target=None, unavailable=""):
         "artifacts": sorted(path.relative_to(evidence).as_posix() for path in evidence.glob("*.png")),
         "outcomes": outcomes, "diagnostics": {name: value for name, value in diagnostics.items() if name},
         "checks": {row["ref"]: name for row, name in scripts if "ref" in row},
+        **({"assertions": assertions, "attemptedTuples": sorted(attempted)} if checker else {}),
         "evidenceDir": str(evidence), **({"walkStall": stall} if stall else {}),
         **({"processControl": result["processControl"]}
            if result.get("executionStarted") and not result["cleanupVerified"] else {})})

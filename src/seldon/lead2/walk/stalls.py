@@ -75,12 +75,8 @@ def prepare(store, target, candidate, revision, replay_ref, receipt):
                   f"Check `{row['check']}` stalled again with no verdict. "
                   f"Last completed step was {step}. Expected observation is {row['expected']} "
                   f"Diagnostics are in {row['diagnostics']}.")
-        choices = chat.options(
-            ("another", "Try a different approach", "Exercise the blocked action directly with disposable data."),
-            ("owner", "Run the check yourself", "Pause so you can try the blocked step and share what you see."),
-            ("pause", "Pause", "Resume later from this check and its diagnosis."),
-        )
-        chat.request(store, GATE, row["revision"], [chat.group(chat.ROUND, "How should the check continue?", choices)],
+        groups = [chat.group(chat.ROUND, "How should the check continue?", chat.walk_options())]
+        chat.request(store, GATE, row["revision"], groups,
                      proposal=report, summary="Saved check stalled", stall=ref, candidate=row["candidate"])
         raise Waiting()
     return ref, row["suite"], {

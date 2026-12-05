@@ -11,9 +11,10 @@ from .status_proof import read_proof
 from .status_summary import HomeSummary as HomeSummary
 from .status_summary import last_activity as last_activity
 from .status_summary import summary as summary
-from seldon.lead2.store import SpecStore
+from seldon.lead2.store import SpecStore, plan_usage
 from .timing import time_and_cost
 from seldon.lead2.walk.walk_record import current_walk
+from seldon.lead2.walk import checker_projection
 
 
 def status(store):
@@ -56,7 +57,10 @@ def status(store):
         else None
     )
     proof = read_proof(store, spec, revision, run)
+    checker = checker_projection.status(store, revision, cursor.candidate)
+    checker_states = checker_projection.promise_states(checker) if checker else {}
     expanded = clean(dream_map.latest(store), store)
+    usage = plan_usage.summary(store)
     return {
         "idea": idea,
         "frames": frames,
@@ -65,9 +69,12 @@ def status(store):
         "mockups": read_look(store, cursor, decision),
         "releaseNotes": proof["notes"] if proof and run else None,
         "proof": proof,
+        **({"checker": checker} if checker else {}),
+        **({"planToolUsage": usage} if usage else {}),
         **({"dreamMap": {"svg": dream_map.svg(expanded), "outOfScope": expanded["outOfScope"]}}
            if expanded else {}),
-        "trace": {ref: _rows(spec, ref, cursor.candidate) for ref in {f["revision"] for f in frames}},
+        "trace": {ref: _rows(spec, ref, cursor.candidate, checker_states if ref == revision else None)
+                  for ref in {f["revision"] for f in frames}},
     }
 
 

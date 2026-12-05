@@ -77,7 +77,7 @@ def b_changes(before, after, prior, current):
     changes.extend(changed_promises(before.graph, after.graph))
     changes.extend(f"- Updated choice · {node['decision']}" for ref, node in after.graph.nodes.items()
                    if node.get("owner_choice") is True and node != before.graph.nodes.get(ref))
-    labels = {"build_order": "Build order", "access": "Access needs"}
+    labels = {"build_order": "Build order", "access": "Access needs", "link_observables": "Role observations"}
     changes.extend(f"- {label} updated." for field, label in labels.items()
                    if prior.get(field, []) != current.get(field, []))
     return "\n".join(changes) or "No changes to promises, build order or access needs."
@@ -108,14 +108,29 @@ def b_summary(graph, plan, groups, picked, *, changes=""):
         if stand_in := row.get("stand_in"):
             text += f". Local check: {stand_in}"
         access.append(text)
+    observations = []
+    surfaces = {"state": "API or state", "screen": "Role's screen", "owner": "Owner field check",
+                "not_applicable": "Does not apply"}
+    for key, row in plan.get("link_observables", {}).items():
+        if label := observation_label(graph, key):
+            procedure = f" {row['procedure']}" if row["procedure"] else ""
+            observations.append(f"- {label} · {surfaces[row['surface']]} — {row['observable']}{procedure}")
     return "\n".join(["### Promises", *promises, "", "### Build order",
                       *(f"{i}. {delivery_name(item)}" for i, item in enumerate(order, 1)),
                       "", "### Demonstrations", *(demos or ["None selected."]),
                       "", "### Local proof", *(f"- {_details(n)}" for n in graph.nodes.values() if n["kind"] == "check"),
+                      *(["", "### What each role will check", *observations] if observations else []),
                       "", "### Access needs", *(access or ["None identified."]),
                       "", "### Assumptions", *(defaults or ["None."]),
                       *(["", "### Changes since the last offer", changes] if changes else []),
                       *(["", "### Trace gaps", *(f"- {gap}" for gap in gaps)] if gaps else [])])
+
+
+def observation_label(graph, key):
+    promise, scenario, role = key.split("/")
+    if {promise, scenario, role} <= graph.nodes.keys():
+        person, flow = graph.nodes[role], graph.nodes[scenario]
+        return f"{person.get('name') or person['role']} · {flow.get('title') or flow['scenario']}"
 
 
 def render_prompt(spec: SpecStore, *, revision: int | None = None, node: str | None = None,

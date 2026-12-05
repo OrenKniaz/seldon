@@ -7,6 +7,22 @@ from . import replay
 from .observations import observation
 
 
+def stories(graph):
+    rows = {}
+    for ref, node in graph.nodes.items():
+        if node["kind"] != "story":
+            continue
+        promises = {p for p in graph.follow(ref) if graph.nodes[p]["kind"] == "promise"}
+        walks = {w for p in promises for w in graph.follow(p, PROOF) if graph.nodes[w]["kind"] == "walk"}
+        walks |= {b for a, b in graph.links if a == ref and graph.nodes[b]["kind"] == "walk"}
+        roles = {p["role"] for a, b in graph.links if b in walks | {ref}
+                 and (p := graph.nodes[a])["kind"] == "person"}
+        rows[ref] = dict(title=node.get("title") or node["story"], story=node["story"],
+                         priority=node.get("priority", "must"), roles=sorted(roles),
+                         promises=sorted(promises), walks=sorted(walks))
+    return rows
+
+
 def obligations(graph, story, info):
     """Derive coverage from accepted links. Scenario roles refine the story's default roles."""
     roles = defaultdict(set)
@@ -37,6 +53,21 @@ def obligations(graph, story, info):
 
 def scope_id(item):
     return item["promise"], item["scenario"], item["role"]
+
+
+def checklist(graph, stories):
+    """One stable tuple ID, with all accepted story links retained."""
+    rows = {}
+    for story, info in stories.items():
+        for promise, scenario, role in sorted(obligations(graph, story, info)[0]):
+            key = "/".join((promise, scenario, role))
+            row = rows.setdefault(key, dict(promise=promise, scenario=scenario, role=role, stories=[]))
+            row["stories"].append(story)
+    return rows
+
+
+def local_required(required, excluded):
+    return {scope for scope in required if "/".join(scope) not in excluded} if excluded else required
 
 
 def tuples(row, *, owner_path=True):

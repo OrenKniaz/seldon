@@ -12,7 +12,7 @@ from seldon.shared.states import LEAD2_BUILT as BUILT
 from seldon.shared.states import LEAD2_MODE as MODE
 from seldon.shared.states import LEAD2_READY as READY
 from seldon.shared.states import LEAD2_WALK as WALK
-from seldon.lead2.store import SpecStore
+from seldon.lead2.store import SpecStore, plan_usage
 from .views import render_person
 
 ROUND = "round"
@@ -59,6 +59,8 @@ def state(store, cursor, run, active, submitted=False, full_spec=False):
     result["calls"] = [metrics.get(ref, {"attempt": ref, "kind": row["operation"],
                                        "elapsedSeconds": None, "freshPlusOutputTokens": None})
                        for ref, _, row in attempts]
+    if usage := plan_usage.summary(store):
+        result["planToolUsage"] = usage
     if cursor.B:
         approval = store.read(cursor.B)
         subject = approval["subject"]
@@ -190,6 +192,14 @@ def group(ref, question, options):
 
 def options(*items):
     return [{"id": ref, "label": label, "means": means} for ref, label, means in items]
+
+
+def walk_options():
+    return options(
+        ("another", "Try a different approach", "Exercise the blocked action directly with disposable data."),
+        ("owner", "Run the check yourself", "Pause so you can try the blocked step and share what you see."),
+        ("pause", "Pause", "Resume later from this check and its diagnosis."),
+    )
 
 
 def product_groups(questions):

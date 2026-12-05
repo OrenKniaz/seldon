@@ -2,10 +2,10 @@
 
 from pathlib import Path
 
-from seldon.shared import gitwork, inference, proof
+from seldon.shared import features, gitwork, inference, proof
 from seldon.lead2.build import build_brief
 from seldon.lead2.common.field_access import access_fields
-from seldon.lead2.store import SpecStore
+from seldon.lead2.store import SpecStore, plan_checks
 from seldon.lead2.store.graph import Delta
 from . import coverage, replay
 from .observations import evidence_rows, observation, observations, read_walk
@@ -116,6 +116,16 @@ def save_walk(store, target, snapshot, last, stories, chosen, prior, request, ev
     files = gitwork.paths(store.root.parent, last["candidate"])
     guide = answer["guide_path"].replace("\\", "/").removeprefix("./")
     guide_text = gitwork.git(store.root.parent, "show", f"{last['candidate']}:{guide}") if guide in files else ""
+    suite = replay.capture(workspace, last["candidate"])
+    finish_walk(store, target, snapshot, last, stories, prior, request, evidence, stamp,
+                results, notes, evidence_refs, suite, guide_text,
+                replays=sorted({row["replay"] for row in (*passed, *followup.values()) if row.get("replay")}))
+
+
+def finish_walk(store, target, snapshot, last, stories, prior, request, evidence, stamp,
+                results, notes, evidence_refs, suite, guide_text, *, replays=(), checker=None, launch=None):
+    fields = build_brief.field_checks(last)
+    files = gitwork.paths(store.root.parent, last["candidate"])
     guide_text = guide_text or prior.get("guide_text", "")
     if not guide_text and not any(store.read(ref)["kind"] == "documentation" for ref in notes):
         notes.append(store.record("lead2_release_item", {**stamp, "kind": "documentation",
@@ -128,9 +138,7 @@ def save_walk(store, target, snapshot, last, stories, chosen, prior, request, ev
         if finding["review"] == approved_review and finding["id"] not in fields:
             notes.append(store.record("lead2_release_item", {**stamp, "kind": "untested", "source": ref,
                 "finding": finding["id"], "reason": finding["reason"], "stories": [], "build_limit": True}))
-    suite = replay.capture(workspace, last["candidate"])
     history = [*prior.get("history", ()), *prior.get("results", {}).values(), *prior.get("notes", ())]
-    replays = sorted({row["replay"] for row in (*passed, *followup.values()) if row.get("replay")})
     changed = prior.get("changes", {})
     if prior and prior["revision"] != snapshot.revision:
         before = SpecStore(store).snapshot(prior["revision"]).graph
@@ -139,8 +147,13 @@ def save_walk(store, target, snapshot, last, stories, chosen, prior, request, ev
     walk = store.record("lead2_walk", {**stamp, "target": target, "final": last["outcome"] == "done",
         "stories": stories, "results": results, "notes": notes, "suite": suite, "evidence": evidence_refs,
         "history": list(dict.fromkeys(history)), "replays": replays, "changes": changed,
-        "guide_text": guide_text, "launch": launch_recipe(evidence, files) or prior.get("launch")})
-    store.record("lead2_release_notes", {"walk": walk, "source": source})
+        "guide_text": guide_text, "launch": launch or launch_recipe(evidence, files) or prior.get("launch"),
+        **({"checker2": checker} if checker else {})})
+    store.record("lead2_release_notes", {"walk": walk, "source": stamp["source"]})
+    if checker or features.enabled("checkerDiagnostics"):
+        from . import walk_digest
+
+        walk_digest.write(store, walk)
 
 
 def _save_passes(store, stamp, passed, stories, evidence, results, notes):
@@ -158,7 +171,7 @@ def _save_passes(store, stamp, passed, stories, evidence, results, notes):
     return refs
 
 
-def _story_results(store, stamp, graph, stories, results, evidence_refs, notes):
+def _story_results(store, stamp, graph, stories, results, evidence_refs, notes, *, excluded=()):
     recorded = [(ref, store.read(ref)) for ref in (*evidence_refs, *notes)]
     combined = {}
     for story, info in stories.items():
@@ -167,6 +180,7 @@ def _story_results(store, stamp, graph, stories, results, evidence_refs, notes):
         good = [row for _, row in witnesses if row.get("outcome") == "works"]
         failed = [row for _, row in witnesses if blocks(row, stories)]
         required, _ = coverage.obligations(graph, story, info)
+        required = coverage.local_required(required, excluded)
         observed = coverage.scoped([row for row in good if not blocks(row, stories)], story, required)
         missing = coverage.outstanding(required, observed)
         primary = store.read(results[story]) if story in results else next(
@@ -190,18 +204,25 @@ def _story_results(store, stamp, graph, stories, results, evidence_refs, notes):
 def trace_gaps(store, run, *, include_walk=True):
     delivery = store.read(store.read(run["target"])["delivery"])
     mapped = {row["promise"]: row for row in delivery["code_map"]}
+    tool = delivery.get("plan_tool")
+    linked = ({row["promise"] for row in plan_checks.linked(store, run["revision"], run["candidate"])}
+              if tool else set())
     unobserved = set()
     if include_walk:
         graph = SpecStore(store, readonly=True).snapshot(run["revision"]).graph
         witnesses = coverage.witnesses(evidence_rows(store, run), run)
+        excluded = store.read(run["checker2"]).get("excludedLinks", ()) if run.get("checker2") else ()
         for story, info in run["stories"].items():
             required, _ = coverage.obligations(graph, story, info)
+            required = coverage.local_required(required, excluded)
             observed = coverage.scoped(witnesses, story, required)
             unobserved.update((story, p) for p, _, _ in coverage.outstanding(required, observed))
     for key, story in run["stories"].items():
         for promise in story["promises"]:
             entry = mapped.get(promise, {})
-            missing = [name for name in ("modules", "tests") if not entry.get(name)]
+            missing = (["linked check"] if promise not in linked else []) if tool else [
+                name for name in ("modules", "tests") if not entry.get(name)
+            ]
             if (key, promise) in unobserved:
                 missing.append("walk observation")
             if missing:
@@ -210,6 +231,11 @@ def trace_gaps(store, run, *, include_walk=True):
         missing = [name for name in ("cause", "modules", "tests") if not fix.get(name)]
         if missing:
             yield f"{key}: repair has no linked " + ", ".join(missing) + "."
+    if tool:
+        fixed = {row["finding"] for _, _, row in store.records("lead2_plan_fix")
+                 if row["revision"] == run["revision"] and row["candidate"] == run["candidate"]}
+        for key in sorted({key for ref in delivery["repairs"] for key in store.read(ref)["defects"]} - fixed):
+            yield f"{key}: repair has no linked fix on this candidate."
 
 
 def release_notes(store, run):
@@ -256,11 +282,13 @@ def release_notes(store, run):
             field_limit = untested and key in fields
             # An unresolved agreed field check still applies on the same spec.
             applies = current or revision == run["revision"] and field_limit
-            section = ("untested" if untested else "weaker") if applies else "history"
+            section = ("spec" if row.get("checkerSpecGap") else
+                       "untested" if untested else "weaker") if applies else "history"
             items.append(dict(**base, label=CATEGORIES["untested" if untested else kind],
                 section=section, candidate=candidate, revision=revision,
                 blocked=bool(blocked), repair=bool(blocked and not row.get("unresolvedReplay")),
-                repeated=sum(key in batch for batch in attempted) >= 2,
+                repeated=(any(key in batch for batch in attempted) if run.get("checker2") else
+                          sum(key in batch for batch in attempted) >= 2),
                 fixable=not untested, stories=row["stories"], observation=row["ref"]))
     current_ids = {row["id"] for row in items}
     items.extend(dict(id=row["id"], text=row["reason"], artifact=row.get("artifact"), label="Earlier observation",
@@ -269,9 +297,17 @@ def release_notes(store, run):
                       and bool(set(row["stories"]) & run["stories"].keys()),
                       stories=row["stories"], observation=row["ref"])
                  for row in history if row["id"] not in current_ids and row.get("outcome") != "works")
-    return dict(ref=release, candidate=run["candidate"], revision=run["revision"],
+    result = dict(ref=release, candidate=run["candidate"], revision=run["revision"],
                 works=works, items=[*items, *gaps], changes=run.get("changes", {}), ownerCheck=OWNER_CHECK,
                 gaps=list(trace_gaps(store, run, include_walk=False)))
+    if run.get("checker2"):
+        from .checker_projection import status
+
+        checker = status(store, run["revision"], run["candidate"], target=run["target"])
+        if checker:
+            result["checkerCoverage"] = checker["counts"]
+            result.update({key: checker[key] for key in ("ownerFieldChecks", "notApplicableLinks") if key in checker})
+    return result
 
 
 def matches_offer(run, notes, subject):

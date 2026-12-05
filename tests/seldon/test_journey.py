@@ -40,6 +40,24 @@ def test_fresh_lead_foreground_stall_journey(tmp_path, monkeypatch, route):
 
 
 @pytest.mark.fast
+@pytest.mark.parametrize(("mode", "workers"), [("nudge", 1), ("pull", 1), ("push", 1), ("pull", 2)],
+                         ids=["nudge", "pull", "push", "pull-paired"])
+def test_fresh_lead_checker2_reports_repairs_and_resumes(tmp_path, monkeypatch, mode, workers):
+    """Keep a live role receipt through interruption and prove the same independent check on the fix."""
+    from shared.checker2_journey import checker_journey
+
+    checker_journey(tmp_path, monkeypatch, mode, workers)
+
+
+@pytest.mark.fast
+def test_fresh_lead_checker2_uses_b_observables_at_release(tmp_path, monkeypatch):
+    """The B offer supplies credit criteria and keeps owner checks separate from local misses at C."""
+    from shared.checker2_journey import checker_journey
+
+    checker_journey(tmp_path, monkeypatch, "pull", 1, planner_observables=True)
+
+
+@pytest.mark.fast
 @pytest.mark.parametrize("second_role", [
     "fresh", "replayed", "blocked", "replay-with-blocked-walk", "amended-story", "supporting-diagnosis",
 ])
@@ -195,8 +213,9 @@ def test_fresh_lead_routes_only_unobserved_role_coverage(tmp_path, second_role):
 
 
 @pytest.mark.fast
-@pytest.mark.parametrize("accepted", [False, True], ids=["offered", "reopened"])
-def test_fresh_lead_day_two_keeps_prior_behavior_on_the_changed_build(tmp_path, monkeypatch, accepted):
+@pytest.mark.parametrize(("accepted", "plan_tool"), [(False, False), (True, False), (False, True)],
+                         ids=["offered", "reopened", "plan-tool"])
+def test_fresh_lead_day_two_keeps_prior_behavior_on_the_changed_build(tmp_path, monkeypatch, accepted, plan_tool):
     """An approval covers one displayed edit; the fresh walk catches a same-story regression."""
     import asyncio
     import os
@@ -215,9 +234,11 @@ def test_fresh_lead_day_two_keeps_prior_behavior_on_the_changed_build(tmp_path, 
     side = frontdoor.side(product)
     side.mkdir()
     monkeypatch.setenv("SELDON_OFF", "lead2Skills")
+    monkeypatch.setenv("SELDON_ON", "planTool" if plan_tool else "")
     monkeypatch.setattr(frontdoor, "spawn", frontdoor.state)
     server = frontdoor.server()
     builds = []
+    issued = []
 
     def public(name, **args):
         result = asyncio.run(server.call_tool(name, {"run": str(product), **args}))
@@ -249,6 +270,71 @@ module.exports = () => browser('data:text/html,' + encodeURIComponent(html), asy
         return subprocess.run(["node", "checks/kit/walk.cjs", name], cwd=workspace,
                               env={**os.environ, "SELDON_EVIDENCE_DIR": str(evidence)},
                               capture_output=True)
+
+    async def use_plan_tool(question, finding=None):
+        import tomllib
+
+        from mcp import ClientSession, StdioServerParameters
+        from mcp.client.stdio import stdio_client
+        from seldon.shared.providers import Provider, render_question
+
+        setup = {"codexCommand": ["codex"], "providers": ROLES}
+        _, invocation = Provider(side / "test-calls", setup).prepare(question)
+        command = invocation["command"]
+        options = tomllib.loads("\n".join(command[i + 1] for i, arg in enumerate(command) if arg == "-c"))
+        config = options["mcp_servers"]["plan"]
+        async with stdio_client(StdioServerParameters(**config)) as (read, write):
+            async with ClientSession(read, write) as session:
+                await session.initialize()
+
+                async def call(name, *, expected_outcome="ok", **args):
+                    result = await session.call_tool(name, args)
+                    target = next(args[key] for key in ("id", "text", "promise_id", "check", "finding_id")
+                                  if isinstance(args.get(key), str))
+                    role = "builder" if question["kind"] == "WORK" else "walker"
+                    issued.append((name, target, role, expected_outcome))
+                    if expected_outcome == "unknown-id":
+                        assert result.is_error, result.content
+                        return result.content[0].text
+                    assert not result.is_error, result.content
+                    return (result.structured_content if result.structured_content is not None
+                            else json.loads(result.content[0].text))
+
+                ref, = await call("search", text=retained_result)
+                details = await call("promise", id=ref[:8])
+                assert details["not_met_if"] == "The display changes from 15"
+                assert {role["role"] for role in details["roles"].values()} == {"Staff", "Manager"}
+                assert any(row["interruption"] == "Reopen the board" for row in details["planned_checks"].values())
+                trace = await call("trace", id=ref)
+                assert any(row["words"] == "Keep a count visible." for row in trace["owner_words"].values())
+                assert any(row["interruption"] == "Reopen the board" for row in trace["scenarios"].values())
+                if question["kind"] == "LEAD2-WALK":
+                    prompt, _ = render_question(question)
+                    assert "what was promised for this role" in prompt and "promise(id) before deciding" in prompt
+                    assert {tool.name for tool in (await session.list_tools()).tools} == {"search", "trace", "promise"}
+                    assert any(row["candidate"] == details["candidate"] for row in details["latest_results"].values())
+                    return
+                prompt, instructions = render_question(question)
+                assert all(example in prompt for example in
+                           ("promise(id)", "search(text)", "trace(id)", "link the checks that cover them"))
+                assert "Seldon captures candidate commits for the plan tool." in instructions
+                assert {"code_map", "fixes"}.isdisjoint(question["schema"]["properties"])
+                assert await call("search", expected_outcome="empty", text="No registration number in this spec") == {}
+                workspace = Path(question["execution"]["cwd"])
+                check = {"file": "count-check.py", "command": "python count-check.py"}
+                (workspace / check["file"]).write_text(
+                    "from pathlib import Path\nassert '<h1>15</h1>' in Path('board.html').read_text()\n",
+                    encoding="utf-8")
+                invalid = await call("link_check", expected_outcome="unknown-id", promise_id=ref[:7] + "?", check=check)
+                assert ref[:8] in invalid
+                link = await call("link_check", promise_id=ref, check=check)
+                result = subprocess.run([sys.executable, check["file"]], cwd=workspace, capture_output=True)
+                report = await call("report_result", check=link["check"], outcome="exit " + str(result.returncode),
+                                    evidence="Ran count-check.py against board.html")
+                assert report["candidate"] == link["candidate"]
+                if finding:
+                    fixed = await call("report_fix", finding_id=finding, commit="HEAD")
+                    assert fixed["candidate"] == report["candidate"]
 
     def answer(question):
         kind, facts, execution = (question[key] for key in ("kind", "facts", "execution"))
@@ -294,8 +380,17 @@ module.exports = () => browser('data:text/html,' + encodeURIComponent(html), asy
             (workspace / "board.html").write_text(
                 ("<h1>14</h1>" if len(builds) == 2 else "<h1>15</h1>")
                 + ("<button>Export</button>" if len(builds) > 1 else ""), encoding="utf-8")
+            if plan_tool:
+                asyncio.run(use_plan_tool(question, next(iter(batch["findings"])) if len(builds) == 3 else None))
+            else:
+                assert "planTool" not in execution and "Plan tool" not in facts
+                assert {"code_map", "fixes"} <= question["schema"]["properties"].keys()
             return dict(outcome="done", note="Board ready", acknowledged=True)
         assert kind == "LEAD2-WALK"
+        if plan_tool:
+            asyncio.run(use_plan_tool(question))
+        else:
+            assert "planTool" not in execution and "Plan tool" not in facts
         workspace = Path(execution["walk"])
         evidence = Path(execution["evidence"])
         story, = facts["Stories to walk"]
@@ -431,6 +526,30 @@ print(json.dumps(state(sys.argv[1])))
     with closing(Run.reopen(product, None, None)) as run:
         assert not run.store.records("lead2_replay")
         assert SpecStore(run.store).pins() == initial_pins
+        if plan_tool:
+            from collections import Counter
+
+            from seldon.lead2.pages.status_read import status
+
+            fixes = [row for _, _, row in run.store.records("lead2_plan_fix")]
+            repair, = [row for _, _, row in run.store.records("lead2_walk_repair")]
+            finding, = repair["defects"]
+            subject = final["waitingFor"]["subject"]
+            assert fixes == [dict(finding=finding, candidate=subject["candidate"],
+                                  revision=subject["lead2_revision"])]
+            observed = [row for _, _, row in run.store.records("lead2_plan_tool_call")]
+            assert [(row["tool"], row["target"], row["role"], row["outcome"]) for row in observed] == issued
+            assert all(0 < row["startedAt"] <= time.time() and row["latencyMs"] >= 0 for row in observed)
+            usage = final["planToolUsage"]
+            assert usage["callsByTool"] == Counter(row[0] for row in issued)
+            assert usage["callsByRole"] == Counter(row[2] for row in issued)
+            assert usage["uniquePromisesLookedUp"] == 1
+            assert usage["errors"] == usage["emptyResults"] == 3
+            assert usage["promisesLinked"] == dict(count=1, total=2, share=0.5)
+            assert usage["findingsFixed"] == dict(count=1, total=1, share=1.0)
+            assert status(run.store)["planToolUsage"] == usage
+        else:
+            assert "planToolUsage" not in final
     assert not final["releaseNotes"]["works"]
     unverified, = [row for row in final["releaseNotes"]["items"] if row["section"] == "unverified"]
     observed = {row["text"]: row for row in unverified["observed"]}
@@ -567,11 +686,15 @@ def test_fresh_lead_native_liveness_journey(tmp_path, monkeypatch):
 
     home = tmp_path / "native"
     home.mkdir()
+    monkeypatch.setenv("SELDON_ON", "checkerDiagnostics")
     monkeypatch.setenv("CODEX_HOME", str(home))
     provider_script = home / "provider.py"
     provider_script.write_text(
         "import json, os, sys, time\n"
         "from pathlib import Path\n"
+        "if 'model_reasoning_summary=\"detailed\"' in sys.argv:\n"
+        " print('Unknown field: model_reasoning_summary', file=sys.stderr)\n"
+        " raise SystemExit(2)\n"
         "thread = 'cee7ba47-baef-4134-85b4-cd2358eb1de0'\n"
         "def send(**event): print(json.dumps(event), flush=True)\n"
         "send(type='thread.started', thread_id=thread)\n"
@@ -605,6 +728,12 @@ def test_fresh_lead_native_liveness_journey(tmp_path, monkeypatch):
         first, second = chat.state(run.store, run.store.cursor(), run.project, False)["calls"]
         assert first["frozen"] and not second["frozen"] and second["elapsedSeconds"] > 1.4
         assert [first["freshPlusOutputTokens"], second["freshPlusOutputTokens"]] == [12, 7]
+        folders = [Path(row["folder"]) for _, _, row in run.store.records("call_started")]
+        initial, resumed = [json.loads((folder / "result.json").read_bytes()) for folder in folders]
+        assert initial["reasoningSummaryFallback"]["exitCode"] == 2
+        assert b"model_reasoning_summary" in (folders[0] / "summary-rejected-stderr.bin").read_bytes()
+        assert resumed["reasoningSummary"] == "unsupported" and "reasoningSummaryFallback" not in resumed
+        assert b'"reasoning"' in (folders[1] / "stdout.bin").read_bytes()
     finally:
         run.close()
 

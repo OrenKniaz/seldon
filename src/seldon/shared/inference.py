@@ -116,7 +116,9 @@ def call(store, provider, question, unit=None, check=lambda answer: None, retrie
             except ProviderFailure as error:
                 store.record("provider_failure", {"attempt": attempt, "reason": str(error),
                     "transient": error.transient, "cleanupVerified": error.cleanup_verified,
-                    "receipt": error.receipt, **({"session": error.session} if walk else {})})
+                    "receipt": error.receipt, **({"session": error.session} if walk else {}),
+                    **({"resumeUnavailable": True}
+                       if execution.get("checkerTarget") and isinstance(error, ResumeUnavailable) else {})})
                 if fresh and isinstance(error, Frozen):
                     if not error.cleanup_verified:
                         raise
@@ -134,6 +136,9 @@ def call(store, provider, question, unit=None, check=lambda answer: None, retrie
                 if (session and (fresh or lead and features.enabled("leadBoundProof"))
                         and isinstance(error, ResumeUnavailable) and error.cleanup_verified):
                     session, previous = None, attempt
+                    if execution.get("checkerTarget"):
+                        current = {**current, "facts": {**current["facts"],
+                            "Checker session": "Replacement provider thread. Resume from the recorded scopes."}}
                     continue
                 if walk:
                     session = session or error.session
@@ -160,7 +165,10 @@ def call(store, provider, question, unit=None, check=lambda answer: None, retrie
                     store.record("lead2_call_metric", {"attempt": attempt, "kind": kind,
                         "elapsedSeconds": measured.get("seconds", time.monotonic() - begin),
                         "freshPlusOutputTokens": measured.get("freshPlusOutputTokens"),
-                        "frozen": measured.get("frozen", False), "usage": usage})
+                        "frozen": measured.get("frozen", False), "usage": usage,
+                        **({"reasoningSummary": measured["reasoningSummary"],
+                            "reasoningSummaryFallback": "reasoningSummaryFallback" in measured}
+                           if "reasoningSummary" in measured else {})})
 
     changes = []
 

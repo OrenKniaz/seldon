@@ -73,7 +73,9 @@ def step(store, spec, provider, user):
                 _walk(store, cursor.leadReturn, None, last.get("repairs", []), change)
         return
     kickoff = store.read(cursor.kickoff)
-    prompt = build_brief.brief(snapshot.graph, order, demos, kickoff["words"])
+    plan_tool = features.enabled("planTool")
+    schema = build_brief.TOOL_WORK if plan_tool else build_brief.WORK
+    prompt = build_brief.brief(snapshot.graph, order, demos, kickoff["words"], plan_tool=plan_tool)
     facts = {
         "Delivery references": order,
         "Chosen demo references": demos,
@@ -86,6 +88,8 @@ def step(store, spec, provider, user):
     }
     if store.records("lead2_approved_mock") and (look := desktop.stage_mock(cursor.scratch, workspace)):
         facts["Approved look"] = look
+    if plan_tool:
+        facts["Plan tool"] = build_brief.TOOL_NOTE
     if offered_demo:
         facts["Next return"] = (
             f"Work toward {offered_demo}. When it is ready for an independent walk, return partial "
@@ -135,7 +139,7 @@ def step(store, spec, provider, user):
         facts["Accepted revision"] = snapshot.revision
         facts["Agreed outcomes by change"] = Delta(spec.snapshot(base["lead2_revision"]).graph,
                                                    snapshot.graph).promises()
-    question = build_brief.question("WORK", build_brief.WORK, prompt, **facts)
+    question = build_brief.question("WORK", schema, prompt, **facts)
     question["execution"] = {
         "cwd": str(workspace),
         "session": session,
@@ -146,6 +150,11 @@ def step(store, spec, provider, user):
         "nativeHelpers": features.enabled("lead2Helpers"),
         "evidence": str(Path(cursor.scratch) / "build-evidence"),
     }
+    if plan_tool:
+        question["execution"]["planTool"] = dict(
+            project=str(store.root.parent), revision=snapshot.revision, candidate=cursor.candidate,
+            workspace=str(workspace), repairs=list(repairs),
+        )
     try:
         inference.call(
             store, provider, question, normalise=build_brief.normalise,
@@ -155,7 +164,7 @@ def step(store, spec, provider, user):
         if not error.cleanup_verified:
             raise
         attempt, _ = lead.attempts(store, cursor.B)[-1]
-        answer = build_brief.normalise({"outcome": "blocked", "note": str(error)}, build_brief.WORK)
+        answer = build_brief.normalise({"outcome": "blocked", "note": str(error)}, schema)
         with store.transaction():
             source = store.record("answer", {"attempt": attempt, "answer": answer, "interrupted": True})
             _returned(store, spec, source, answer, error.session)

@@ -5,7 +5,7 @@ from functools import partial
 from pathlib import Path
 from urllib.parse import quote
 
-from seldon.shared import gitwork, inference, owner_cards
+from seldon.shared import features, gitwork, inference, owner_cards
 from seldon.shared.desktop import MOCK, SHOT
 from seldon.shared.processes import UncertainCleanup, reconcile_call
 from seldon.shared.schema import REFS, TEXT, array, choice, obj
@@ -17,7 +17,6 @@ from seldon.lead2.common.delivery_plan import _deliveries, delivery_index
 from seldon.lead2.common.views import promise_sections
 from . import coverage, filmstrip, replay, stalls
 from seldon.lead2.build.build_brief import BOOLEAN, STRING as S
-from seldon.lead2.store.graph import PROOF
 from seldon.lead2.store import SpecStore
 from seldon.lead2.common.field_access import access_fields
 from .observations import observation
@@ -43,6 +42,10 @@ def step(store, spec, provider, user):
     if address := cursor.decision or chat.accepted_release(store):
         if cursor.decision and (item := store.read(address))["gate"] == stalls.GATE:
             return stalls.reply(store, user, address, item)
+        if cursor.decision and item["gate"] == "Checker direction":
+            from .checker2 import reply
+
+            return reply(store, user, address, item)
         return _reply(store, spec, user, address)
     if cursor.state in ACCEPTED_RELEASE:
         return
@@ -72,25 +75,10 @@ def step(store, spec, provider, user):
         return _offer(store, run, notes, gate="Walk decision", options=choices)
     advance(store, "proved" if run["final"] else "continue", target)
 
-def _stories(graph):
-    stories = {}
-    for ref, node in graph.nodes.items():
-        if node["kind"] != "story":
-            continue
-        promises = {p for p in graph.follow(ref) if graph.nodes[p]["kind"] == "promise"}
-        walks = {w for p in promises for w in graph.follow(p, PROOF) if graph.nodes[w]["kind"] == "walk"}
-        walks |= {b for a, b in graph.links if a == ref and graph.nodes[b]["kind"] == "walk"}
-        roles = {p["role"] for a, b in graph.links if b in walks | {ref}
-                 and (p := graph.nodes[a])["kind"] == "person"}
-        stories[ref] = dict(title=node.get("title") or node["story"], story=node["story"],
-                            priority=node.get("priority", "must"), roles=sorted(roles),
-                            promises=sorted(promises), walks=sorted(walks))
-    return stories
-
 def _walk(store, snapshot, provider, target, request):
     last = store.read(request["delivery"])
     graph = snapshot.graph
-    stories = _stories(graph)
+    stories = coverage.stories(graph)
     plan, order, _ = _deliveries(store, store.read(store.cursor().B))
     agreed = access_fields(plan)
     if last["outcome"] != "done" and (point := request["demo"]):
@@ -98,13 +86,19 @@ def _walk(store, snapshot, provider, target, request):
         shown = {ref for row in plan["build_order"][:through] for ref in row.get("stories", ())}
         stories = {ref: row for ref, row in stories.items() if ref in shown}
     prior = store.read(request["prior"]) if request.get("prior") else {}
+    candidate = last["candidate"]
+    if features.enabled("checker2") or features.enabled("linkObservables"):
+        from .checker2 import walk
+
+        if not gitwork.has_commit(store.root.parent, candidate):
+            chat.pause_run(store, f"Build {candidate} is unavailable. Restore its Git objects, then resume.")
+        return walk(store, snapshot, provider, target, request, last, stories, plan, prior)
     before = SpecStore(store).snapshot(prior["revision"]).graph if prior else graph
     selected = {key: observation(store, ref) for key, ref in request.get("items", {}).items()}
     affected, checks, followup = coverage.plan(store, before, graph, prior, stories, selected)
     replay_ref, receipt = next(((ref, row) for ref, _, row in reversed(store.records("lead2_replay"))
                                 if row.get("target") == target), (None, {}))
     project = store.root.parent
-    candidate = last["candidate"]
     if not gitwork.has_commit(project, candidate):
         chat.pause_run(store, f"Build {candidate} is unavailable. Restore its Git objects, then resume.")
     reconcile_call(store)
@@ -172,6 +166,15 @@ def _walk(store, snapshot, provider, target, request):
             question["facts"]["Approved look"] = look
         question["facts"].update(guidance)
         question["execution"] = {"walk": workspace, "evidence": str(evidence), "stall": stall_ref}
+        if features.enabled("planTool"):
+            question["facts"]["Plan tool"] = (
+                "Unsure what was promised for this role? Try promise(id) before deciding.\n"
+                "If the story or role is unclear, try search(text), then promise(id).\n"
+                "For a step, stress condition, or owner decision you might have missed, try trace(id)."
+            )
+            question["execution"]["planTool"] = dict(
+                project=str(project), revision=snapshot.revision, candidate=candidate,
+            )
         if recovered:
             recovered["execution"].update(question["execution"])
         if replay_ref and not chosen and selected.keys() <= {row["id"] for row in passed}:
@@ -224,6 +227,12 @@ def release_proposal(store, run, notes):
     for row in notes["works"]:
         link = f" [Screenshot]({base}walk-shot/{quote(row['artifact'])})" if row["artifact"] and base else ""
         lines.append(f"- {row['text']} [{row['citation']}]{link}")
+    if fields := notes.get("ownerFieldChecks"):
+        lines += ["", "### Owner field checks · unverified locally"]
+        for row in fields.values():
+            lines.append(f"- {row['label']} — {row['observable']} {row['procedure']}")
+    if links := notes.get("notApplicableLinks"):
+        lines += ["", "### Not applicable", *(f"- {row['label']} — {row['reason']}" for row in links.values())]
     lines.extend(promise_sections(notes["changes"]))
     if (run.get("launch") or run.get("guide_text")) and base:
         lines += ["", f"[Open the build and walk]({base}walk) · [Follow the proof]({base}proof)"]

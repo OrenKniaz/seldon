@@ -183,7 +183,7 @@ def _timeline(store, spec, revisions):
     return state, frames
 
 
-def _rows(spec, revision, commit):
+def _rows(spec, revision, commit, checker_states=None):
     if not revision:
         return []
     graph = spec.snapshot(revision).graph
@@ -195,7 +195,7 @@ def _rows(spec, revision, commit):
         rows.append(
             dict(
                 promise=ref,
-                status=status,
+                status=(checker_states or {}).get(ref, status),
                 group=next(iter(stories), ""),
                 feature=_cell(nodes[ref], "result", "action", "not_met_if"),
                 stories=[

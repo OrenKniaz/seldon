@@ -19,7 +19,8 @@ import os
 
 
 # Features still on trial: off unless SELDON_ON names them (an A/B has not decided yet).
-TRIAL = {"prompts2", "judgeEvidence", "plannerBrief", "lead2Helpers", "lead2Skills"}
+TRIAL = {"prompts2", "judgeEvidence", "plannerBrief", "lead2Helpers", "lead2Skills", "planTool",
+         "checker2", "linkObservables", "checkerDiagnostics"}
 
 
 def _names(var):
@@ -30,6 +31,10 @@ def enabled(name):
     if name in TRIAL:
         return name in _names("SELDON_ON") and name not in _names("SELDON_OFF")
     return name not in _names("SELDON_OFF")
+
+
+def checker_diagnostics():
+    return any(enabled(name) for name in ("checker2", "linkObservables", "checkerDiagnostics"))
 
 
 def planning_setup():

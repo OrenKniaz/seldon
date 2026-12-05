@@ -173,9 +173,15 @@ def render(question):
             if resumed:
                 prompt = question["renderContext"].get("resumePrompt", "Continue the local work and check it.")
             rule = "" if resumed else WRITE_RULE
+            commits = ("Seldon captures candidate commits for the plan tool. Leave Git commits to Seldon."
+                       if question["execution"].get("planTool") else "Do not commit.")
             return "\n\n".join(filter(None, (prompt, facts, rule))), (
-                "Work here. Keep checks headless and generated files out of Git. Do not commit.")
+                "Work here. Keep checks headless and generated files out of Git. " + commits)
         if question["kind"] == "LEAD2-WALK":
+            if question["execution"].get("checkerTarget"):
+                return prompt + "\n\n" + facts, (
+                    "You are the independent checker. Use the disposable checkout. "
+                    "Save tests and fixtures under checks/walk. Leave product files and Git history alone.")
             return prompt + "\n\n" + facts, (
                 "Walk the real product headlessly and return the typed verdict. "
                 "Use the disposable checkout. Never modify product source, open a visible window or commit.")

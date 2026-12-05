@@ -37,8 +37,10 @@ def release_coverage(store, run):
     witnesses = coverage.witnesses(evidence_rows(store, run), run)
     scratch = store.cursor().scratch
     works, gaps = {}, []
+    excluded = store.read(run["checker2"]).get("excludedLinks", ()) if run.get("checker2") else ()
     for story, info in sorted(run["stories"].items(), key=lambda pair: PRIORITY.get(pair[1]["priority"], 2)):
         required, spec_gap = coverage.obligations(graph, story, info)
+        required = coverage.local_required(required, excluded)
         observed = coverage.scoped(witnesses, story, required)
         seen = {row["ref"]: _claim(graph, row, scopes, run["candidate"], scratch) for row, scopes in observed}
         supporting = [_claim(graph, row, scopes, run["candidate"], scratch)

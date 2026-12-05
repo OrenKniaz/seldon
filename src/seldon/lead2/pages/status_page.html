@@ -369,6 +369,9 @@ body[data-view=walk] .panels{display:flex;flex-direction:column}
    <div class="bar" id="tcBar" title="Time by phase"></div><div class="rows" id="tcRows"></div>
    <div class="toks"><div class="bar" id="tkBar" title="Token split"></div><div class="tklegend" id="tkLegend"></div></div></section>
   <section class="panel" id="release" hidden><h2>Release notes <small>· preview</small></h2><div id="releaseBody"></div></section>
+  <section class="panel" id="planToolUsage" hidden aria-labelledby="planToolTitle">
+    <h2 id="planToolTitle">Plan tool usage</h2><div class="rows" id="planToolRows"></div>
+  </section>
   <section class="panel" id="lookPanel" hidden><h2>The look</h2><div class="look" id="look"></div></section>
  <section class="panel proof-card" id="proofCard"><h2><a href="proof">The Proof</a></h2><p id="proofSummary">Walk evidence will appear here.</p></section>
  </div>
@@ -700,6 +703,21 @@ function releaseProvenance(row, notes) {
   const build = row.candidate ? `build <code title="${esc(row.candidate)}">${esc(row.candidate.slice(0,8))}</code>` : "build unknown";
   return ` · ${build}${row.revision == null ? "" : ` · spec revision ${esc(row.revision)}`}`;
 }
+function showPlanToolUsage(usage) {
+  $("#planToolUsage").hidden = !usage;
+  if (!usage) return;
+  const rate = ({count, total, share}) => total ? `${count}/${total} (${Math.round(share * 100)}%)` : "—";
+  const rows = [
+    ["Builder calls", usage.callsByRole.builder ?? 0], ["Walker calls", usage.callsByRole.walker ?? 0],
+    ...Object.entries(usage.callsByTool),
+    ["Unique promises looked up", usage.uniquePromisesLookedUp], ["Errors", usage.errors],
+    ["Empty results", usage.emptyResults], ["Promises linked", rate(usage.promisesLinked)],
+    ["Findings with a reported fix", rate(usage.findingsFixed)]
+  ];
+  $("#planToolRows").innerHTML = rows
+    .map(([label, value]) => `<i></i><span>${esc(label)}</span><span class="num">${esc(value)}</span><span></span>`)
+    .join("");
+}
 function unverifiedStory(row) {
   const roles = Object.entries(row.byRole).map(([role, scenarios]) =>
     `<dt>${esc(role)}</dt><dd>${scenarios.map(esc).join(" · ")}</dd>`).join("");
@@ -707,6 +725,14 @@ function unverifiedStory(row) {
     `${esc(item.text)} [${esc(item.citation)}]`).join(" ")}</p>` : "";
   return `<details class="unverifiedStory"><summary>${esc(row.text)}</summary><dl>${roles}</dl>
     ${evidence("Observed", row.observed)}${evidence("Supporting evidence", row.supporting)}</details>`;
+}
+function ownerFieldRows(notes) {
+  return Object.values(notes.ownerFieldChecks || {}).map(row => ({
+    text: `${row.label} — ${row.observable} ${row.procedure}`
+  }));
+}
+function notApplicableRows(notes) {
+  return Object.values(notes.notApplicableLinks || {}).map(row => ({text: `${row.label} — ${row.reason}`}));
 }
 function showRelease(notes) {
   $("#release").hidden = walkView || !notes;
@@ -724,7 +750,10 @@ function showRelease(notes) {
     `<div class="rn ${cls}"><h3>${title}</h3>${check ? `<p>${esc(check)}</p>` : ""}<ul>${rows.join("")}</ul></div>` : "";
   $("#releaseBody").innerHTML =
     `<p class="walk-meta">Build <code title="${esc(notes.candidate)}">${esc(notes.candidate.slice(0,8))}</code></p>` +
+    (data.proof?.digest ? `<p><a href="${esc(data.proof.digest)}">Walk digest</a></p>` : "") +
     list("w", "What works", notes.works.map(item)) +
+    list("n", "Owner field checks · unverified locally", ownerFieldRows(notes).map(item)) +
+    list("n", "Not applicable", notApplicableRows(notes).map(item)) +
     list("k", "What’s weaker", rows("weaker").map(item)) +
     list("n", "Unverified here", rows("unverified").map(item), notes.ownerCheck) +
     list("k", "Spec gaps", rows("spec").map(item)) +
@@ -1002,6 +1031,8 @@ function showWalkRelease(notes) {
   offer.hidden = !notes;
   if (!notes) return;
   const rows = section => notes.items.filter(row => row.section === section);
+  const fields = ownerFieldRows(notes);
+  const inapplicable = notApplicableRows(notes);
   const section = (tone, label, rows, check = "") => `<details class="rn ${tone}"><summary data-count="${rows.length}">${label}</summary>
     ${check && rows.length ? `<p>${esc(check)}</p>` : ""}
     ${rows.length ? `<ul>${rows.map(row => row.section === "unverified" ? `<li>${unverifiedStory(row)}</li>` :
@@ -1009,7 +1040,9 @@ function showWalkRelease(notes) {
       : "<p>None recorded.</p>"}</details>`;
   offer.innerHTML = `<div class="eyebrow">${proof.approval ? esc(proof.approval) : proof.current && data.waiting?.gate === "C" ? "Ready for your OK" : "Walk notes"}</div>
     <h2 id="walkReleaseTitle">Release notes · ${esc(data.idea.label)}</h2><p class="walk-meta">Build ${esc(proof.candidate.slice(0,8))}</p>
-    ${section("w", "What works", notes.works)}
+    ${section("w", "What works", notes.works)}${fields.length ?
+      section("n", "Owner field checks · unverified locally", fields) : ""}${inapplicable.length ?
+      section("n", "Not applicable", inapplicable) : ""}
     ${section("k", "What’s weaker", rows("weaker"))}
     ${section("n", "Unverified here", rows("unverified"), notes.ownerCheck)}
     ${rows("spec").length ? section("k", "Spec gaps", rows("spec")) : ""}
@@ -1064,6 +1097,7 @@ function showWalk() {
     <span class="role-chip checker" title="Independent walker">The Second Foundation</span></div>
     <h1>${esc(data.idea.label)}, walked</h1><p>${esc(resultLine)}</p></div>
     <div class="walk-actions">${proof.launch ? `<form method="post" action="walk-preview/${build}"><button type="submit">Open this build</button></form>` : ""}
+      ${proof.digest ? `<a href="${esc(proof.digest)}">Walk digest</a>` : ""}
       <a href="walk-build/${build}" title="Build ${esc(short)}">Download a clean copy</a></div></div>
     <ol class="walk-ladder" aria-label="Walk history">${steps.map(step => `<li class="${step.tone || ""}"><span class="jdot" aria-hidden="true">${step.mark}</span>
       <span><b>${step.label}</b><small>${esc(step.detail)}</small></span></li>`).join("")}</ol>`;
@@ -1099,6 +1133,7 @@ function render() {
   const person = `For ${ownerName()} · `;
   $("#sub").textContent = rows.length ? `${person}${stems.length} ${stems.length === 1 ? "feature" : "features"} · ${rows.length} ${rows.length === 1 ? "promise" : "promises"}` : person + "The plan is still being shaped";
   $("#identity").textContent = $("#identity").title = `${idea.label} · ${owner}`;
+  showPlanToolUsage(data.planToolUsage);
   showMocks(data.mockups);
   if (walkView) { showWalk(); showTime(data.timeCost); return; }
   showProof(rows);

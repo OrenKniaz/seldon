@@ -25,7 +25,11 @@ def command(setup, config, folder, worker, session, images):
             "--json-schema", (folder / "schema.json").read_text("utf-8"), "--model", config["model"],
             "--effort", {"minimal": "low"}.get(config["effort"], config["effort"]),
             "--permission-mode", "bypassPermissions"]
-    if not config.get("lead"):
+    if server := config.get("planTool"):
+        line += ["--strict-mcp-config", "--setting-sources", "", "--disable-slash-commands",
+                 "--mcp-config", encode({"mcpServers": {"plan": server}}),
+                 "--allowedTools", "mcp__plan__*"]
+    elif not config.get("lead"):
         line += ["--safe-mode", "--strict-mcp-config", "--disable-slash-commands"]
     else:
         line += ["--strict-mcp-config", "--setting-sources", ""]
