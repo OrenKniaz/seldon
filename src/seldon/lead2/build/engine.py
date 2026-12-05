@@ -56,7 +56,7 @@ def step(store, spec, provider, user):
     later = delivery_after(order, points[-1][2]) if last.get("demo") and points else None
     work, direction = {}, ""
     if last and not done:
-        routed = _task(store, provider, last, snapshot, fields, deferred_fields(plan), new_spec)
+        routed = _task(store, provider, last, snapshot, fields, deferred_fields(plan), new_spec, change, plan)
         if routed is None:
             return
         work, direction = routed

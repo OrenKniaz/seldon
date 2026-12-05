@@ -5,6 +5,7 @@ from dataclasses import replace
 from seldon.shared.decisions import Waiting
 from seldon.shared.processes import UncertainCleanup
 from seldon.shared.providers import Frozen, ProviderFailure
+from seldon.shared.questions import AnswerRejected
 from seldon.shared.run import Run
 from seldon.shared.states import ACCEPTED_RELEASE, LEAD2_READY, LEAD2_WALK, TERMINAL
 from . import build, planning, walk
@@ -17,6 +18,12 @@ class FreshRun(Run):
         """The selected phase reconciles its own provider work."""
 
     def step(self):
+        from seldon.shared import model_settings
+
+        pending = self.store.cursor().decision
+        if pending and self.store.read(pending)["gate"] == model_settings.GATE:
+            model_settings.accept(self.store, self.user)
+            return self.store.cursor().state
         if self.store.cursor().state in ACCEPTED_RELEASE | {LEAD2_WALK, "C"}:
             walk.step(self.store, SpecStore(self.store), self.provider, self.user)
             return self.store.cursor().state
@@ -37,19 +44,25 @@ class FreshRun(Run):
                 self.store.record("lead2_fault", {"reason": str(error)})
                 cursor = self.store.cursor()
                 self.store.cursor(replace(cursor, failure=_reason(error, cursor.state == LEAD2_READY)))
+            cause = error if isinstance(error, ProviderFailure) else error.__cause__
+            if isinstance(cause, ProviderFailure) and cause.quota and cause.cleanup_verified:
+                from seldon.shared import model_settings
+                model_settings.suggest_quota(self.store)
         finally:
             self._lease.close()
         return self.store.cursor()
 
 
 def _reason(error, building):
-    if isinstance(error, planning.UnusableAnswer):
+    if isinstance(error, (planning.UnusableAnswer, AnswerRejected)):
         return str(error)
     cause = error if isinstance(error, ProviderFailure) else error.__cause__
     if (isinstance(error, UncertainCleanup)
             or isinstance(cause, ProviderFailure) and not cause.cleanup_verified):
         return "Waiting for provider process cleanup to be verified."
     if isinstance(cause, ProviderFailure):
+        if cause.pause_reason:
+            return cause.pause_reason
         if isinstance(cause, Frozen) or str(cause) == "Provider paused this request under its safety policy.":
             return str(cause)
         actor = "Provider" if building else "The planner"

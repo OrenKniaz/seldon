@@ -1,0 +1,119 @@
+"""C1/C4/C18/C20: GitHub Copilot CLI transport and native receipts."""
+
+import os
+import shutil
+import uuid
+from pathlib import Path
+
+from .claude import events
+from .store import encode
+
+MODELS = dict(planner="gpt-6.2-sol", reviewer="gpt-6.2-sol", judge="gpt-6.2-sol",
+              build="gpt-6.1-sol", demo="gpt-6.1-sol", decider="gpt-6-luna")
+
+
+def executable(node):
+    # On Windows the npm shim is a batch file. Start the same loader without a shell.
+    if os.name == "nt" and node and (shim := shutil.which("copilot.cmd")):
+        entry = Path(shim).parent / "node_modules/@github/copilot/npm-loader.js"
+        if entry.is_file():
+            return [node, str(entry)]
+    binary = shutil.which("copilot.exe" if os.name == "nt" else "copilot")
+    return [binary] if binary else None
+
+
+def command(setup, config, folder, worker, session, images):
+    # The full question arrives on stdin. Windows command lines have a 32K limit.
+    line = [*setup["copilotCommand"], "--output-format", "json", "-C", str(config["cwd"]),
+            "--yolo", "--no-ask-user",
+            "--no-custom-instructions", "--disable-builtin-mcps", "--disable-mcp-server", "seldon",
+            "--sync-session=off", "--model", config["model"], "--reasoning-effort", config["effort"],
+            "--deny-tool", "shell(gh:*)", "--deny-tool", "shell(git push)"]
+    if session:
+        line += ["--resume", session]
+    else:
+        line += ["--session-id", str(uuid.uuid4())]
+    if server := config.get("planTool"):
+        line += ["--additional-mcp-config", encode({"mcpServers": {"plan": {"type": "local", **server}}})]
+    return line + [arg for path in images for arg in ("--attachment", str(path))]
+
+
+def prompt(images):
+    return ""
+
+
+def question(prompt, instructions, schema):
+    return (f"{instructions}\n\n{prompt}\n\n"
+            "Do not run gh or git push, or read .env files or sealed directories.\n"
+            "Return exactly one final JSON object. Use no Markdown fences or surrounding prose.\n"
+            f"Required JSON schema:\n{encode(schema)}")
+
+
+def answer(output):
+    final = None
+    for event in events(output):
+        data = event.get("data", {})
+        if event.get("type") == "session.error":
+            raise RuntimeError(data.get("message", "Copilot session error"))
+        if event.get("type") == "assistant.message" and not data.get("toolRequests"):
+            final = data.get("content")
+    if not isinstance(final, str):
+        raise RuntimeError("Copilot stream has no final assistant message")
+    return final
+
+
+def session(output):
+    for event in events(output):
+        if event.get("type") in {"session.start", "session.resume"}:
+            if identifier := event.get("data", {}).get("sessionId"):
+                return identifier
+        if event.get("type") == "result":
+            return event.get("sessionId")
+    return None
+
+
+def errors(output):
+    return [encode(event) for event in events(output) if event.get("type") == "session.error"]
+
+
+QUOTA_STATUSES = (402, 429)
+PAUSE_STATUSES = (401, 403, *QUOTA_STATUSES)
+
+
+def failure(output):
+    for event in events(output):
+        if event.get("type") == "session.error":
+            data = event.get("data", {})
+            status = data.get("statusCode")
+            if status in PAUSE_STATUSES:
+                return status, data.get("message")
+    return None, None
+
+
+def pause_reason(status, message):
+    if status == 403:
+        return f"Copilot denied the request: {message or 'No details provided.'}"
+    if status == 401:
+        return f"Copilot sign-in required. {message or 'Run copilot login.'}"
+    return f"Copilot paused. {message or 'Check Copilot usage.'}"
+
+
+def billing(output):
+    return next((event.get("usage") for event in events(output) if event.get("type") == "result"), None)
+
+
+def usage(output):
+    counts = {"input_tokens": 0, "cached_input_tokens": 0, "output_tokens": 0}
+    known = False
+    for event in events(output):
+        if event.get("type") != "assistant.usage":
+            continue
+        data = event.get("data", {})
+        if data.get("inputTokens") is None or data.get("outputTokens") is None:
+            continue
+        known = True
+        cached = data.get("cacheReadTokens") or 0
+        counts["input_tokens"] += data["inputTokens"]
+        counts["cached_input_tokens"] += cached
+        counts["output_tokens"] += data["outputTokens"]
+    return counts if known else None

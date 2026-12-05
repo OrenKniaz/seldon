@@ -50,6 +50,14 @@ def test_fresh_lead_checker2_reports_repairs_and_resumes(tmp_path, monkeypatch, 
 
 
 @pytest.mark.fast
+def test_fresh_lead_checker_repeated_block_offers_model_change(tmp_path, monkeypatch):
+    """A repeated checker block opens an owner choice and keeps the existing provider until a choice."""
+    from shared.checker2_journey import checker_journey
+
+    checker_journey(tmp_path, monkeypatch, "pull", 1, struggle=True)
+
+
+@pytest.mark.fast
 def test_fresh_lead_checker2_uses_b_observables_at_release(tmp_path, monkeypatch):
     """The B offer supplies credit criteria and keeps owner checks separate from local misses at C."""
     from shared.checker2_journey import checker_journey
@@ -739,6 +747,229 @@ def test_fresh_lead_native_liveness_journey(tmp_path, monkeypatch):
 
 
 @pytest.mark.fast
+@pytest.mark.parametrize("first", ["bad-schema", "normalise", "auth", "quota", "denied"])
+def test_fresh_lead_copilot_recovers_on_the_same_session(tmp_path, monkeypatch, first):
+    """A native-shaped Copilot process resumes the same question without losing the run.
+
+    The Codex journeys miss Copilot's structured status and JSONL schema contract. A valid
+    tool preamble must not be mistaken for a valid final answer.
+    """
+    from seldon.lead2.build import build_brief
+    from seldon.shared import inference, providers
+
+    native = tmp_path / "copilot.py"
+    native.write_text(
+        """
+import json, sys
+from pathlib import Path
+first = sys.argv[1]
+def flag(name):
+    return sys.argv[sys.argv.index(name) + 1]
+def send(kind, **data):
+    print(json.dumps({"type": kind, "data": data}), flush=True)
+resuming = "--resume" in sys.argv
+thread = flag("--resume" if resuming else "--session-id")
+stdin = sys.stdin.read()
+assert "x" * 35000 in stdin and "Required JSON schema" in stdin
+assert Path(flag("-C")) == Path.cwd()
+record = Path("copilot-session")
+if resuming:
+    assert record.read_text() == thread
+    send("session.resume", sessionId=thread)
+else:
+    assert not record.exists()
+    record.write_text(thread)
+    send("session.start", sessionId=thread)
+    if first == "quota":
+        send("session.error", statusCode=429, message="Account capacity exhausted")
+        sys.exit(1)
+    if first == "auth":
+        send("session.error", statusCode=401, message="Not logged in")
+        print("Private path must not appear in chat", file=sys.stderr)
+        sys.exit(1)
+    if first == "denied":
+        send("session.error", statusCode=403, message="Account policy denies access; no usage limit applies")
+        print("Private path must not appear in chat", file=sys.stderr)
+        sys.exit(1)
+send("assistant.message", content='{"outcome": "done"}', toolRequests=[{"name": "read"}])
+if first == "bad-schema":
+    if not resuming:
+        send("assistant.message", content='{"outcome": 23}')
+        sys.exit(0)
+    assert "answer.outcome: expected string" in stdin
+send("assistant.usage", inputTokens=12, outputTokens=4, cacheReadTokens=3)
+final = '{"outcome": "done"}'
+if first == "normalise":
+    assert not resuming
+    final = chr(96) * 3 + "json\\n" + final + "\\n" + chr(96) * 3
+send("assistant.message", content=final)
+print(json.dumps({"type": "result", "sessionId": thread, "exitCode": 0, "usage": {"premiumRequests": 1}}))
+""",
+        encoding="utf-8",
+    )
+    setup = {"providers": providers.roles("copilot"), "copilotCommand": [sys.executable, str(native), first]}
+    if first == "normalise":
+        command = setup.pop("copilotCommand")
+        monkeypatch.setattr(providers.copilot, "executable", lambda node: command)
+    project = tmp_path / "product"
+    provider = providers.Provider(tmp_path / "calls", setup)
+    from seldon.shared.schema import obj
+
+    fields = {"outcome": {"type": "string"}}
+    if first == "normalise":
+        fields["note"] = {"type": "string"}
+    question = build_brief.question("WORK", obj(**fields), "Build the tool.", seed="x" * 35000)
+    question["execution"]["cwd"] = str(project)
+    run = Run(project, tmp_path / "workers", "Build the tool.", setup, provider, None, mode="lead2")
+    try:
+        if first in {"auth", "quota", "denied"}:
+            with pytest.raises(providers.ProviderFailure) as paused:
+                inference.call(run.store, provider, question)
+            assert not paused.value.transient and paused.value.cleanup_verified
+            assert paused.value.quota == (first == "quota")
+            assert paused.value.pause_reason == {
+                "auth": "Copilot sign-in required. Not logged in",
+                "quota": "Copilot paused. Account capacity exhausted",
+                "denied": "Copilot denied the request: Account policy denies access; no usage limit applies",
+            }[first]
+            run.close()
+            run = Run.reopen(project, provider, None)
+        _, answer = inference.call(run.store, provider, question,
+                                   normalise=build_brief.normalise if first == "normalise" else None)
+        assert answer == ({"outcome": "done", "note": ""} if first == "normalise" else {"outcome": "done"})
+        [success] = [row for _, _, row in run.store.records("lead2_call_metric") if row.get("usage")]
+        assert success["usage"] == {"fresh_input_tokens": 9, "cached_input_tokens": 3, "output_tokens": 4}
+        folder = Path(run.store.records("call_started")[-1][2]["folder"])
+        assert json.loads((folder / "result.json").read_bytes())["nativeUsage"] == {"premiumRequests": 1}
+        replies = [row for _, _, row in run.store.records("provider_reply")]
+        if first == "bad-schema":
+            first_reply, corrected = replies
+            assert first_reply["schemaErrors"] and corrected["schemaCorrection"]
+            assert not corrected["schemaErrors"]
+        if first == "normalise":
+            [reply] = replies
+            assert not reply["schemaCorrection"]
+    finally:
+        run.close()
+
+
+@pytest.mark.fast
+def test_fresh_lead_cli_model_choice_applies_to_next_provider(tmp_path, monkeypatch, capsys):
+    """The real CLI confirms the setup, routes mixed native calls and starts a new provider session on change."""
+    from seldon.lead2.build import build_brief
+    from seldon.lead2.pages import status_page
+    from seldon.shared import frontdoor, inference, model_settings, provider_catalog, providers
+    from seldon.shared.schema import TEXT, obj
+
+    monkeypatch.setenv("SELDON_HOME", str(tmp_path / "status"))
+    native = tmp_path / "native.py"
+    native.write_text("""
+import json, os, sys
+profile = sys.argv[1]
+assert "--resume" not in sys.argv
+def send(**value):
+    print(json.dumps(value), flush=True)
+if "--version" in sys.argv:
+    print("Fake provider 1")
+    sys.exit()
+if "login" in sys.argv:
+    sys.exit(0)
+if "auth" in sys.argv:
+    send(loggedIn=False)
+    sys.exit()
+if "app-server" in sys.argv:
+    for line in sys.stdin:
+        request = json.loads(line)
+        if "id" not in request:
+            continue
+        if request["method"] == "account/read":
+            result = {"account": {"type": "chatgpt"}}
+        elif request["method"] == "model/list":
+            result = {"data": [{"model": "gpt-6.1-sol", "supportedReasoningEfforts":
+                                [{"reasoningEffort": "medium"}]}]}
+        else:
+            result = {}
+        send(jsonrpc="2.0", id=request["id"], result=result)
+    sys.exit()
+if os.getenv("TEST_SELDON_QUOTA") and profile == "copilot":
+    send(type="session.error", data={"statusCode": 429, "message": "Account capacity exhausted"})
+    sys.exit(1)
+elif profile == "copilot":
+    send(type="session.start", data={"sessionId": sys.argv[sys.argv.index("--session-id") + 1]})
+    send(type="assistant.message", data={"content": '{"label":"copilot"}'})
+else:
+    send(type="thread.started", thread_id="codex-thread")
+    send(type="turn.started")
+    send(type="item.completed", item={"type":"agent_message","text":'{"label":"codex"}'})
+    send(type="turn.completed")
+""", encoding="utf-8")
+    catalog = {
+        "codex": dict(installed=True, signedIn=True, verified=True, version="fake",
+                      models={"gpt-6.1-sol": ["medium"]}, hint=""),
+        "copilot": dict(installed=True, signedIn=True, verified=True, version="fake",
+                        models={"gpt-6.1-terra": ["medium"]}, hint=""),
+        "claude": dict(installed=True, signedIn=False, verified=False, version="fake",
+                       models={}, hint="Run claude auth login to sign in."),
+    }
+    setup = dict(providers=providers.roles(), providerCatalog=catalog,
+                 codexCommand=[sys.executable, str(native), "codex"],
+                 copilotCommand=[sys.executable, str(native), "copilot"])
+    observed = provider_catalog.discover({**setup, "copilotCommand": None,
+                                          "claudeCommand": [sys.executable, str(native), "claude"]})
+    assert observed["codex"]["models"] == {"gpt-6.1-sol": ["medium"]}
+    assert not observed["copilot"]["installed"]
+    assert observed["claude"]["installed"] and not observed["claude"]["signedIn"]
+    assert observed["claude"]["hint"] and not observed["claude"]["models"]
+    monkeypatch.setattr(providers, "setup_facts", lambda: setup.copy())
+    monkeypatch.setattr(frontdoor, "spawn", frontdoor.state)
+    monkeypatch.setattr(status_page, "links", lambda _: {"statusPage": "http://127.0.0.1:12345/read-only/"})
+    project = tmp_path / "product"
+
+    def cli(*args):
+        monkeypatch.setattr(sys, "argv", ["seldon", *args])
+        frontdoor.main()
+        return json.loads(capsys.readouterr().out)
+
+    initial = cli("start", "Share a small local roster.", "--folder", str(project))
+    assert initial["statusPage"].endswith("/read-only/")
+    assert initial["waitingFor"]["gate"] == model_settings.GATE
+    picked = {"provider": "codex", "model": "gpt-6.1-sol", "effort": "medium"}
+    copilot = {"provider": "copilot", "model": "gpt-6.1-terra", "effort": "medium"}
+    cli("models", str(project), "--set", json.dumps(dict(planner=picked, builder=copilot, checker=copilot)))
+    side = frontdoor.side(project)
+    provider = providers.Provider(side / "calls", setup)
+    run = Run.reopen(project, provider, lambda _: frontdoor.read_answer(side / "answer.json"))
+    try:
+        assert run.step() == "ALIGN"
+        assert not run.store.records("attempt") and len(run.store.records("provider_setup")) == 1
+        question = build_brief.question("WORK", obj(label=TEXT), "Return your provider label.")
+        question["execution"]["cwd"] = str(project)
+        planner = {**question, "kind": "LEAD2-STEER"}
+        assert inference.call(run.store, provider, planner)[1]["label"] == "codex"
+        source, actual = inference.call(run.store, provider, question)
+        assert actual["label"] == "copilot"
+        attempt = run.store.read(source)["attempt"]
+        question["execution"]["session"] = next(row["session"] for _, _, row in run.store.records("call_session")
+                                                 if row["attempt"] == attempt)
+        cli("models", str(project), "--set", json.dumps(dict(builder=picked)))
+        assert inference.call(run.store, provider, question)[1]["label"] == "codex"
+        assert [row["provider"]["provider"] for _, _, row in run.store.records("attempt")] == [
+            "codex", "copilot", "codex"]
+        cli("models", str(project), "--set", json.dumps(dict(planner=copilot)))
+        monkeypatch.setenv("TEST_SELDON_QUOTA", "1")
+        run.run()
+        paused = frontdoor.state(project)["waitingFor"]
+        assert paused["gate"] == model_settings.GATE
+        assert "planner reached its usage limit" in paused["ask"]["delta"]
+        assert [row["id"] for row in paused["ask"]["groups"][0]["options"]] == [
+            "recommended", "wait", "other"]
+    finally:
+        run.close()
+    next_run = cli("start", "Start a second roster.", "--folder", str(tmp_path / "next"))
+    assert next_run["waitingFor"]["ask"]["modelSetup"]["selected"]["builder"] == picked
+
+
+@pytest.mark.fast
 def test_quiet_bench_size_calibration_journey(tmp_path, monkeypatch):
     """ALIGN coaches effort on the recorded unstaged bench and honors the owner's size at A.
 
@@ -1102,6 +1333,7 @@ def test_grow_align_receipt_and_lock_journey(tmp_path, monkeypatch):
     (True, "repeat", "ready"), (True, "repeat", "blocked"), (True, "repeat", "capture-feedback"),
     (True, "repeat", "direction-continue"), (True, "repeat", "direction-other"),
     (True, "repeat", "direction-scope"), (True, "repeat", "steer-empty"), (True, "repeat", "no-id"),
+    (True, "repeat", "field-only"),
     (True, "repeat", "repeat-open"), (True, "repeat", "repeat-empty"),
     (True, "repeat", "stale-direction"), (True, "repeat", "steer-subset"),
 ])
@@ -1720,8 +1952,33 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
             "LEAD2-SPEC", "LEAD2-SPEC", *expected_calls]  # The second picks the look for her.
         if build_reply in {"repeat-open", "repeat-empty"}:
             _hold_unchanged_coat_delivery(product, build_reply == "repeat-empty")
-        elif build_reply and build_reply not in {"ready", "blocked", "capture-feedback"}:
+        elif build_reply and build_reply not in {"ready", "blocked", "capture-feedback", "field-only"}:
             _recover_blocked_coat_delivery(product, monkeypatch, build_reply)
+        elif build_reply == "field-only":
+            calls = []
+
+            class FieldProvider:
+                def invoke(self, question, _):
+                    calls.append(question["kind"])
+                    if len(calls) == 1:
+                        return json.dumps(dict(outcome="partial", acknowledged=True, remaining=[],
+                                               note="Local process recovery passed. The printer is off-site.",
+                                               field_checks=[dict(id="field-venue-printer",
+                                                   check="Try the real printer", why="Off-site")])), "worker"
+                    assert question["facts"]["Local work"] == {}
+                    return json.dumps(dict(disposition="walk")), "planner"
+
+            run.close()
+            reopened = Run.reopen(product, FieldProvider(), None)
+            try:
+                assert reopened.step() == "L2-READY"
+                assert reopened.step() == "L2-WALK"
+                assert calls == ["WORK", "LEAD2-STEER"]
+                (_, _, target), = reopened.store.records("lead2_walk_target")
+                assert target["fieldOnly"] and reopened.store.read(target["delivery"])["outcome"] == "partial"
+                assert reopened.store.read(target["delivery"])["field_checks"][0]["id"] == "field-venue-printer"
+            finally:
+                reopened.close()
         elif build_reply:
             _walk_selected_coat_delivery(product, tmp_path, monkeypatch, later_delivery, build_reply)
     finally:
@@ -2079,7 +2336,7 @@ def _walk_selected_coat_delivery(product, tmp_path, monkeypatch, later_delivery,
 
     blocked = build_reply == "blocked"
     feedback = build_reply == "capture-feedback"
-    final_build = 2 if blocked else 3 if feedback else 4
+    final_build = 1 if blocked else 3 if feedback else 4
     field = "field-venue-printer"
     work = [dict(id="work-claim", check="Recover the coat from its receipt.")]
     later = [dict(id="work-tablet", check="Recover the claim on a replacement tablet.")]
@@ -2097,6 +2354,9 @@ def _walk_selected_coat_delivery(product, tmp_path, monkeypatch, later_delivery,
             nonlocal builds, promise, unidentified
             execution, facts = question["execution"], question["facts"]
             if question["kind"] == "LEAD2-STEER":
+                if blocked:
+                    assert builds == 1 and not facts["Local work"] and field in facts["Field checks"]
+                    return json.dumps(dict(disposition="walk")), "coat-steerer"
                 assert feedback and builds == 1
                 return json.dumps(dict(disposition="continue")), "coat-steerer"
             if question["kind"] == "WORK":
@@ -2206,8 +2466,6 @@ def _walk_selected_coat_delivery(product, tmp_path, monkeypatch, later_delivery,
             assert run.step() == "L2-READY"
             candidates.append(run.store.cursor().candidate)
             assert not run.store.records("lead2_walk_target")
-            assert run.step() == "L2-READY"
-            assert run.store.cursor().candidate == candidates[-1]
             finish(run)
             assert walked == candidates and not run.store.records("lead2_demo_point")
         from seldon.shared.frontdoor import state

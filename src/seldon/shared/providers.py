@@ -1,4 +1,4 @@
-"""C1/C11/C18/C20/I10; R8/R12/R13: thin recorded provider calls (Codex or Claude) and session resume."""
+"""C1/C11/C18/C20/I10; R8/R12/R13: thin recorded provider calls and session resume."""
 
 import json
 import os
@@ -9,18 +9,26 @@ import types
 import uuid
 from pathlib import Path
 
-from . import claude, desktop, features
+from . import claude, copilot, desktop, features
 from .processes import execute
 from .store import encode
 from .walk_activity import WalkActivity, WalkStalled
 
 
 def roles(provider="codex"):
-    table = {role: {"provider": provider, "effort": effort, "timeout": timeout,
-                    "model": claude.MODELS[role] if provider == "claude" else "gpt-6.1-sol"}
+    families = {"build": "BUILDER", "judge": "CHECKER", "demo": "CHECKER"}
+    table = {role: {"provider": os.getenv(f"SELDON_PROVIDER_{families.get(role, 'PLANNER')}") or provider,
+                    "effort": effort, "timeout": timeout}
              for role, (effort, timeout) in {"planner": ("medium", 180), "reviewer": ("medium", 180),
                  "judge": ("medium", 180), "build": ("high", 1800),
                  "demo": ("high", 300), "decider": ("low", 90)}.items()}
+    for role, config in table.items():
+        name = config["provider"]
+        model = {"claude": claude.MODELS, "copilot": copilot.MODELS}.get(name, {}).get(role, "gpt-6.1-sol")
+        config["model"] = (os.getenv(f"SELDON_MODEL_{families.get(role, 'PLANNER')}")
+                           or (os.getenv(f"SELDON_COPILOT_{role.upper()}_MODEL") if name == "copilot" else None)
+                           or (os.getenv("SELDON_COPILOT_MODEL") if name == "copilot" else None) or model)
+        config["effort"] = os.getenv(f"SELDON_EFFORT_{families.get(role, 'PLANNER')}") or config["effort"]
     return {**table, "check": {"timeout": 300}}
 
 
@@ -39,10 +47,13 @@ PAUSE_WORDS = ("unauthorized", "unauthenticated", "authentication", "not authent
 
 class ProviderFailure(RuntimeError):
     """C18/C20: native failure and observed cleanup govern fresh-call recovery."""
-    def __init__(self, reason, transient, cleanup_verified, receipt=None, session=None):
+    def __init__(self, reason, transient, cleanup_verified, receipt=None, session=None, pause_reason=None,
+                 *, quota=False):
         super().__init__(reason)
         self.transient, self.cleanup_verified, self.receipt = transient, cleanup_verified, receipt
         self.session = session
+        self.pause_reason = pause_reason
+        self.quota = quota
 
 
 def role_for(kind, context):
@@ -137,9 +148,21 @@ def setup_facts():
     if provider == "claude":
         version = claude_exe and subprocess.run([claude_exe, "--version"], capture_output=True, text=True,
                                                 timeout=60).stdout.strip()
+    copilot_command = copilot.executable(node)
+    if provider == "copilot":
+        version = None
+        if copilot_command:
+            try:
+                probe = subprocess.run([*copilot_command, "--version"], capture_output=True,
+                                       text=True, timeout=5)
+                if probe.returncode == 0:
+                    version = probe.stdout.splitlines()[0] if probe.stdout else None
+            except (OSError, subprocess.TimeoutExpired):
+                pass  # A missing version does not pre-judge the provider call.
     return {"python": {"path": sys.executable, "version": sys.version}, "node": node,
             **({"nodeVersion": node_version} if node_version else {}),
             "codexCommand": command, "claudeCommand": [claude_exe] if claude_exe else None,
+            **({"copilotCommand": copilot_command} if copilot_command else {}),
             "providers": {"worker_first_effort": "high", **{
                 role: {**label, "version": version, "freshCall": True,
                 "independence": "fresh same-provider call" if role == "reviewer" else "same-provider"}
@@ -241,7 +264,7 @@ def codex_usage(output):
 NATIVE = {"codex": types.SimpleNamespace(command=codex_command, prompt=lambda images: "",
                                          answer=terminal_answer, session=session_id, errors=native_errors,
                                          usage=codex_usage),
-          "claude": claude}
+          "claude": claude, "copilot": copilot}
 
 
 def recorded(folder):
@@ -257,6 +280,10 @@ def render_question(question, provider="codex", images=(), *, prompts2=None, pla
     execution = question["execution"]
     if (question["kind"] == "WORK" and not execution.get("lead")) or execution.get("walk"):
         prompt += "\n\n" + desktop.WRITE_RULE
+    if provider == "copilot":
+        if question["facts"].get("Exact corrections"):
+            instructions = "Correct only the previous final answer using the validation errors. Do not repeat tool work."
+        prompt = copilot.question(prompt, instructions, question["schema"])
     return prompt, instructions
 
 
@@ -323,7 +350,7 @@ class Provider:
 
     def prepare(self, question):
         role = role_for(question["kind"], {})
-        config = dict(self.setup["providers"][role])
+        config = dict(question["execution"].get("providerChoice") or self.setup["providers"][role])
         native = NATIVE[name := config.setdefault("provider", "codex")]
         fresh = lead2_call(question)
         if fresh:
@@ -331,7 +358,10 @@ class Provider:
         if (name == "codex" and fresh and features.checker_diagnostics()
                 and (role in {"planner", "build"} or question["kind"] == "LEAD2-WALK")):
             config["reasoningSummary"] = "detailed" if self._summary_supported else "unsupported"
-        if not self.setup.get(name + "Command"):
+        setup = self.setup
+        if name == "copilot" and not setup.get("copilotCommand"):
+            setup = {**setup, "copilotCommand": copilot.executable(setup.get("node") or shutil.which("node"))}
+        if not setup.get(name + "Command"):
             raise ProviderFailure(f"{name.title()} executable unavailable; install/authenticate {name} "
                                   "before resuming", False, True)
         walk = question["execution"].get("walk")
@@ -343,7 +373,9 @@ class Provider:
         worker = question["kind"] == "WORK"
         if worker:
             cwd = Path(question["execution"]["cwd"])
-        if scope := question["execution"].get("planTool"):
+        scope = question["execution"].get("planTool")
+        local_plan = scope and (os.getenv("SELDON_PLAN_TRANSPORT") or self.setup.get("planTransport")) == "cli"
+        if scope and not local_plan:
             config["planTool"] = {
                 "command": sys.executable,
                 "args": ["-B", "-c", "import sys; sys.path.insert(0, sys.argv.pop(1)); "
@@ -369,6 +401,10 @@ class Provider:
             images.append(folder / f"image-{index}.png")
             shutil.copyfile(source, images[-1])
         prompt, instructions = render_question(question, name, images)
+        if local_plan:
+            from seldon.lead2.plan_tool import local_prompt
+
+            prompt += local_prompt(folder, scope)
         if config.get("nativeHelpers"):
             instructions += (
                 f"\nNative helpers use your model ({config['model']}) and effort ({config['effort']}). "
@@ -379,7 +415,7 @@ class Provider:
         (folder / "instructions.txt").write_text(instructions, encoding="utf-8")
         (folder / "prompt.txt").write_text(prompt, encoding="utf-8")
         session = question.get("execution", {}).get("session")
-        command = native.command(self.setup, {**config, "cwd": cwd}, folder, worker, session, images)
+        command = native.command(setup, {**config, "cwd": cwd}, folder, worker, session, images)
         metadata = {"command": command, "commandLine": subprocess.list2cmdline(command),
                     "cwd": str(cwd), "timeout": None if fresh else
                     self.timeout_for(question["kind"], question["execution"]),
@@ -437,6 +473,8 @@ class Provider:
                 diagnostics.write(result["stderr"])
         output = result["stdout"].decode("utf-8", errors="replace")
         session = native.session(output)
+        if name == "copilot":
+            session = session or previous
         receipt = {k: v for k, v in result.items() if k not in ("stdout", "stderr")}
         receipt.update(role=invocation["role"], timeout=invocation["timeout"])
         if summary:
@@ -446,6 +484,8 @@ class Provider:
             receipt["seconds"] += fallback["seconds"]
         if used := native.usage(output):
             receipt["usage"] = used
+        if name == "copilot" and (billing := copilot.billing(output)):
+            receipt["nativeUsage"] = billing
         if silence is not None:
             total = codex_total(session or previous) if name == "codex" else None
             used = total if name == "codex" else receipt.get("usage")
@@ -467,10 +507,12 @@ class Provider:
                 raise RuntimeError("Provider cleanup unverified" if not result["cleanupVerified"]
                                    else "Provider timed out")
             raw = native.answer(output)
+            if name == "copilot" and result["exitCode"] != 0:
+                raise RuntimeError(f"Copilot exited with status {result['exitCode']}")
         except RuntimeError as error:
             failures = "\n".join(native.errors(output)).lower()
-            if any(term in failures for term in ("content filter", "possible cybersecurity risk",
-                                                 "content policy", "safety policy")):
+            if name != "copilot" and any(term in failures for term in (
+                    "content filter", "possible cybersecurity risk", "content policy", "safety policy")):
                 raise ProviderFailure(
                     "Provider paused this request under its safety policy.", False,
                     result["cleanupVerified"], str(folder / "result.json"), session) from error
@@ -479,7 +521,11 @@ class Provider:
                 # The fresh thread ID in the native stream is receipt data, not a new failure.
                 raise InputRejected(f"Codex rejected the {question['kind']} question as too large.",
                                     False, True, str(folder / "result.json")) from error
-            paused = not result["timedOut"] and any(word in failures for word in PAUSE_WORDS)
+            status, message = copilot.failure(output) if name == "copilot" else (None, None)
+            if name == "copilot":
+                paused = not result["timedOut"] and status in copilot.PAUSE_STATUSES
+            else:
+                paused = not result["timedOut"] and any(word in failures for word in PAUSE_WORDS)
             unavailable = question.get("execution", {}).get("session") and any(
                 term in diagnostics.lower() for term in ("session not found", "no session found",
                     "thread not found", "resume is not supported", "no conversation found"))
@@ -489,8 +535,13 @@ class Provider:
                              True, result["cleanupVerified"], str(folder / "result.json"), session) from error
             if result["timedOut"] and result["cleanupVerified"] and (walk or question["kind"] == "WORK"):
                 failure_type = Deadline
-            raise failure_type(f"{name.title()} invocation failed: {error}; {diagnostics[-4096:]}",
-                not paused, result["cleanupVerified"], str(folder / "result.json"), session) from error
+            reason = f"{name.title()} invocation failed: {error}; {diagnostics[-4096:]}"
+            if name == "copilot" and paused:
+                pause_reason = copilot.pause_reason(status, message)
+                raise failure_type(reason, False, result["cleanupVerified"], str(folder / "result.json"), session,
+                                   pause_reason, quota=status in copilot.QUOTA_STATUSES) from error
+            raise failure_type(reason, not paused, result["cleanupVerified"], str(folder / "result.json"),
+                               session) from error
         (folder / "answer.txt").write_text(raw, encoding="utf-8")
         return raw, session
 

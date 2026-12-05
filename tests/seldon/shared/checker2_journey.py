@@ -19,7 +19,7 @@ from seldon.shared.run import Run
 from seldon.shared.store import Store
 
 
-def checker_journey(tmp_path, monkeypatch, mode, workers, *, planner_observables=False):
+def checker_journey(tmp_path, monkeypatch, mode, workers, *, planner_observables=False, struggle=False):
     monkeypatch.setenv("SELDON_ON", "linkObservables" if planner_observables else "checker2")
     monkeypatch.setenv("SELDON_CHECKER2_MODE", mode)
     monkeypatch.setenv("SELDON_CHECKER2_WORKERS", str(workers))
@@ -28,6 +28,7 @@ def checker_journey(tmp_path, monkeypatch, mode, workers, *, planner_observables
     builds, visited = [], []
     shared_claims, meet = {}, Barrier(workers, timeout=25)
     interruption = deferred = None
+    directions = 0
     counts = {"Current count": ("board", "15"), "Export readiness": ("export", "ready")}
     owner_procedure = "At the venue, open the board on the manager's phone and verify the count is 15."
 
@@ -279,6 +280,8 @@ def checker_journey(tmp_path, monkeypatch, mode, workers, *, planner_observables
                                        bindings=[])), "checker-" + str(len(builds))
             else:
                 assert workers > 1 or execution["session"] == "checker-" + str(len(builds))
+                if struggle:
+                    return json.dumps(dict(note="I could not observe the board.", guide_path="")), execution["session"]
                 if asyncio.run(prove(question)):
                     raise Waiting()
                 return json.dumps(dict(note="Finished the available flows.", guide_path="")), (
@@ -286,6 +289,15 @@ def checker_journey(tmp_path, monkeypatch, mode, workers, *, planner_observables
             return json.dumps(answer), None
 
     def user(item):
+        nonlocal directions
+        if struggle and item["gate"] == "Model setup":
+            raise Waiting()
+        if struggle and item["gate"] == "Checker direction":
+            directions += 1
+            options = {row["id"] for row in item["ask"]["groups"][0]["options"]}
+            assert ("models" in options) is (directions == 2)
+            return dict(request=item["request"], replyId=f"direction-{directions}", selections=[
+                dict(groupId="round", optionId="another" if directions == 1 else "models")])
         if item["gate"] == "C":
             raise Waiting()
         assert item["gate"] != "Checker direction", item["ask"]
@@ -297,8 +309,24 @@ def checker_journey(tmp_path, monkeypatch, mode, workers, *, planner_observables
             dict(groupId=group["id"], optionId=group["default"]) for group in item["ask"]["groups"]])
 
     provider = Worker()
+    setup = {}
+    if struggle:
+        monkeypatch.setenv("SELDON_HOME", str(tmp_path / "settings"))
+        setup = {"providers": ROLES, "providerCatalog": {"codex": dict(
+            installed=True, signedIn=True, version="fake", verified=True, hint="",
+            models={"gpt-6.1-sol": ["low", "medium", "high"]})}}
     with closing(Run(product, tmp_path / "workers", "Keep the count and export status visible.",
-                     {}, provider, user, mode="lead2")) as run:
+                     setup, provider, user, mode="lead2")) as run:
+        if struggle:
+            from seldon.shared import model_settings
+            options = model_settings.view(run.store, setup["providerCatalog"])
+            model_settings.change(run.store, options["recommended"], options)
+            assert run.run().state == "L2-WALK"
+            offer = frontdoor.state(product)["waitingFor"]
+            assert directions == 2 and offer["gate"] == "Model setup"
+            assert "higher effort for the checker" in offer["ask"]["delta"]
+            assert len(run.store.records("provider_setup")) == 1
+            return
         assert run.run().state == "L2-WALK"
         active = status(run.store)["checker"]
         assert active["counts"] == dict(attempted=workers, witnessed=workers, credited=workers)

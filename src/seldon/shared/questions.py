@@ -650,21 +650,26 @@ class AnswerRejected(ValueError):
         self.answer = answer
 
 
-def ask(provider, question, record, retries=2, normalise=None):
+def ask(provider, question, record, retries=2, normalise=None, *, correct_schema=False):
     original = question
     rejected = []
     for attempt in range(retries + 1):
         raw = provider(question)
+        raw_body = raw
+        if correct_schema:
+            lines = raw.strip().splitlines()
+            if len(lines) >= 3 and lines[0] in {"```json", "```"} and lines[-1] == "```":
+                raw_body = "\n".join(lines[1:-1])
         errors = []
         answer = None
         try:
             flat = question.get("renderContext", {}).get("flatAnswer")
             try:
-                decoded = json.loads(raw)
+                decoded = json.loads(raw_body)
             except ValueError:
                 if not flat or normalise is None:
                     raise
-                decoded = raw
+                decoded = raw_body
             if normalise:
                 decoded = normalise(decoded, question["schema"])
             changes = render_constraint_values(decoded) if original["kind"] == "ALIGN" else []
@@ -673,6 +678,7 @@ def ask(provider, question, record, retries=2, normalise=None):
         except (ValueError, KeyError) as error:
             errors = str(error).splitlines()
         record({"rawAnswer": raw, "errors": errors,
+                **({"schemaErrors": errors, "schemaCorrection": attempt > 0} if correct_schema else {}),
                 **({"normalisations": changes} if not errors and changes else {})})
         if not errors:
             return answer

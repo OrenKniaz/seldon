@@ -159,6 +159,7 @@ textarea,select { display:block; width:100%; background:var(--sd-inset); color:v
       </div>
       <div class="rail-wrap"><ol class="rail" aria-label="Run stages"></ol><p class="now" id="now"></p></div>
     </header>
+    <div id="model-controls" class="body"></div>
     <div id="body" class="body"></div>
     <div id="status" class="notice" role="status" aria-live="polite">Reading Seldon’s state…</div>
     <div id="recovery"></div>
@@ -378,6 +379,7 @@ textarea,select { display:block; width:100%; background:var(--sd-inset); color:v
       return;
     }
     const titles = {plan:"Approve the plan", release:"Review the release", mockups:"Choose a look",
+      models:"Choose your models",
       questions:"Owner questions", map:"Dream map"};
     const {lead2_revision: revision, candidate} = card.subject;
     const detail = [card.gate, revision != null ? "Spec revision " + revision : "",
@@ -400,7 +402,14 @@ textarea,select { display:block; width:100%; background:var(--sd-inset); color:v
       node("summary", "Retained choices", retained);
       for (const pick of card.retained) node("p", pick.text || pick.label || pick.optionId, retained);
     }
-    if (card.kind === "mockups") {
+    if (card.kind === "models") {
+      const selected = modelChoices(card.modelSetup, card.modelSetup.selected, body);
+      button("Apply choices", body, () => {
+        const words = JSON.stringify(selected());
+        submit([{groupId: "round", optionId: "other", text: words}], words);
+      }, true);
+      actions(card.groups.find(g => g.id === "round"), body);
+    } else if (card.kind === "mockups") {
       looks(card.groups.find(g => g.id === "mockup"));
     } else if (["plan", "release", "map"].includes(card.kind)) {
       const extras = card.groups.filter(g => !["round"].includes(g.id) &&

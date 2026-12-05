@@ -54,14 +54,39 @@ def call(store, provider, question, unit=None, check=lambda answer: None, retrie
          repair=None):
     kickoff = store.read(store.cursor().kickoff)
     setup = kickoff["setup"]
+    from .model_settings import effective
+    labels = effective(store, setup)
     if kickoff.get("mode") == "lead2":
         question = {**question, "execution": {**question["execution"], "lead2": True}}
     fresh = lead2_call(question)
     kind = question["kind"]
+    role = role_for(kind, {})
+    chosen = labels.get(role, {})
+    copilot = chosen.get("provider") == "copilot"
     attempt = None
     execution = question.get("execution", {})
     lead, walk = execution.get("lead"), execution.get("walk")
     session = execution.get("session")
+    if session and chosen.get("provider"):
+        attempts = {ref: row for ref, _, row in store.records("attempt")}
+        for _, _, row in reversed(store.records("call_session")):
+            if row["session"] == session:
+                previous_provider = attempts[row["attempt"]]["provider"].get("provider")
+                if previous_provider and previous_provider != chosen["provider"]:
+                    session = None
+                break
+    if copilot and not session:
+        # Reopening an unchanged paused question uses the session the provider actually opened.
+        calls = store.records("attempt")
+        if calls and (last := calls[-1][2])["operation"] == kind:
+            ref = calls[-1][0]
+            prior = store.read(last["question"])
+            if {**prior, "execution": {**prior["execution"], "session": execution.get("session")}} == {
+                **question, "execution": {**execution, "session": execution.get("session")}
+            }:
+                session = next((row["session"] for _, _, row in reversed(store.records("provider_failure"))
+                                if row["attempt"] == ref and not row["transient"]
+                                and row["cleanupVerified"] and row.get("session")), None)
 
     def invoke(current):
         nonlocal attempt, session, completed
@@ -75,8 +100,10 @@ def call(store, provider, question, unit=None, check=lambda answer: None, retrie
             current = {**current, "execution": {**current["execution"], "session": store.unit(unit).thread}}
         previous, resumed_frozen = attempt if correction is not None and fresh else None, False
         for recovery in range(4 if fresh else 3):
-            if lead or walk or fresh:
+            if lead or walk or fresh or copilot:
                 current = {**current, "execution": {**current["execution"], "session": session}}
+            if chosen != setup.get("providers", {}).get(role, {}):
+                current = {**current, "execution": {**current["execution"], "providerChoice": chosen}}
             started_at, begin = time.time(), time.monotonic()
             timeout = None if fresh else provider.timeout_for(kind, execution) if hasattr(
                 provider, "timeout_for") else 30
@@ -84,7 +111,7 @@ def call(store, provider, question, unit=None, check=lambda answer: None, retrie
             with store.transaction():
                 qref = store.record("question", current)
                 attempt = store.record("attempt", {"operation": kind, "question": qref,
-                    "unit": unit, "provider": setup.get("providers", {}).get(role_for(kind, {}), {}),
+                    "unit": unit, "provider": chosen,
                     **({"deadline": started_at + timeout} if timeout is not None else {}),
                     **({"silenceWindowSeconds": quiet} if quiet is not None else {}),
                     "retryOf": previous, "startedAt": started_at,
@@ -108,7 +135,7 @@ def call(store, provider, question, unit=None, check=lambda answer: None, retrie
                     if unit and thread:
                         with store.transaction():
                             store.unit(unit, replace(store.unit(unit), thread=thread))
-                    elif (lead or walk or fresh) and thread:
+                    elif (lead or walk or fresh or copilot) and thread:
                         session = thread
                         store.record("call_session", {"attempt": attempt, "session": thread})
                     return raw
@@ -116,7 +143,7 @@ def call(store, provider, question, unit=None, check=lambda answer: None, retrie
             except ProviderFailure as error:
                 store.record("provider_failure", {"attempt": attempt, "reason": str(error),
                     "transient": error.transient, "cleanupVerified": error.cleanup_verified,
-                    "receipt": error.receipt, **({"session": error.session} if walk else {}),
+                    "receipt": error.receipt, **({"session": error.session} if walk or copilot else {}),
                     **({"resumeUnavailable": True}
                        if execution.get("checkerTarget") and isinstance(error, ResumeUnavailable) else {})})
                 if fresh and isinstance(error, Frozen):
@@ -133,7 +160,8 @@ def call(store, provider, question, unit=None, check=lambda answer: None, retrie
                             "resumePrompt": "Continue from the existing files and your last step."}}
                     previous = attempt
                     continue
-                if (session and (fresh or lead and features.enabled("leadBoundProof"))
+                same_session = copilot and current["facts"].get("Exact corrections")
+                if (session and not same_session and (fresh or lead and features.enabled("leadBoundProof"))
                         and isinstance(error, ResumeUnavailable) and error.cleanup_verified):
                     session, previous = None, attempt
                     if execution.get("checkerTarget"):
@@ -182,8 +210,9 @@ def call(store, provider, question, unit=None, check=lambda answer: None, retrie
             body = store.read(retained)
             attempt, answer = body.get("attempt"), body["answer"]
         else:
-            answer = questions.ask(invoke, question, recorded, retries=0 if normalise else retries,
-                                   normalise=normalise)
+            answer = questions.ask(invoke, question, recorded,
+                                   retries=1 if copilot else 0 if normalise else retries,
+                                   normalise=normalise, correct_schema=copilot)
         try:
             if apply_patch:
                 answer = apply_patch(answer)

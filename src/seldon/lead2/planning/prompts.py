@@ -91,12 +91,14 @@ change only to its option. General plan approval is not a choice to remove a par
 Retire once and leave old links alone. To copy a shown promise's proof links to a declared replacement,
 use replaces: {{"source":"v1","targets":["new-save"]}}. Otherwise use []."""
 PROMISE_GUIDE = """Give each promise an action, result and failure condition. Link it to design and observable
-checks executable with disposable data. Cover every role, real restart and switching accounts for pending actions.
+checks executable with disposable data. Cover every role, process restart and switching accounts for pending actions.
 For every multi-user story, plan simultaneous actions on the same data and verify other open sessions see changes
 without Refresh. Name deliberate exceptions as release-note limits. Fit 44px targets and results at 390 × 844.
 For each unavailable external dependency (hosting, domain/HTTPS, third-party accounts, off-machine
 backup, devices, venues), give access with a stable field ID (e.g. field-hosted-sign-in), exact real-world
-check in need, prerequisite or setup in supplier, and the closest executable local stand_in. Reuse its ID
+check in need, prerequisite or setup in supplier, and the closest executable local stand_in.
+Actual machine reboot, VM setup and host network isolation belong to the owner field check.
+Use normal process restart and simulated interruption for the corresponding local stand-in. Reuse its ID
 in later edits. Mark deferred for B approval unless the owner explicitly elects setup now. Keep local
 promises, failure conditions, build order and walkthrough scoped to the local stand-in. E.g. test four
 real local logins and recovery with disposable data. Put managed authentication, public HTTPS and the

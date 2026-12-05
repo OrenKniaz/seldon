@@ -3,8 +3,10 @@
 from seldon.shared.states import LEAD2_RUN, advance
 
 
-def _walk(store, delivery, demo, repair_refs=(), change=None):
+def _walk(store, delivery, demo, repair_refs=(), change=None, *, field_only=None):
     request = {"delivery": delivery, "demo": demo}
+    if field_only:
+        request["fieldOnly"] = field_only
     repairs = [store.read(ref) for ref in repair_refs]
     if repairs:
         request.update(prior=repairs[-1]["prior"],
@@ -15,4 +17,4 @@ def _walk(store, delivery, demo, repair_refs=(), change=None):
         request["prior"] = prior
     with store.transaction():
         target = store.record("lead2_walk_target", request)
-        advance(store, "walk", target, transitions=LEAD2_RUN)
+        advance(store, "walk", target, transitions=LEAD2_RUN, failure="")

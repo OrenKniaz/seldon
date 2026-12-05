@@ -13,6 +13,42 @@ function price(option) {
   return option.means ? (option.estimated ? "Estimate · " : "") + option.means : "";
 }
 
+function modelChoices(setup, defaults, parent) {
+  const values = {};
+  const providers = Object.entries(setup.catalog).filter(([, row]) => row.installed && row.signedIn);
+  const fill = (select, items, preferred) => {
+    select.replaceChildren();
+    for (const [value, label] of items) {
+      const option = node("option", label, select);
+      option.value = value;
+    }
+    if (items.some(([value]) => value === preferred)) select.value = preferred;
+  };
+  for (const role of ["planner", "builder", "checker"]) {
+    const row = node("fieldset", "", parent, "proposal");
+    node("legend", role[0].toUpperCase() + role.slice(1), row);
+    const suggested = setup.recommended[role] || {};
+    const initial = defaults[role] || suggested;
+    const menu = (title) => node("select", "", node("label", title + " ", row));
+    const provider = menu("Provider"), model = menu("Model"), effort = menu("Effort");
+    const mark = (value, recommended) => [value, value + (value === recommended ? " · Recommended" : "")];
+    fill(provider, providers.map(([name]) => mark(name, suggested.provider)), initial.provider);
+    const setEffort = preferred => fill(effort,
+      (setup.catalog[provider.value]?.models[model.value] || []).map(e => mark(e, suggested.effort)), preferred);
+    const setModels = (preferred, preferredEffort) => {
+      fill(model, Object.keys(setup.catalog[provider.value]?.models || {}).map(m => mark(m, suggested.model)),
+        preferred);
+      setEffort(preferredEffort);
+    };
+    provider.onchange = () => setModels(suggested.model, suggested.effort);
+    model.onchange = () => setEffort(suggested.effort);
+    setModels(initial.model, initial.effort);
+    values[role] = () => ({provider: provider.value, model: model.value, effort: effort.value});
+  }
+  for (const row of Object.values(setup.catalog)) if (row.hint) node("p", row.hint, parent, "note");
+  return () => Object.fromEntries(Object.entries(values).map(([role, get]) => [role, get()]));
+}
+
 function drawHeader(view, archived) {
   get("title").textContent = view.title;
   get("badge").textContent = archived ? "Read-only" : view.terminal ? "Recorded state" :
@@ -46,6 +82,26 @@ function drawHeader(view, archived) {
     }
   }
   for (const control of layout.children) control.setAttribute("aria-pressed", control.dataset.mode === view.layout);
+  const models = get("model-controls");
+  if (!models.childElementCount && view.offerModels) {
+    const editor = node("div", "", models);
+    button("Change models", models, async () => {
+      editor.replaceChildren();
+      try {
+        const setup = await tool("models", {run: living.run});
+        const selected = modelChoices(setup, setup.choices, editor);
+        button("Apply choices", editor, async () => {
+          try {
+            await tool("models", {run: living.run, choices: selected()});
+            editor.replaceChildren();
+            status.textContent = "Provider choices saved for the next calls.";
+            await refresh();
+          } catch { status.textContent = "Open model setup and check the available choices."; }
+        }, true);
+      } catch { status.textContent = "Could not read the current provider setup."; }
+    });
+  }
+  models.hidden = archived || !view.offerModels;
   const earlier = get("history");
   const items = archived ? [] : view.history || [];
   const stamp = JSON.stringify(items);

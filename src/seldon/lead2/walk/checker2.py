@@ -59,7 +59,8 @@ PLANNER_EXPECTATION = (
     "at each link. Use state readback for state and capture what that role sees for screen. "
     "Judge the cited assertion against that one observable in the journey. Only call expect_observations "
     "for an ID without an expectation. Owner field checks are already unverified locally. Leave those "
-    "for the owner; do not induce network faults.\n"
+    "for the owner. A disposable client can interrupt or drop its own requests to prove retry behavior. "
+    "Leave the host's network and real devices alone.\n"
 )
 
 
@@ -133,6 +134,12 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
             scopes = coverage.checklist(graph, stories)
             definitions = (link_observables.active(store, snapshot, plan, scopes)
                            if features.enabled("linkObservables") else {})
+            if proof := request.get("fieldOnly"):
+                definitions = {**definitions, **{
+                    row["link"]: {"surface": "owner", "observable": row["observable"],
+                                  "procedure": row["procedure"]}
+                    for row in store.read(proof)["answer"].get("field_links", ()) if row["link"] in definitions
+                }}
             local, fields, inapplicable = {}, {}, {}
             for key in sorted(definitions.keys() & scopes.keys()):
                 row = definitions[key]
@@ -292,7 +299,11 @@ def _question(store, graph, turn, due, batch, diagnosis, request):
 
 
 def _steer(store, turn, note, due):
-    groups = [chat.group(chat.ROUND, "How should the check continue?", chat.walk_options())]
+    options = chat.walk_options()
+    repeated = any(row["target"] == turn["target"] for _, _, row in store.records("lead2_checker_direction"))
+    if repeated and store.records("provider_setup"):
+        options += chat.options(("models", "Change checker models", "Try a stronger model or higher effort."))
+    groups = [chat.group(chat.ROUND, "How should the check continue?", options)]
     chat.request(store, GATE, turn["revision"], groups,
                  proposal=f"{note}\n\nOutstanding batches: {', '.join(due)}",
                  summary="Independent walk needs direction", candidate=turn["candidate"], target=turn["target"])
@@ -312,3 +323,8 @@ def reply(store, user, ref, item):
             raise_after = False
     if raise_after:
         raise Waiting()
+    if picked == "models":
+        from seldon.shared import model_settings
+        config = store.read(store.cursor().kickoff)["setup"]
+        model_settings.offer(store, config.get("providerCatalog"), revision=item["subject"]["lead2_revision"],
+                             reason="Try a stronger model or higher effort for the checker.")

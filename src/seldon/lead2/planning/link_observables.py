@@ -19,6 +19,7 @@ BRIEF = (
     "the result. Name the readback or visible result. Use local proof when the accepted condition can be "
     "reached with ordinary local actions. Choose owner when deciding the claim requires real devices, "
     "real networks, real external services, off-machine actions, or conditions excluded from local testing. "
+    "Actual machine reboot, VM setup and host network isolation are owner field conditions. "
     "Keep the conditions essential to the observation. Give a short procedure for each owner check and "
     "leave procedure empty for local checks. If a linked promise has no outcome for that role in that scenario, choose not_applicable "
     "and give the concrete reason in observable. A hard or inconvenient check is still applicable. "

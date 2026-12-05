@@ -144,7 +144,8 @@ def finish_walk(store, target, snapshot, last, stories, prior, request, evidence
         before = SpecStore(store).snapshot(prior["revision"]).graph
         changed = {key: nodes for key, nodes in Delta(before, snapshot.graph).promises().items()
                    if key != "kept" and nodes}
-    walk = store.record("lead2_walk", {**stamp, "target": target, "final": last["outcome"] == "done",
+    walk = store.record("lead2_walk", {**stamp, "target": target,
+        "final": last["outcome"] == "done" or bool(request.get("fieldOnly")),
         "stories": stories, "results": results, "notes": notes, "suite": suite, "evidence": evidence_refs,
         "history": list(dict.fromkeys(history)), "replays": replays, "changes": changed,
         "guide_text": guide_text, "launch": launch or launch_recipe(evidence, files) or prior.get("launch"),

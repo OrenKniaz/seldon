@@ -45,8 +45,9 @@ TOOL_NOTE = (
 
 
 STEER = obj(
-    disposition=choice("continue", "ask", "pause"),
+    disposition=choice("continue", "walk", "ask", "pause"),
     open_work_ids=REFS,
+    field_links=array(obj(link=TEXT, observable=TEXT, procedure=TEXT)),
     owner_question=obj(
         field_id=STRING,
         question=STRING,
@@ -85,7 +86,9 @@ def brief(graph, order, demos, kickoff, *, plan_tool=False):
     }
     if hard:
         lines += [
-            "Test these yourself before you return done",
+            "Test these yourself before you return done where they are locally executable. "
+            "Use process restart and reconnect simulations for local proof. Carry actual machine reboot, "
+            "host/network isolation and other unavailable field conditions to C.",
             *(f"{r}: {_details(n)}" for r, n in graph.nodes.items() if r in hard),
         ]
     lines += [

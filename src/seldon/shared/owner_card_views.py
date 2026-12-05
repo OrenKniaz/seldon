@@ -11,7 +11,7 @@ from seldon.lead2.planning import dream_map
 from seldon.lead2.store import SpecStore
 from seldon.lead2.walk.engine import release_proposal
 
-from . import card_run
+from . import card_run, model_settings
 from .owner_card_text import clean
 from .owner_cards import bound, mock, receipt, release, submission
 from .states import TERMINAL
@@ -28,7 +28,8 @@ PRESENTER = {"ui": {**BOTH["ui"], "resourceUri": URI}}
 def offer(store, run, request, item):
     ask, subject, gate = item["ask"], item["subject"], item["gate"]
     kinds = {"B": "plan", "C": "release", "Walk decision": "release", "Mockups": "mockups"}
-    kind = "map" if ask.get("map", {}).get("roles") else kinds.get(gate, "questions")
+    kind = ("models" if ask.get("modelSetup") else
+            "map" if ask.get("map", {}).get("roles") else kinds.get(gate, "questions"))
     groups = [{"id": g["id"], "question": clean(g["question"], store), "recommended": g["default"],
                "options": [{"id": o["id"], "label": clean(o["label"], store),
                             "means": clean(o["means"], store),
@@ -68,6 +69,9 @@ def offer(store, run, request, item):
         value["previews"] = {key: (f"{PREVIEW}/{run}/{request}/{quote(key, safe='')}"
                                    if mock(store, item, key) else None)
                              for key in subject["mock_files"]}
+    if kind == "models":
+        setup = store.read(store.cursor().kickoff)["setup"]
+        value["modelSetup"] = model_settings.view(store, setup.get("providerCatalog"), refresh=True)
     return value
 
 
@@ -141,6 +145,8 @@ class Views:
                 offers = [(ref, row) for ref, _, row in store.records("decision_request")]
                 item = store.read(current) if current else {}
                 glance = clean(card_run.glance(store, handle, item, offers), store)
+                glance["offerModels"] = item.get("gate") != "Model setup" and bool(
+                    store.records("provider_setup"))
                 if glance["layout"] == "four":
                     glance["history"] = history(store, offers, current, glance["slot"])
                 result["living"] = glance

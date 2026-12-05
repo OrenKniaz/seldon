@@ -15,17 +15,21 @@ DONE = {"ACCEPTED", "SCRIPTED_C", "STOPPED", "L2-BUILT"}
 
 
 def layout(value=None):
+    return setting("ownerCardsLayout", value) or "one"
+
+
+def setting(name, value=None):
     path = registry_path().with_name("user-settings.sqlite3")
     if value is None:
         if not path.is_file():
-            return "one"
+            return None
         with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
-            row = db.execute("SELECT value FROM settings WHERE name = 'ownerCardsLayout'").fetchone()
-            return row[0] if row else "one"
+            row = db.execute("SELECT value FROM settings WHERE name = ?", (name,)).fetchone()
+            return row[0] if row else None
     path.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(path)) as db, db:
         db.execute("CREATE TABLE IF NOT EXISTS settings(name TEXT PRIMARY KEY, value TEXT NOT NULL)")
-        db.execute("INSERT OR REPLACE INTO settings VALUES ('ownerCardsLayout', ?)", (value,))
+        db.execute("INSERT OR REPLACE INTO settings VALUES (?, ?)", (name, value))
     return value
 
 

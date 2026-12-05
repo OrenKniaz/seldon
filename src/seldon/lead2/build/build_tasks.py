@@ -4,6 +4,7 @@ from dataclasses import replace
 
 from seldon.shared import decisions, inference
 from . import build_brief
+from .build_walk import _walk
 from seldon.lead2.common import chat
 from seldon.lead2.common.views import changed_promises
 
@@ -73,6 +74,11 @@ def _answer(store, spec, user, ref):
             store.record("lead2_scope_declined", {"proposal": revision, "reply": raw})
     if paused:
         raise decisions.Waiting()
+    if any(c["optionId"] == "models" and c["group"] == chat.ROUND for c in choices):
+        from seldon.shared import model_settings
+        setup = store.read(store.cursor().kickoff)["setup"]
+        model_settings.offer(store, setup.get("providerCatalog"), revision=revision,
+                             reason="Try a stronger model or higher effort for the builder.")
 
 
 def _progress(report):
@@ -80,19 +86,22 @@ def _progress(report):
     return ids, *(report[key] for key in ("candidate", "note", "field_checks", "fixes"))
 
 
-def _ask(store, revision, source, proposal, groups=(), field="", ids=()):
+def _ask(store, revision, source, proposal, groups=(), field="", ids=(), models=False):
     if not groups:
         question = "How should we continue this delivery?"
-        groups = [chat.group(chat.ROUND, question, chat.options(
+        choices = chat.options(
             ("continue", "Continue as is", "Return the open work to the same builder."),
             ("pause", "Pause this build", "Save the build here. You can resume it when ready."),
-        ))]
+        )
+        if models:
+            choices += chat.options(("models", "Change builder models", "Try a stronger model or higher effort."))
+        groups = [chat.group(chat.ROUND, question, choices)]
     chat.request(store, "Build question", revision, groups, proposal=proposal,
                  summary=groups[0]["question"], source=source, field_question=[field] if field else [],
                  work_ids=list(ids))
 
 
-def _task(store, provider, last, snapshot, fields, deferred, new_spec):
+def _task(store, provider, last, snapshot, fields, deferred, new_spec, change, plan):
     source = store.cursor().leadReturn
     directions = [row for _, _, row in store.records("lead2_build_direction")]
     local = {
@@ -105,12 +114,16 @@ def _task(store, provider, last, snapshot, fields, deferred, new_spec):
         ids, words = local.keys() & advice["ids"] or local.keys(), advice["work"]
         return {key: f"{check}\n{words}" if words and key in ids else check
                 for key, check in local.items()}, words if not local else ""
-    if prior := store.records("lead2_return")[-2:-1]:
-        if _progress(last) == _progress(prior[0][2]):
-            return _ask(store, snapshot.revision, source,
-                        "The builder returned the same open work and evidence.\n" + last["note"])
     remaining = {row["id"] for row in last.get("remaining", ())}
-    if new_spec or (local and not blocked) or (remaining and remaining <= deferred.keys()):
+    if (not remaining or not remaining <= fields.keys()) and (prior := store.records("lead2_return")[-2:-1]):
+        if _progress(last) == _progress(prior[0][2]):
+            settings = store.records("provider_setup")
+            if settings and int(settings[-1][0][1:]) > int(source[1:]):
+                return local, "Continue with the owner's updated provider setup."
+            return _ask(store, snapshot.revision, source,
+                        "The builder returned the same open work and evidence.\n" + last["note"],
+                        models=bool(settings))
+    if new_spec or (local and not blocked):
         return local, ""
     asked = {key for row in directions for key in row.get("field_question") or ()}
     facts = {
@@ -120,19 +133,24 @@ def _task(store, provider, last, snapshot, fields, deferred, new_spec):
         "Field IDs already deferred at B": list(deferred),
         "Field IDs the owner already answered": sorted(asked),
         "Accepted spec": list(snapshot.graph.nodes.values()),
+        "Accepted observations": plan.get("link_observables", {}),
     }
     task = ("What remains locally, and what decision, if any, do you need? "
             "Use the reported local work IDs. Continue with the builder when it can move, ask with "
             "two options when the owner must decide, or pause if an external condition must change. "
-            "Use field_id for a field decision. Leave deferred or already answered field checks to C "
-            "and the independent walk to the walker.")
-    _, answer = inference.call(
+            "Choose walk when local implementation is delivered and only field proof remains. "
+            "Actual machine restart, VM and network isolation are owner field proof. "
+            "List affected observation link IDs in field_links with the owner check and procedure. "
+            "Use field_id for a field decision. Leave field checks to C and local proof to the walker.")
+    decision, answer = inference.call(
         store,
         provider,
         build_brief.question("LEAD2-STEER", build_brief.STEER, task, **facts),
         normalise=build_brief.normalise,
     )
     disposition, question = answer["disposition"], answer["owner_question"]
+    if disposition == "walk" and not local:
+        return _walk(store, source, None, last.get("repairs", ()), change, field_only=decision)
     if disposition == "pause":
         chat.pause_run(store, f"Build is waiting. {last['note']}")
     work = {key: local[key] for key in answer["open_work_ids"] if key in local}

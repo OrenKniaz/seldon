@@ -1,0 +1,147 @@
+"""C1/C19/C29: owner choices for the next calls of each role."""
+
+import json
+from dataclasses import replace
+
+from . import card_run, provider_catalog
+from .decisions import Waiting
+
+GATE = "Model setup"
+SETTING = "providerRoles"
+ROLES = {"planner": ("planner", "reviewer", "decider"), "builder": ("build",), "checker": ("judge", "demo")}
+FIELDS = ("provider", "model", "effort")
+
+
+def effective(store, setup):
+    labels = setup.get("providers", {})
+    rows = store.records("provider_setup")
+    if not rows:
+        return labels
+    value = dict(labels)
+    for family, choice in rows[-1][2]["choices"].items():
+        for role in ROLES[family]:
+            prior = value[role]
+            match = value["planner"] if role == "reviewer" else None
+            independent = ("fresh cross-provider call" if match and match["provider"] != choice["provider"] else
+                           "fresh same-provider call" if match else "same-provider")
+            value[role] = {**prior, **choice, "independence": independent,
+                           "version": rows[-1][2].get("versions", {}).get(choice["provider"])}
+    return value
+
+
+def _valid(choice, catalog):
+    provider = catalog.get(choice.get("provider"), {})
+    return (provider.get("installed") and provider.get("signedIn") and
+            choice.get("effort") in provider["models"].get(choice.get("model"), ()))
+
+
+def _choices(store):
+    setup = store.read(store.cursor().kickoff)["setup"]
+    labels = effective(store, setup)
+    return {family: {key: labels[roles[0]][key] for key in FIELDS} for family, roles in ROLES.items()}
+
+
+def view(store, catalog=None, *, refresh=False):
+    setup = store.read(store.cursor().kickoff)["setup"]
+    catalog = provider_catalog.catalog(setup, refresh=refresh) if catalog is None else catalog
+    choices = _choices(store)
+    fallback = next(((provider, model, efforts) for provider, row in catalog.items() if row["signedIn"]
+                     for model, efforts in row["models"].items() if efforts), None)
+    defaults = {}
+    saved = json.loads(card_run.setting(SETTING) or "{}")
+    for family, choice in choices.items():
+        if not _valid(choice, catalog) and fallback:
+            provider, model, efforts = fallback
+            choice = dict(provider=provider, model=model, effort="medium" if "medium" in efforts else efforts[0])
+        if _valid(choice, catalog):
+            defaults[family] = choice
+    previous = saved if set(saved) == ROLES.keys() and all(_valid(c, catalog) for c in saved.values()) else {}
+    return dict(choices=choices, recommended=defaults, catalog=catalog, previous=previous,
+                selected=choices if store.records("provider_setup") else previous or defaults)
+
+
+def offer(store, catalog=None, *, revision=0, reason="", waiting=False, refresh=False):
+    from seldon.lead2.common import chat
+
+    setup = view(store, catalog, refresh=refresh)
+    choices = [("recommended", "Use recommended", "Use the displayed provider, model and effort for each role.")]
+    if waiting:
+        choices.append(("wait", "Wait for reset", "Pause with the current provider setup."))
+    elif setup["previous"]:
+        choices.append(("previous", "Same as last time", "Reuse your saved provider choices."))
+    hints = [f"{name}: {row['hint']}" for name, row in setup["catalog"].items() if row["hint"]]
+    defaults = [f"{role}: {row['provider']} · {row['model']} · {row['effort']}"
+                for role, row in setup["recommended"].items()]
+    chat.request(store, GATE, revision, [chat.group(chat.ROUND, "Which models should Seldon use?",
+                 chat.options(*choices))], proposal="\n".join(defaults + hints),
+                 summary=reason or "Confirm your provider setup before planning.",
+                 details={"modelSetup": setup})
+
+
+def suggest_quota(store):
+    from seldon.lead2.store import SpecStore
+    from .providers import role_for
+
+    cursor = store.cursor()
+    kickoff = store.read(cursor.kickoff)["setup"]
+    if cursor.decision or not store.records("provider_setup"):
+        return
+    attempts = store.records("attempt")
+    if not attempts:
+        return
+    role = role_for(attempts[-1][2]["operation"], {})
+    family = next(key for key, members in ROLES.items() if role in members)
+    offer(store, kickoff.get("providerCatalog"), revision=SpecStore(store).snapshot().revision,
+          reason=f"The {family} reached its usage limit. Choose an available provider or wait for reset.",
+          waiting=True)
+
+
+def change(store, updates, current, *, request=None):
+    if not isinstance(updates, dict) or not updates or updates.keys() - ROLES.keys():
+        raise ValueError("Supply planner, builder or checker choices.")
+    choices = {**_choices(store), **updates}
+    for role, choice in choices.items():
+        if not isinstance(choice, dict) or choice.keys() != set(FIELDS) or not all(
+                isinstance(value, str) for value in choice.values()) or not _valid(choice, current["catalog"]):
+            raise ValueError(f"Choose an available provider, model and effort for {role}.")
+    versions = {name: row["version"] for name, row in current["catalog"].items()}
+    store.record("provider_setup", {"choices": choices, "request": request, "versions": versions})
+    card_run.setting(SETTING, json.dumps(choices))
+    return choices
+
+
+def accept(store, user):
+    from seldon.lead2.common import chat
+
+    cursor = store.cursor()
+    item = store.read(cursor.decision)
+    reply, words, choices = chat.read_reply(store, user, cursor.decision, item)
+    option = next(row for row in choices if row["group"] == chat.ROUND)
+    setup = item["ask"]["modelSetup"]
+    action = option["optionId"]
+    if action == "wait":
+        with store.transaction():
+            store.record("user_words", {**reply, "words": words, "origin": item["origin"]})
+            store.cursor(replace(cursor, decision=None))
+            chat.set_paused(store, True)
+        raise Waiting()
+    if action == "other":
+        action = {"Use recommended": "recommended", "Same as last time": "previous"}.get(words, "other")
+    try:
+        updates = setup[action] if action in {"recommended", "previous"} else json.loads(words)
+        if set(updates) != ROLES.keys():
+            raise ValueError("Confirm choices for all three roles.")
+        with store.transaction():
+            kickoff = store.read(cursor.kickoff)["setup"]
+            catalog = kickoff.get("providerCatalog")
+            if catalog is None:
+                catalog = provider_catalog.cached()
+            change(store, updates, {**setup, "catalog": catalog if catalog is not None else setup["catalog"]},
+                   request=cursor.decision)
+            store.record("user_words", {**reply, "words": words, "origin": item["origin"]})
+            store.cursor(replace(cursor, decision=None, failure=""))
+    except (TypeError, ValueError) as error:
+        with store.transaction():
+            store.record("user_words", {**reply, "words": words, "origin": item["origin"], "rejected": True})
+            store.cursor(replace(cursor, failure=str(error)))
+        raise Waiting() from error
