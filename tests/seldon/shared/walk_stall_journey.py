@@ -91,3 +91,67 @@ def stall_journey(tmp_path, monkeypatch):
         assert [run.store.read(row["cause"])["lastStep"] for row in clocks] == ["opened"] * 3
         (limit,) = [row for row in hits if row["ruleId"] == "walk-stall-attempts"]
         assert (limit["itemId"], limit["count"], limit["disposition"]) == ("reopen", 3, "carry-unverified")
+
+
+def replay_journey(tmp_path, monkeypatch, runner, scenario):
+    from seldon.lead2.walk import builder_proof, hunt_replay, replay
+    from seldon.shared import gitwork, processes
+
+    project = tmp_path / "app"
+    with closing(Run(project, tmp_path / "scratch", "Track edits.", {}, None, None)) as run:
+        store = run.store
+        revision = SpecStore(store).snapshot().revision
+        evidence = tmp_path / "proof"
+        evidence.mkdir()
+        module = {"builder": builder_proof, "hunt": hunt_replay, "walk": replay}[runner]
+
+        def short_attempt(*args, **kwargs):
+            return processes.execute(*args, **dict(kwargs, silence_window=.9, timeout=2.8))
+
+        monkeypatch.setattr(module, "execute", short_attempt)
+        if runner == "walk":
+            directory = project / "checks/walk"
+            directory.mkdir(parents=True)
+            (directory / "edit.cjs").write_text(
+                "module.exports = async () => { for (let i = 0; i < 15; i++) {"
+                "process.stderr.write('editing'); await new Promise(r => setTimeout(r, 100)); } };",
+                encoding="utf-8")
+        else:
+            code = {
+                "healthy": f"for _ in range(15):\n os.write({1 if runner == 'builder' else 2}, b'x'); time.sleep(.1)",
+                "silent": "time.sleep(4)",
+                "chatty": "for _ in range(40):\n print('{\"type\":\"log\"}', flush=True); time.sleep(.1)",
+                "failed": "raise SystemExit(1)",
+            }[scenario]
+            (project / "suite.py").write_text("import os, time\n" + code, encoding="utf-8")
+        gitwork.git(project, "add", "checks/walk" if runner == "walk" else "suite.py")
+        tree = gitwork.git(project, "write-tree")
+        candidate = gitwork.commit(project, tree, store.cursor().candidate)
+        gitwork.checkout(project, candidate)
+        last = dict(candidate=candidate, revision=revision, builder_test=[sys.executable, "suite.py"])
+        if runner == "builder":
+            proof = builder_proof.replay(store, "delivery", last)
+            assert proof == builder_proof.replay(store, "delivery", last)
+            assert len(store.records(builder_proof.RECORD)) == 1
+            status = proof["status"]
+        elif runner == "hunt":
+            work = dict(**last, target="walk", evidence=str(evidence))
+            proof = hunt_replay.run(store, work, lambda: candidate, "finding",
+                                    dict(executable=sys.executable, arguments=["suite.py"]))
+            status = proof["outcome"]
+        else:
+            ref, _ = replay.run(store, project, evidence, [dict(script="edit.cjs")], last)
+            proof = store.read(ref)
+            status = proof["outcomes"].get("edit.cjs")
+        assert proof["cleanupVerified"]
+        hits = [row for _, _, row in store.records("rule_hit")]
+        if scenario in {"silent", "chatty"}:
+            assert status == "unexercised"
+            (hit,) = hits
+            assert hit["ruleId"] == {"silent": "replay-silence", "chatty": "replay-ceiling"}[scenario]
+            assert hit["cause"] == proof["id"]
+            assert "Inspect" in proof["reason"] and "exit" in proof["reason"]
+        else:
+            expected = "failed" if scenario == "failed" else "proven" if runner == "builder" else "passed"
+            assert status == expected, proof
+            assert not hits

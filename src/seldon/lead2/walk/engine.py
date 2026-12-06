@@ -162,7 +162,7 @@ def release_proposal(store, run, notes):
             status = "passed:" if row["status"] == "passed" else f"**{row['status']}** ·"
             lines.append(f"- {row['label']} · {status} {row['reason']}")
         builder = notes["builderTest"]
-        lines += ["", f"**{builder['label']}** · {builder['status']}"]
+        lines += ["", f"**{builder['label']}** · {builder['status']} {builder.get('reason', '')}".rstrip()]
     if sequences := notes.get("hunterSequences"):
         lines += ["", "### Hunter checks"]
         lines.extend(f"- {row['label']} · {row['status']}"

@@ -35,6 +35,18 @@ def test_fresh_lead_foreground_stall_journey(tmp_path, monkeypatch):
 
 
 @pytest.mark.fast
+@pytest.mark.parametrize(("runner", "scenario"), [
+    ("builder", "healthy"), ("builder", "silent"), ("builder", "chatty"), ("builder", "failed"),
+    ("hunt", "healthy"), ("walk", "healthy"),
+])
+def test_fresh_lead_replay_process_journey(tmp_path, monkeypatch, runner, scenario):
+    """Saved commands return their observed exit or a durable reason why proof stopped."""
+    from shared.walk_stall_journey import replay_journey
+
+    replay_journey(tmp_path, monkeypatch, runner, scenario)
+
+
+@pytest.mark.fast
 @pytest.mark.parametrize("case", ["good", "fault", "sequence-missing", "sequence-policy",
                                   "unreachable", "related", "repair-other",
                                   "unrelated", "checker-limit", "checker-repeat", "repair-limit", "hunt-limit",
@@ -379,7 +391,9 @@ def test_fresh_lead_native_liveness_journey(tmp_path, monkeypatch):
         "'info':{'total_token_usage':total}}}, separators=(',', ':')) + '\\n')\n"
         "if 'resume' not in sys.argv:\n"
         " usage(12)\n"
-        " time.sleep(10)\n"
+        " for _ in range(12):\n"
+        "  print('plain output', file=sys.stderr, flush=True)\n"
+        "  time.sleep(.22)\n"
         "else:\n"
         " assert sys.argv[sys.argv.index('resume') + 1] == thread\n"
         " assert 'Continue from the existing files' in sys.stdin.read()\n"
@@ -399,7 +413,7 @@ def test_fresh_lead_native_liveness_journey(tmp_path, monkeypatch):
         _, answer = inference.call(run.store, provider, question, normalise=build_brief.normalise)
         assert answer["outcome"] == "done"
         first, second = chat.state(run.store, run.store.cursor(), run.project, False)["calls"]
-        assert first["frozen"] and not second["frozen"] and second["elapsedSeconds"] > 1.4
+        assert first["frozen"] and not second["frozen"]
         assert [first["freshPlusOutputTokens"], second["freshPlusOutputTokens"]] == [12, 7]
         folders = [Path(row["folder"]) for _, _, row in run.store.records("call_started")]
         initial, resumed = [json.loads((folder / "result.json").read_bytes()) for folder in folders]
@@ -1883,6 +1897,8 @@ def _build_item_status_journey(product, arm, monkeypatch):
             worked_ids = execution["workIds"] if arm == "renamed" else [first_id if arm == "env-split" else item["id"]]
             return json.dumps(dict(outcome="partial", acknowledged=True, note=f"Work pass {count}",
                                    remaining=items, verified=verified,
+                                   **({"builder_test": dict(executable=sys.executable, arguments=["-c", "pass"])}
+                                      if arm == "env-enabled" else {}),
                                    worked=[dict(id=key, change=f"Work pass {count}") for key in worked_ids])), "builder"
 
     provider = Provider()
@@ -1984,6 +2000,9 @@ def _build_item_status_journey(product, arm, monkeypatch):
         if arm == "env-enabled":
             evidence, = (row for _, _, row in run.store.records("lead2_builder_proof") if row.get("item") == first_id)
             assert evidence["status"] == "proven" and first_id not in state["releaseNotes"]["ownerFieldChecks"]
+            partials = {ref for ref, _, row in run.store.records("lead2_return") if row["outcome"] == "partial"}
+            assert not [row for _, _, row in run.store.records("lead2_builder_proof")
+                        if row["delivery"] in partials and row["executionStarted"]]
         if arm == "bounce":
             counters = [row for _, _, row in run.store.records("lead2_loop_attempt") if first_id in row["items"]]
             assert len(counters) == 3
@@ -2020,6 +2039,15 @@ def _walk_selected_coat_delivery(product, tmp_path, monkeypatch, later_delivery,
 
     blocked = build_reply == "blocked"
     feedback = build_reply == "capture-feedback"
+    replay_gate = not (blocked or feedback)
+    if replay_gate:
+        from seldon.lead2.walk import builder_proof
+        from seldon.shared import processes
+
+        def short_attempt(*args, **kwargs):
+            return processes.execute(*args, **dict(kwargs, silence_window=.9))
+
+        monkeypatch.setattr(builder_proof, "execute", short_attempt)
     final_build = 1 if blocked else 3 if feedback else 4
     field = "field-venue-printer"
     work = [dict(id="work-claim", check="Recover the coat from its receipt.")]
@@ -2073,8 +2101,11 @@ def _walk_selected_coat_delivery(product, tmp_path, monkeypatch, later_delivery,
                         f"Complete delivery-2 · {later_delivery}.\n"
                         "work-tablet: Recover the claim on a replacement tablet.")
                     (workspace / "tablet.txt").write_text("Recovered on replacement", encoding="utf-8")
+                    suite = ({"builder_test": dict(executable=sys.executable,
+                                                   arguments=["-c", "import time; time.sleep(4)"])}
+                             if replay_gate else {})
                     return json.dumps(dict(outcome="done", acknowledged=True,
-                                           ready_delivery_id="delivery-2")), "coat-builder"
+                                           ready_delivery_id="delivery-2", **suite)), "coat-builder"
                 if feedback:
                     answer = dict(outcome="partial", acknowledged=True, remaining=[])
                     if builds == 1:
@@ -2089,7 +2120,8 @@ def _walk_selected_coat_delivery(product, tmp_path, monkeypatch, later_delivery,
                         answer.update(ready_delivery_id="delivery-1", remaining=later)
                     answer["code_map"] = [dict(promise=promise, modules=[mapped_path], tests=[])]
                     return json.dumps(answer), "coat-builder"
-                answer = dict(outcome="partial", acknowledged=True, remaining=later if builds == 3 else work)
+                answer = dict(outcome="partial", acknowledged=True, remaining=later if builds == 3 else work,
+                              builder_test=dict(executable=sys.executable, arguments=["-c", "pass"]))
                 if builds == 1:
                     answer.update(delivery_id="delivery-1", note="The selected delivery is unfinished.", remaining=earlier)
                 else:
@@ -2212,6 +2244,20 @@ def _walk_selected_coat_delivery(product, tmp_path, monkeypatch, later_delivery,
         candidates.append(run.store.cursor().candidate)
         finish(run)
         assert walked == candidates[-2:] and len(run.store.records("lead2_demo_point")) == 1
+        from seldon.lead2.pages.status_read import status
+        from seldon.lead2.walk.walk_digest import DIGEST, DIRECTORY
+        from seldon.shared.frontdoor import state
+
+        ready, final = [row for _, _, row in run.store.records("lead2_builder_proof") if row["executionStarted"]]
+        assert [ready["candidate"], final["candidate"]] == candidates[-2:]
+        assert (ready["status"], final["status"]) == ("proven", "unexercised")
+        (hit,) = [row for _, _, row in run.store.records("rule_hit") if row["ruleId"] == "replay-silence"]
+        assert run.store.read(hit["cause"]) == final
+        assert any(frame.get("ruleHit", {}).get("cause") == hit["cause"] for frame in status(run.store)["frames"])
+        proposal = state(product)["waitingFor"]["ask"]["proposal"]
+        assert "Limits Seldon hit" in proposal and "replay-silence" in proposal and final["reason"] in proposal
+        walk = run.store.records("lead2_walk")[-1][0]
+        assert "replay-silence" in (run.store.root / DIRECTORY / walk / DIGEST).read_text(encoding="utf-8")
 
 
 @pytest.mark.fast

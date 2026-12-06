@@ -412,7 +412,7 @@ class Provider:
         def launch(command):
             return execute(command, invocation["cwd"], invocation["timeout"], folder / "prompt.txt",
                            env=desktop.environment(temp), output_dir=folder,
-                           **({"silence_window": silence} if silence is not None else {}), **watch)
+                           silence_window=silence, native_events=True, **watch)
 
         command = invocation["command"]
         result = launch(command)

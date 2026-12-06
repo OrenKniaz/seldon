@@ -58,7 +58,7 @@ def run(store, work, view, finding, command):
             evidence.mkdir(parents=True)
             workspace = gitwork.admit(project, store.cursor().scratch, suite)
             env = dict.fromkeys(("TMP", "TEMP", "TMPDIR", "SELDON_EVIDENCE_DIR"), str(evidence))
-            result = execute([executable, *command.get("arguments", ())], workspace, timeout=None,
+            result = execute([executable, *command.get("arguments", ())], workspace, timeout=rule_hits.REPLAY_SECONDS,
                              silence_window=180, env=desktop.environment(env), output_dir=evidence)
         else:
             diagnostics.append("No replay executable was saved.")
@@ -69,6 +69,10 @@ def run(store, work, view, finding, command):
     started = result.get("executionStarted", False)
     code = result.get("exitCode")
     verdict = {0: "passed", 1: "failed"}.get(code, "unexercised") if clean and not result.get("timedOut") else "unexercised"
+    if verdict == "unexercised":
+        observed = "no exit code" if code is None else f"exit code {code}"
+        diagnostics.insert(0, rule_hits.replay_reason(result) or
+                           f"Expected a check verdict, got {observed}. Inspect the setup and rerun the check.")
     row = dict(**stamp, finding=finding, outcome=verdict, exitCode=code,
                executionStarted=started, cleanupVerified=clean, seconds=result.get("seconds", 0),
                evidenceDir=str(evidence), stdout=result.get("stdout", b"").decode(errors="replace"),

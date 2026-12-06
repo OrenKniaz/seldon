@@ -120,7 +120,10 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
         receipt = None if ref in dispositions else outputs.get(replay.SUITE + _core_name(ref))
         meta = core_meta.get(ref, {}) if receipt else dispositions.get(ref, {})
         required_rows[ref] = _result(store, receipt, meta, promise["result"])
-    builder = builder_proof.replay(store, request["delivery"], last)
+    builder = (dict(label=builder_proof.LABEL, status="unexercised",
+                    reason="The builder returned unfinished work. Finish the delivery before replaying its suite.")
+               if request.get("fieldOnly") and last["outcome"] != "done" else
+               builder_proof.replay(store, request["delivery"], last))
     notes = []
     handled = {key for _, _, row in store.records("lead2_walk_repair") for key in row["defects"]}
     for key, row in required_rows.items():
@@ -177,7 +180,8 @@ def _result(store, ref, meta, label):
         status = {"passed": "proven", "failed": "failed"}.get(outcome.get("outcome"), "unexercised")
     reason = meta.get("reason", "No independent check was available.")
     if ref and status == "unexercised":
-        reason = setup.get("diagnostic") or "The independent check did not verify the result on this build."
+        reason = (setup.get("diagnostic") or output.get("reason") or
+                  "The independent check did not verify the result on this build.")
     return dict(label=label, status=status, setupVerified=verified, receipt=ref, reason=reason,
                 severity=meta.get("severity"), diagnostic=outcome.get("diagnostic", ""))
 

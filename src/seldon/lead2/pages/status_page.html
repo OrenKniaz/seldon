@@ -705,7 +705,10 @@ function releaseProvenance(row, notes) {
 }
 function requiredProofRows(notes) {
   const required = Object.values(notes.requiredPromises || {}).map(row => ({text: `${row.label} · ${row.status}`}));
-  if (notes.builderTest) required.push({text: `${notes.builderTest.label} · ${notes.builderTest.status}`});
+  if (notes.builderTest) {
+    const {label, status, reason} = notes.builderTest;
+    required.push({text: [label, status, reason].filter(Boolean).join(' · ')});
+  }
   return required;
 }
 function showRelease(notes) {

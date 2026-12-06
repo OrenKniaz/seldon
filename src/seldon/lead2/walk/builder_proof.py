@@ -25,17 +25,21 @@ def replay(store, delivery, last):
         evidence.mkdir(parents=True)
         workspace = gitwork.admit(project, store.cursor().scratch, candidate)
         temporary = dict.fromkeys(("TMP", "TEMP", "TMPDIR", "SELDON_EVIDENCE_DIR"), str(evidence))
-        output = execute(argv, workspace, timeout=None, silence_window=180,
+        output = execute(argv, workspace, timeout=rule_hits.REPLAY_SECONDS, silence_window=180,
                          env=desktop.environment(temporary), output_dir=evidence)
     started, clean = output.get("executionStarted", False), output.get("cleanupVerified", False)
     exit_code = output.get("exitCode")
-    status = ("proven" if exit_code == 0 else "failed") if clean and exit_code is not None and not output.get("timedOut") else "unexercised"
+    status = ("proven" if exit_code == 0 else "failed") if clean and exit_code is not None else "unexercised"
     row = dict(delivery=delivery, candidate=candidate, revision=last["revision"], argv=argv,
                label=LABEL, status=status, exitCode=exit_code, executionStarted=started,
                cleanupVerified=clean, evidenceDir=str(evidence) if argv else None,
                **({"processControl": output["processControl"]} if started and not clean else {}))
     if "item" in last:
         row["item"] = last["item"]
+    if status == "unexercised":
+        row["reason"] = rule_hits.replay_reason(output) or (
+            "The saved command did not start. Check the executable and rerun it." if argv else
+            "No suite command was saved. Supply a command that runs the checks on a fresh checkout.")
     ref = rule_hits.replay_result(store, RECORD, row, output, last.get("item", delivery))
     stalls.dispose(store, workspace, ref, row)
     stalls.check_replay_cleanup(ref, row)

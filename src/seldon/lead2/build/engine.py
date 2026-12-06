@@ -46,7 +46,7 @@ def step(store, spec, provider, user):
     repairs = {ref: row for ref, _, row in store.records("lead2_walk_repair") if ref not in last.get("feedback", [])}
     if last and not repairs and build_exit.offer(store, snapshot.revision, cursor.leadReturn, last, local, directions):
         return
-    if last:
+    if done := last.get("outcome") == "done":
         from seldon.lead2.walk import builder_proof
         from seldon.shared.processes import UncertainCleanup
 
@@ -64,7 +64,6 @@ def step(store, spec, provider, user):
     offered = {row["demo"] for _, _, row in store.records("lead2_walk_target")}
     points = store.records("lead2_demo_point")
     demo = next((ref for ref, _, _ in points if ref not in offered), None)
-    done = last.get("outcome") == "done"
     if demo and not repairs and not done:
         return _walk(store, store.read(demo).get("return", cursor.leadReturn), demo)
     if not (done or local or repairs or new_spec) and build_exit.remaining(last):

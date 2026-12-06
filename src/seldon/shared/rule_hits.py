@@ -4,6 +4,7 @@ from time import time
 
 RECORD = "rule_hit"
 RESOLUTION = "rule_hit_resolution"
+REPLAY_SECONDS = 15 * 60
 
 
 def hit(store, rule, item, count, next_action, cause, *, request=None):
@@ -16,14 +17,24 @@ def resolve(store, request, receipt, dispositions):
         store.record(RESOLUTION, {"request": request, "receipt": receipt, "items": dispositions})
 
 
+def replay_reason(output):
+    if output.get("executionStarted") and not output["cleanupVerified"]:
+        return "Replay cleanup could not be verified. Inspect the process receipt before resuming."
+    if output.get("timedOut"):
+        cause = ("the replay reached its time limit" if output["processControl"]["timeoutReason"] == "ceiling"
+                 else "the command stopped writing output")
+        return f"Expected the command to exit. It was stopped because {cause}. Inspect the logs and rerun the check."
+    return ""
+
+
 def replay_result(store, kind, row, output, item, *, setup_timed_out=False):
     with store.transaction():
         ref = store.record(kind, row)
         unsafe = row["executionStarted"] and not row["cleanupVerified"]
         if unsafe or output.get("timedOut") or setup_timed_out:
             rule = ("git-worktree-timeout" if setup_timed_out else "replay-cleanup" if unsafe
-                    else "replay-foreground-silence" if output.get("walkStall") else "replay-silence")
-            hit(store, rule, item or ref, 1, "pause-for-cleanup" if unsafe else "leave-unexercised", ref)
+                    else "replay-" + output["processControl"]["timeoutReason"])
+            hit(store, rule, item or ref, 1, "pause-for-cleanup" if unsafe else "inspect-logs-and-rerun-check", ref)
     return ref
 
 

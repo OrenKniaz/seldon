@@ -229,36 +229,52 @@ class _WindowsJob:
         return False
 
 
-def _quiet_watch(files, output_dir, timeout, silence_window, watch=None):
-    deadline = time.monotonic() + (silence_window if silence_window is not None else timeout)
+def _quiet_watch(files, streams, timeout, silence_window, watch=None, native_events=False):
+    # In native silence mode the provider's effective deadline has always been event-based.
+    now = time.monotonic()
+    ceiling = now + timeout if timeout is not None and (not native_events or silence_window is None) else None
     if silence_window is None:
-        return lambda: time.monotonic() >= deadline
-    # A separate handle leaves the provider's write offset alone. Count complete native events only.
-    stream = files.enter_context((output_dir / "stdout.bin").open("rb"))
+        return lambda: "ceiling" if ceiling is not None and time.monotonic() >= ceiling else None
+    deadline = now + silence_window
+    stream = files.enter_context(open(streams[0].name, "rb")) if native_events else None
+    sizes = (0, 0)
     tail = b""
     poll_at = 0
+
     def quiet():
-        nonlocal deadline, tail, poll_at
+        nonlocal deadline, tail, poll_at, sizes
         now = time.monotonic()
         if now >= poll_at or now >= deadline:
             poll_at = now + .1
             if watch and watch.poll(now, silence_window):
                 deadline = now + silence_window
-            lines = (tail + stream.read()).split(b"\n")
-            tail = lines.pop()
-            for line in () if watch and watch.active else lines:
-                try:
-                    event = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(event, dict) and event.get("type"):
+            if stream is None:
+                current = tuple(os.fstat(pipe.fileno()).st_size for pipe in streams)
+                if current != sizes:
                     deadline = now + silence_window
-        return watch.quiet(now) if watch and watch.active else now >= deadline
+                sizes = current
+            else:
+                lines = (tail + stream.read()).split(b"\n")
+                tail = lines.pop()
+                for line in () if watch and watch.active else lines:
+                    try:
+                        event = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(event, dict) and event.get("type"):
+                        deadline = now + silence_window
+        if native_events and watch and watch.active:
+            return "foreground" if watch.quiet(now) else None
+        stop = ("ceiling" if ceiling is not None and now >= ceiling and ceiling <= deadline
+                else "silence" if now >= deadline else None)
+        if stop and watch:
+            watch.quiet(now)
+        return stop
 
     return quiet
 
 
-def _run_portable_process(args, cwd, timeout, env, stdin, output_dir, silence_window, watch):
+def _run_portable_process(args, cwd, timeout, env, stdin, output_dir, silence_window, watch, native_events):
     import signal
 
     control = dict(
@@ -292,7 +308,7 @@ def _run_portable_process(args, cwd, timeout, env, stdin, output_dir, silence_wi
 
         try:
             try:
-                quiet = _quiet_watch(files, output_dir, timeout, silence_window, watch)
+                quiet = _quiet_watch(files, (stdout, stderr), timeout, silence_window, watch, native_events)
                 process = subprocess.Popen(args, cwd=cwd, env=env, stdin=stdin,
                     stdout=stdout, stderr=stderr, start_new_session=True)
                 control.update(
@@ -332,6 +348,7 @@ def _run_portable_process(args, cwd, timeout, env, stdin, output_dir, silence_wi
                 stream.seek(0)
                 output.append(stream.read())
             if timed_out:
+                control["timeoutReason"] = timed_out
                 raise subprocess.TimeoutExpired(args, timeout, output=output[0], stderr=output[1])
             code = process.returncode
             control["payloadReturnCode"] = code
@@ -343,11 +360,11 @@ def _run_portable_process(args, cwd, timeout, env, stdin, output_dir, silence_wi
             raise
 
 
-def _run_process(args, cwd, timeout, env, stdin, output_dir=None, silence_window=None, watch=None):
+def _run_process(args, cwd, timeout, env, stdin, output_dir, silence_window, watch, native_events):
     """The one execution contract: argv, captured bytes, bounded owned lifetime."""
     env = {**(os.environ if env is None else env), "PYTHONDONTWRITEBYTECODE": "1"}
     if sys.platform != "win32":
-        return _run_portable_process(args, cwd, timeout, env, stdin, output_dir, silence_window, watch)
+        return _run_portable_process(args, cwd, timeout, env, stdin, output_dir, silence_window, watch, native_events)
     if sys.implementation.name != "cpython":
         raise OSError("Windows process containment requires CPython")
     import msvcrt
@@ -433,7 +450,7 @@ def _run_process(args, cwd, timeout, env, stdin, output_dir=None, silence_window
         ready_started = time.monotonic()
         # Native captured-input witness: 15.172s to READY; three times, rounded up.
         if silence_window is None:
-            quiet = _quiet_watch(files, output_dir, timeout, None)
+            quiet = _quiet_watch(files, (stdout, stderr), timeout, None)
         ready_deadline = ready_started + min(timeout if silence_window is None else 46, 46)
         while not records and time.monotonic() < ready_deadline and not pump():
             time.sleep(0.005)
@@ -452,7 +469,7 @@ def _run_process(args, cwd, timeout, env, stdin, output_dir=None, silence_window
             gate.write(config)
         control["payloadReleased"] = True
         if silence_window is not None:
-            quiet = _quiet_watch(files, output_dir, timeout, silence_window, watch)
+            quiet = _quiet_watch(files, (stdout, stderr), timeout, silence_window, watch, native_events)
         timed_out = False
         while not pump() and not records:
             if timed_out := quiet():
@@ -464,6 +481,7 @@ def _run_process(args, cwd, timeout, env, stdin, output_dir=None, silence_window
         stderr.seek(0)
         out, err = stdout.read(), stderr.read()
         if timed_out:
+            control["timeoutReason"] = timed_out
             raise subprocess.TimeoutExpired(
                 args,
                 timeout,
@@ -580,7 +598,7 @@ def interrupted_streams_closed(folder):
 
 
 def execute(command, cwd, timeout=30, input_path=None, env=None, output_dir=None, *, silence_window=None,
-            watch=None):
+            watch=None, native_events=False):
     """Return honest observations; callers stop if descendant cleanup is unverified."""
     start = time.monotonic()
     control = {}
@@ -589,7 +607,7 @@ def execute(command, cwd, timeout=30, input_path=None, env=None, output_dir=None
     with ExitStack() as inputs:
         stdin = inputs.enter_context(open(input_path, "rb")) if input_path else subprocess.DEVNULL
         try:
-            result = _run_process(command, cwd, timeout, env, stdin, output_dir, silence_window, watch)
+            result = _run_process(command, cwd, timeout, env, stdin, output_dir, silence_window, watch, native_events)
             control = result.process_control
             stdout, stderr, code = result.stdout, result.stderr, result.returncode
         except subprocess.TimeoutExpired as error:

@@ -115,7 +115,7 @@ def run(store, workspace, evidence, rows, last, *, target=None, unavailable="", 
         output_dir.mkdir(exist_ok=True)
         env = dict.fromkeys(("TEMP", "TMP", "TMPDIR", "SELDON_EVIDENCE_DIR"), str(evidence))
         env.update(SELDON_WALK_ACTIVITY=str(output_dir / "activity"), SELDON_WALK_REPLAY_FRAME=frame)
-        result = execute(["node", str(RUNNER), *names], workspace, silence_window=60,
+        result = execute(["node", str(RUNNER), *names], workspace, timeout=rule_hits.REPLAY_SECONDS, silence_window=60,
                          watch=WalkActivity(env["SELDON_WALK_ACTIVITY"]),
                          env=desktop.environment(env), output_dir=output_dir)
     passed = result.get("exitCode") == 0 and result.get("cleanupVerified")
@@ -126,12 +126,8 @@ def run(store, workspace, evidence, rows, last, *, target=None, unavailable="", 
     if unavailable:
         outcomes = dict.fromkeys(names, "unavailable")
     error = stderr.decode(errors="replace")
-    if result.get("timedOut"):
-        reason = "The saved browser checks went quiet before returning a verdict."
-    elif result and result.get("exitCode") is None and not result.get("executionStarted"):
-        diagnostic = error
     if not passed:
-        reason = reason or diagnostic or "The saved browser checks did not pass."
+        reason = reason or rule_hits.replay_reason(result) or diagnostic or error or "The saved checks did not pass."
     stall = result.get("walkStall")
     if stall:
         check = stall["check"]

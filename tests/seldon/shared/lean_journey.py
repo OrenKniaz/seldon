@@ -545,6 +545,11 @@ def lean_journey(tmp_path, monkeypatch, case):
         assert required["setupVerified"] == (case != "unreachable")
         assert notes["builderTest"]["status"] == "proven"
         assert notes["builderTest"]["candidate"] == state["releaseNotes"]["candidate"]
+        if case in {"good", "hunt-overlap"}:
+            deliveries = [ref for ref, _, row in run.store.records("lead2_return") if row["outcome"] == "done"]
+            exercised = [row["delivery"] for _, _, row in run.store.records("lead2_builder_proof")
+                         if row["executionStarted"]]
+            assert exercised == deliveries and len(exercised) == len(builds)
         assert notes["recommendAccept"] == (case in {
             "good", "fault", "unrelated", "related", "hunt-overlap", "fresh-after-stalls"})
         if case != "fault":
