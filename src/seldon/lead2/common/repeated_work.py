@@ -123,17 +123,18 @@ def work_guard(store, scope, ids):
     after = {key: seq for seq in sorted(directions) for key in directions[seq]}
     attempts = history(store, scope, ids, work=True, after=after)
     capped = {key for key, tries in attempts.items() if len(tries) >= ROUTE_AFTER}
-    return attempts, capped, stagnant(store, scope, "work", f"r{max(directions, default=0)}") or set()
+    return attempts, capped, stagnant(store, scope, "work", f"r{max(directions, default=0)}") or set(), after.keys()
 
 
-def work_options(history, keep="continue", report="report"):
+def work_options(history, reasked, keep="continue", report="report"):
     from . import chat
 
     retry = (keep, "Keep going", "Give the builder another attempt.")
     field = ("field", "Make it an owner check at C", "Continue with this item unverified.")
     notes = (report, "Carry it to release notes", "Disclose the unresolved work at C.")
     changed = any(row.get("changed") for tries in history for row in tries)
-    return chat.options(*((retry, field, notes) if changed else (notes, retry, field)))
+    first = field if reasked else retry if changed else notes
+    return chat.options(first, *(option for option in (retry, field, notes) if option != first))
 
 
 def offer(store, revision, scope, issues, question, *, can_report=True, history_ids=(), **subject):

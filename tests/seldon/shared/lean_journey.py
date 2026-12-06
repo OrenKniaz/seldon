@@ -122,6 +122,7 @@ def lean_journey(tmp_path, monkeypatch, case):
                     assert facts.get("Repair records"), f"Expected a repair record for {assignment!r}"
                 builds.append(workspace)
                 if reask and 2 <= len(builds) <= 7:
+                    (workspace / "repair.txt").write_text(f"Pass {len(builds) - 1}", encoding="utf-8")
                     verified = []
                     if len(builds) == 6:
                         assert (workspace / "export.txt").read_text(encoding="utf-8") == "ready"
@@ -129,7 +130,7 @@ def lean_journey(tmp_path, monkeypatch, case):
                                     if outcome == "Export readiness"]
                     (key,) = execution["workIds"]
                     return json.dumps(dict(outcome="done", acknowledged=True, verified=verified,
-                        worked=[dict(id=key, change=f"Checked reopen receipt {len(builds) - 1}")])), "repairer"
+                        worked=[dict(id=key, change=f"Checked reopen receipt {len(builds) - 1}", changed=True)])), "repairer"
                 if stagnant and 2 <= len(builds) <= 4:
                     return json.dumps(dict(outcome="done", acknowledged=True, verified=required,
                         worked=[dict(id=key, change="Reproduced the same failed count")
@@ -208,7 +209,7 @@ def lean_journey(tmp_path, monkeypatch, case):
                 assert facts["Owner's words"] == "Leave this for release notes."
                 answer = dict(option="release-notes", reason="The owner wants the known issue disclosed.")
             elif kind == "LEAD2-WALK":
-                assert case in {"claim-untagged", "hunt-repeat", "hunt-limit"}
+                assert reask or case in {"claim-untagged", "hunt-repeat", "hunt-limit"}
                 judgments.append(question)
                 (finding, evidence), = facts["Findings"].items()
                 (promise,) = facts["Required promises"]
@@ -409,18 +410,30 @@ def lean_journey(tmp_path, monkeypatch, case):
             return
         if reask:
             assert len(builds) == 4 and offer["gate"] == "Related findings"
+            (finding,) = run.store.read(end.decision)["subject"]["repairIds"]
             group, = offer["ask"]["groups"]
+            assert group["default"] == "fix-now"
             reply = dict(request=offer["request"], replyId="keep-repairing",
-                         selections=[dict(groupId=group["id"], optionId="fix-now")])
+                         selections=[dict(groupId=group["id"], optionId=group["default"])])
             with closing(Run.reopen(product, provider, lambda item: reply if item["request"] == offer["request"]
                                     else user(item))) as resumed:
                 final = resumed.run()
             next_offer = frontdoor.state(product)["waitingFor"]
             assert len(builds) == 7, "Repair exceeded the renewed allowance"
             assert final.state == "L2-WALK" and next_offer["gate"] == offer["gate"]
-            assert final.candidate == end.candidate and next_offer["request"] != offer["request"]
-            assert next_offer["ask"]["groups"][0]["options"] == group["options"]
+            assert final.candidate != end.candidate and next_offer["request"] != offer["request"]
             assert all(f"Checked reopen receipt {i}" in next_offer["ask"]["proposal"] for i in range(1, 7))
+            group, = next_offer["ask"]["groups"]
+            assert group["default"] == "field"
+            assert [row["id"] for row in group["options"]] == ["field", "fix-now", "release-notes", "other"]
+            reply = dict(request=next_offer["request"], replyId="owner-check",
+                         selections=[dict(groupId=group["id"], optionId=group["default"])])
+            with closing(Run.reopen(product, provider, lambda item: reply if item["request"] == next_offer["request"]
+                                    else user(item))) as resumed:
+                assert resumed.run().state == "C"
+            state = frontdoor.state(product)
+            assert len(builds) == 7 and state["waitingFor"]["gate"] == "C"
+            assert finding in state["releaseNotes"]["ownerFieldChecks"]
             return
         if case.startswith("checker-"):
             if case == "checker-repeat":

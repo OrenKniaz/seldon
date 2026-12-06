@@ -35,7 +35,7 @@ def offer(store, revision, source, report, local, answered):
         return False
     needs = prerequisites(report)
     blockers = {row["id"]: row for row in report.get("remaining", ()) if row.get("status") == items.BLOCKED}
-    history, capped, rounds = loop.work_guard(store, revision, local)
+    history, capped, rounds, answered_ids = loop.work_guard(store, revision, local)
     guard = local.keys() & (set(report.get("repeats", ())) | rounds | capped)
     guard = {key for key in guard if history[key]}
     affected = guard | local.keys() & needs.keys() | {key for key in blockers.keys() & local if history[key]}
@@ -43,7 +43,8 @@ def offer(store, revision, source, report, local, answered):
         affected -= set(answered[source]["ids"])
     if not affected:
         return False
-    choices = (loop.work_options(history[key] for key in affected) if guard & affected else chat.options(
+    choices = (loop.work_options((history[key] for key in affected), answered_ids & guard & affected)
+               if guard & affected else chat.options(
         ("provide", "I'll provide it, then continue", "Pause until the builder can do the listed work."),
         ("field", "Make it an owner check at C", "Continue with this item unverified."),
         ("drop", "Drop it from this delivery", "Continue and disclose the exclusions at C."),

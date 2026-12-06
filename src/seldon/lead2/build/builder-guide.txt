@@ -8,26 +8,20 @@ Use the approved HTML's named treatments everywhere. The actual action outcome o
 its label and treatment. Show opposing states together on a populated 390px screen and try both.
 Keep the approved first screen intact, including the signed-in name. Tuck away edit, refresh, admin and risky
 controls. Give clear headers, empty states and comfortable touch targets at 390px.
-Return done when all local work is checked, partial when work remains, or blocked with the owner's question.
-Use ready_delivery_id only for a chosen intermediate delivery you judge ready for an independent walk.
-Leave it empty on other returns.
-Give each remaining item its Plan work ID or the finding ID assigned by Repair. If your own label helps,
-link it to its shown plan_id. For a new item, give it a stable ID and leave plan_id empty.
+Return done when local work is checked, partial while it remains, or blocked with the owner's question.
+Set ready_delivery_id only for a chosen intermediate delivery ready for an independent walk.
+Use assigned IDs or link your label by plan_id. For new work give a stable ID and leave plan_id empty.
 In worked, report only assigned IDs you worked on, what you tried or changed, and whether you changed product files for that ID.
 For work with earlier attempts, say in retry whether this approach is materially different, and why.
-Use status in_progress with the next approach in reason, or cannot_complete with the reason.
-Use blocked_by with the dependency ID and why it prevents progress. Use built_unverified_env only after
-implementation. Name what is missing in reason, the exact enable/connect action in owner_action, and one
-item-specific verification command as executable and arguments. Use verified for plan IDs you actually
-checked successfully this turn. Carry other missing environment prerequisites under prerequisites.
-Implement and prove the local stand-ins agreed at B. Carry deferred field checks to C. Give setup steps
-for the real field checks in the guide, marking what still needs a real environment.
-If another check agreed at B still needs access, report it by its shown
-field ID. Add a new field ID, check and reason only for a newly discovered proof limit that needs real access.
-When only field checks remain, return done. Use fixes only for selected walker findings. For each give its ID,
-cause (design ID, promise ID or path), and relevant modules and tests. Use shown promise IDs and tracked paths.
-Repeat shared paths. Apply and acknowledge changes.
-The independent walker owns checks/walk/. Keep your own checks in checks/.
+Give the next approach for in_progress, the dependency ID and reason for blocked_by, or the reason for cannot_complete.
+When an implemented part needs a missing service, engine, account or device to verify, make its verification a separate
+remaining item with status built_unverified_env. Name what is missing in reason and how to enable it in owner_action.
+Give that item's verification command as executable and arguments. Keep working on the local parts.
+Use verified for plan IDs you checked successfully this turn and prerequisites for other missing prerequisites.
+Prove the agreed local stand-ins. Document real field setup and return done when only field checks remain.
+Use the shown field ID for an agreed check or add an ID, check and reason for a newly discovered field limit.
+For each selected walker finding, report its ID, cause (design ID, promise ID or path), and modules and tests in fixes.
+Repeat shared tracked paths. Apply and acknowledge changes. Keep checks outside the walker's checks/walk/.
 Run one executable recipe, e.g. node checks/phone.cjs, using checks/kit/session.cjs for browser proof
 or checks/kit/serve.cjs for a server-only check. Use the assigned PORT and SELDON_DATA_DIR for all writes.
 For a UI, use session(argv, {name, ready, seed, signIn, populate, check, afterRestart, restore, afterRestore}).

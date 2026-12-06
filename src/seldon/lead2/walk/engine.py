@@ -46,14 +46,14 @@ def step(store, spec, provider, user):
         return
     notes = release_notes(store, run)
     items = [row for row in notes["items"] if row["repair"]]
-    history, capped, rounds = loop.work_guard(store, run["revision"], (row["id"] for row in items))
+    history, capped, rounds, answered_ids = loop.work_guard(store, run["revision"], (row["id"] for row in items))
     assigned = {key for _, _, repair in store.records("lead2_walk_repair") for key in repair["defects"]}
     escalated = assigned & history.keys() & (capped | rounds)
     automatic = history.keys() - escalated
     if automatic:
         return _repair(store, run, items, automatic)
     if escalated:
-        options = loop.work_options(history.values(), "fix-now", "release-notes")
+        options = loop.work_options(history.values(), answered_ids & escalated, "fix-now", "release-notes")
         return _offer(store, run, notes, gate=REPAIR_DECISION, options=options,
                       question="The earlier attempts left these findings open. What should happen now?",
                       repair_ids=sorted(escalated), threshold=sorted(capped & escalated))

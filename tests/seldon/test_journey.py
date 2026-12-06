@@ -649,7 +649,7 @@ else:
     (True, "limit", "exit-progress"),
     *((True, "repeat", f"status-{arm}") for arm in (
         "env", "env-enabled", "env-field", "env-pass", "env-other", "bounce", "blocked", "cannot", "renamed", "progress",
-        "focused", "changing", "repeat", "same-approach", "reask",
+        "env-split", "focused", "changing", "repeat", "same-approach", "reask",
     )),
 ])
 def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, review_reply, build_reply):
@@ -1805,9 +1805,11 @@ def _build_item_status_journey(product, arm, monkeypatch):
             count = len(builds)
             execution, facts = question["execution"], question["facts"]
             workspace = Path(execution["cwd"])
-            if reask and count == 1:
-                (workspace / "sibling.txt").write_text("ready", encoding="utf-8")
-            if count == (7 if reask else 4) or not reask and arm not in {"repeat", "renamed"}:
+            if reask:
+                (workspace / "deployment.txt").write_text(f"Layer {count}", encoding="utf-8")
+                if count == 1:
+                    (workspace / "sibling.txt").write_text("ready", encoding="utf-8")
+            if count == 4 or arm not in {"repeat", "renamed"}:
                 (workspace / "claim.txt").write_text("Coat recovered", encoding="utf-8")
             first_id = first_id or next(iter(facts.get("Plan work IDs", {"fake-plan": "Deploy"})))
             if guard:
@@ -1837,10 +1839,13 @@ def _build_item_status_journey(product, arm, monkeypatch):
                                 reason="Inspect the deployment receipts.", owner_need="",
                                 environment_bound=False)
                 return json.dumps(dict(outcome="partial", acknowledged=True, note=f"Pass {count}",
-                    remaining=remaining, worked=[dict(id=key, change=f"Checked receipt {count}")],
+                    remaining=remaining, worked=[dict(id=key, change=f"Checked receipt {count}", changed=reask)],
                     retry=[decision] if count > 1 else [], verified=verified)), "builder"
             if arm == "progress" and count == 4 or env and count == 2:
                 assert "Connect the local printer" not in facts.get("Local work to finish", "")
+                if arm == "env-split":
+                    assert execution["workIds"] == {first_id: "Finish the unrelated guide"}
+                    (workspace / "guide.txt").write_text("Local guide finished", encoding="utf-8")
                 return json.dumps(dict(outcome="done", acknowledged=True)), "builder"
             status = {"blocked": "blocked_by", "cannot": "cannot_complete"}.get(
                 arm, "built_unverified_env" if env or arm == "bounce" and count == 2 else "in_progress")
@@ -1853,14 +1858,17 @@ def _build_item_status_journey(product, arm, monkeypatch):
             if env:
                 items.append(dict(id="work-guide", check="Finish the unrelated guide", status="in_progress",
                                   reason="Write the printer guide."))
+            if arm == "env-split":
+                item.update(id="venue-printer-check", plan_id="", check="Print a receipt on the venue printer.")
+                items[1]["id"] = first_id
             if arm == "progress":
                 ids = list(facts.get("Plan work IDs", {}))
                 item["plan_id"] = ids[min(count, len(ids)) - 1] if ids else first_id
             verified = list(facts.get("Plan work IDs", {}))[:count - 1] if arm == "progress" else []
+            worked_ids = execution["workIds"] if arm == "renamed" else [first_id if arm == "env-split" else item["id"]]
             return json.dumps(dict(outcome="partial", acknowledged=True, note=f"Work pass {count}",
                                    remaining=items, verified=verified,
-                                   worked=[dict(id=key, change=f"Work pass {count}") for key in
-                                           (execution["workIds"] if arm == "renamed" else [item["id"]])])), "builder"
+                                   worked=[dict(id=key, change=f"Work pass {count}") for key in worked_ids])), "builder"
 
     provider = Provider()
     with closing(Run.reopen(product, provider, None)) as run:
@@ -1875,8 +1883,10 @@ def _build_item_status_journey(product, arm, monkeypatch):
                 group, = offer["ask"]["groups"]
                 assert {row["id"] for row in group["options"]} == {"continue", "field", "report", "other"}
                 assert all(f"Checked receipt {i}" in offer["ask"]["proposal"] for i in range(1, count + 1))
+                if reask:
+                    assert group["default"] == "continue"
                 reply = dict(request=offer["request"], replyId="keep-working",
-                             selections=[dict(groupId=group["id"], optionId="continue")])
+                             selections=[dict(groupId=group["id"], optionId=group["default"] if reask else "continue")])
                 with closing(Run.reopen(product, provider, lambda _: reply)) as resumed:
                     assert resumed.step() == "L2-READY"
                 candidate = end.candidate
@@ -1886,9 +1896,20 @@ def _build_item_status_journey(product, arm, monkeypatch):
                     next_offer = frontdoor.state(product)["waitingFor"]
                     assert len(builds) == 6, "WORK exceeded the renewed allowance"
                     assert end.state == "L2-READY" and next_offer["gate"] == offer["gate"]
-                    assert end.candidate == candidate and next_offer["request"] != offer["request"]
-                    assert next_offer["ask"]["groups"][0]["options"] == group["options"]
+                    assert end.candidate != candidate and next_offer["request"] != offer["request"]
                     assert all(f"Checked receipt {i}" in next_offer["ask"]["proposal"] for i in range(1, 7))
+                    group, = next_offer["ask"]["groups"]
+                    assert group["default"] == "field"
+                    assert [row["id"] for row in group["options"]] == ["field", "continue", "report", "other"]
+                    reply = dict(request=next_offer["request"], replyId="owner-check",
+                                 selections=[dict(groupId=group["id"], optionId=group["default"])])
+                    with closing(Run.reopen(product, provider, lambda _: reply)) as resumed:
+                        resumed.step()
+                    with closing(Run.reopen(product, provider, None)) as resumed:
+                        assert resumed.run().state == "C"
+                    state = frontdoor.state(product)
+                    assert len(builds) == 6 and state["waitingFor"]["gate"] == "C"
+                    assert state["releaseNotes"]["ownerFieldChecks"][first_id]["observable"] == "Verify the deployment"
                 else:
                     assert end.state == "C" and len(builds) == count + 1
             else:
@@ -1900,6 +1921,9 @@ def _build_item_status_journey(product, arm, monkeypatch):
             pending, = frontdoor.state(product).get("pendingRequests", ())
             assert "Enable the USB printer" in pending["ask"]["proposal"]
             assert frontdoor.state(product)["waitingFor"] is None
+            if arm == "env-split":
+                assert pending["gate"] == "Enable verification"
+                assert "Print a receipt on the venue printer." in pending["ask"]["proposal"]
             if arm in {"bounce", "env-enabled", "env-field", "env-pass", "env-other"}:
                 monkeypatch.setattr(frontdoor, "spawn", frontdoor.state)
                 option = "enabled" if arm == "bounce" else arm.removeprefix("env-")
@@ -1929,6 +1953,11 @@ def _build_item_status_journey(product, arm, monkeypatch):
         assert len(builds) == (2 if env or arm == "bounce" else 1 if arm == "cannot" else 4)
         if arm in {"env", "env-field", "env-other", "bounce"}:
             assert first_id in state["releaseNotes"]["ownerFieldChecks"] and not state["pendingRequests"]
+        if arm == "env-split":
+            fields = state["releaseNotes"]["ownerFieldChecks"]
+            (field_id,) = [key for key, field in fields.items()
+                           if field["observable"] == "Print a receipt on the venue printer."]
+            assert first_id not in fields and field_id != first_id
         if arm == "env-pass":
             assert any(row["label"] == "Verification skipped" and row["id"] == first_id
                        for row in state["releaseNotes"]["items"])

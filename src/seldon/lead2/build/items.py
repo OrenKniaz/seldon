@@ -23,8 +23,10 @@ def known(store, graph):
 
 def normalise(store, graph, answer, assigned):
     aliases = promise_refs(graph)
-    plan = known(store, graph)
     remembered = {row["label"]: ref for ref, _, row in store.records(ITEM)}
+    existing = set(remembered.values())
+    plan = catalog(graph).keys() | existing
+
     def remember(label, check):
         if label not in remembered:
             remembered[label] = store.record(ITEM, {"label": label, "check": check})
@@ -59,4 +61,5 @@ def normalise(store, graph, answer, assigned):
     ]
     for field in ("retry", "worked"):
         answer[field] = [{**row, "id": canonical(row["id"])} for row in answer.get(field, ())]
-    return set(map(canonical, answer.get("verified", ()))) & known(store, graph).keys()
+    discovered = set(remembered.values()) - existing
+    return set(map(canonical, answer.get("verified", ()))) & (plan | discovered), discovered
