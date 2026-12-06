@@ -17,10 +17,15 @@ def lean_journey(tmp_path, monkeypatch, case):
     lean = case
     related = case == "related"
     overlap = case == "hunt-overlap"
+    longpath = case == "longpath"
+    if longpath:
+        monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+        monkeypatch.setenv("GIT_CONFIG_KEY_0", "core.longpaths")
+        monkeypatch.setenv("GIT_CONFIG_VALUE_0", "false")
     stagnant = case == "fresh-after-stalls"
     held_repair = case == "held-repair"
     reask = case == "repair-reask"
-    repair_case = related or case == "unrelated" or overlap or stagnant
+    repair_case = related or case == "unrelated" or overlap or stagnant or longpath
     required = []
     checker_attempts, hunts = [], []
     product = tmp_path / "product"
@@ -266,12 +271,20 @@ def lean_journey(tmp_path, monkeypatch, case):
                         answer["retry"] = [dict(id=key, different=case == "hunt-repeat",
                                                reason="Reopen needs a saved fixture.",
                                                owner_need="Provide the saved fixture.", environment_bound=True)]
-                if repair_case and len(builds) <= 4:
+                if repair_case and len(builds) <= (1 if longpath else 4):
                     name = ("reopen", "switch", "resume", "export-again")[len(builds)-1]
                     script = name + ".js"
+                    cache = (
+                        "const path = require('node:path');\n"
+                        "const dir = path.resolve('.venv/npm-cache', 'a'.repeat(100), 'b'.repeat(100));\n"
+                        "const file = path.join(dir, 'c'.repeat(80));\n"
+                        "fs.mkdirSync(path.toNamespacedPath(dir), {recursive: true});\n"
+                        "fs.writeFileSync(path.toNamespacedPath(file), 'disposable');\n"
+                        "console.log(file);\n"
+                    ) if longpath else ""
                     (workspace / script).write_text(
                         "const fs = require('node:fs');\n"
-                        f"const seen = fs.readFileSync('{name}.txt', 'utf8');\n"
+                        + cache + f"const seen = fs.readFileSync('{name}.txt', 'utf8');\n"
                         "console.log(seen); process.exit(seen === '15' ? 0 : 1);\n", encoding="utf-8")
                     earlier = list(facts.get("Earlier findings", {}))
                     for key in earlier:
@@ -337,6 +350,16 @@ def lean_journey(tmp_path, monkeypatch, case):
             assert mismatch["candidate"] == control["candidate"]
         state = frontdoor.state(product)
         offer = state["waitingFor"]
+        if longpath:
+            assert end.state == offer["gate"] == "C" and len(builds) == 2
+            replays = [row for _, _, row in run.store.records("lead2_hunt_replay")]
+            mismatch, fixed = [row for row in replays if len(row["stdout"].splitlines()) == 2]
+            assert (mismatch["outcome"], mismatch["exitCode"], fixed["outcome"]) == ("failed", 1, "passed")
+            for row, expected in ((mismatch, "0"), (fixed, "15")):
+                cache_file, seen = row["stdout"].splitlines()
+                assert len(cache_file) > 260 and seen == expected
+                assert not Path(cache_file).parents[4].exists(), cache_file
+            return
         if held_repair:
             assert end.state == offer["gate"] == "C" and len(builds) == 2
             notes = state["releaseNotes"]

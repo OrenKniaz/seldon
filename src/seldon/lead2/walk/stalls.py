@@ -17,7 +17,7 @@ GATE = "Walk stall"
 
 @contextmanager
 def attempt(store, workspace, target, candidate, revision):
-    clean = True
+    clean, ref = True, target
     try:
         yield
     except WalkStalled as error:
@@ -42,7 +42,14 @@ def attempt(store, workspace, target, candidate, revision):
     finally:
         if clean:
             reconcile_call(store)
-            gitwork.git(store.root.parent, "worktree", "remove", "--force", workspace)
+            dispose(store, workspace, ref)
+
+
+def dispose(store, workspace, ref, receipt=None):
+    if workspace and (not receipt or not receipt.get("executionStarted") or receipt["cleanupVerified"]):
+        if not gitwork.remove_worktree(store.root.parent, workspace):
+            store.record("lead2_worktree_cleanup",
+                         dict(receipt=ref, workspace=workspace, cleanupVerified=False))
 
 
 def direction(store, ref):

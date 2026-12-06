@@ -20,17 +20,13 @@ def replay(store, delivery, last):
     project = store.root.parent
     argv = last.get("builder_test", [])
     evidence = Path(store.cursor().scratch) / "builder-proof" / uuid4().hex
-    output = {}
+    output, workspace = {}, None
     if argv:
         evidence.mkdir(parents=True)
         workspace = gitwork.admit(project, store.cursor().scratch, candidate)
-        try:
-            temporary = dict.fromkeys(("TMP", "TEMP", "TMPDIR", "SELDON_EVIDENCE_DIR"), str(evidence))
-            output = execute(argv, workspace, timeout=None, silence_window=180,
-                             env=desktop.environment(temporary), output_dir=evidence)
-        finally:
-            if not output or not output.get("executionStarted") or output.get("cleanupVerified"):
-                gitwork.git(project, "worktree", "remove", "--force", workspace)
+        temporary = dict.fromkeys(("TMP", "TEMP", "TMPDIR", "SELDON_EVIDENCE_DIR"), str(evidence))
+        output = execute(argv, workspace, timeout=None, silence_window=180,
+                         env=desktop.environment(temporary), output_dir=evidence)
     started, clean = output.get("executionStarted", False), output.get("cleanupVerified", False)
     exit_code = output.get("exitCode")
     status = ("proven" if exit_code == 0 else "failed") if clean and exit_code is not None else "unexercised"
@@ -41,5 +37,6 @@ def replay(store, delivery, last):
     if "item" in last:
         row["item"] = last["item"]
     ref = store.record(RECORD, row)
+    stalls.dispose(store, workspace, ref, row)
     stalls.check_replay_cleanup(ref, row)
     return dict(id=ref, **row)

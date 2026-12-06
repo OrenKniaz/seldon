@@ -52,13 +52,12 @@ def execute(store, attempt, session, suite, base, name, *, earlier=None):
     gitwork.git(project, "update-ref", "refs/seldon/checker/" + overlay, overlay)
     with store.transaction():
         workspace = gitwork.admit(project, store.cursor().scratch, overlay)
-    clean = True
+    receipt, ref = {}, None
     try:
         stage(workspace)
         output, _ = replay.run(store, workspace, evidence, [{"script": name}], stamp,
                                target=stamp["target"], checker=True)
         receipt = store.read(output)
-        clean = not receipt["executionStarted"] or receipt["cleanupVerified"]
         blob = gitwork.git(project, "rev-parse", f"{overlay}:{file}")
         with store.transaction():
             ref = store.record(EXECUTION, dict(**stamp, attempt=attempt, suite=overlay, file=file, output=output,
@@ -66,9 +65,7 @@ def execute(store, attempt, session, suite, base, name, *, earlier=None):
         stalls.check_replay_cleanup(output, receipt)
         return ref
     finally:
-        if clean:
-            with store.transaction():
-                gitwork.git(project, "worktree", "remove", "--force", workspace)
+        stalls.dispose(store, workspace, ref, receipt)
 
 
 def output_receipt(store, execution):

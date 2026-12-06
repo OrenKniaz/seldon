@@ -63,9 +63,6 @@ def run(store, work, view, finding, command):
             diagnostics.append("No replay executable was saved.")
     except (OSError, RuntimeError, TimeoutExpired) as error:
         diagnostics.append(f"Replay setup failed: {error}")
-    finally:
-        if workspace and (not result.get("executionStarted") or result.get("cleanupVerified")):
-            gitwork.git(project, "worktree", "remove", "--force", workspace)
     clean = result.get("cleanupVerified", False)
     started = result.get("executionStarted", False)
     code = result.get("exitCode")
@@ -76,5 +73,6 @@ def run(store, work, view, finding, command):
                stderr="\n".join([*diagnostics, result.get("stderr", b"").decode(errors="replace")]),
                **({"processControl": result["processControl"]} if started and not clean else {}))
     ref = store.record(RECORD, row)
+    stalls.dispose(store, workspace, ref, row)
     stalls.check_replay_cleanup(ref, row)
     return dict(ref=ref, **row)

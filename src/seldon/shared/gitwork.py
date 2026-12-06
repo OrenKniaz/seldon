@@ -2,6 +2,8 @@
 
 import json
 import os
+import shutil
+import stat
 import subprocess
 import threading
 import uuid
@@ -55,14 +57,59 @@ def init(root):
 
 # Git does not make concurrent `worktree add` on one repository safe on Windows: parallel wave
 # observations raced on .git/worktrees/<name>/commondir (gate 11-13). One process, one adder.
-_WORKTREE_ADD = threading.Lock()
+_WORKTREES = threading.Lock()
 
 
 def admit(project, scratch, base):
     root = Path(scratch) / ("worker-" + uuid.uuid4().hex)
-    with _WORKTREE_ADD:
+    with _WORKTREES:
         git(project, "worktree", "add", "--quiet", "--detach", str(root), base)
     return str(root)
+
+
+def _clear_readonly(remove, path, error):
+    if os.name == "nt" and remove in (os.unlink, os.rmdir) and isinstance(error[1], PermissionError):
+        attrs = os.lstat(path).st_file_attributes
+        if attrs & stat.FILE_ATTRIBUTE_READONLY and not attrs & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            os.chmod(path, stat.S_IWRITE)
+            remove(path)
+            return
+    raise error[1]
+
+
+def _linked_worktrees(project):
+    fields = git(project, "worktree", "list", "--porcelain", "-z").split("\0")
+    return [Path(field[9:]) for field in fields if field.startswith("worktree ")][1:]
+
+
+def remove_worktree(project, workspace):
+    """Dispose of an admitted checkout without invalidating the result it produced."""
+    try:
+        target = Path(os.path.abspath(workspace))
+        with _WORKTREES:
+            # Git can delete the registration even when it fails to delete the folder.
+            linked = ((target / ".git").is_file() and target != Path(project).resolve()
+                      and Path(repository(target)) == Path(repository(project)))
+            try:
+                git(project, "-c", "core.longpaths=true", "worktree", "remove", "--force", "--", str(target))
+            except (OSError, RuntimeError, subprocess.SubprocessError):
+                if not linked:
+                    return False
+                path = str(target)
+                if os.name == "nt":
+                    path = ("\\\\?\\UNC\\" + path[2:]) if path.startswith("\\\\") else "\\\\?\\" + path
+                if os.path.lexists(path):
+                    shutil.rmtree(path, onerror=_clear_readonly)
+                git(project, "-c", "core.longpaths=true", "worktree", "prune", "--expire=now")
+                if target in _linked_worktrees(project):
+                    return False
+            try:
+                target.lstat()
+            except FileNotFoundError:
+                return True
+    except (OSError, RuntimeError, subprocess.SubprocessError, ValueError):
+        pass
+    return False
 
 
 def checkout(root, revision):

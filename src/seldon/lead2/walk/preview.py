@@ -5,12 +5,19 @@ import os
 import shutil
 import subprocess
 import sys
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import mkdtemp
 from urllib.parse import urlsplit
 
 from seldon.shared import desktop, gitwork
+
+
+def _dispose(project, workspace, folder):
+    if not gitwork.remove_worktree(project, workspace):
+        with suppress(OSError), (folder / "startup.log").open("ab") as log:
+            log.write(b'\n{"cleanupVerified": false}\n')
 
 
 def launch_recipe(evidence, files):
@@ -52,7 +59,7 @@ class Preview:
     def close(self):
         self.process.stdin.close()
         self.process.wait()
-        gitwork.git(self.project, "worktree", "remove", "--force", str(self.workspace))
+        _dispose(self.project, self.workspace, self.folder)
 
 
 def start(project, scratch, candidate, launch):
@@ -76,6 +83,6 @@ def start(project, scratch, candidate, launch):
                 stdin=subprocess.PIPE, stdout=log, stderr=log,
                 creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
     except OSError:
-        gitwork.git(project, "worktree", "remove", "--force", str(workspace))
+        _dispose(project, workspace, folder)
         raise
     return Preview(project, workspace, folder, process)
