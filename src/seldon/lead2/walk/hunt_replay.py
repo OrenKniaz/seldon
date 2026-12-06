@@ -1,6 +1,7 @@
 """C14/C26: capture an ordinary replay command and execute it on clean candidates."""
 
 from pathlib import Path
+from subprocess import TimeoutExpired
 from uuid import uuid4
 
 from seldon.shared import desktop, gitwork
@@ -10,32 +11,36 @@ from . import stalls
 RECORD = "lead2_hunt_replay"
 
 
-def save(store, work, claim):
+def view_commit(project, candidate, delivery):
+    tests = set(delivery.get("builder_test_files", ())) | {
+        path for row in delivery.get("code_map", ()) for path in row.get("tests", ())}
+    removed = [(path, "000000", "") for path in gitwork.paths(project, candidate)
+               if path.startswith(("checks/", "tests/")) or path in tests]
+    return gitwork.import_commits(project, candidate, [removed])[0] if removed else candidate
+
+
+def save(work, view, claim):
     workspace = Path(work["workspace"]).resolve()
-    product = set(gitwork.paths(workspace, work["candidate"]))
-    files = []
-    for name in dict.fromkeys(claim["files"]):
-        name = name.strip().replace("\\", "/").removeprefix("./")
+    base = set(gitwork.tree_entries(workspace, view()))
+    files, unavailable = [], []
+    for name in dict.fromkeys(path.strip().replace("\\", "/").removeprefix("./") for path in claim["files"]):
         try:
             name = gitwork.safe_path(name)
-        except ValueError:
-            return None
-        if any(part.casefold().startswith(".env") for part in Path(name).parts):
-            return None
-        if name in product:
+            path = workspace / name
+            if (any(part.casefold().startswith(".env") for part in path.relative_to(workspace).parts)
+                    or path.resolve() != path or not path.is_file()):
+                raise ValueError(f"Cannot capture declared file {name!r}")
+            mode = "100755" if path.stat().st_mode & 0o111 else "100644"
+            blob = gitwork.git(workspace, "hash-object", "-w", "--stdin", data=path.read_bytes())
+        except (ValueError, OSError, RuntimeError, TimeoutExpired) as error:
+            unavailable.append(str(error))
             continue
-        path = workspace / name
-        if (not path.resolve().is_relative_to(workspace) or path.resolve() != path.absolute()
-                or not path.is_file()):
-            return None
-        path = path.relative_to(workspace).as_posix()
-        blob = gitwork.git(workspace, "hash-object", "-w", "--stdin", data=(workspace / path).read_bytes())
-        mode = "100755" if (workspace / path).stat().st_mode & 0o111 else "100644"
-        files.append((path, mode, blob))
-    return dict(executable=claim["executable"], arguments=claim["arguments"], files=files)
+        if f"{mode} blob {blob}\t{name}".encode() not in base:
+            files.append((name, mode, blob))
+    return dict(executable=claim["executable"], arguments=claim["arguments"], files=files, unavailable=unavailable)
 
 
-def run(store, work, finding, command):
+def run(store, work, view, finding, command):
     for ref, _, row in reversed(store.records(RECORD)):
         if (row["target"], row["finding"]) == (work["target"], finding):
             stalls.check_replay_cleanup(ref, row)
@@ -43,22 +48,25 @@ def run(store, work, finding, command):
     stamp = {key: work[key] for key in ("target", "candidate", "revision")}
     project = store.root.parent
     evidence = Path(work["evidence"]) / uuid4().hex
-    result = {}
-    if command and command["executable"]:
-        candidate = stamp["candidate"]
-        files = command["files"]
-        if not set(gitwork.paths(project, candidate)).intersection(path for path, _, _ in files):
-            suite = gitwork.import_commits(project, candidate, [files])[0] if files else candidate
+    command = command or {}
+    result, diagnostics, workspace = {}, list(command.get("unavailable", ())), None
+    try:
+        if executable := command.get("executable"):
+            base, files = view(), command.get("files")
+            suite = gitwork.import_commits(project, base, [files])[0] if files else base
             gitwork.git(project, "update-ref", "refs/seldon/hunt/" + suite, suite)
-            workspace = gitwork.admit(project, store.cursor().scratch, suite)
             evidence.mkdir(parents=True)
-            try:
-                env = dict.fromkeys(("TMP", "TEMP", "TMPDIR", "SELDON_EVIDENCE_DIR"), str(evidence))
-                result = execute([command["executable"], *command["arguments"]], workspace, timeout=None,
-                                 silence_window=180, env=desktop.environment(env), output_dir=evidence)
-            finally:
-                if not result.get("executionStarted") or result.get("cleanupVerified"):
-                    gitwork.git(project, "worktree", "remove", "--force", workspace)
+            workspace = gitwork.admit(project, store.cursor().scratch, suite)
+            env = dict.fromkeys(("TMP", "TEMP", "TMPDIR", "SELDON_EVIDENCE_DIR"), str(evidence))
+            result = execute([executable, *command.get("arguments", ())], workspace, timeout=None,
+                             silence_window=180, env=desktop.environment(env), output_dir=evidence)
+        else:
+            diagnostics.append("No replay executable was saved.")
+    except (OSError, RuntimeError, TimeoutExpired) as error:
+        diagnostics.append(f"Replay setup failed: {error}")
+    finally:
+        if workspace and (not result.get("executionStarted") or result.get("cleanupVerified")):
+            gitwork.git(project, "worktree", "remove", "--force", workspace)
     clean = result.get("cleanupVerified", False)
     started = result.get("executionStarted", False)
     code = result.get("exitCode")
@@ -66,7 +74,7 @@ def run(store, work, finding, command):
     row = dict(**stamp, finding=finding, outcome=verdict, exitCode=code,
                executionStarted=started, cleanupVerified=clean, seconds=result.get("seconds", 0),
                evidenceDir=str(evidence), stdout=result.get("stdout", b"").decode(errors="replace"),
-               stderr=result.get("stderr", b"").decode(errors="replace"),
+               stderr="\n".join([*diagnostics, result.get("stderr", b"").decode(errors="replace")]),
                **({"processControl": result["processControl"]} if started and not clean else {}))
     ref = store.record(RECORD, row)
     stalls.check_replay_cleanup(ref, row)

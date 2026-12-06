@@ -1,5 +1,6 @@
 """C14/C15/C26: explore interactions and replay owner-visible defects."""
 
+from functools import cache
 from pathlib import Path
 
 from seldon.lead2.build.build_brief import STRING, question
@@ -46,18 +47,7 @@ def recorded(store, walk):
     return next((row for _, _, row in reversed(store.records("lead2_hunt")) if row["walk"] == walk), None)
 
 
-def _checkout(store, work, delivery):
-    project = store.root.parent
-    candidate = work["candidate"]
-    tests = set(delivery.get("builder_test_files", ())) | {
-        path for row in delivery.get("code_map", ()) for path in row.get("tests", ())}
-    removed = [(path, "000000", "") for path in gitwork.paths(project, candidate)
-               if path.startswith(("checks/", "tests/")) or path in tests]
-    view = gitwork.import_commits(project, candidate, [removed])[0] if removed else candidate
-    return gitwork.admit(project, store.cursor().scratch, view)
-
-
-def _explore(store, provider, work, delivery, focus, retry_ids):
+def _explore(store, provider, work, view, focus, retry_ids):
     target, candidate, revision = (work[key] for key in ("target", "candidate", "revision"))
     _, _, recovery = stalls.prepare(store, target, candidate, revision)
     stalled = recovery.get("Stalled saved check", {}).get("check")
@@ -66,7 +56,7 @@ def _explore(store, provider, work, delivery, focus, retry_ids):
     workspace = next((row["workspace"] for _, _, row in reversed(store.records("lead2_hunt_workspace"))
                       if row["target"] == target and Path(row["workspace"]).is_dir()), None)
     if not workspace:
-        workspace = _checkout(store, work, delivery)
+        workspace = gitwork.admit(store.root.parent, store.cursor().scratch, view())
         store.record("lead2_hunt_workspace", {**work, "workspace": workspace})
     from .lean_proof import approved_nodes
 
@@ -107,6 +97,7 @@ def attach(store, provider, walk, prior=None):
     evidence.mkdir(parents=True, exist_ok=True)
     work = dict(target=target, candidate=candidate, revision=revision, evidence=str(evidence))
     delivery = store.read(store.read(target)["delivery"])
+    view = cache(lambda: hunt_replay.view_commit(store.root.parent, candidate, delivery))
     prior_hunt = recorded(store, prior) if prior else None
     previous = [(ref, row) for ref, _, row in store.records("lead2_hunt_finding") if row["revision"] == revision]
     limits = loop.limits(store, revision)
@@ -114,7 +105,7 @@ def attach(store, provider, walk, prior=None):
     receipts, notes = {}, []
     for ref, row in previous:
         if ref in prior_ids:
-            output = hunt_replay.run(store, work, ref, row["command"])
+            output = hunt_replay.run(store, work, view, ref, row["command"])
             receipts[ref] = output
             notes.append(_note(work, row, output, finding=ref))
     focus = None
@@ -132,16 +123,16 @@ def attach(store, provider, walk, prior=None):
                  "Replay results": {ref: row["outcome"] for ref, row in receipts.items() if ref not in exhausted}}
     if not stalls.deferred(store, target, revision) and (not focus or retry_ids or (not exhausted and
                                   (delivery.get("shared_journeys", ["unknown"]) or not delivery.get("repairs")))):
-        work, source, answer, approved, retry_ids = _explore(store, provider, work, delivery, focus, retry_ids)
+        work, source, answer, approved, retry_ids = _explore(store, provider, work, view, focus, retry_ids)
         known = {row["index"]: ref for ref, row in previous if row["target"] == target}
         for index, claim in enumerate(answer["probes"]):
             promises = sorted(set(claim["promises"]) & approved.keys())
             related = sorted(set(claim["related_findings"]) & prior_ids)
-            command = hunt_replay.save(store, work, claim)
+            command = hunt_replay.save(work, view, claim)
             row = {**work, **{key: claim[key] for key in ("reason", "expected", "observed", "actions", "severity")},
                    "source": source, "index": index, "promises": promises, "related": related, "command": command}
             ref = known.get(index) or store.record("lead2_hunt_finding", row)
-            output = hunt_replay.run(store, work, ref, command)
+            output = hunt_replay.run(store, work, view, ref, command)
             notes.append(_note(work, row, output, finding=ref))
         notes.extend(dict(candidate=candidate, revision=revision, source=source, ownerQuestion=True,
                           kind="rough", stories=[], promises=[], outcome="can't-test-here", **row)

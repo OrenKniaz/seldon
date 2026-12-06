@@ -15,7 +15,8 @@ def lean_journey(tmp_path, monkeypatch, case):
     monkeypatch.delenv("SELDON_ON", raising=False)
     lean = case
     related = case == "related"
-    repair_case = related or case == "unrelated"
+    overlap = case == "hunt-overlap"
+    repair_case = related or case == "unrelated" or overlap
     checker_attempts, hunts = [], []
     product = tmp_path / "product"
     builds = []
@@ -166,6 +167,9 @@ def lean_journey(tmp_path, monkeypatch, case):
                 (workspace / "builder-test.cjs").write_text(
                     "require('node:assert/strict').equal(require('node:fs').readFileSync('board.txt','utf8'),'15');",
                     encoding="utf-8")
+                if overlap:
+                    (workspace / "checks/kit/browser.cjs").write_text(
+                        "module.exports = () => 'builder helper';\n", encoding="utf-8")
                 answer.update(builder_test=dict(executable="node", arguments=["builder-test.cjs"]),
                               builder_test_files=["builder-test.cjs"],
                               shared_journeys=["Board"] if repair_case else [],
@@ -223,6 +227,21 @@ def lean_journey(tmp_path, monkeypatch, case):
                                        "=== 'ready' ? 0 : 1)"], files=["export.txt"], reason="Export stays ready.",
                             expected="ready", observed="ready", actions=["Export"], promises=[],
                             severity="Standard", related_findings=[]))
+                        if overlap:
+                            helper = "checks/kit/browser.cjs"
+                            (workspace / helper).parent.mkdir(parents=True)
+                            (workspace / helper).write_text(
+                                "exports.setup = file => require('node:fs').readFileSync(file, 'utf8');\n",
+                                encoding="utf-8")
+                            for probe, (file, expected) in zip(answer["probes"], [("reopen.txt", "15"),
+                                                                                ("export.txt", "ready")]):
+                                probe.update(arguments=["-e",
+                                    f"let seen; try {{ seen = require('./{helper}').setup('{file}'); "
+                                    "if (require('node:fs').existsSync('builder-test.cjs')) "
+                                    "throw Error('Builder test leaked into replay'); } "
+                                    "catch (error) { console.error(error.message); process.exit(2); } "
+                                    f"console.log(seen); process.exit(seen === '{expected}' ? 0 : 1);"],
+                                    files=[helper])
             else:
                 raise AssertionError(kind)
             return json.dumps(answer), None
@@ -238,6 +257,11 @@ def lean_journey(tmp_path, monkeypatch, case):
                      {}, provider, user)) as run:
         end = run.run()
         assert not end.failure, run.store.records("lead2_fault")
+        if overlap:
+            mismatch, control, *_ = [row for _, _, row in run.store.records("lead2_hunt_replay")]
+            assert [(row["outcome"], row["exitCode"], row["stdout"].strip()) for row in (mismatch, control)] == [
+                ("failed", 1, "0"), ("passed", 0, "ready")], (mismatch["stderr"], control["stderr"])
+            assert mismatch["candidate"] == control["candidate"]
         state = frontdoor.state(product)
         offer = state["waitingFor"]
         if case.startswith("checker-"):
@@ -300,7 +324,7 @@ def lean_journey(tmp_path, monkeypatch, case):
         assert notes["runnerKit"]["blank"]["status"] == ("failed" if case == "bad-creation" else "proven")
         assert notes["builderTest"]["status"] == "proven"
         assert notes["builderTest"]["candidate"] == state["releaseNotes"]["candidate"]
-        assert notes["recommendAccept"] == (case in {"good", "unrelated", "related"})
+        assert notes["recommendAccept"] == (case in {"good", "unrelated", "related", "hunt-overlap"})
         assert "Should the board retain the last filter?" in state["waitingFor"]["ask"]["proposal"]
         if repair_case:
             assert len(builds) == 5

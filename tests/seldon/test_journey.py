@@ -37,7 +37,7 @@ def test_fresh_lead_foreground_stall_journey(tmp_path, monkeypatch):
 @pytest.mark.fast
 @pytest.mark.parametrize("case", ["good", "fault", "unreachable", "bad-creation", "related", "repair-other",
                                   "unrelated", "checker-limit", "checker-repeat", "repair-limit", "hunt-limit",
-                                  "hunt-repeat"])
+                                  "hunt-repeat", "hunt-overlap"])
 def test_fresh_lead_lean_qa_reaches_c_with_candidate_evidence(tmp_path, monkeypatch, case):
     """Default proof, command replay, and recurring-finding owner decisions through C."""
     from shared.lean_journey import lean_journey
