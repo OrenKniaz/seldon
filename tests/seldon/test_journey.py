@@ -38,7 +38,7 @@ def test_fresh_lead_foreground_stall_journey(tmp_path, monkeypatch):
 @pytest.mark.parametrize("case", ["good", "fault", "unreachable", "bad-creation", "related", "repair-other",
                                   "unrelated", "checker-limit", "checker-repeat", "repair-limit", "hunt-limit",
                                   "hunt-repeat", "hunt-overlap", "longpath", "fresh-after-stalls", "held-repair",
-                                  "repair-reask"])
+                                  "repair-reask", "claim-tagged", "claim-untagged"])
 def test_fresh_lead_lean_qa_reaches_c_with_candidate_evidence(tmp_path, monkeypatch, case):
     """Default proof, command replay, and recurring-finding owner decisions through C."""
     from shared.lean_journey import lean_journey
@@ -186,7 +186,7 @@ def test_fresh_lead_day_two_keeps_prior_behavior_on_the_changed_build(tmp_path, 
         initial_pins = SpecStore(run.store).pins()
     state = frontdoor.state(str(product))
     first = state["waitingFor"]
-    assert all(row["status"] == "proven" for row in state["releaseNotes"]["requiredPromises"].values())
+    assert all(row["status"] == "passed" for row in state["releaseNotes"]["requiredPromises"].values())
     address = first["request"]
     if not accepted:
         send(address, "ask-change", option="change")
@@ -242,7 +242,7 @@ print(json.dumps(state(sys.argv[1])))
     assert final["releaseNotes"]["recommendAccept"]
     assert {row["label"] for row in final["releaseNotes"]["requiredPromises"].values()} == {
         retained_result, changed_result}
-    assert {row["status"] for row in final["releaseNotes"]["requiredPromises"].values()} == {"proven"}
+    assert {row["status"] for row in final["releaseNotes"]["requiredPromises"].values()} == {"passed"}
 
 
 @pytest.mark.fast

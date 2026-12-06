@@ -24,8 +24,8 @@ for a date filter seed both an in-range and an out-of-range record and read both
 the exact returned IDs. Use checks/kit/checker-assert.cjs for assertions named 'setup' and 'result'.
 A setup assertion should establish the observed preconditions, not merely that a page opens.
 Save .cjs files exporting async functions in checks/walk and call run_check with each filename.
-If the check cannot be exercised, name the concrete limitation. Decide severity by owner impact
-if the agreed result failed. Leave product files and the builder suite untouched."""
+In reason, state the specific scenario exercised or the concrete limitation. Rate failure severity
+by owner impact. Leave product files and the builder suite untouched."""
 
 
 def approved_nodes(graph):

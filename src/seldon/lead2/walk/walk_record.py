@@ -1,6 +1,7 @@
 """C9/C15/C26: candidate-bound observations and release notes."""
 
-from seldon.shared import gitwork
+from seldon.shared import gitwork, inference
+from seldon.shared.schema import REFS, obj
 from seldon.lead2.build import build_brief, environment
 from seldon.lead2.build.build_exit import owner_items
 from seldon.lead2.common.field_access import access_fields
@@ -58,51 +59,40 @@ def finish_walk(store, target, snapshot, last, stories, prior, request, evidence
     walk_digest.write(store, walk)
 
 
-def release_notes(store, run):
-    for release, _, record in reversed(store.records("lead2_release_notes")):
-        if record["walk"] == run["ref"]:
-            break
-    else:
+def release_notes(store, run, provider=None):
+    release, _, record = next((entry for entry in reversed(store.records("lead2_release_notes"))
+                               if entry[2]["walk"] == run["ref"]), (None, None, None))
+    if record is None:
         return None
     deferred = {finding for _, _, row in store.records("lead2_repair_disposition")
                 if row["revision"] == run["revision"] for finding in row["findings"]}
-    approval = store.read(store.cursor().B)["subject"]
-    fields = access_fields(store.read(approval["plan"]))
+    fields = access_fields(store.read(store.read(store.cursor().B)["subject"]["plan"]))
     lean = store.read(run["leanQA"]) if run.get("leanQA") else None
     items = []
-    rows, advice = observations(store, run), record.get("notes", {})
+    rows = observations(store, run)
     limits = loop.limits(store, run["revision"])
     env_fields, env_passed = environment.release(store, run["revision"])
     history = [observation(store, ref) for ref in run.get("history", ())]
-    for key in sorted(rows, key=lambda key: not advice.get(key, {}).get("surprise_later")):
-        if key in limits or key in env_fields or key in env_passed:
-            continue
-        row, note = rows[key], advice.get(key, {})
-        outcome, kind = row.get("outcome"), row["kind"]
-        text = owner_text(note.get("sentence", row["reason"]), store.cursor().scratch)
-        current = row["candidate"] == run["candidate"] and row["revision"] == run["revision"]
-        blocked = current and outcome == "broken" and row.get("wrong_or_lost_result", False)
-        base = dict(id=key, text=text, artifact=row.get("artifact"))
-        if outcome != "works" or blocked:
-            untested = kind == "untested" or outcome == "can't-test-here"
-            candidate, revision = row.get("candidate"), row.get("revision")
-            field_limit = untested and key in fields
-            # An unresolved agreed field check still applies on the same spec.
-            applies = current or revision == run["revision"] and field_limit
-            section = ("questions" if row.get("ownerQuestion") else
-                       "untested" if untested else "weaker") if applies else "history"
-            items.append(dict(**base, label=("Owner question" if row.get("ownerQuestion")
-                                             else CATEGORIES["untested" if untested else kind]),
-                section=section, candidate=candidate, revision=revision,
-                blocked=bool(blocked), repair=bool(blocked and key not in deferred),
-                fixable=not untested, stories=row["stories"], observation=row["ref"]))
     delivery = store.read(store.read(run["target"])["delivery"])
     checks = build_brief.field_checks(delivery) | env_fields
     for key, row in rows.items():
-        if row.get("build_limit") and row.get("source"):
-            source = store.read(row["source"])
-            if source.get("environment_bound"):
-                checks[key] = {"check": row["reason"], "why": "Owner check."}
+        if row.get("build_limit") and row.get("source") and store.read(row["source"]).get("environment_bound"):
+            checks[key] = {"check": row["reason"], "why": "Owner check."}
+        outcome, kind = row.get("outcome"), row["kind"]
+        if outcome == "works" or key in limits or key in env_fields or key in env_passed:
+            continue
+        candidate, revision = row.get("candidate"), row.get("revision")
+        current = (candidate, revision) == (run["candidate"], run["revision"])
+        blocked = current and outcome == "broken" and bool(row.get("wrong_or_lost_result"))
+        untested = kind == "untested" or outcome == "can't-test-here"
+        applies = current or (revision == run["revision"] and untested and key in fields)
+        section = "questions" if row.get("ownerQuestion") else "untested" if untested else "weaker"
+        label = "Owner question" if row.get("ownerQuestion") else CATEGORIES["untested" if untested else kind]
+        items.append(dict(id=key, text=owner_text(row["reason"], store.cursor().scratch),
+                          artifact=row.get("artifact"), label=label, section=section if applies else "history",
+                          candidate=candidate, revision=revision, blocked=blocked,
+                          repair=blocked and key not in deferred, fixable=not untested,
+                          stories=row["stories"], observation=row["ref"]))
     for key, row in limits.items():
         text = " ".join(filter(None, (row["reason"], row["owner_need"])))
         if row["environment_bound"]:
@@ -132,11 +122,37 @@ def release_notes(store, run):
                 deliveryExclusions={key: row["check"] for key, row in exclusions.items()},
                 works=[], items=items, changes=run.get("changes", {}), gaps=list(trace_gaps(store, run)))
     if lean:
-        required = lean["required"]
+        failures = {key: row for key, row in rows.items() if row.get("outcome") == "broken"
+                    and (row["candidate"], row["revision"]) == (run["candidate"], run["revision"])
+                    and row.get("reproduction", {}).get("receipt")}
+        required = {key: dict(row, status="passed") if row["status"] == "proven" else row
+                    for key, row in lean["required"].items()}
+        unlinked = {key: row for key, row in failures.items() if not row["promises"]}
+        if provider is not None and required and unlinked and "linkSource" not in record:
+            graph = SpecStore(store, readonly=True).snapshot(run["revision"]).graph
+            question = build_brief.question("LEAD2-WALK", obj(**dict.fromkeys(unlinked, REFS)),
+                "For each replayed finding, link the required promise IDs it contradicts by meaning. "
+                "Use an empty list if none apply.", Candidate=run["candidate"],
+                **{"Required promises": {key: graph.nodes[key] for key in required},
+                   "Findings": {key: {field: row["reproduction"][field]
+                                      for field in ("expected", "observed", "actions")}
+                                for key, row in unlinked.items()}})
+            recovered, completed = inference.completed_call(store, release, "LEAD2-WALK", run["candidate"]) or (None, None)
+            inference.call(store, provider, recovered or question, completed=completed,
+                normalise=build_brief.normalise, consume=lambda source, _: store.record(
+                    "lead2_release_notes", dict(record, linkSource=source)))
+            return release_notes(store, run)
+        links = store.read(record["linkSource"])["answer"] if "linkSource" in record else {}
+        for key, row in failures.items():
+            for promise in set(row["promises"] or links.get(key, ())) & required.keys():
+                check = required[promise]
+                prior = f"passed: {check['reason']}" if check["status"] == "passed" else check["reason"]
+                reason = owner_text(row["reason"], store.cursor().scratch)
+                required[promise] = dict(check, status="failed", reason=f"{prior} · [{key}] {reason}")
         result.update(requiredPromises=required, builderTest=lean["builder"], runnerKit=lean["kit"],
                       recommendAccept=not (limits or env_fields or env_passed)
                       and not any(row.get("cannot_complete") for row in rows.values())
-                      and all(row["status"] == "proven" for row in required.values())
+                      and all(row["status"] == "passed" for row in required.values())
                       and not any(row["status"] == "failed" for row in lean["kit"].values())
                       and lean["builder"]["status"] != "failed"
                       and not any(row.get("outcome") == "broken" and row["candidate"] == run["candidate"]

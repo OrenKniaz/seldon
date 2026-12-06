@@ -1,7 +1,6 @@
 """C15/C16/C26: independently walk the stories and offer the owner's release decision."""
 
 from dataclasses import replace
-from urllib.parse import quote
 
 from seldon.shared import gitwork, owner_cards
 from seldon.shared.processes import UncertainCleanup
@@ -12,7 +11,6 @@ from seldon.lead2.common import repeated_work as loop
 from seldon.lead2.common.views import promise_sections
 from seldon.lead2.store import SpecStore
 from . import bug_hunt, coverage, filmstrip, lean_proof, stalls
-
 from .walk_record import RELEASE_SECTIONS, current_walk, matches_offer, release_notes
 
 REPAIR_DECISION = "Related findings"
@@ -40,14 +38,13 @@ def step(store, spec, provider, user):
             return _walk(store, snapshot, provider, target, request)
         except UncertainCleanup as error:
             chat.pause_run(store, str(error))
+    if run["final"] and not bug_hunt.recorded(store, run["ref"]):
+        try:
+            bug_hunt.attach(store, provider, run, request.get("prior"))
+        except UncertainCleanup as error:
+            chat.pause_run(store, str(error))
+        return
     notes = release_notes(store, run)
-    if run["final"]:
-        if not bug_hunt.recorded(store, run["ref"]):
-            try:
-                bug_hunt.attach(store, provider, run, request.get("prior"))
-            except UncertainCleanup as error:
-                chat.pause_run(store, str(error))
-            return
     items = [row for row in notes["items"] if row["repair"]]
     history, capped, rounds = loop.work_guard(store, run["revision"], (row["id"] for row in items))
     assigned = {key for _, _, repair in store.records("lead2_walk_repair") for key in repair["defects"]}
@@ -61,7 +58,7 @@ def step(store, spec, provider, user):
                       question="The earlier attempts left these findings open. What should happen now?",
                       repair_ids=sorted(escalated), threshold=sorted(capped & escalated))
     if cursor.state == "C":
-        return _offer(store, run, notes)
+        return _offer(store, run, release_notes(store, run, provider))
     advance(store, "proved" if run["final"] else "continue", target)
 
 
@@ -76,17 +73,15 @@ def _check_reply(store, spec, user, address, item):
 
 def _walk(store, snapshot, provider, target, request):
     last = store.read(request["delivery"])
-    graph = snapshot.graph
-    stories = coverage.stories(graph)
+    stories = coverage.stories(snapshot.graph)
     plan, order, _ = _deliveries(store, store.read(store.cursor().B))
     if last["outcome"] != "done" and (point := request["demo"]):
         through = delivery_index(order, store.read(point))
         shown = {ref for row in plan["build_order"][:through] for ref in row.get("stories", ())}
         stories = {ref: row for ref, row in stories.items() if ref in shown}
     prior = store.read(request["prior"]) if request.get("prior") else {}
-    if prior:
-        if hunt := bug_hunt.recorded(store, request["prior"]):
-            prior = {**prior, "notes": [*prior["notes"], *hunt["notes"]]}
+    if prior and (hunt := bug_hunt.recorded(store, request["prior"])):
+        prior = {**prior, "notes": [*prior["notes"], *hunt["notes"]]}
     candidate = last["candidate"]
     if not gitwork.has_commit(store.root.parent, candidate):
         chat.pause_run(store, f"Build {candidate} is unavailable. Restore its Git objects, then resume.")
@@ -141,16 +136,14 @@ def _offer(store, run, notes, gate="C", options=None, question="How should we co
 def release_proposal(store, run, notes):
     from seldon.lead2.pages.status_page import registered_links
 
-    base = registered_links(store.root.parent).get("statusPage", "")
-    lines = [f"Build `{notes['candidate']}` · spec revision {notes['revision']}", "", "### What works"]
+    lines = [f"Build `{notes['candidate']}` · spec revision {notes['revision']}"]
     if "requiredPromises" in notes:
-        lines = lines[:-2]
         recommendation = ("Seldon recommends accepting this build." if notes["recommendAccept"] else
                           "Seldon recommends resolving the outstanding release evidence before accepting.")
         lines += ["", f"**{recommendation}**", "", "### Required promises"]
-        lines.extend(f"- {row['label']} · **{row['status']}**"
-                     + (f" · {row['reason']}" if row["status"] != "proven" else "")
-                     for row in notes["requiredPromises"].values())
+        for row in notes["requiredPromises"].values():
+            status = "passed:" if row["status"] == "passed" else f"**{row['status']}** ·"
+            lines.append(f"- {row['label']} · {status} {row['reason']}")
         builder = notes["builderTest"]
         lines += ["", f"**{builder['label']}** · {builder['status']}"]
         if notes["runnerKit"]:
@@ -158,18 +151,14 @@ def release_proposal(store, run, notes):
             lines.extend(f"- {row['label']} · {row['status']} · {row['reason']}"
                          + (f" · {row['observed'].strip()}" if row["status"] == "owner question" else "")
                          for row in notes["runnerKit"].values())
-    for row in notes["works"]:
-        link = f" [Screenshot]({base}walk-shot/{quote(row['artifact'])})" if row["artifact"] and base else ""
-        lines.append(f"- {row['text']} [{row['citation']}]{link}")
     if fields := notes.get("ownerFieldChecks"):
         lines += ["", "### Owner field checks · unverified locally"]
-        for row in fields.values():
-            lines.append(f"- {row['label']} — {row['observable']} {row['procedure']}")
+        lines.extend(f"- {row['label']} — {row['observable']} {row['procedure']}" for row in fields.values())
     if exclusions := notes.get("deliveryExclusions"):
         lines += ["", "### Dropped from this delivery by the owner"]
         lines.extend(f"- {key} — {check}" for key, check in exclusions.items())
     lines.extend(promise_sections(notes["changes"]))
-    if (run.get("launch") or run.get("guide_text")) and base:
+    if (run.get("launch") or run.get("guide_text")) and (base := registered_links(store.root.parent).get("statusPage")):
         lines += ["", f"[Open the build and walk]({base}walk) · [Follow the proof]({base}proof)"]
     for section, title in RELEASE_SECTIONS.items():
         items = [row for row in notes["items"] if row["section"] == section
@@ -185,12 +174,7 @@ def release_proposal(store, run, notes):
                 provenance = f" ({candidate}{revision})"
             label = f"{row['label']} · " if section == "history" else ""
             address = f"{row['id']} · " if row["observation"] else ""
-            evidence = " ".join(f"{item['text']} [{item['citation']}]" for item in row.get("observed", ()))
-            supporting = " ".join(f"{item['text']} [{item['id']}]" for item in row.get("supporting", ()))
-            if supporting:
-                evidence = (evidence + " Supporting evidence. " + supporting).strip()
-            suffix = f" · {evidence}" if evidence else ""
-            lines.append(f"- {address}{label}{row['text']}{provenance}{suffix}")
+            lines.append(f"- {address}{label}{row['text']}{provenance}")
     if notes["gaps"]:
         lines += ["", "### Missing proof links", *(f"- {gap}" for gap in notes["gaps"])]
     return "\n".join(lines)
