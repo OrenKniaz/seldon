@@ -49,14 +49,9 @@ def step(store, spec, provider, user):
                 chat.pause_run(store, str(error))
             return
     items = [row for row in notes["items"] if row["repair"]]
-    history = loop.history(store, run["revision"], (row["id"] for row in items), work=True)
-    directions = loop.work_directions(store, run["revision"])
-    boundary = directions[-1][0] if directions else None
-    stalls_ids = loop.stagnant(store, run["revision"], "work", boundary) or set()
-    continued = {key for _, row in directions for key in row.get("threshold", ())}
-    capped = {key for key, tries in history.items() if len(tries) >= loop.ROUTE_AFTER and key not in continued}
+    history, capped, rounds = loop.work_guard(store, run["revision"], (row["id"] for row in items))
     assigned = {key for _, _, repair in store.records("lead2_walk_repair") for key in repair["defects"]}
-    escalated = assigned & history.keys() & (capped | stalls_ids)
+    escalated = assigned & history.keys() & (capped | rounds)
     automatic = history.keys() - escalated
     if automatic:
         return _repair(store, run, items, automatic)

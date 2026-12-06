@@ -19,12 +19,14 @@ def _same_scope(left, right):
     return left == right or type(left) is int and type(right) is int
 
 
-def history(store, scope, ids, *, work=None):
+def history(store, scope, ids, *, work=None, after=None):
     result = {key: [] for key in ids}
-    for _, _, row in store.records(ATTEMPT):
+    for ref, _, row in store.records(ATTEMPT):
         if not _same_scope(row["scope"], scope) or work is not None and work != row.get("work", False):
             continue
         for key in result.keys() & row["items"].keys():
+            if after and int(ref[1:]) <= after.get(key, 0):
+                continue
             item = row["items"][key]
             tries = result[key]
             tries.append(dict(attempt=len(tries) + 1, **item))
@@ -114,10 +116,14 @@ def defaults(body, schema):
     return body
 
 
-def work_directions(store, scope):
+def work_guard(store, scope, ids):
     rows = store.records("lead2_build_direction") + store.records("lead2_walk_repair")
-    return sorted(((ref, row) for ref, _, row in rows if row.get("revision") == scope and "threshold" in row),
-                  key=lambda pair: int(pair[0][1:]))
+    directions = {int(ref[1:]): row["threshold"] for ref, _, row in rows
+                  if "threshold" in row and _same_scope(row["revision"], scope)}
+    after = {key: seq for seq in sorted(directions) for key in directions[seq]}
+    attempts = history(store, scope, ids, work=True, after=after)
+    capped = {key for key, tries in attempts.items() if len(tries) >= ROUTE_AFTER}
+    return attempts, capped, stagnant(store, scope, "work", f"r{max(directions, default=0)}") or set()
 
 
 def work_options(history, keep="continue", report="report"):

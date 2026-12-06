@@ -37,7 +37,8 @@ def test_fresh_lead_foreground_stall_journey(tmp_path, monkeypatch):
 @pytest.mark.fast
 @pytest.mark.parametrize("case", ["good", "fault", "unreachable", "bad-creation", "related", "repair-other",
                                   "unrelated", "checker-limit", "checker-repeat", "repair-limit", "hunt-limit",
-                                  "hunt-repeat", "hunt-overlap", "fresh-after-stalls", "held-repair"])
+                                  "hunt-repeat", "hunt-overlap", "fresh-after-stalls", "held-repair",
+                                  "repair-reask"])
 def test_fresh_lead_lean_qa_reaches_c_with_candidate_evidence(tmp_path, monkeypatch, case):
     """Default proof, command replay, and recurring-finding owner decisions through C."""
     from shared.lean_journey import lean_journey
@@ -650,7 +651,7 @@ else:
     (True, "limit", "exit-progress"),
     *((True, "repeat", f"status-{arm}") for arm in (
         "env", "env-enabled", "env-field", "env-pass", "env-other", "bounce", "blocked", "cannot", "renamed", "progress",
-        "focused", "changing", "repeat", "same-approach",
+        "focused", "changing", "repeat", "same-approach", "reask",
     )),
 ])
 def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, review_reply, build_reply):
@@ -1791,7 +1792,8 @@ def _build_item_status_journey(product, arm, monkeypatch):
     builds = []
     first_id = None
     env = arm.startswith("env")
-    guard = arm in {"focused", "changing", "repeat", "same-approach"}
+    reask = arm == "reask"
+    guard = reask or arm in {"focused", "changing", "repeat", "same-approach"}
 
     class Provider:
         def invoke(self, question, _):
@@ -1805,13 +1807,19 @@ def _build_item_status_journey(product, arm, monkeypatch):
             count = len(builds)
             execution, facts = question["execution"], question["facts"]
             workspace = Path(execution["cwd"])
-            if arm not in {"repeat", "renamed"} or count == 4:
+            if reask and count == 1:
+                (workspace / "sibling.txt").write_text("ready", encoding="utf-8")
+            if count == (7 if reask else 4) or not reask and arm not in {"repeat", "renamed"}:
                 (workspace / "claim.txt").write_text("Coat recovered", encoding="utf-8")
             first_id = first_id or next(iter(facts.get("Plan work IDs", {"fake-plan": "Deploy"})))
             if guard:
                 keys = list(facts["Plan work IDs"])
                 first, sibling = keys[:2]
-                expected = 4 if arm in {"repeat", "changing"} else 3
+                expected = 7 if reask else 4 if arm in {"repeat", "changing"} else 3
+                verified = []
+                if reask and count == 5:
+                    assert (workspace / "sibling.txt").read_text(encoding="utf-8") == "ready"
+                    verified = [sibling]
                 if count == expected:
                     if arm == "focused":
                         assert sibling in execution["workIds"], "Untouched sibling lost its assignment"
@@ -1832,7 +1840,7 @@ def _build_item_status_journey(product, arm, monkeypatch):
                                 environment_bound=False)
                 return json.dumps(dict(outcome="partial", acknowledged=True, note=f"Pass {count}",
                     remaining=remaining, worked=[dict(id=key, change=f"Checked receipt {count}")],
-                    retry=[decision] if count > 1 else [])), "builder"
+                    retry=[decision] if count > 1 else [], verified=verified)), "builder"
             if arm == "progress" and count == 4 or env and count == 2:
                 assert "Connect the local printer" not in facts.get("Local work to finish", "")
                 return json.dumps(dict(outcome="done", acknowledged=True)), "builder"
@@ -1861,10 +1869,10 @@ def _build_item_status_journey(product, arm, monkeypatch):
         run.step()
         if guard:
             end = run.run()
-            if arm in {"repeat", "same-approach"}:
+            if reask or arm in {"repeat", "same-approach"}:
                 offer = frontdoor.state(product)["waitingFor"]
                 assert end.state == "L2-READY" and offer["gate"] == "Unfinished build work"
-                count = 3 if arm == "repeat" else 2
+                count = 2 if arm == "same-approach" else 3
                 assert len(builds) == count
                 group, = offer["ask"]["groups"]
                 assert {row["id"] for row in group["options"]} == {"continue", "field", "report", "other"}
@@ -1873,8 +1881,18 @@ def _build_item_status_journey(product, arm, monkeypatch):
                              selections=[dict(groupId=group["id"], optionId="continue")])
                 with closing(Run.reopen(product, provider, lambda _: reply)) as resumed:
                     assert resumed.step() == "L2-READY"
+                candidate = end.candidate
                 with closing(Run.reopen(product, provider, None)) as resumed:
-                    assert resumed.run().state == "C" and len(builds) == count + 1
+                    end = resumed.run()
+                if reask:
+                    next_offer = frontdoor.state(product)["waitingFor"]
+                    assert len(builds) == 6, "WORK exceeded the renewed allowance"
+                    assert end.state == "L2-READY" and next_offer["gate"] == offer["gate"]
+                    assert end.candidate == candidate and next_offer["request"] != offer["request"]
+                    assert next_offer["ask"]["groups"][0]["options"] == group["options"]
+                    assert all(f"Checked receipt {i}" in next_offer["ask"]["proposal"] for i in range(1, 7))
+                else:
+                    assert end.state == "C" and len(builds) == count + 1
             else:
                 assert end.state == "C" and len(builds) == (4 if arm == "changing" else 3)
             return

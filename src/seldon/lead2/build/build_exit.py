@@ -35,12 +35,7 @@ def offer(store, revision, source, report, local, answered):
         return False
     needs = prerequisites(report)
     blockers = {row["id"]: row for row in report.get("remaining", ()) if row.get("status") == items.BLOCKED}
-    history = loop.history(store, revision, local, work=True)
-    directions = loop.work_directions(store, revision)
-    prior = {key for _, row in directions for key in row.get("threshold", ())}
-    capped = {key for key, tries in history.items() if len(tries) >= loop.ROUTE_AFTER and key not in prior}
-    boundary = directions[-1][0] if directions else None
-    rounds = loop.stagnant(store, revision, "work", boundary) or set()
+    history, capped, rounds = loop.work_guard(store, revision, local)
     guard = local.keys() & (set(report.get("repeats", ())) | rounds | capped)
     guard = {key for key in guard if history[key]}
     affected = guard | local.keys() & needs.keys() | {key for key in blockers.keys() & local if history[key]}
