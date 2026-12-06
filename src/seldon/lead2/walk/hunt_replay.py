@@ -12,10 +12,9 @@ RECORD = "lead2_hunt_replay"
 
 
 def view_commit(project, candidate, delivery):
-    tests = set(delivery.get("builder_test_files", ())) | {
-        path for row in delivery.get("code_map", ()) for path in row.get("tests", ())}
-    removed = [(path, "000000", "") for path in gitwork.paths(project, candidate)
-               if path.startswith(("checks/", "tests/")) or path in tests]
+    # The suite manifest includes runtime dependencies. The trace names the tests themselves.
+    tests = {path for row in delivery.get("code_map", ()) for path in row.get("tests", ())}
+    removed = [(path, "000000", "") for path in gitwork.paths(project, candidate) if path in tests]
     return gitwork.import_commits(project, candidate, [removed])[0] if removed else candidate
 
 

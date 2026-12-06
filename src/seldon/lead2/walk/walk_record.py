@@ -115,13 +115,16 @@ def release_notes(store, run):
         items.append(dict(id=key, text=reason, artifact=None, label="Verification skipped",
                           section="untested", candidate=run["candidate"], revision=run["revision"],
                           blocked=False, repair=False, fixable=False, stories=[], observation=None))
+    checks.update(owner_items(store, run["revision"], "field"))
     current_ids = {row["id"] for row in items}
     items.extend(dict(id=row["id"], text=row["reason"], artifact=row.get("artifact"), label="Earlier observation",
                       section="history", candidate=row["candidate"], revision=row["revision"], blocked=False,
                       repair=False, fixable=row.get("outcome") == "broken"
                       and bool(set(row["stories"]) & run["stories"].keys()),
                       stories=row["stories"], observation=row["ref"])
-                 for row in history if row["id"] not in current_ids and row.get("outcome") != "works")
+                 for row in history if row.get("outcome") != "works" and (
+                     row["id"] not in current_ids
+                     or row["candidate"] != run["candidate"] and row.get("outcome") == "broken"))
     exclusions = owner_items(store, run["revision"], "drop")
     result = dict(ref=release, candidate=run["candidate"], revision=run["revision"],
                 ownerFieldChecks={key: dict(label=key, observable=row["check"], procedure=row["why"])

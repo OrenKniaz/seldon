@@ -79,8 +79,11 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
     old = store.read(prior["leanQA"]) if prior.get("leanQA") and prior["revision"] == revision else {}
     reconcile_call(store)
     limits = loop.limits(store, revision)
-    held = environment.held(store, revision) | owner_items(store, revision, "drop").keys() | (
-        owner_items(store, revision, "field").keys())
+    environment_held = environment.held(store, revision)
+    owner_holds = (dict.fromkeys(owner_items(store, revision, "drop"),
+                                {"reason": "The owner dropped this from the delivery."})
+                   | dict.fromkeys(owner_items(store, revision, "field"), {"reason": "Owner field check."}))
+    held = environment_held | owner_holds.keys()
     excluded = {_core_name(key) for key in limits.keys() | held}
     saved = checker_reuse.rerun(store, work, request["delivery"], excluded) if old else {}
     outputs = {store.read(ref).get("file"): ref for ref in saved.values()}
@@ -123,10 +126,13 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
                                      "Approved promises and decisions": approved, **recovery})
                 names = [name for _, name in lean_kit.materialize(workspace, kit_meta, approved)]
                 outputs.update(_capture(store, work, marker, names))
-    limits = loop.limits(store, revision)
-    required_rows = {ref: _result(store, outputs.get(replay.SUITE + _core_name(ref)), core_meta.get(ref, {}),
-                                  required[ref]["result"]) if ref not in limits else
-                     _result(store, None, limits[ref], required[ref]["result"]) for ref in required}
+    dispositions = (dict.fromkeys(environment_held, {"reason": "Verification is on hold."})
+                    | loop.limits(store, revision) | owner_holds)
+    required_rows = {}
+    for ref, promise in required.items():
+        receipt = None if ref in dispositions else outputs.get(replay.SUITE + _core_name(ref))
+        meta = core_meta.get(ref, {}) if receipt else dispositions.get(ref, {})
+        required_rows[ref] = _result(store, receipt, meta, promise["result"])
     kit_rows = {item: _result(store, outputs.get(replay.SUITE + lean_kit.filename(item)), meta,
                               item, kit=True) for item, meta in kit_meta.items()
                 if meta["policy"] != "unavailable"}
@@ -189,8 +195,10 @@ def _result(store, ref, meta, label, *, kit=False):
         status = {"passed": "proven", "failed": "failed"}.get(outcome.get("outcome"), "unexercised")
         if status == "unexercised" and observed.get("outcome") == "passed":
             status = "owner question"
-    return dict(label=label, status=status, setupVerified=verified, receipt=ref,
-                reason=meta.get("reason", "No independent check was available."),
+    reason = meta.get("reason", "No independent check was available.")
+    if ref and not kit and status == "unexercised":
+        reason = setup.get("diagnostic") or "The independent check did not verify the result on this build."
+    return dict(label=label, status=status, setupVerified=verified, receipt=ref, reason=reason,
                 severity=meta.get("severity"), diagnostic=outcome.get("diagnostic", ""),
                 observed=observed.get("diagnostic", ""))
 

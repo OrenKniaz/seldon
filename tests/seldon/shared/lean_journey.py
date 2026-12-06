@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import subprocess
 from contextlib import closing
 from pathlib import Path
 
@@ -17,12 +18,19 @@ def lean_journey(tmp_path, monkeypatch, case):
     related = case == "related"
     overlap = case == "hunt-overlap"
     stagnant = case == "fresh-after-stalls"
+    held_repair = case == "held-repair"
     repair_case = related or case == "unrelated" or overlap or stagnant
     required = []
     checker_attempts, hunts = [], []
     product = tmp_path / "product"
     builds = []
     counts = {"Current count": ("board", "15"), "Export readiness": ("export", "ready")}
+    earlier_reason = "The initial board displays the wrong count."
+    field_check = "Read the count on the venue display."
+    field_prerequisite = "The venue display is off site."
+    seed = "app/seed.cjs"
+    seed_kit = "checks/kit/seed-helper.cjs"
+    seed_observations = []
 
     def plan(facts):
         by_title = {}
@@ -95,7 +103,8 @@ def lean_journey(tmp_path, monkeypatch, case):
                     app = server(tool_store, **{key: value for key, value in scope.items() if key != "project"})
                     response = asyncio.run(app.call_tool("run_check", {"test_file": promise["file"]}))
                     assert not response.is_error
-                answer = {ref: dict(reason="Read the current board with a verified fixture.", severity="Major")}
+                answer = {ref: dict(reason=earlier_reason if held_repair else
+                                    "Read the current board with a verified fixture.", severity="Major")}
             elif kind == "LEAD2-LEAN-KIT":
                 workspace = Path(execution["walk"])
                 adapters = workspace / "checks/walk/lean-adapters"
@@ -122,8 +131,9 @@ def lean_journey(tmp_path, monkeypatch, case):
             elif kind == "WORK":
                 workspace = Path(execution["cwd"])
                 if builds:
-                    assert execution["session"] is None
-                    assert facts["Repair records"]
+                    assignment = execution["workIds"]
+                    assert execution["session"] is None, f"Expected a fresh repair session for {assignment!r}"
+                    assert facts.get("Repair records"), f"Expected a repair record for {assignment!r}"
                 builds.append(workspace)
                 if stagnant and 2 <= len(builds) <= 4:
                     return json.dumps(dict(outcome="done", acknowledged=True, verified=required,
@@ -155,6 +165,15 @@ def lean_journey(tmp_path, monkeypatch, case):
                                                           else "Board and export are ready"))
                                       for key in execution["workIds"]])
                 (workspace / "board.txt").write_text("15", encoding="utf-8")
+                count_id = next(key for key, label in facts["Plan work IDs"].items() if label == "Current count")
+                if held_repair:
+                    if len(builds) == 1:
+                        (workspace / "board.txt").write_text("14", encoding="utf-8")
+                    else:
+                        assert len(builds) == 2, "Expected the owner field decision after the final partial"
+                        answer.update(outcome="partial", remaining=[dict(id=count_id, check=field_check)],
+                                      prerequisites=[dict(id=count_id, why=field_prerequisite)])
+                    return json.dumps(answer), f"builder-{len(builds)}"
                 (workspace / "stub-app.cjs").write_text(
                     "const assert = require('node:assert/strict');\n"
                     "let value = 0; const trace = [];\n"
@@ -187,13 +206,19 @@ def lean_journey(tmp_path, monkeypatch, case):
                     "require('node:assert/strict').equal(require('node:fs').readFileSync('board.txt','utf8'),'15');",
                     encoding="utf-8")
                 if overlap:
+                    (workspace / seed).parent.mkdir(exist_ok=True)
+                    (workspace / seed).write_text(
+                        "console.log(require('../checks/kit/seed-helper.cjs').initial);", encoding="utf-8")
+                    (workspace / seed_kit).parent.mkdir(parents=True, exist_ok=True)
+                    (workspace / seed_kit).write_text("exports.initial = 15;", encoding="utf-8")
                     (workspace / "checks/kit/browser.cjs").write_text(
                         "module.exports = () => 'builder helper';\n", encoding="utf-8")
                 answer.update(builder_test=dict(executable="node", arguments=["builder-test.cjs"]),
-                              builder_test_files=["builder-test.cjs"],
+                              builder_test_files=["builder-test.cjs", seed, seed_kit] if overlap else
+                              ["builder-test.cjs"],
                               shared_journeys=["Board"] if repair_case else [],
                               product_map=dict(entry_points=["Board"], role_accounts=[], starting_records=[]),
-                              code_map=[dict(promise="unknown", modules=[], tests=[])])
+                              code_map=[dict(promise=count_id, modules=[], tests=["builder-test.cjs"])])
                 for name in ("reopen", "switch", "resume", "export-again"):
                     (workspace / (name + ".txt")).write_text("0", encoding="utf-8")
                 if repair_case:
@@ -208,7 +233,9 @@ def lean_journey(tmp_path, monkeypatch, case):
                 hunts.append(question)
                 workspace = Path(execution["walk"])
                 assert not (workspace / "builder-test.cjs").exists()
-                assert not (workspace / "checks/kit").exists()
+                if overlap:
+                    seeded = subprocess.run(["node", seed], cwd=workspace, capture_output=True, text=True)
+                    seed_observations.append((seeded.returncode, seeded.stdout.strip()))
                 assert "Accepted plan" not in facts and "Screenshots and artifacts" not in facts
                 answer = dict(note="Explored the board.", probes=[],
                               questions=[dict(reason="Should the board retain the last filter?")])
@@ -251,7 +278,7 @@ def lean_journey(tmp_path, monkeypatch, case):
                             severity="Standard", related_findings=[]))
                         if overlap:
                             helper = "checks/kit/browser.cjs"
-                            (workspace / helper).parent.mkdir(parents=True)
+                            (workspace / helper).parent.mkdir(parents=True, exist_ok=True)
                             (workspace / helper).write_text(
                                 "exports.setup = file => require('node:fs').readFileSync(file, 'utf8');\n",
                                 encoding="utf-8")
@@ -259,6 +286,9 @@ def lean_journey(tmp_path, monkeypatch, case):
                                                                                 ("export.txt", "ready")]):
                                 probe.update(arguments=["-e",
                                     f"let seen; try {{ seen = require('./{helper}').setup('{file}'); "
+                                    f"if (require('node:child_process').execFileSync(process.execPath, "
+                                    f"['{seed}'], {{encoding:'utf8', stdio:['ignore','pipe','pipe']}}).trim() !== '15') "
+                                    "throw Error('Seed command returned the wrong count'); "
                                     "if (require('node:fs').existsSync('builder-test.cjs')) "
                                     "throw Error('Builder test leaked into replay'); } "
                                     "catch (error) { console.error(error.message); process.exit(2); } "
@@ -273,6 +303,9 @@ def lean_journey(tmp_path, monkeypatch, case):
             assert "Supply an isolated service" in item["ask"]["proposal"]
             return dict(request=item["request"], replyId="report-repair", selections=[
                 dict(groupId="round", optionId="report")])
+        if held_repair and item["gate"] == "Unfinished build work":
+            return dict(request=item["request"], replyId="field-count", selections=[
+                dict(groupId="round", optionId="field")])
         if item["gate"] in {"C", "Related findings", "Repeated work"}:
             raise Waiting()
         return dict(request=item["request"], replyId=item["gate"], selections=[
@@ -285,11 +318,30 @@ def lean_journey(tmp_path, monkeypatch, case):
         assert not end.failure, run.store.records("lead2_fault")
         if overlap:
             mismatch, control, *_ = [row for _, _, row in run.store.records("lead2_hunt_replay")]
-            assert [(row["outcome"], row["exitCode"], row["stdout"].strip()) for row in (mismatch, control)] == [
-                ("failed", 1, "0"), ("passed", 0, "ready")], (mismatch["stderr"], control["stderr"])
+            assert (seed_observations, [
+                (row["outcome"], row["exitCode"], row["stdout"].strip()) for row in (mismatch, control)
+            ]) == ([(0, "15")] * len(hunts), [("failed", 1, "0"), ("passed", 0, "ready")]), (
+                mismatch["stderr"], control["stderr"])
             assert mismatch["candidate"] == control["candidate"]
         state = frontdoor.state(product)
         offer = state["waitingFor"]
+        if held_repair:
+            assert end.state == offer["gate"] == "C" and len(builds) == 2
+            notes = state["releaseNotes"]
+            (key, check), = notes["requiredPromises"].items()
+            walks = run.store.records("lead2_walk")
+            old_candidate, current_candidate = [row["candidate"] for _, _, row in walks]
+            assert notes["candidate"] == current_candidate != old_candidate
+            assert (check["status"], check["receipt"]) == ("unexercised", None)
+            current, _, history = offer["ask"]["proposal"].partition("### Earlier evidence")
+            field = notes["ownerFieldChecks"].get(key, {})
+            assert {
+                "current disposition": "Owner field check" in check["reason"] and earlier_reason not in current,
+                "labelled history": earlier_reason in history and old_candidate in history,
+                "late field decision": (field.get("observable"), field.get("procedure")),
+            } == {"current disposition": True, "labelled history": True,
+                  "late field decision": (field_check, field_prerequisite)}
+            return
         if case.startswith("checker-"):
             if case == "checker-repeat":
                 assert len(checker_attempts) == 3 and offer["gate"] == "Repeated work"
