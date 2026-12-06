@@ -32,14 +32,21 @@ def normalise(store, graph, answer, assigned):
             remembered[label] = store.record(ITEM, {"label": label, "check": check})
         return remembered[label]
 
-    ids = {}
-    rows = answer["remaining"]
-    for row in rows:
-        label, hint = row["id"], row.get("plan_id", "")
+    def plan_key(row):
+        hint = row.get("plan_id", "")
         key = aliases.get(hint, hint)
-        if key not in plan:
-            key = aliases.get(label, label)
-        if key not in plan and key not in assigned and typed(row):
+        return key if key in plan else aliases.get(row["id"], row["id"])
+
+    rows = answer["remaining"]
+    ordinary = {plan_key(row) for row in rows if row.get("status") != ENV}
+    ids = {}
+    for row in rows:
+        label, key = row["id"], plan_key(row)
+        if row.get("status") == ENV and key in plan:
+            marker = f"{key}:{ENV}"
+            if key in ordinary or marker in remembered:
+                key = remember(marker, row["check"])
+        elif key not in plan and key not in assigned and typed(row):
             key = remember(label, row["check"])
         ids[label] = key
 
@@ -62,4 +69,4 @@ def normalise(store, graph, answer, assigned):
     for field in ("retry", "worked"):
         answer[field] = [{**row, "id": canonical(row["id"])} for row in answer.get(field, ())]
     discovered = set(remembered.values()) - existing
-    return set(map(canonical, answer.get("verified", ()))) & (plan | discovered), discovered
+    return set(map(canonical, answer.get("verified", ()))) & (plan | discovered)

@@ -26,7 +26,7 @@ def held(store, revision):
 def offer(store, revision, row):
     key = row["id"]
     latest = _latest(store, revision).get(key)
-    if latest and latest[2].get("status") not in {"verified", "again"}:
+    if latest and latest[2].get("status") != "again":
         return
     choices = chat.options(
         ("enabled", "Done, I enabled/connected it", "Run the saved verification for this item."),

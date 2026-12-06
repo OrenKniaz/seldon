@@ -672,6 +672,9 @@ else:
         "env", "env-enabled", "env-field", "env-pass", "env-other", "bounce", "blocked", "cannot", "renamed", "progress",
         "env-split", "focused", "changing", "repeat", "same-approach", "reask",
     )),
+    *((True, "repeat", f"envrow-{arm}") for arm in (
+        "same-plan", "alone", "unlinked", "field", "repeat", "enabled", "relabel",
+    )),
 ])
 def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, review_reply, build_reply):
     """A stale reply cannot approve a new vision or undo a review repair before B.
@@ -1299,7 +1302,9 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
                        for reason in row["remaining"])
         assert calls == ["LEAD2-ALIGN"] * 3 + ["LEAD2-STACK"] * (2 if loose_answer else 0) + [
             "LEAD2-SPEC", "LEAD2-SPEC", *expected_calls]  # The second picks the look for her.
-        if build_reply and build_reply.startswith("status-"):
+        if build_reply and build_reply.startswith("envrow-"):
+            _environment_item_identity_journey(product, build_reply.removeprefix("envrow-"), monkeypatch)
+        elif build_reply and build_reply.startswith("status-"):
             _build_item_status_journey(product, build_reply.removeprefix("status-"), monkeypatch)
         elif build_reply and build_reply.startswith("exit-"):
             _build_exit_journey(product, build_reply.removeprefix("exit-"))
@@ -2009,6 +2014,94 @@ def _build_item_status_journey(product, arm, monkeypatch):
             assert len(counters) == 3
         if arm == "cannot":
             assert "Connect the local printer" in state["waitingFor"]["ask"]["proposal"]
+
+
+def _environment_item_identity_journey(product, arm, monkeypatch):
+    """A shared plan link separates environment verification from the stable local assignment."""
+    from contextlib import closing
+
+    from seldon.shared import frontdoor
+
+    env_check = "Print a claim on the venue printer."
+    local_check = "Finish the local claim guide."
+    plan_id = None
+    rounds = 0
+
+    class Provider:
+        def invoke(self, question, _):
+            nonlocal rounds, plan_id
+            if question["kind"] != "WORK":
+                return _coat_qa(question), "checker"
+            rounds += 1
+            workspace = Path(question["execution"]["cwd"])
+            facts = question["facts"]
+            if rounds == 1:
+                (workspace / "claim.txt").write_text("Coat recovered", encoding="utf-8")
+                plan_id = next(iter(facts["Plan work IDs"]))
+                self.env = dict(id="venue-print", plan_id="" if arm == "unlinked" else plan_id,
+                                check=env_check, status="built_unverified_env", reason="The printer is off-site.",
+                                owner_action="Connect the venue printer.",
+                                verification=dict(executable=sys.executable, arguments=[
+                                    "-c", "from pathlib import Path; assert Path('claim.txt').is_file()"]))
+                self.local = dict(id="guide", plan_id=plan_id, check=local_check, reason="Update the guide.")
+                return json.dumps(dict(outcome="done" if arm == "alone" else "partial", acknowledged=True,
+                                       remaining=[self.env] if arm == "alone" else [self.env, self.local],
+                                       worked=[] if arm == "alone" else [
+                                           dict(id="guide", change="Drafted the local guide.")])), "builder"
+
+            assigned = question["execution"]["workIds"]
+            assert assigned == {plan_id: local_check}
+            if rounds == 2 and arm in {"repeat", "enabled", "relabel"}:
+                if arm == "repeat":
+                    (self.env["id"],) = facts["Checks waiting for owner access"]
+                if arm == "relabel":
+                    self.env["id"] = "relabelled-printer"
+                    self.local["id"] = "relabelled-guide"
+                return json.dumps(dict(outcome="partial", acknowledged=True, remaining=[self.env, self.local],
+                                       worked=[dict(id=self.local["id"], change="Added the receipt example.")])), "builder"
+            if arm == "relabel":
+                (attempts,) = facts["Earlier attempts"].values()
+                assert [(row["attempt"], row["tried"]) for row in attempts] == [
+                    (1, "Drafted the local guide."), (2, "Added the receipt example."),
+                ]
+            return json.dumps(dict(outcome="done", acknowledged=True)), "builder"
+
+    provider = Provider()
+    with closing(Run.reopen(product, provider, None)) as run:
+        run.step()
+        state = frontdoor.state(product)
+        assert state["waitingFor"] is None
+        assert len(state["pendingRequests"]) == 1, "The environment item must reach the owner"
+        pending, = state["pendingRequests"]
+        assert pending["gate"] == "Enable verification"
+        assert env_check in pending["ask"]["proposal"]
+        assert local_check not in pending["ask"]["proposal"]
+        (hit,) = [row for _, _, row in run.store.records("rule_hit") if row["ruleId"] == "environment-prerequisite"]
+        request = pending["request"]
+        assert hit["cause"] == request and hit["next"] == "ask-owner-for-access"
+        env_id = hit["itemId"]
+        if arm in {"repeat", "enabled", "relabel"}:
+            run.step()
+            (again,) = frontdoor.state(product)["pendingRequests"]
+            assert again["request"] == request
+        if arm in {"field", "enabled"}:
+            monkeypatch.setattr(frontdoor, "spawn", frontdoor.state)
+            frontdoor.relay_answer(product, request, replyId=arm, selections=[dict(groupId="round", optionId=arm)])
+        assert run.run().state == "C", run.store.records("lead2_fault")
+        state = frontdoor.state(product)
+        fields = state["releaseNotes"]["ownerFieldChecks"]
+        hits = [row for _, _, row in run.store.records("rule_hit") if row["ruleId"] == "environment-prerequisite"]
+        assert [row["itemId"] for row in hits] == [env_id]
+        if arm == "enabled":
+            (proof,) = [row for _, _, row in run.store.records("lead2_builder_proof") if row.get("item") == env_id]
+            assert proof["status"] == "proven"
+            assert env_id not in fields
+        else:
+            assert fields[env_id]["observable"] == env_check
+        if arm in {"field", "enabled"}:
+            assert not state["pendingRequests"]
+        if arm != "alone":
+            assert env_id != plan_id and plan_id not in fields
 
 
 def _coat_qa(question):

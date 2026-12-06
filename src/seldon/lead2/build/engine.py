@@ -40,9 +40,10 @@ def step(store, spec, provider, user):
     dropped = build_exit.owner_items(store, snapshot.revision, "drop")
     limits = loop.limits(store, snapshot.revision)
     held = environment.held(store, snapshot.revision)
+    env_items = {row["id"] for row in last.get("remaining", ()) if row.get("status") == items.ENV}
     directions = {row["source"]: row for _, _, row in store.records("lead2_build_direction")}
     local = {key: check for key, check in build_exit.remaining(last).items()
-             if key not in fields and key not in dropped and key not in limits and key not in held}
+             if key not in fields and key not in dropped and key not in limits and key not in held | env_items}
     repairs = {ref: row for ref, _, row in store.records("lead2_walk_repair") if ref not in last.get("feedback", [])}
     if last and not repairs and build_exit.offer(store, snapshot.revision, cursor.leadReturn, last, local, directions):
         return

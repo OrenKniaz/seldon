@@ -102,12 +102,13 @@ def _returned(store, spec, source, answer, session=None):
     graph = spec.snapshot(revision).graph
     trace = _legacy_trace(graph, workspace, candidate, answer, last, selected)
     assigned = execution.get("workIds", {})
-    verified, discovered = items.normalise(store, graph, answer, assigned)
+    verified = items.normalise(store, graph, answer, assigned)
     outcome = answer["outcome"]
     worked = {row["id"]: row for row in answer["worked"] if row["id"] in assigned}
     repeats = {row["id"]: " ".join(filter(None, (row["reason"], row["owner_need"])))
                for row in answer["retry"] if not row["different"] and row["id"] in worked}
     remaining = {row["id"]: row for row in answer["remaining"]}
+    environment_items = [row for row in remaining.values() if row.get("status") == items.ENV]
     if outcome != "done":
         remaining = {**{row["id"]: row for row in last.get("remaining", ()) if row["id"] not in worked},
                      **remaining}
@@ -129,9 +130,8 @@ def _returned(store, spec, source, answer, session=None):
         if outcome == "partial":
             loop.round_result(store, revision, "build-partial", source, worked.keys() | remaining.keys(),
                               verified - remaining.keys(), changed=changed)
-    for row in answer["remaining"]:
-        if row.get("status") == items.ENV and (row["id"] in worked or row["id"] in discovered):
-            environment.offer(store, revision, row)
+    for row in environment_items:
+        environment.offer(store, revision, row)
     fields = _fields_for(plan, last, answer) | owner_items(store, revision, "field")
     body = {
         "candidate": candidate,
