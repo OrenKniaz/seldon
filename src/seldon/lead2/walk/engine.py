@@ -49,20 +49,22 @@ def step(store, spec, provider, user):
                 chat.pause_run(store, str(error))
             return
     items = [row for row in notes["items"] if row["repair"]]
-    escalated = loop.exhausted(store, run["revision"], (row["id"] for row in items))
-    if (loop.stagnant(store, run["revision"], "repair") or loop.stagnant(store, run["revision"], "hunt")):
-        escalated.update(row["id"] for row in items)
-    automatic = [row["id"] for row in items if row["id"] not in escalated]
+    history = loop.history(store, run["revision"], (row["id"] for row in items), work=True)
+    directions = loop.work_directions(store, run["revision"])
+    boundary = directions[-1][0] if directions else None
+    stalls_ids = loop.stagnant(store, run["revision"], "work", boundary) or set()
+    continued = {key for _, row in directions for key in row.get("threshold", ())}
+    capped = {key for key, tries in history.items() if len(tries) >= loop.ROUTE_AFTER and key not in continued}
+    assigned = {key for _, _, repair in store.records("lead2_walk_repair") for key in repair["defects"]}
+    escalated = assigned & history.keys() & (capped | stalls_ids)
+    automatic = history.keys() - escalated
     if automatic:
         return _repair(store, run, items, automatic)
     if escalated:
-        options = chat.options(
-            ("release-notes", "Take them as release notes", "Carry the unresolved findings to release review."),
-            ("stop", "Stop", "End with the current build."),
-        )
+        options = loop.work_options(history.values(), "fix-now", "release-notes")
         return _offer(store, run, notes, gate=REPAIR_DECISION, options=options,
                       question="The earlier attempts left these findings open. What should happen now?",
-                      repair_ids=sorted(escalated))
+                      repair_ids=sorted(escalated), threshold=sorted(capped & escalated))
     if cursor.state == "C":
         return _offer(store, run, notes)
     advance(store, "proved" if run["final"] else "continue", target)
@@ -96,7 +98,7 @@ def _walk(store, snapshot, provider, target, request):
     return lean_proof.walk(store, snapshot, provider, target, request, last, stories, plan, prior)
 
 
-def _repair(store, run, targets, ids, direction=""):
+def _repair(store, run, targets, ids, direction="", *, threshold=None):
     with store.transaction():
         prior = store.read(run["target"]).get("prior")
         at_release = store.cursor().state == "C"
@@ -107,6 +109,7 @@ def _repair(store, run, targets, ids, direction=""):
         promises = {p for row in items for p in store.read(row["observation"]).get("promises", ())}
         ref = store.record("lead2_walk_repair", {
             "target": run["target"], "revision": run["revision"], "prior": prior, "defects": [row["id"] for row in items],
+            **({"threshold": threshold} if threshold is not None else {}),
             "stories": sorted({story for row in items for story in row["stories"]}),
             "observations": {row["id"]: row["observation"] for row in items},
             "candidate": run["candidate"],
@@ -117,7 +120,8 @@ def _repair(store, run, targets, ids, direction=""):
             advance(store, "repair", ref)
         advance(store, "repair", ref)
 
-def _offer(store, run, notes, gate="C", options=None, question="How should we continue?", repair_ids=None):
+def _offer(store, run, notes, gate="C", options=None, question="How should we continue?",
+           repair_ids=None, threshold=None):
     choices = options or chat.options(
         (chat.APPROVE, "Accept this build", "Accept the walked build with these release notes."),
         (chat.CHANGE, "Change the app", "Describe what should change."),
@@ -129,12 +133,10 @@ def _offer(store, run, notes, gate="C", options=None, question="How should we co
         ]
     frames = filmstrip.frames(store, run) if gate == "C" and owner_cards.enabled_for(store) else []
     groups = [chat.group(chat.ROUND, question, choices), *filmstrip.groups(frames)]
-    bound_findings = {"repairIds": repair_ids} if repair_ids else {}
+    bound_findings = {"repairIds": repair_ids, "threshold": threshold or []} if repair_ids else {}
     proposal = release_proposal(store, run, notes)
     if repair_ids:
-        history_ids = (set(repair_ids) | loop.stagnant(store, run["revision"], "repair")
-                       | loop.stagnant(store, run["revision"], "hunt"))
-        proposal = loop.owner_history(store, run["revision"], history_ids, proposal)
+        proposal = loop.owner_history(store, run["revision"], repair_ids, proposal, work=True)
     chat.request(store, gate, run["revision"], groups,
                  proposal=proposal, summary="Release notes",
                  candidate=run["candidate"], walk=run["ref"], release=notes["ref"],
@@ -238,12 +240,13 @@ def _reply(store, spec, provider, user, ref):
                 store.record("lead2_repair_disposition", {
                     "revision": run["revision"], "findings": ids, "ownerReply": raw,
                 })
+            elif picked == "field":
+                loop.defer(store, run["revision"], raw,
+                           {row["id"]: row["text"] for row in notes["items"] if row["id"] in ids}, field=True)
             elif picked == "fix-now":
-                eligible = set(ids) - loop.exhausted(store, run["revision"], ids)
-                if eligible:
-                    _repair(store, run, notes["items"], eligible, text)
+                _repair(store, run, notes["items"], ids, text, threshold=subject.get("threshold", []))
             else:
-                _offer(store, run, notes, gate=REPAIR_DECISION, repair_ids=ids,
+                _offer(store, run, notes, gate=REPAIR_DECISION, repair_ids=ids, threshold=subject.get("threshold"),
                        options=item["ask"]["groups"][0]["options"],
                        question="How should Seldon handle these findings?")
         elif picked == chat.APPROVE and item["gate"] == "C" and not text:

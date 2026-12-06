@@ -5,7 +5,7 @@ from dataclasses import replace
 from seldon.shared import decisions, inference
 from . import build_brief, build_exit
 from .build_walk import _walk
-from seldon.lead2.common import chat
+from seldon.lead2.common import chat, repeated_work as loop
 from seldon.lead2.common.views import changed_promises
 
 
@@ -102,15 +102,14 @@ def _task(store, provider, last, snapshot, fields, deferred, new_spec, change, p
     source = store.cursor().leadReturn
     blocked = last["outcome"] == "blocked"
     if advice := directions.get(source):
-        if advice.get("disposition") in {"field", "drop"}:
+        if advice.get("disposition") in {"field", "drop", "report"}:
             return local, ""
         ids, words = local.keys() & advice["ids"] or local.keys(), advice["work"]
         return {key: f"{check}\n{words}" if words and key in ids else check
                 for key, check in local.items()}, words if not local else ""
-    remaining = build_exit.remaining(last)
     scope_unacknowledged = blocked and last["acknowledged"] != last["revision"]
-    repeated = (scope_unacknowledged or not remaining
-                and build_exit.same_remaining(store, last, directions, revision=snapshot.revision))
+    boundary = next((ref for ref, _, _ in reversed(store.records("lead2_build_direction"))), None)
+    repeated = scope_unacknowledged or loop.stagnant(store, snapshot.revision, "work", boundary) is not None
     if repeated:
         settings = store.records("provider_setup")
         if settings and int(settings[-1][0][1:]) > int(source[1:]):

@@ -13,7 +13,9 @@ Use ready_delivery_id only for a chosen intermediate delivery you judge ready fo
 Leave it empty on other returns.
 Give each remaining item its Plan work ID or the finding ID assigned by Repair. If your own label helps,
 link it to its shown plan_id. For a new item, give it a stable ID and leave plan_id empty.
-Use status in_progress with the next material approach in reason, or cannot_complete with the reason.
+In worked, report only assigned IDs you worked on, what you tried or changed, and whether you changed product files for that ID.
+For work with earlier attempts, say in retry whether this approach is materially different, and why.
+Use status in_progress with the next approach in reason, or cannot_complete with the reason.
 Use blocked_by with the dependency ID and why it prevents progress. Use built_unverified_env only after
 implementation. Name what is missing in reason, the exact enable/connect action in owner_action, and one
 item-specific verification command as executable and arguments. Use verified for plan IDs you actually

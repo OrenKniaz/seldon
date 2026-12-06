@@ -30,36 +30,29 @@ def owner_items(store, revision, disposition):
     return items
 
 
-def same_remaining(store, report, answered=(), *, revision=None):
-    ids = remaining(report).keys()
-    rounds = [row for ref, _, row in store.records("lead2_return")[-loop.ROUTE_AFTER:] if ref not in answered]
-    return loop.repeated_rounds(rounds, lambda row: row["outcome"] == report["outcome"]
-                           and (revision is None or row["revision"] == revision) and remaining(row).keys() == ids)
-
-
 def offer(store, revision, source, report, local, answered):
     if report["revision"] != revision or report["outcome"] == "done" and not local:
         return False
     needs = prerequisites(report)
     blockers = {row["id"]: row for row in report.get("remaining", ()) if row.get("status") == items.BLOCKED}
-    capped = loop.exhausted(store, revision, local)
-    boundary = next((ref for ref, _, row in reversed(store.records("lead2_build_direction"))
-                     if row.get("revision") == revision), None)
-    rounds = loop.stagnant(store, revision, report.get("loopPhase", "build"), boundary)
-    affected = (local.keys() & (needs.keys() | blockers.keys())) | capped
-    if rounds:
-        affected |= local.keys()
+    history = loop.history(store, revision, local, work=True)
+    directions = loop.work_directions(store, revision)
+    prior = {key for _, row in directions for key in row.get("threshold", ())}
+    capped = {key for key, tries in history.items() if len(tries) >= loop.ROUTE_AFTER and key not in prior}
+    boundary = directions[-1][0] if directions else None
+    rounds = loop.stagnant(store, revision, "work", boundary) or set()
+    guard = local.keys() & (set(report.get("repeats", ())) | rounds | capped)
+    guard = {key for key in guard if history[key]}
+    affected = guard | local.keys() & needs.keys() | {key for key in blockers.keys() & local if history[key]}
     if source in answered:
-        affected -= set(answered[source]["ids"]) - capped
+        affected -= set(answered[source]["ids"])
     if not affected:
         return False
-    choices = chat.options(
-        ("field", "Make it an owner check at C", "Continue and show the listed work as unverified at C."),
+    choices = (loop.work_options(history[key] for key in affected) if guard & affected else chat.options(
+        ("provide", "I'll provide it, then continue", "Pause until the builder can do the listed work."),
+        ("field", "Make it an owner check at C", "Continue with this item unverified."),
         ("drop", "Drop it from this delivery", "Continue and disclose the exclusions at C."),
-    )
-    if not capped & affected:
-        choices[:0] = chat.options(("provide", "I'll provide it, then continue",
-                                    "Pause. Resume when the builder can do the listed work."))
+    ))
     question = "How should we handle this unfinished build work?"
     labels = {ref: row["label"] for ref, _, row in store.records(items.ITEM)}
     lines = []
@@ -73,8 +66,8 @@ def offer(store, revision, source, report, local, answered):
             text += f" — Blocked by {dependency}{label}. {blocker['reason']}"
         lines.append(text)
     chat.request(store, GATE, revision, [chat.group(chat.ROUND, question, choices)],
-                 proposal=loop.owner_history(store, revision, affected | rounds, "\n".join(lines)),
-                 summary=question, source=source, work_ids=sorted(affected))
+                 proposal=loop.owner_history(store, revision, affected, "\n".join(lines), work=True),
+                 summary=question, source=source, work_ids=sorted(affected), threshold=sorted(capped & affected))
     return True
 
 
@@ -85,7 +78,7 @@ def answer(store, spec, provider, ref, item, reply, words, choices):
     text = chat.reply_text(reply, choices)
     if picked == "other":
         options = item["ask"]["groups"][0]["options"]
-        if not loop.exhausted(store, subject["lead2_revision"], ids):
+        if not any(row["id"] == "continue" for row in options):
             options += chat.options(("continue", "Follow the owner's instructions", "Apply an alternative."))
         direction = loop.owner_direction(store, provider, "LEAD2-BUILD-DIRECTION", options, text,
                                     work_ids=ids, **{"Unfinished work": item["ask"]["proposal"]})
@@ -112,9 +105,15 @@ def answer(store, spec, provider, ref, item, reply, words, choices):
         else:
             raw = store.record("user_words", {**reply, "words": words, "origin": item["origin"]})
             work = text or ("The owner asked to retry after providing the prerequisite." if paused else "")
+            if picked in {"report", "field"}:
+                report = store.read(subject["source"])
+                checks = remaining(report)
+                loop.defer(store, revision, raw, {key: report.get("repeats", {}).get(key) or checks[key]
+                                                 for key in ids}, field=picked == "field")
             store.record("lead2_build_direction", {
                 "source": subject["source"], "revision": revision, "reply": raw,
                 "disposition": picked, "ids": ids, "work": work,
+                "threshold": sorted(set(ids) & set(subject.get("threshold", ()))),
             })
             store.cursor(replace(cursor, decision=None, failure=pause_reason))
     if paused or picked == "clarify":

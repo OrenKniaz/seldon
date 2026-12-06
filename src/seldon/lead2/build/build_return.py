@@ -103,28 +103,32 @@ def _returned(store, spec, source, answer, session=None):
     trace = _legacy_trace(graph, workspace, candidate, answer, last, selected)
     assigned = execution.get("workIds", {})
     verified = items.normalise(store, graph, answer, assigned)
-    statuses = {row["id"]: row for row in answer["remaining"] if "status" in row}
-    outcome = "partial" if statuses else answer["outcome"]
-    demo = execution.get("offeredDemo")
-    if outcome != "partial" or answer.get("ready_delivery_id") != demo:
+    outcome = answer["outcome"]
+    worked = {row["id"]: row for row in answer["worked"] if row["id"] in assigned}
+    repeats = {row["id"]: " ".join(filter(None, (row["reason"], row["owner_need"])))
+               for row in answer["retry"] if not row["different"] and row["id"] in worked}
+    remaining = {row["id"]: row for row in answer["remaining"]}
+    if outcome != "done":
+        remaining = {**{row["id"]: row for row in last.get("remaining", ()) if row["id"] not in worked},
+                     **remaining}
+    for key in repeats.keys() - remaining.keys():
+        remaining[key] = {"id": key, "check": assigned[key]}
+    answer["remaining"] = list(remaining.values())
+    demo = execution.get("offeredDemo") if outcome == "partial" else None
+    if answer.get("ready_delivery_id") != demo:
         demo = None
-    remaining = {row["id"]: row["check"] for row in answer["remaining"] if row["id"]}
-    declined = {row["id"] for row in answer.get("cannot_complete", ())}
-    reported_limits = declined | {row["id"] for row in answer.get("retry", ()) if row["different"] is False}
-    tried = {key: " ".join(filter(None, (answer["note"], trace["fixes"].get(key, {}).get("cause"))))
-             for key in remaining.keys() | assigned.keys() | selected | declined}
-    unresolved = {key: assigned[key] for key in assigned.keys() & reported_limits}
-    unresolved.update({key: "Pending independent recheck: " + assigned[key]
-                       for key in (selected & assigned.keys()) - reported_limits})
-    limited = (loop.record(store, revision, source, tried, answer, tried=tried, failed=unresolved | remaining,
-                           statuses=statuses)
-               if not store.read(source).get("interrupted") else set())
-    continuing_repair = last.get("loopPhase") == "repair" and last["outcome"] != "done"
-    phase = "repair" if selected or continuing_repair else "build"
-    if statuses or verified:
-        loop.round_result(store, revision, phase, source, statuses or assigned, verified - remaining.keys())
+    if not store.read(source).get("interrupted"):
+        changed = (candidate != cursor.candidate and
+                   gitwork.git(workspace, "rev-parse", f"{candidate}^{{tree}}") !=
+                   gitwork.git(workspace, "rev-parse", f"{cursor.candidate}^{{tree}}"))
+        explicit = [dict(id=key, reason=row["reason"], owner_need=row["owner_action"], environment_bound=False)
+                    for key, row in remaining.items() if row.get("status") == items.LIMIT and key in worked]
+        loop.record(store, revision, source, worked, {**answer, "cannot_complete": explicit}, tried={key: row["change"] for key, row in worked.items()},
+                    failed={key: row["check"] for key, row in remaining.items()},
+                    changed_work={key for key, row in worked.items() if changed and row["changed"]})
+        loop.round_result(store, revision, "work", source, assigned, verified - remaining.keys(), changed=changed)
     for row in answer["remaining"]:
-        if row.get("status") == items.ENV:
+        if row.get("status") == items.ENV and row["id"] in worked:
             environment.offer(store, revision, row)
     fields = _fields_for(plan, last, answer) | owner_items(store, revision, "field")
     body = {
@@ -134,12 +138,10 @@ def _returned(store, spec, source, answer, session=None):
         "revision": revision,
         "acknowledged": acknowledged,
         "outcome": outcome,
-        "loopSource": source,
-        "loopPhase": phase,
+        "repeats": repeats,
         "note": answer["note"],
         "field_checks": [{"id": key, **row} for key, row in fields.items()],
         "remaining": answer["remaining"],
-        **({"limited": sorted(limited)} if limited else {}),
         **({"prerequisites": answer["prerequisites"]} if answer.get("prerequisites") else {}),
         "demo": demo,
         "repairs": delivered or (last.get("repairs", []) if last.get("outcome") != "done" else []),

@@ -40,11 +40,11 @@ def step(store, spec, provider, user):
     dropped = build_exit.owner_items(store, snapshot.revision, "drop")
     limits = loop.limits(store, snapshot.revision)
     held = environment.held(store, snapshot.revision)
-    environment_ids = {row["id"] for row in last.get("remaining", ()) if row.get("status") == items.ENV}
     directions = {row["source"]: row for _, _, row in store.records("lead2_build_direction")}
     local = {key: check for key, check in build_exit.remaining(last).items()
-             if key not in fields and key not in dropped and key not in limits and key not in held | environment_ids}
-    if last and build_exit.offer(store, snapshot.revision, cursor.leadReturn, last, local, directions):
+             if key not in fields and key not in dropped and key not in limits and key not in held}
+    repairs = {ref: row for ref, _, row in store.records("lead2_walk_repair") if ref not in last.get("feedback", [])}
+    if last and not repairs and build_exit.offer(store, snapshot.revision, cursor.leadReturn, last, local, directions):
         return
     if last:
         from seldon.lead2.walk import builder_proof
@@ -60,36 +60,33 @@ def step(store, spec, provider, user):
     elif gitwork.git(workspace, "rev-parse", "HEAD") != cursor.candidate:
         gitwork.checkout(workspace, cursor.candidate)
     before = spec.snapshot(last.get("acknowledged") or spec.pins()["B"])
-    repairs = {
-        ref: row for ref, _, row in store.records("lead2_walk_repair") if ref not in last.get("feedback", [])
-    }
-    if repairs:
-        session = None
+    session = None if repairs else session
     offered = {row["demo"] for _, _, row in store.records("lead2_walk_target")}
     points = store.records("lead2_demo_point")
     demo = next((ref for ref, _, _ in points if ref not in offered), None)
     done = last.get("outcome") == "done"
     if demo and not repairs and not done:
         return _walk(store, store.read(demo).get("return", cursor.leadReturn), demo)
-    open_ids = build_exit.remaining(last).keys()
-    if not (done or local or repairs or new_spec) and (last.get("limited") or open_ids & (limits.keys() | environment_ids)):
+    if not (done or local or repairs or new_spec) and build_exit.remaining(last):
         return _walk(store, cursor.leadReturn, None, last.get("repairs", []), change, field_only=cursor.leadReturn)
     later = delivery_after(order, points[-1][2]) if last.get("demo") and points else None
     work, direction = {}, ""
-    if last and not done:
+    if repairs:
+        work = local
+    elif last and (local or not done):
         routed = _task(store, provider, last, snapshot, fields, deferred_fields(plan), new_spec, change, plan,
                        local, directions)
         if routed is None:
             return
         work, direction = routed
-    task = _work_text(work)
+    task = "\n".join(f"{key}: {check}" for key, check in work.items())
     if later:
         task = "\n".join(filter(None, (f"Complete {later} · {order[later]}.", task)))
     ordered_ids = list(order)
     shown = {ordered_ids[delivery_index(order, row) - 1] for _, _, row in points}
     next_demo = _next_delivery(demos, shown)
     offered_demo = next_demo if next_demo and next_demo != ordered_ids[-1] and not (repairs or change) else None
-    if done and not (later or repairs or new_spec) and snapshot.revision == before.revision:
+    if done and not (local or later or repairs or new_spec) and snapshot.revision == before.revision:
         with store.transaction():
             if spec.snapshot().revision == snapshot.revision and not _scope_question(store, spec):
                 _walk(store, cursor.leadReturn, None, last.get("repairs", []), change)
@@ -169,9 +166,15 @@ def step(store, spec, provider, user):
         facts["Accepted revision"] = snapshot.revision
         facts["Agreed outcomes by change"] = Delta(spec.snapshot(base["lead2_revision"]).graph,
                                                    snapshot.graph).promises()
-    work_ids = local | {key: row["reason"] for repair in facts.get("Repair records", {}).values()
+    work_ids = work | {key: row["reason"] for repair in facts.get("Repair records", {}).values()
                         for key, row in repair["findings"].items()}
-    prompt, facts = loop.brief(store, snapshot.revision, work_ids, prompt, facts)
+    if not last or later or new_spec:
+        work_ids = items.catalog(snapshot.graph) | work_ids
+    work_ids = {key: check for key, check in work_ids.items() if key not in held | limits.keys() | dropped.keys()}
+    facts["Assigned work IDs"] = list(work_ids)
+    earlier = loop.context(store, snapshot.revision, work_ids, work=True)
+    if earlier:
+        facts["Earlier attempts"] = earlier
     question = build_brief.question("WORK", schema, prompt, **facts)
     question["execution"] = {
         "cwd": str(workspace),
@@ -197,7 +200,3 @@ def step(store, spec, provider, user):
             source = store.record("answer", {"attempt": attempt, "answer": answer, "interrupted": True})
             _returned(store, spec, source, answer, error.session)
             store.record("attempt_end", {"attempt": attempt, "result": source})
-
-
-def _work_text(work):
-    return "\n".join(f"{key}: {check}" for key, check in work.items())

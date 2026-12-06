@@ -1,6 +1,5 @@
 """C9/R15: bind builder work labels to stable plan IDs and route typed statuses."""
 
-from seldon.lead2.common import repeated_work as loop
 from .build_brief import promise_refs
 
 ENV = "built_unverified_env"
@@ -26,6 +25,11 @@ def normalise(store, graph, answer, assigned):
     aliases = promise_refs(graph)
     plan = known(store, graph)
     remembered = {row["label"]: ref for ref, _, row in store.records(ITEM)}
+    def remember(label, check):
+        if label not in remembered:
+            remembered[label] = store.record(ITEM, {"label": label, "check": check})
+        return remembered[label]
+
     ids = {}
     rows = answer["remaining"]
     for row in rows:
@@ -34,10 +38,7 @@ def normalise(store, graph, answer, assigned):
         if key not in plan:
             key = aliases.get(label, label)
         if key not in plan and key not in assigned and typed(row):
-            key = remembered.get(label)
-            if key is None:
-                key = store.record(ITEM, {"label": label, "check": row["check"]})
-                remembered[label] = key
+            key = remember(label, row["check"])
         ids[label] = key
 
     for row in rows:
@@ -45,10 +46,7 @@ def normalise(store, graph, answer, assigned):
         if row.get("status") == BLOCKED and dependency and dependency not in ids:
             key = aliases.get(dependency, dependency)
             if key not in plan and key not in assigned:
-                key = remembered.get(dependency)
-                if key is None:
-                    key = store.record(ITEM, {"label": dependency, "check": row["reason"] or dependency})
-                    remembered[dependency] = key
+                key = remember(dependency, row["reason"] or dependency)
             ids[dependency] = key
 
     def canonical(key):
@@ -59,14 +57,6 @@ def normalise(store, graph, answer, assigned):
         if typed(row) else {"id": canonical(row["id"]), "check": row["check"]}
         for row in rows
     ]
-    for field in loop.RETURN_FIELDS:
+    for field in ("retry", "worked"):
         answer[field] = [{**row, "id": canonical(row["id"])} for row in answer.get(field, ())]
-    for row in answer["remaining"]:
-        if row.get("status") == LIMIT:
-            answer["cannot_complete"].append(dict(id=row["id"], reason=row["reason"],
-                                                 owner_need=row["owner_action"], environment_bound=False))
-        elif (row.get("status") == "in_progress" and row["reason"]
-              and not any(decision["id"] == row["id"] for decision in answer["retry"])):
-            answer["retry"].append(dict(id=row["id"], reason=row["reason"], different=True,
-                                       owner_need="", environment_bound=False))
     return set(map(canonical, answer.get("verified", ()))) & known(store, graph).keys()

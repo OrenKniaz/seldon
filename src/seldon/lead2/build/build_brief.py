@@ -16,7 +16,8 @@ BOOLEAN = {"type": "boolean"}
 
 
 WORK = obj(
-    **RETURN_FIELDS,
+    retry=RETURN_FIELDS["retry"],
+    worked=array(obj(id=TEXT, change=TEXT, changed=BOOLEAN)),
     outcome=choice("done", "partial", "blocked"),
     note=TEXT,
     acknowledged=BOOLEAN,

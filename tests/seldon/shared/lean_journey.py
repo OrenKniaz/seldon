@@ -16,7 +16,9 @@ def lean_journey(tmp_path, monkeypatch, case):
     lean = case
     related = case == "related"
     overlap = case == "hunt-overlap"
-    repair_case = related or case == "unrelated" or overlap
+    stagnant = case == "fresh-after-stalls"
+    repair_case = related or case == "unrelated" or overlap or stagnant
+    required = []
     checker_attempts, hunts = [], []
     product = tmp_path / "product"
     builds = []
@@ -55,8 +57,8 @@ def lean_journey(tmp_path, monkeypatch, case):
             elif kind == "REVIEW":
                 answer = dict(reason="Review the two features.", findings="Two features are covered.")
             elif kind == "LEAD2-REQUIRED-PROOF":
-                answer = dict(required=[ref for ref, row in facts["Promises"].items()
-                                        if row["result"] == "Current count"])
+                required[:] = [ref for ref, row in facts["Promises"].items() if row["result"] == "Current count"]
+                answer = dict(required=required)
             elif kind == "LEAD2-LEAN-CHECK":
                 workspace = Path(execution["walk"])
                 (ref, promise), = facts["Required promises"].items()
@@ -123,18 +125,35 @@ def lean_journey(tmp_path, monkeypatch, case):
                     assert execution["session"] is None
                     assert facts["Repair records"]
                 builds.append(workspace)
+                if stagnant and 2 <= len(builds) <= 4:
+                    return json.dumps(dict(outcome="done", acknowledged=True, verified=required,
+                        worked=[dict(id=key, change="Reproduced the same failed count")
+                                for key in execution["workIds"]],
+                        note="Reproduced the same failed count.")), "repairer"
+                if stagnant and len(builds) == 5:
+                    assert any(row["reason"] == "Count is lost on export-again."
+                               for batch in facts["Repair records"].values() for row in batch["findings"].values())
+                    for name in ("reopen", "switch", "resume", "export-again"):
+                        (workspace / f"{name}.txt").write_text("15", encoding="utf-8")
                 if case == "repair-limit" and len(builds) == 3:
                     (key,) = facts["Earlier attempts"]
                     assert "Tried alternate fixture" in facts["Earlier attempts"][key][0]["tried"]
-                    return json.dumps(dict(outcome="done", acknowledged=True, retry=[dict(id=key,
+                    return json.dumps(dict(outcome="done", acknowledged=True,
+                        worked=[dict(id=key, change="Tried a clean service")], retry=[dict(id=key,
                         different=False, reason="Repeated save requires an unavailable service.",
                         owner_need="Supply an isolated service.", environment_bound=False)])), "repairer"
                 if case == "repair-limit" and len(builds) == 2:
                     return json.dumps(dict(outcome="done", acknowledged=True,
-                                           note="Tried alternate fixture without success.")), "repairer"
+                                           note="Tried alternate fixture without success.",
+                                           worked=[dict(id=key, change="Tried alternate fixture")
+                                                   for key in execution["workIds"]])), "repairer"
                 (workspace / "export.txt").write_text("ready", encoding="utf-8")
                 (workspace / "probe.txt").write_text("ready", encoding="utf-8")
-                answer = dict(outcome="done", note="Board and export are ready.", acknowledged=True)
+                answer = dict(outcome="done", note="Board and export are ready.", acknowledged=True,
+                              worked=[dict(id=key, change=(f"Tried reopen fixture {len(builds)}."
+                                                          if case.startswith("hunt-") and len(builds) > 1
+                                                          else "Board and export are ready"))
+                                      for key in execution["workIds"]])
                 (workspace / "board.txt").write_text("15", encoding="utf-8")
                 (workspace / "stub-app.cjs").write_text(
                     "const assert = require('node:assert/strict');\n"
@@ -204,7 +223,7 @@ def lean_journey(tmp_path, monkeypatch, case):
                                 owner_need="Check the venue display on site.", environment_bound=True)]
                     else:
                         (key,) = facts["Earlier attempts"]
-                        assert "Board and export are ready" in facts["Earlier attempts"][key][0]["tried"]
+                        assert facts["Earlier attempts"][key][-1]["tried"] == f"Tried reopen fixture {len(builds)}."
                         answer["retry"] = [dict(id=key, different=case == "hunt-repeat",
                                                reason="Reopen needs a saved fixture.",
                                                owner_need="Provide the saved fixture.", environment_bound=True)]
@@ -217,7 +236,10 @@ def lean_journey(tmp_path, monkeypatch, case):
                         "console.log(seen); process.exit(seen === '15' ? 0 : 1);\n", encoding="utf-8")
                     earlier = list(facts.get("Earlier findings", {}))
                     for key in earlier:
-                        assert facts["Replay results"][key] == "passed"
+                        if stagnant and facts["Earlier findings"][key] != "Export stays ready.":
+                            assert facts["Replay results"][key] == "failed"
+                        else:
+                            assert facts["Replay results"][key] == "passed"
                     answer["probes"] = [dict(executable="node", arguments=[script], files=[script],
                         reason=f"Count is lost on {name}.", expected="15", observed="0",
                         actions=[name], promises=[], severity="Major", related_findings=earlier[:1] if related else [])]
@@ -247,6 +269,10 @@ def lean_journey(tmp_path, monkeypatch, case):
             return json.dumps(answer), None
 
     def user(item):
+        if case == "repair-limit" and item["gate"] == "Unfinished build work":
+            assert "Supply an isolated service" in item["ask"]["proposal"]
+            return dict(request=item["request"], replyId="report-repair", selections=[
+                dict(groupId="round", optionId="report")])
         if item["gate"] in {"C", "Related findings", "Repeated work"}:
             raise Waiting()
         return dict(request=item["request"], replyId=item["gate"], selections=[
@@ -296,12 +322,12 @@ def lean_journey(tmp_path, monkeypatch, case):
             assert end.state == "C"
         else:
             assert end.state == "L2-WALK" and offer["gate"] == "Related findings"
-            assert [row["id"] for row in offer["ask"]["groups"][0]["options"]] == [
-                "release-notes", "stop", "other"]
+            assert {row["id"] for row in offer["ask"]["groups"][0]["options"]} == {
+                "release-notes", "fix-now", "field", "other"}
         if offer["gate"] == "Related findings":
             if case == "hunt-repeat":
-                assert len(builds) == 3 and len(hunts) == 2
-                assert "Attempt 3" in offer["ask"]["proposal"] and "Reopen needs a saved fixture." in (
+                assert len(builds) == 4 and len(hunts) >= 2
+                assert "Attempt 3" in offer["ask"]["proposal"] and "Tried reopen fixture 4." in (
                     offer["ask"]["proposal"])
             def take_notes(item):
                 if item["gate"] == "C":
@@ -313,7 +339,7 @@ def lean_journey(tmp_path, monkeypatch, case):
             with closing(Run.reopen(product, provider, take_notes)) as resumed:
                 assert resumed.run().state == "C"
                 if case == "hunt-repeat":
-                    assert len(builds) == 3 and len(hunts) == 2
+                    assert len(builds) == 4 and len(hunts) >= 2
         state = frontdoor.state(product)
         notes = state["releaseNotes"]
         required, = notes["requiredPromises"].values()
@@ -324,7 +350,7 @@ def lean_journey(tmp_path, monkeypatch, case):
         assert notes["runnerKit"]["blank"]["status"] == ("failed" if case == "bad-creation" else "proven")
         assert notes["builderTest"]["status"] == "proven"
         assert notes["builderTest"]["candidate"] == state["releaseNotes"]["candidate"]
-        assert notes["recommendAccept"] == (case in {"good", "unrelated", "related", "hunt-overlap"})
+        assert notes["recommendAccept"] == (case in {"good", "unrelated", "related", "hunt-overlap", "fresh-after-stalls"})
         assert "Should the board retain the last filter?" in state["waitingFor"]["ask"]["proposal"]
         if repair_case:
             assert len(builds) == 5
