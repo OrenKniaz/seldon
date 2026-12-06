@@ -239,8 +239,7 @@ def codex_command(setup, config, folder, worker, session, images):
 
 
 def codex_usage(output):
-    totals = {}
-    for line in output.splitlines():
+    for line in reversed(output.splitlines()):
         if '"turn.completed"' not in line:
             continue
         try:
@@ -248,9 +247,18 @@ def codex_usage(output):
         except ValueError:
             continue
         if isinstance(event, dict) and event.get("type") == "turn.completed" and (usage := event.get("usage")):
-            for key in ("input_tokens", "cached_input_tokens", "output_tokens"):
-                totals[key] = totals.get(key, 0) + (usage.get(key) or 0)
-    return totals or None
+            return usage
+    return None
+
+
+def codex_delta(total, baseline):
+    if total is None or baseline is None:
+        return None
+    usage = {key: (total.get(key) or 0) - (baseline.get(key) or 0)
+             for key in ("input_tokens", "cached_input_tokens", "output_tokens")}
+    if min(usage.values()) < 0 or usage["cached_input_tokens"] > usage["input_tokens"]:
+        return None
+    return usage
 
 
 NATIVE = {"codex": types.SimpleNamespace(command=codex_command, prompt=lambda images: "",
@@ -400,7 +408,7 @@ class Provider:
             Path(evidence).mkdir(parents=True, exist_ok=True)
             temp["SELDON_EVIDENCE_DIR"] = evidence
         previous = question["execution"].get("session")
-        baseline = codex_total(previous) if silence is not None and name == "codex" else None
+        baseline = codex_total(previous) if name == "codex" and previous else {}
         def launch(command):
             return execute(command, invocation["cwd"], invocation["timeout"], folder / "prompt.txt",
                            env=desktop.environment(temp), output_dir=folder,
@@ -434,16 +442,16 @@ class Provider:
         if fallback:
             receipt["reasoningSummaryFallback"] = {**fallback, "command": command}
             receipt["seconds"] += fallback["seconds"]
-        if used := native.usage(output):
+        total = native.usage(output)
+        used = codex_delta(total, baseline) if name == "codex" else total
+        if used:
             receipt["usage"] = used
         if name == "copilot" and (billing := copilot.billing(output)):
             receipt["nativeUsage"] = billing
         if silence is not None:
-            total = codex_total(session or previous) if name == "codex" else None
-            used = total if name == "codex" else receipt.get("usage")
-            fresh = fresh_tokens(used) if used and (name != "codex" or not previous or baseline) else None
-            if fresh is not None and baseline:
-                fresh = fresh - fresh_tokens(baseline)
+            if name == "codex" and total is None:
+                used = codex_delta(codex_total(session or previous), baseline)
+            fresh = fresh_tokens(used) if used else None
             receipt.update(silenceWindow=silence, frozen=result["timedOut"],
                            freshPlusOutputTokens=fresh if fresh is None or fresh >= 0 else None)
         staging = folder / "result.tmp"

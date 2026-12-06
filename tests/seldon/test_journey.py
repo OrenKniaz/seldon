@@ -287,6 +287,70 @@ def test_provider_works_without_disturbing_desktop(tmp_path, monkeypatch, provid
 
 
 @pytest.mark.fast
+def test_fresh_lead_publishes_codex_usage_once_per_call(tmp_path, monkeypatch):
+    """Two native resumes report thread lifetime usage through chat and status exactly once."""
+    from run_report import call_observations
+
+    from seldon.lead2.build import build_brief
+    from seldon.lead2.common import chat
+    from seldon.lead2.pages.status_read import status
+    from seldon.shared import inference, providers
+
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    script = tmp_path / "codex.py"
+    script.write_text("""\
+import json, os, sys, uuid
+from pathlib import Path
+
+resuming = sys.argv[2] == 'resume'
+thread = sys.argv[3] if resuming else str(uuid.uuid4())
+log = Path(os.environ['CODEX_HOME']) / 'sessions' / f'rollout-{thread}.jsonl'
+log.parent.mkdir(exist_ok=True)
+turn = len(log.read_bytes().splitlines()) if resuming else 0
+input_tokens, cached, output = [(120, 80, 9), (220, 150, 15), (280, 195, 22)][turn]
+usage = dict(input_tokens=input_tokens, cached_input_tokens=cached, output_tokens=output)
+with log.open('a', encoding='utf-8') as file:
+    event = dict(payload=dict(type='token_count', info=dict(total_token_usage=usage)))
+    file.write(json.dumps(event, separators=(',', ':')) + '\\n')
+print(json.dumps(dict(type='thread.started', thread_id=thread)))
+print(json.dumps(dict(type='item.completed', item=dict(type='agent_message', text='{"outcome":"done"}'))))
+print(json.dumps(dict(type='turn.completed', usage=usage)))
+""", encoding="utf-8")
+    setup = {"providers": providers.roles(), "codexCommand": [sys.executable, str(script)]}
+    provider = providers.Provider(tmp_path / "calls", setup)
+    run = Run(tmp_path / "product", tmp_path / "workers", "Build a small tool.", setup, provider, None)
+    try:
+        session = None
+        threads = []
+        for resume in (False, True, True, False):
+            question = build_brief.question("WORK", build_brief.WORK, "Build the tool.")
+            question["execution"].update(cwd=str(run.project), session=session if resume else None)
+            _, answer = inference.call(run.store, provider, question, normalise=build_brief.normalise)
+            assert answer["outcome"] == "done"
+            session = run.store.records("call_session")[-1][2]["session"]
+            threads.append(session)
+        assert threads[0] == threads[1] == threads[2] != threads[3]
+
+        fields = ("fresh_input_tokens", "cached_input_tokens", "output_tokens")
+        calls = chat.state(run.store, run.store.cursor(), run.project, False)["calls"]
+        phase = status(run.store)["timeCost"]["phases"]["build"]
+        assert (phase["rounds"], phase["usageMissing"]) == (4, 0)
+        assert ([tuple(call["usage"][key] for key in fields) for call in calls],
+                tuple(phase[key] for key in fields)) == ([(40, 80, 9), (30, 70, 6), (15, 45, 7), (40, 80, 9)],
+                                                         (125, 275, 31))
+
+        records = run.store.records()
+        waves, _ = call_observations(records)
+        assert waves[1]["freshTokens"] == 156
+        resumed = Path(run.store.records("call_started")[1][2]["folder"])
+        (resumed / "result.json").unlink()
+        waves, _ = call_observations(records, slot=tmp_path)
+        assert waves[1]["freshTokens"] is None and waves[1]["usageUnknownCalls"] == 1
+    finally:
+        run.close()
+
+
+@pytest.mark.fast
 def test_fresh_lead_native_liveness_journey(tmp_path, monkeypatch):
     """A silent writer is recovered once while an active writer can outlive the quiet window."""
     from seldon.shared import inference, providers

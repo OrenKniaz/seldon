@@ -85,25 +85,18 @@ def call_observations(records, slot=None):
             if slot is not None:
                 folder = slot / "calls" / folder.name
             result = folder / "result.json"
-            result_saved = result.is_file()
-            if result_saved:
+            if result.is_file():
                 try:
                     usage = read_json(result).get("usage")
                 except (json.JSONDecodeError, UnicodeDecodeError):
-                    # A crash test can interrupt the receipt write. Recover usage
-                    # from the native stream, or count it as unknown.
+                    # The provider receipt is the source of per-call usage.
                     pass
             worker = slot is not None and body["operation"] == "WORK"
-            if worker or usage is None and (slot is not None or result_saved):
-                stream_usage = None
+            if worker:
                 for event in native_events(folder / "stdout.bin"):
                     if event.get("type") == "thread.started":
                         session = event.get("thread_id") or session
                     session = event.get("session_id") or session
-                    if event.get("type") == "turn.completed":
-                        stream_usage = event.get("usage")
-                if usage is None:
-                    usage = stream_usage
         if slot is not None and body["operation"] == "WORK":
             if session:
                 worker_sessions.add(session)
