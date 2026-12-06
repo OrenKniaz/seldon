@@ -3,6 +3,7 @@
 from dataclasses import replace
 
 from seldon.shared import inference
+from seldon.shared.answers import Mismatch
 from .planner_check import validate
 from seldon.lead2.common import chat
 from seldon.lead2.common.field_access import merge_access
@@ -86,6 +87,8 @@ def _propose(store, spec, snapshot, answer_ref, answer, size, context, look):
     inference.correct(store, answer_ref, answer, errors)
     if plan["build_order"] and any(value != previous.get(key) for key, value in plan.items()):
         plan_ref = store.record("lead2_plan", {**plan, "source": answer_ref})
+    if not plan_ref and cursor.state == "L2-SPEC" and not cursor.requestedChange:
+        raise Mismatch("build_order", "Give the plan a delivery and link the approved stories to it.")
     store.cursor(replace(cursor, leadPlan=plan_ref, failure=""))
     if not updated.accepted:
         pending = (
@@ -113,9 +116,6 @@ def _finish_plan(store, revision, source, answer_ref=None):
         return
     if cursor.requestedChange:
         advance(store, "resolved", source, requestedChange=None)
-        return
-    if not cursor.leadPlan:
-        advance(store, "revise", source)
         return
     answer = store.read(answer_ref or source).get("answer", {})
     if not resolve_look(store, cursor, revision, source, answer):

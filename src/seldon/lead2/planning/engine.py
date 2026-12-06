@@ -7,9 +7,11 @@ from seldon.shared.answers import ConsumptionFailure
 from .planner_check import check_context
 from seldon.shared.processes import reconcile_call
 from seldon.shared.questions import AnswerRejected
+from seldon.shared.schema import obj
 from seldon.shared.states import TERMINAL
 from seldon.lead2.common import chat
-from . import correction, dream_map, prompts, release_change
+from seldon.lead2.common import repeated_work as loop
+from . import correction, dream_map, planning_review, prompts, release_change
 from seldon.lead2.store.contracts import typed_reply
 from seldon.lead2.store.graph import review_issues
 from .planning_answers import _answer
@@ -31,7 +33,12 @@ def step(store, provider, user):
         return cursor.state
     spec = SpecStore(store)
     if cursor.decision:
-        _answer(store, spec, user, cursor)
+        item = store.read(cursor.decision)
+        if item["gate"] == loop.GATE:
+            handler = planning_review.reply if "review" in item["subject"] else correction.reply
+            handler(store, spec, user, cursor.decision, item)
+        else:
+            _answer(store, spec, user, cursor)
     elif cursor.state == "B":
         _offer_b(store, spec, cursor, provider)
     else:
@@ -87,6 +94,8 @@ def _plan(store, spec, provider, cursor):
             previous = focused_findings(store)
             facts["Previous finding ID"] = next(iter(previous), None)
             facts["Previously focused findings by ID"] = previous
+            if direction := planning_review.direction(store):
+                facts["Owner direction"] = direction
     if change:
         facts.update(release_change.facts(store, change, refs, requested))
         refs |= {ref: ref for ref in refs.values()}
@@ -98,15 +107,35 @@ def _plan(store, spec, provider, cursor):
         consume = partial(_propose, store, spec, snapshot, size=size, context=context, look=look)
     question = prompts.question(kind, kickoff, proposal, owner_cards=cards,
                                 **{k: v for k, v in facts.items() if v})
+    cycle = correction.scope(cursor)
+    if correction.prepare(store, snapshot.revision, cycle) is True:
+        return
+    issues = correction.pending(store, cycle)
+    if issues:
+        for _, _, row in store.records("lead2_correction_direction"):
+            if row["scope"] == cycle:
+                question["facts"]["Owner correction direction"] = row["words"]
+        question["prompt"], question["facts"] = loop.brief(
+            store, cycle, issues, question["prompt"], question["facts"])
+        question["schema"] = {**question["schema"], "properties": {"answer": obj(
+            **{**question["schema"]["properties"]["answer"]["properties"], **loop.RETURN_FIELDS})}}
+    if kind == "REVIEW":
+        question["prompt"], question["facts"] = loop.brief(
+            store, planning_review.scope(store), focused_findings(store), question["prompt"], question["facts"])
     question["renderContext"]["answerCheck"] = context
+
+    def accept(source, answer):
+        consume(source, answer)
+        correction.accepted(store, cycle, source, answer, correction.pending(store, cycle))
+
     try:
         inference.call(
             store,
             provider,
             question,
             normalise=typed_reply,
-            repair=correction.question,
-            consume=consume,
+            repair=partial(correction.question, store, snapshot.revision, cycle),
+            consume=accept,
         )
     except (AnswerRejected, ConsumptionFailure) as error:
         reason = (
@@ -115,7 +144,13 @@ def _plan(store, spec, provider, cursor):
             else str(error.__cause__ or error)
         )
         store.record("lead2_unusable_answer", {"reason": reason})
-        raise UnusableAnswer(f"Planning paused. {reason}") from error
+        attempt = store.records("attempt")[-1][0]
+        failure = next((row for _, _, row in reversed(store.records("consumption_failure"))
+                        if row["attempt"] == attempt), {})
+        correction.failed(store, cycle, attempt, failure.get("field", "schema"), reason, failure.get("answer") or {})
+        correction.prepare(store, snapshot.revision, cycle)
+        if isinstance(error, AnswerRejected):
+            raise UnusableAnswer(f"Planning paused. {reason}") from error
 
 
 def _prompt_facts(store, cursor, kind, facts):

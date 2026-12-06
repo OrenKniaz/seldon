@@ -31,14 +31,15 @@ def picked_options(groups, selections):
     return picked
 
 
-def request(store, gate, subject, *, ask):
+def request(store, gate, subject, *, ask, background=False):
     with store.transaction():
         cursor = store.cursor()
-        if cursor.decision:
+        if cursor.decision and not background:
             return
         ref = store.record("decision_request", {
             "gate": gate, "subject": subject, "offeredAt": time.time(), "ask": ask,
             "origin": store.read(cursor.kickoff)["setup"].get("userOrigin", "user"),
         })
-        store.cursor(replace(cursor, decision=ref))
+        if not background:
+            store.cursor(replace(cursor, decision=ref))
         return ref

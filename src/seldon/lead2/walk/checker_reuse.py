@@ -1,13 +1,14 @@
 from . import checker_execution as checks
 
 
-def rerun(store, work, source):
+def rerun(store, work, source, excluded=()):
     """Play every earlier local suite file once, reusing earlier receipts on this target."""
     target = work["target"]
     prior_targets = {ref for ref, _, _ in store.records("lead2_walk_target") if ref != target}
     roots, tests, current = {}, {}, {}
     for ref, _, row in store.records(checks.EXECUTION):
-        if row["revision"] != work["revision"] or not row.get("suite"):
+        if (row["revision"] != work["revision"] or not row.get("suite")
+                or checks.filename(row["file"]) in excluded):
             continue
         earlier = row.get("earlier")
         root = roots[ref] = roots.get(earlier, earlier or ref)

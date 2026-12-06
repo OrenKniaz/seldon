@@ -8,8 +8,10 @@ from seldon.shared import gitwork
 from seldon.shared.processes import UncertainCleanup, reconcile_call
 from seldon.shared.providers import recorded
 from seldon.shared.schema import validate
-from . import build_brief
+from . import build_brief, environment, items
 from .build_fields import _fields_for
+from .build_exit import owner_items
+from seldon.lead2.common import repeated_work as loop
 from seldon.lead2.common.delivery_plan import _deliveries
 
 
@@ -97,21 +99,48 @@ def _returned(store, spec, source, answer, session=None):
     candidate = _capture(workspace, pin=True)
     acknowledged = revision if answer["acknowledged"] else last.get("acknowledged") or spec.pins()["B"]
     plan, order, _ = _deliveries(store, store.read(cursor.B))
+    graph = spec.snapshot(revision).graph
+    trace = _legacy_trace(graph, workspace, candidate, answer, last, selected)
+    assigned = execution.get("workIds", {})
+    verified = items.normalise(store, graph, answer, assigned)
+    statuses = {row["id"]: row for row in answer["remaining"] if "status" in row}
+    outcome = "partial" if statuses else answer["outcome"]
     demo = execution.get("offeredDemo")
-    if answer["outcome"] != "partial" or answer.get("ready_delivery_id") != demo:
+    if outcome != "partial" or answer.get("ready_delivery_id") != demo:
         demo = None
-    trace = _legacy_trace(spec.snapshot(revision).graph, workspace, candidate, answer, last, selected)
-    fields = _fields_for(plan, last, answer)
+    remaining = {row["id"]: row["check"] for row in answer["remaining"] if row["id"]}
+    declined = {row["id"] for row in answer.get("cannot_complete", ())}
+    reported_limits = declined | {row["id"] for row in answer.get("retry", ()) if row["different"] is False}
+    tried = {key: " ".join(filter(None, (answer["note"], trace["fixes"].get(key, {}).get("cause"))))
+             for key in remaining.keys() | assigned.keys() | selected | declined}
+    unresolved = {key: assigned[key] for key in assigned.keys() & reported_limits}
+    unresolved.update({key: "Pending independent recheck: " + assigned[key]
+                       for key in (selected & assigned.keys()) - reported_limits})
+    limited = (loop.record(store, revision, source, tried, answer, tried=tried, failed=unresolved | remaining,
+                           statuses=statuses)
+               if not store.read(source).get("interrupted") else set())
+    continuing_repair = last.get("loopPhase") == "repair" and last["outcome"] != "done"
+    phase = "repair" if selected or continuing_repair else "build"
+    if statuses or verified:
+        loop.round_result(store, revision, phase, source, statuses or assigned, verified - remaining.keys())
+    for row in answer["remaining"]:
+        if row.get("status") == items.ENV:
+            environment.offer(store, revision, row)
+    fields = _fields_for(plan, last, answer) | owner_items(store, revision, "field")
     body = {
         "candidate": candidate,
         "session": session,
         "workspace": workspace,
         "revision": revision,
         "acknowledged": acknowledged,
-        "outcome": answer["outcome"],
+        "outcome": outcome,
+        "loopSource": source,
+        "loopPhase": phase,
         "note": answer["note"],
         "field_checks": [{"id": key, **row} for key, row in fields.items()],
         "remaining": answer["remaining"],
+        **({"limited": sorted(limited)} if limited else {}),
+        **({"prerequisites": answer["prerequisites"]} if answer.get("prerequisites") else {}),
         "demo": demo,
         "repairs": delivered or (last.get("repairs", []) if last.get("outcome") != "done" else []),
         "feedback": sorted(set(last.get("feedback", []) + delivered)),

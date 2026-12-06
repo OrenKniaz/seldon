@@ -38,6 +38,8 @@ def replay(store, delivery, last):
                label=LABEL, status=status, exitCode=exit_code, executionStarted=started,
                cleanupVerified=clean, evidenceDir=str(evidence) if argv else None,
                **({"processControl": output["processControl"]} if started and not clean else {}))
+    if "item" in last:
+        row["item"] = last["item"]
     ref = store.record(RECORD, row)
     stalls.check_replay_cleanup(ref, row)
     return dict(id=ref, **row)

@@ -3,7 +3,7 @@
 from dataclasses import replace
 
 from seldon.shared import decisions, inference
-from . import build_brief
+from . import build_brief, build_exit
 from .build_walk import _walk
 from seldon.lead2.common import chat
 from seldon.lead2.common.views import changed_promises
@@ -25,9 +25,11 @@ def _scope_question(store, spec):
     return proposal is not None
 
 
-def _answer(store, spec, user, ref):
+def _answer(store, spec, provider, user, ref):
     item = store.read(ref)
     reply, words, choices = chat.read_reply(store, user, ref, item)
+    if item["gate"] == build_exit.GATE:
+        return build_exit.answer(store, spec, provider, ref, item, reply, words, choices)
     revision = item["subject"]["lead2_revision"]
     paused = item["gate"] == "Build question" and any(
         c["group"] == chat.ROUND and c["optionId"] == "pause" for c in choices
@@ -81,11 +83,6 @@ def _answer(store, spec, user, ref):
                              reason="Try a stronger model or higher effort for the builder.")
 
 
-def _progress(report):
-    ids = {row["id"] for row in report["remaining"] if row["id"]}
-    return ids, *(report[key] for key in ("candidate", "note", "field_checks", "fixes"))
-
-
 def _ask(store, revision, source, proposal, groups=(), field="", ids=(), models=False):
     if not groups:
         question = "How should we continue this delivery?"
@@ -101,31 +98,27 @@ def _ask(store, revision, source, proposal, groups=(), field="", ids=(), models=
                  work_ids=list(ids))
 
 
-def _task(store, provider, last, snapshot, fields, deferred, new_spec, change, plan):
+def _task(store, provider, last, snapshot, fields, deferred, new_spec, change, plan, local, directions):
     source = store.cursor().leadReturn
-    directions = [row for _, _, row in store.records("lead2_build_direction")]
-    local = {
-        row["id"]: row["check"]
-        for row in last.get("remaining", ())
-        if row["id"] and row["id"] not in fields
-    }
     blocked = last["outcome"] == "blocked"
-    if advice := next((row for row in reversed(directions) if row["source"] == source), None):
+    if advice := directions.get(source):
+        if advice.get("disposition") in {"field", "drop"}:
+            return local, ""
         ids, words = local.keys() & advice["ids"] or local.keys(), advice["work"]
         return {key: f"{check}\n{words}" if words and key in ids else check
                 for key, check in local.items()}, words if not local else ""
-    remaining = {row["id"] for row in last.get("remaining", ())}
-    if (not remaining or not remaining <= fields.keys()) and (prior := store.records("lead2_return")[-2:-1]):
-        if _progress(last) == _progress(prior[0][2]):
-            settings = store.records("provider_setup")
-            if settings and int(settings[-1][0][1:]) > int(source[1:]):
-                return local, "Continue with the owner's updated provider setup."
-            return _ask(store, snapshot.revision, source,
-                        "The builder returned the same open work and evidence.\n" + last["note"],
-                        models=bool(settings))
+    remaining = build_exit.remaining(last)
+    scope_unacknowledged = blocked and last["acknowledged"] != last["revision"]
+    repeated = (scope_unacknowledged or not remaining
+                and build_exit.same_remaining(store, last, directions, revision=snapshot.revision))
+    if repeated:
+        settings = store.records("provider_setup")
+        if settings and int(settings[-1][0][1:]) > int(source[1:]):
+            return local, "Continue with the owner's updated provider setup."
+        return _ask(store, snapshot.revision, source, last["note"], models=bool(settings))
     if new_spec or (local and not blocked):
         return local, ""
-    asked = {key for row in directions for key in row.get("field_question") or ()}
+    asked = {key for row in directions.values() for key in row.get("field_question") or ()}
     facts = {
         "Builder report": last["note"],
         "Local work": local,

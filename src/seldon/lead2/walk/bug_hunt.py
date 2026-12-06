@@ -3,6 +3,7 @@
 from pathlib import Path
 
 from seldon.lead2.build.build_brief import STRING, question
+from seldon.lead2.common import repeated_work as loop
 from seldon.lead2.store import SpecStore
 from seldon.shared import gitwork, inference
 from seldon.shared.decisions import Waiting
@@ -12,7 +13,7 @@ from seldon.shared.walk_activity import WalkStalled
 from . import hunt_replay, stalls, walk_digest
 
 KIND = "LEAD2-HUNT"
-TURN = obj(note=STRING, probes=array(obj(
+TURN = obj(**loop.RETURN_FIELDS, note=STRING, probes=array(obj(
     executable=TEXT, arguments=REFS, files=REFS, reason=TEXT, expected=TEXT, observed=TEXT,
     actions=REFS, promises=REFS, related_findings=REFS,
     severity=choice("Critical", "Major", "Standard", "Minor"),
@@ -31,6 +32,7 @@ behavior works, 1 only when the stated mismatch is observed, and another status 
 or the probe cannot finish. Describe the mismatch in its output. Use the owner words and
 commitments to decide what should happen. Cite applicable promise IDs when present.
 If the expected behavior needs an owner decision, report it in questions instead.
+Use a shown finding ID for an unavailable recheck, or a new hunt- ID for an unavailable new probe.
 Severity is Critical for a missing or wholly broken promise, Major for main behavior that
 fails in ordinary use, Standard for usable behavior with friction, and Minor for a small edge.
 Use only this checkout. Leave other runs, environment files and machine settings alone."""
@@ -55,9 +57,12 @@ def _checkout(store, work, delivery):
     return gitwork.admit(project, store.cursor().scratch, view)
 
 
-def _explore(store, provider, work, delivery, focus):
+def _explore(store, provider, work, delivery, focus, retry_ids):
     target, candidate, revision = (work[key] for key in ("target", "candidate", "revision"))
     _, _, recovery = stalls.prepare(store, target, candidate, revision)
+    stalled = recovery.get("Stalled saved check", {}).get("check")
+    if stalled:
+        retry_ids = retry_ids | {stalled}
     workspace = next((row["workspace"] for _, _, row in reversed(store.records("lead2_hunt_workspace"))
                       if row["target"] == target and Path(row["workspace"]).is_dir()), None)
     if not workspace:
@@ -72,7 +77,8 @@ def _explore(store, provider, work, delivery, focus):
              "Commitments": {ref: row for ref, row in graph.nodes.items()
                              if row["kind"] in ("person", "story", "promise")}}
     prompt = BRIEF + ("\n\n" + FOCUS if focus else "")
-    draft = question(KIND, TURN, prompt, **facts, **(focus or {}), **recovery)
+    prompt, facts = loop.brief(store, revision, retry_ids, prompt, {**facts, **(focus or {}), **recovery})
+    draft = question(KIND, TURN, prompt, **facts)
     draft["execution"] = dict(walk=workspace, evidence=work["evidence"])
     # Bind recovery to the recorded execution envelope without putting the candidate in the brief.
     draft["execution"]["candidate"] = candidate
@@ -81,7 +87,7 @@ def _explore(store, provider, work, delivery, focus):
     if not answer:
         recovered, completed = inference.completed_call(store, target, KIND, candidate) or (None, None)
         try:
-            _, body = inference.call(store, provider, recovered or draft, completed=completed,
+            _, body = inference.call(store, provider, recovered or draft, completed=completed, normalise=loop.defaults,
                 consume=lambda ref, _: store.record("lead2_hunt_answer", {**work, "answer": ref}))
         except WalkStalled as error:
             with stalls.attempt(store, workspace, target, candidate, revision):
@@ -91,7 +97,7 @@ def _explore(store, provider, work, delivery, focus):
     else:
         source, ref = answer
         body = store.read(ref)["answer"]
-    return {**work, "workspace": workspace}, source, body, approved_nodes(graph)
+    return {**work, "workspace": workspace}, source, body, approved_nodes(graph), retry_ids
 
 
 def attach(store, provider, walk, prior=None):
@@ -103,7 +109,8 @@ def attach(store, provider, walk, prior=None):
     delivery = store.read(store.read(target)["delivery"])
     prior_hunt = recorded(store, prior) if prior else None
     previous = [(ref, row) for ref, _, row in store.records("lead2_hunt_finding") if row["revision"] == revision]
-    prior_ids = {ref for ref, row in previous if row["target"] != target}
+    limits = loop.limits(store, revision)
+    prior_ids = {ref for ref, row in previous if row["target"] != target and ref not in limits}
     receipts, notes = {}, []
     for ref, row in previous:
         if ref in prior_ids:
@@ -111,16 +118,21 @@ def attach(store, provider, walk, prior=None):
             receipts[ref] = output
             notes.append(_note(work, row, output, finding=ref))
     focus = None
+    failed = {key for key, row in receipts.items() if row["outcome"] == "failed"}
+    exhausted = loop.exhausted(store, revision, failed)
+    retry_ids = failed - exhausted
     if prior_hunt and prior_hunt["revision"] == revision:
         before = store.read(prior)["candidate"]
         focus = {"Affected user journeys": delivery.get("shared_journeys", ["unknown"]),
                  "Product diff": gitwork.git(store.root.parent, "diff", "--no-ext-diff", "--no-textconv",
                                             before, candidate, "--"),
-                 "Earlier findings": {ref: row["reason"] for ref, row in previous if ref in prior_ids},
-                 "Replay results": {ref: row["outcome"] for ref, row in receipts.items()}}
-    failed = any(row["outcome"] == "failed" for row in receipts.values())
-    if not focus or failed or delivery.get("shared_journeys", ["unknown"]) or not delivery.get("repairs"):
-        work, source, answer, approved = _explore(store, provider, work, delivery, focus)
+                 "Earlier findings": {ref: row["reason"] for ref, row in previous
+                                      if ref in prior_ids - exhausted},
+                 "Prior repair attempts": loop.context(store, revision, prior_ids - exhausted),
+                 "Replay results": {ref: row["outcome"] for ref, row in receipts.items() if ref not in exhausted}}
+    if not stalls.deferred(store, target, revision) and (not focus or retry_ids or (not exhausted and
+                                  (delivery.get("shared_journeys", ["unknown"]) or not delivery.get("repairs")))):
+        work, source, answer, approved, retry_ids = _explore(store, provider, work, delivery, focus, retry_ids)
         known = {row["index"]: ref for ref, row in previous if row["target"] == target}
         for index, claim in enumerate(answer["probes"]):
             promises = sorted(set(claim["promises"]) & approved.keys())
@@ -135,6 +147,15 @@ def attach(store, provider, walk, prior=None):
                           kind="rough", stories=[], promises=[], outcome="can't-test-here", **row)
                      for row in answer["questions"])
     with store.transaction():
+        if "workspace" in work:
+            declared = {row["id"] for row in answer.get("cannot_complete", ())}
+            new_limits = {key for key in declared if key.startswith("hunt-")}
+            assigned = retry_ids | (declared & (prior_ids - exhausted)) | new_limits
+            loop.record(store, revision, source, assigned, answer, tried=answer["note"],
+                        failed={ref: row["reason"] for ref, row in previous if ref in assigned})
+            verified = {row["finding"] for row in notes if row.get("outcome") == "works"}
+            unresolved = {row["finding"] for row in notes if row.get("outcome") == "broken"}
+            loop.round_result(store, revision, "hunt", source, assigned | unresolved, verified)
         refs = [store.record("lead2_release_item", row) for row in notes]
         store.record("lead2_hunt", dict(walk=walk["ref"], revision=revision, notes=refs))
         walk_digest.write(store, walk["ref"])

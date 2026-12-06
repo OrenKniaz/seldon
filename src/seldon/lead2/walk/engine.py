@@ -8,10 +8,10 @@ from seldon.shared.processes import UncertainCleanup
 from seldon.shared.states import ACCEPTED_RELEASE, advance
 from seldon.lead2.common import chat
 from seldon.lead2.common.delivery_plan import _deliveries, delivery_index
+from seldon.lead2.common import repeated_work as loop
 from seldon.lead2.common.views import promise_sections
 from seldon.lead2.store import SpecStore
 from . import bug_hunt, coverage, filmstrip, lean_proof, stalls
-from .repair_rounds import owner_direction, repeated
 
 from .walk_record import RELEASE_SECTIONS, current_walk, matches_offer, release_notes
 
@@ -21,8 +21,12 @@ REPAIR_DECISION = "Related findings"
 def step(store, spec, provider, user):
     cursor = store.cursor()
     if address := cursor.decision or chat.accepted_release(store):
-        if cursor.decision and (item := store.read(address))["gate"] == stalls.GATE:
-            return stalls.reply(store, user, address, item)
+        if cursor.decision:
+            item = store.read(address)
+            if item["gate"] == stalls.GATE:
+                return stalls.reply(store, user, address, item)
+            if item["gate"] == loop.GATE:
+                return _check_reply(store, spec, user, address, item)
         return _reply(store, spec, provider, user, address)
     if cursor.state in ACCEPTED_RELEASE:
         return
@@ -45,22 +49,33 @@ def step(store, spec, provider, user):
                 chat.pause_run(store, str(error))
             return
     items = [row for row in notes["items"] if row["repair"]]
-    escalated = repeated(store, run, items)
+    escalated = loop.exhausted(store, run["revision"], (row["id"] for row in items))
+    if (loop.stagnant(store, run["revision"], "repair") or loop.stagnant(store, run["revision"], "hunt")):
+        escalated.update(row["id"] for row in items)
     automatic = [row["id"] for row in items if row["id"] not in escalated]
+    if automatic:
+        return _repair(store, run, items, automatic)
     if escalated:
         options = chat.options(
-            ("fix-now", "Fix these now", "Send the related findings back for another repair."),
             ("release-notes", "Take them as release notes", "Carry the unresolved findings to release review."),
             ("stop", "Stop", "End with the current build."),
         )
         return _offer(store, run, notes, gate=REPAIR_DECISION, options=options,
-                      question="Two repair rounds addressed related findings. What should happen now?",
+                      question="The earlier attempts left these findings open. What should happen now?",
                       repair_ids=sorted(escalated))
-    if automatic:
-        return _repair(store, run, items, automatic)
     if cursor.state == "C":
         return _offer(store, run, notes)
     advance(store, "proved" if run["final"] else "continue", target)
+
+
+def _check_reply(store, spec, user, address, item):
+    def apply(choice, words, raw, subject):
+        if choice in {"report", "other"}:
+            issues = subject["loop_issues"] if not words else dict.fromkeys(subject["loop_issues"], words)
+            loop.defer(store, subject["loop_scope"], raw, issues)
+        elif choice in {"retry", "other"} and words:
+            store.record("lead2_check_direction", {"target": subject["check_target"], "words": words})
+    return loop.reply(store, spec, user, address, item, apply)
 
 def _walk(store, snapshot, provider, target, request):
     last = store.read(request["delivery"])
@@ -115,8 +130,13 @@ def _offer(store, run, notes, gate="C", options=None, question="How should we co
     frames = filmstrip.frames(store, run) if gate == "C" and owner_cards.enabled_for(store) else []
     groups = [chat.group(chat.ROUND, question, choices), *filmstrip.groups(frames)]
     bound_findings = {"repairIds": repair_ids} if repair_ids else {}
+    proposal = release_proposal(store, run, notes)
+    if repair_ids:
+        history_ids = (set(repair_ids) | loop.stagnant(store, run["revision"], "repair")
+                       | loop.stagnant(store, run["revision"], "hunt"))
+        proposal = loop.owner_history(store, run["revision"], history_ids, proposal)
     chat.request(store, gate, run["revision"], groups,
-                 proposal=release_proposal(store, run, notes), summary="Release notes",
+                 proposal=proposal, summary="Release notes",
                  candidate=run["candidate"], walk=run["ref"], release=notes["ref"],
                  details={"frames": frames} if frames else None, **bound_findings)
 
@@ -148,11 +168,15 @@ def release_proposal(store, run, notes):
         lines += ["", "### Owner field checks · unverified locally"]
         for row in fields.values():
             lines.append(f"- {row['label']} — {row['observable']} {row['procedure']}")
+    if exclusions := notes.get("deliveryExclusions"):
+        lines += ["", "### Dropped from this delivery by the owner"]
+        lines.extend(f"- {key} — {check}" for key, check in exclusions.items())
     lines.extend(promise_sections(notes["changes"]))
     if (run.get("launch") or run.get("guide_text")) and base:
         lines += ["", f"[Open the build and walk]({base}walk) · [Follow the proof]({base}proof)"]
     for section, title in RELEASE_SECTIONS.items():
-        items = [row for row in notes["items"] if row["section"] == section]
+        items = [row for row in notes["items"] if row["section"] == section
+                 and (section != "untested" or row["id"] not in (fields or {}))]
         if not items:
             continue
         lines += ["", f"### {title}"]
@@ -186,7 +210,8 @@ def _reply(store, spec, provider, user, ref):
     picked = next((row["optionId"] for row in choices if row["group"] == chat.ROUND), None)
     text = chat.reply_text(reply, choices)
     if bound and item["gate"] == REPAIR_DECISION and picked == "other":
-        picked = owner_direction(store, provider, item["ask"]["groups"][0]["options"], text)
+        picked = loop.owner_direction(store, provider, "LEAD2-REPAIR-DIRECTION",
+                                 item["ask"]["groups"][0]["options"], text)["option"]
     with store.transaction():
         if ref != (store.cursor().decision or chat.accepted_release(store)):
             return
@@ -214,11 +239,13 @@ def _reply(store, spec, provider, user, ref):
                     "revision": run["revision"], "findings": ids, "ownerReply": raw,
                 })
             elif picked == "fix-now":
-                _repair(store, run, notes["items"], ids, text)
+                eligible = set(ids) - loop.exhausted(store, run["revision"], ids)
+                if eligible:
+                    _repair(store, run, notes["items"], eligible, text)
             else:
                 _offer(store, run, notes, gate=REPAIR_DECISION, repair_ids=ids,
                        options=item["ask"]["groups"][0]["options"],
-                       question="How should Seldon handle these related findings?")
+                       question="How should Seldon handle these findings?")
         elif picked == chat.APPROVE and item["gate"] == "C" and not text:
             scripted = store.read(store.cursor().kickoff)["setup"].get("scriptedUser", False)
             approval = store.record("approval", {"request": ref, "subject": subject,

@@ -2,13 +2,15 @@
 
 from pathlib import Path
 
-from seldon.lead2.build import build_brief
+from seldon.lead2.build import build_brief, environment
+from seldon.lead2.build.build_exit import owner_items
+from seldon.lead2.common import repeated_work as loop
 from seldon.lead2.planning import required_proof
 from seldon.shared import gitwork, inference
 from seldon.shared.processes import reconcile_call
 from seldon.shared.schema import TEXT, choice, obj
 from seldon.shared.states import LEAD2_WALK
-from . import builder_proof, checker_execution as checks, checker_tool, checker_reuse, lean_kit, replay
+from . import builder_proof, check_rounds, checker_execution as checks, checker_tool, checker_reuse, lean_kit, replay
 from . import stalls
 from .walk_record import finish_walk
 
@@ -44,7 +46,7 @@ def register(tool, store, attempt, revision, candidate):
     checker_tool.register_run_check(tool, store, attempt, work, verify)
 
 
-def _call(store, provider, work, kind, schema, brief, facts, *, tool=None):
+def _call(store, provider, work, kind, schema, brief, facts, *, tool=None, consume=lambda *_: None):
     target, candidate = work["target"], work["candidate"]
     recovered, completed = inference.completed_call(store, target, kind, candidate) or (None, None)
     question = build_brief.question(kind, schema, brief, Candidate=candidate, **facts)
@@ -53,7 +55,8 @@ def _call(store, provider, work, kind, schema, brief, facts, *, tool=None):
     if tool:
         question["execution"]["planTool"] = dict(project=str(store.root.parent), revision=work["revision"],
                                                   candidate=candidate, checker=tool)
-    return inference.call(store, provider, recovered or question, completed=completed)
+    return inference.call(store, provider, recovered or question, completed=completed, consume=consume,
+                          normalise=loop.defaults if kind == CORE else None)
 
 
 def _core_name(ref):
@@ -75,13 +78,20 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
     work = dict(**stamp, evidence=str(evidence))
     old = store.read(prior["leanQA"]) if prior.get("leanQA") and prior["revision"] == revision else {}
     reconcile_call(store)
-    saved = checker_reuse.rerun(store, work, request["delivery"]) if old else {}
+    limits = loop.limits(store, revision)
+    held = environment.held(store, revision) | owner_items(store, revision, "drop").keys() | (
+        owner_items(store, revision, "field").keys())
+    excluded = {_core_name(key) for key in limits.keys() | held}
+    saved = checker_reuse.rerun(store, work, request["delivery"], excluded) if old else {}
     outputs = {store.read(ref).get("file"): ref for ref in saved.values()}
     due = {ref: {**row, "file": _core_name(ref)} for ref, row in required.items()
-           if replay.SUITE + _core_name(ref) not in outputs}
+           if ref not in limits and ref not in held and replay.SUITE + _core_name(ref) not in outputs}
     core_meta = old.get("coreMeta", {})
     kit_meta = old.get("kitMeta", {})
-    if due or not old:
+    stalled = stalls.deferred(store, target, revision)
+    if stalled in due:
+        due.pop(stalled)
+    if (due or not old) and not stalled:
         _, resume_suite, recovery = stalls.prepare(store, target, candidate, revision)
         prior_attempt = next((row for _, _, row in reversed(store.records("lead2_lean_attempt"))
                               if row["target"] == target), {})
@@ -96,12 +106,16 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
             marker = store.record("lead2_lean_attempt", work)
         with stalls.attempt(store, workspace, target, candidate, revision):
             if due:
-                schema = obj(**{ref: obj(reason=TEXT, severity=SEVERITY) for ref in due})
-                _, meta = _call(store, provider, work, CORE, schema, CORE_BRIEF,
-                                {"Required promises": due, **recovery}, tool=marker)
-                core_meta = {**core_meta, **meta}
-                names = [_core_name(ref) for ref in due]
-                outputs.update(_capture(store, work, marker, names))
+                def dispatch(schema, prompt, facts, consume):
+                    context = {**recovery, **facts}
+                    if recovery:
+                        context["Earlier attempts"] = {**recovery["Earlier attempts"],
+                                                       **facts.get("Earlier attempts", {})}
+                    return _call(store, provider, work, CORE, schema, prompt, context,
+                                 tool=marker, consume=consume)
+
+                check_rounds.run(store, work, due, core_meta, outputs, obj(reason=TEXT, severity=SEVERITY),
+                                 CORE_BRIEF, dispatch, lambda names: _capture(store, work, marker, names), _core_name)
             if not old:
                 approved = approved_nodes(graph)
                 _, kit_meta = _call(store, provider, work, KIT, lean_kit.SCHEMA, lean_kit.BRIEF,
@@ -109,10 +123,10 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
                                      "Approved promises and decisions": approved, **recovery})
                 names = [name for _, name in lean_kit.materialize(workspace, kit_meta, approved)]
                 outputs.update(_capture(store, work, marker, names))
-    required_rows = {
-        ref: _result(store, outputs.get(replay.SUITE + _core_name(ref)), core_meta.get(ref, {}),
-                     required[ref]["result"]) for ref in required
-    }
+    limits = loop.limits(store, revision)
+    required_rows = {ref: _result(store, outputs.get(replay.SUITE + _core_name(ref)), core_meta.get(ref, {}),
+                                  required[ref]["result"]) if ref not in limits else
+                     _result(store, None, limits[ref], required[ref]["result"]) for ref in required}
     kit_rows = {item: _result(store, outputs.get(replay.SUITE + lean_kit.filename(item)), meta,
                               item, kit=True) for item, meta in kit_meta.items()
                 if meta["policy"] != "unavailable"}

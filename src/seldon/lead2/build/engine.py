@@ -4,7 +4,7 @@ from pathlib import Path
 
 from seldon.shared import desktop, gitwork, inference
 from seldon.shared.providers import Frozen
-from . import build_brief
+from . import build_brief, build_exit, environment, items
 from .build_fields import _fields_for, deferred_fields
 from .build_return import _recover, _returned, builder_attempts
 from .build_tasks import _answer, _scope_question, _task
@@ -13,6 +13,7 @@ from seldon.lead2.common.delivery_plan import _deliveries, _next_delivery, deliv
 from seldon.lead2.common.delivery_plan import delivery_progress as delivery_progress
 from seldon.lead2.common.field_access import access_fields
 from seldon.lead2.common.chat import pause_run
+from seldon.lead2.common import repeated_work as loop
 from seldon.lead2.store.graph import Delta
 from seldon.lead2.planning.release_change import approved_change, owner_words
 
@@ -20,7 +21,7 @@ from seldon.lead2.planning.release_change import approved_change, owner_words
 def step(store, spec, provider, user):
     cursor = store.cursor()
     if cursor.decision:
-        return _answer(store, spec, user, cursor.decision)
+        return _answer(store, spec, provider, user, cursor.decision)
     if _scope_question(store, spec):
         return
     approval = store.read(cursor.B)
@@ -33,6 +34,17 @@ def step(store, spec, provider, user):
         pause_run(store, f"Build {cursor.candidate} is unavailable. Restore its Git objects, then resume.")
     session, recovered = _recover(store, spec, last)
     if recovered:
+        return
+    plan, order, demos = _deliveries(store, approval)
+    fields = _fields_for(plan, last) | build_exit.owner_items(store, snapshot.revision, "field")
+    dropped = build_exit.owner_items(store, snapshot.revision, "drop")
+    limits = loop.limits(store, snapshot.revision)
+    held = environment.held(store, snapshot.revision)
+    environment_ids = {row["id"] for row in last.get("remaining", ()) if row.get("status") == items.ENV}
+    directions = {row["source"]: row for _, _, row in store.records("lead2_build_direction")}
+    local = {key: check for key, check in build_exit.remaining(last).items()
+             if key not in fields and key not in dropped and key not in limits and key not in held | environment_ids}
+    if last and build_exit.offer(store, snapshot.revision, cursor.leadReturn, last, local, directions):
         return
     if last:
         from seldon.lead2.walk import builder_proof
@@ -59,12 +71,14 @@ def step(store, spec, provider, user):
     done = last.get("outcome") == "done"
     if demo and not repairs and not done:
         return _walk(store, store.read(demo).get("return", cursor.leadReturn), demo)
-    plan, order, demos = _deliveries(store, approval)
-    fields = _fields_for(plan, last)
+    open_ids = build_exit.remaining(last).keys()
+    if not (done or local or repairs or new_spec) and (last.get("limited") or open_ids & (limits.keys() | environment_ids)):
+        return _walk(store, cursor.leadReturn, None, last.get("repairs", []), change, field_only=cursor.leadReturn)
     later = delivery_after(order, points[-1][2]) if last.get("demo") and points else None
     work, direction = {}, ""
     if last and not done:
-        routed = _task(store, provider, last, snapshot, fields, deferred_fields(plan), new_spec, change, plan)
+        routed = _task(store, provider, last, snapshot, fields, deferred_fields(plan), new_spec, change, plan,
+                       local, directions)
         if routed is None:
             return
         work, direction = routed
@@ -84,12 +98,16 @@ def step(store, spec, provider, user):
     schema = build_brief.lean_work(build_brief.WORK)
     prompt = build_brief.brief(snapshot.graph, order, demos, kickoff["words"])
     facts = {
+        "Plan work IDs": items.known(store, snapshot.graph),
         "Delivery references": order,
         "Chosen demo references": demos,
         "Field checks for C": fields,
         "Field checks agreed at B": access_fields(plan),
+        **({"Owner-approved delivery exclusions": {key: row["check"] for key, row in dropped.items()}}
+           if dropped else {}),
         **({"Local work to finish": task} if task else {}),
         **({"Owner's build direction": direction} if direction else {}),
+        **({"Checks waiting for owner access": sorted(held)} if held else {}),
         **({"Last builder report": last["note"]} if last and not repairs else {}),
     }
     facts["QA handoff"] = (
@@ -116,10 +134,9 @@ def step(store, spec, provider, user):
             for ref, row in zip(order, plan["build_order"], strict=False)
         }
     if repairs:
-        facts["Repair records"] = {
-            ref: {**row, "findings": {key: store.read(obs) for key, obs in row["observations"].items()}}
-            for ref, row in repairs.items()
-        }
+        facts["Repair records"] = {ref: {**row, "findings": {
+            key: store.read(obs) for key, obs in row["observations"].items() if key not in limits and key not in held
+        }} for ref, row in repairs.items()}
     if (
         last.get("advice")
         and not last.get("handoff")
@@ -152,6 +169,9 @@ def step(store, spec, provider, user):
         facts["Accepted revision"] = snapshot.revision
         facts["Agreed outcomes by change"] = Delta(spec.snapshot(base["lead2_revision"]).graph,
                                                    snapshot.graph).promises()
+    work_ids = local | {key: row["reason"] for repair in facts.get("Repair records", {}).values()
+                        for key, row in repair["findings"].items()}
+    prompt, facts = loop.brief(store, snapshot.revision, work_ids, prompt, facts)
     question = build_brief.question("WORK", schema, prompt, **facts)
     question["execution"] = {
         "cwd": str(workspace),
@@ -160,6 +180,7 @@ def step(store, spec, provider, user):
         "revision": snapshot.revision,
         "offeredDemo": offered_demo,
         "feedback": list(repairs),
+        "workIds": work_ids,
         "evidence": str(Path(cursor.scratch) / "build-evidence"),
     }
     try:

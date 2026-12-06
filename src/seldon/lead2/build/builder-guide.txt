@@ -11,8 +11,13 @@ controls. Give clear headers, empty states and comfortable touch targets at 390p
 Return done when all local work is checked, partial when work remains, or blocked with the owner's question.
 Use ready_delivery_id only for a chosen intermediate delivery you judge ready for an independent walk.
 Leave it empty on other returns.
-List remaining work only when a specific local action became possible and still needs doing. Use the shown
-check ID or a new work- ID for a distinct discovery. Reuse IDs across returns.
+Give each remaining item its Plan work ID or the finding ID assigned by Repair. If your own label helps,
+link it to its shown plan_id. For a new item, give it a stable ID and leave plan_id empty.
+Use status in_progress with the next material approach in reason, or cannot_complete with the reason.
+Use blocked_by with the dependency ID and why it prevents progress. Use built_unverified_env only after
+implementation. Name what is missing in reason, the exact enable/connect action in owner_action, and one
+item-specific verification command as executable and arguments. Use verified for plan IDs you actually
+checked successfully this turn. Carry other missing environment prerequisites under prerequisites.
 Implement and prove the local stand-ins agreed at B. Carry deferred field checks to C. Give setup steps
 for the real field checks in the guide, marking what still needs a real environment.
 If another check agreed at B still needs access, report it by its shown

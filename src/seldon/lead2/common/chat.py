@@ -53,7 +53,8 @@ def state(store, cursor, run, active, submitted=False, full_spec=False):
     result = {"mode": MODE, "reason": cursor.failure.partition(";")[0].split("\n", 1)[0],
               "run": str(Path(run).resolve()), "status": "RUNNING" if active else "PAUSED",
               "state": cursor.state, "controller": "running" if active else "idle",
-              "units": {}, "outcome": None, "waitingFor": None}
+              "units": {}, "outcome": None, "waitingFor": None,
+              "pendingRequests": [_visible_request(ref, item) for ref, item in background_requests(store).items()]}
     metrics = {row["attempt"]: row for _, _, row in store.records("lead2_call_metric")}
     attempts = store.records("attempt")
     result["calls"] = [metrics.get(ref, {"attempt": ref, "kind": row["operation"],
@@ -75,6 +76,8 @@ def state(store, cursor, run, active, submitted=False, full_spec=False):
 
         walk = current_walk(store, spec.snapshot().revision)
         result["releaseNotes"] = release_notes(store, walk) if walk else None
+    if discovered := store.records("lead2_plan_work"):
+        result["discoveredWork"] = [{"id": ref, **row} for ref, _, row in discovered]
     if cursor.state == BUILT:
         result.update(status="BUILT", next="The builder returned the candidate and its code map.")
     elif cursor.state in ("ACCEPTED", "SCRIPTED_C"):
@@ -88,14 +91,8 @@ def state(store, cursor, run, active, submitted=False, full_spec=False):
                       outcome=outcomes[-1][2] if outcomes else None)
     elif cursor.decision and not submitted:
         item = store.read(cursor.decision)
-        ask = item["ask"]
-        other = {"id": "other", "label": "Other", "means": "Your own words"}
-        groups = visible_groups(ask["groups"])
-        for group in groups:
-            group["options"].append(other)
-        subject = {k: v for k, v in item["subject"].items() if k != "review_groups"}
-        result["waitingFor"] = {"request": cursor.decision, "gate": item["gate"], "subject": subject,
-                                "ask": {**ask, "groups": groups}}
+        result["waitingFor"] = _visible_request(cursor.decision, item)
+        ask, subject = item["ask"], result["waitingFor"]["subject"]
         if cursor.B and item["gate"] in {"C", "Walk decision"}:
             from seldon.lead2.walk.engine import release_proposal
             from seldon.lead2.walk.walk_record import matches_offer
@@ -125,6 +122,23 @@ def state(store, cursor, run, active, submitted=False, full_spec=False):
         if cursor.leadPlan:
             result["buildOrder"] = store.read(cursor.leadPlan)["build_order"]
     return result
+
+
+def _visible_request(ref, item):
+    ask = item["ask"]
+    groups = visible_groups(ask["groups"])
+    for group in groups:
+        group["options"].append({"id": "other", "label": "Other", "means": "Your own words"})
+    subject = {k: v for k, v in item["subject"].items() if k not in {"review_groups", "verification"}}
+    return {"request": ref, "gate": item["gate"], "subject": subject, "ask": {**ask, "groups": groups}}
+
+
+def background_requests(store):
+    if store.cursor().state not in {"L2-READY", "L2-WALK"}:
+        return {}
+    from seldon.lead2.build.environment import pending
+
+    return pending(store, SpecStore(store, readonly=True).snapshot().revision)
 
 
 def accepted_release(store):
@@ -224,8 +238,8 @@ def gate_group(gate, *, recommend=True):
     return group(ROUND, "How should we continue?", choices if recommend else choices[::-1])
 
 
-def request(store, gate, revision, groups, *, proposal, summary, details=None, **subject):
-    decisions.request(store, gate, {"lead2_revision": revision, **subject},
+def request(store, gate, revision, groups, *, proposal, summary, details=None, background=False, **subject):
+    return decisions.request(store, gate, {"lead2_revision": revision, **subject}, background=background,
                       ask={"proposal": proposal, "delta": summary, "groups": groups, "retained": [],
                            **(details or {})})
 

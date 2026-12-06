@@ -1,0 +1,100 @@
+"""R17: keep owner access requests independent of the controller's blocking decision."""
+
+from seldon.lead2.common import chat, repeated_work as loop
+from seldon.shared import owner_cards
+from seldon.shared.processes import reconcile_call
+
+GATE = "Enable verification"
+RESULT = "lead2_environment_result"
+
+
+def _latest(store, revision):
+    results = {row["request"]: row for _, _, row in store.records(RESULT)}
+    return {item["subject"]["id"]: (ref, item, results.get(ref, {}))
+            for ref, _, item in store.records("decision_request")
+            if item["gate"] == GATE and item["subject"]["lead2_revision"] == revision}
+
+
+def pending(store, revision):
+    return {ref: item for ref, item, result in _latest(store, revision).values() if not result}
+
+
+def held(store, revision):
+    return {key for key, (_, _, result) in _latest(store, revision).items() if result.get("status") != "verified"}
+
+
+def offer(store, revision, row):
+    key = row["id"]
+    latest = _latest(store, revision).get(key)
+    if latest and latest[2].get("status") not in {"verified", "again"}:
+        return
+    choices = chat.options(
+        ("enabled", "Done, I enabled/connected it", "Run the saved verification for this item."),
+        ("field", "Make it an owner check at C", "Carry the outstanding check to release review."),
+        ("pass", "Pass", "Skip this check for now and disclose it at C."),
+    )
+    title = "Can you enable verification for this item?"
+    text = f"{key} · {row['check']}\n{row['reason']}\n{row['owner_action']}"
+    ref = chat.request(store, GATE, revision, [chat.group(chat.ROUND, title, choices)],
+                       proposal=loop.owner_history(store, revision, [key], text), summary=title,
+                       background=True, **{k: row[k] for k in ("id", "check", "reason", "owner_action", "verification")})
+    if key in loop.exhausted(store, revision, [key]):
+        store.record(RESULT, {"request": ref, "status": "field"})
+
+
+def consume(store, revision, provider):
+    for ref, item in pending(store, revision).items():
+        if response := owner_cards.deliver(store, {"request": ref}):
+            return _reply(store, revision, provider, ref, item, response)
+    return False
+
+
+def _reply(store, revision, provider, ref, item, response):
+    from seldon.lead2.walk import builder_proof
+
+    reply, words, choices = chat.read_reply(store, lambda _: response, ref, item)
+    picked = choices[0]["optionId"]
+    subject = item["subject"]
+    key = subject["id"]
+    if picked == "other":
+        picked = loop.owner_direction(store, provider, "LEAD2-BUILD-DIRECTION", item["ask"]["groups"][0]["options"],
+                                      chat.reply_text(reply, choices), **{"Environment request": item["ask"]["proposal"]})["option"]
+    proof = None
+    if picked == "enabled" and key not in loop.exhausted(store, revision, [key]):
+        command = subject["verification"]
+        argv = [command["executable"], *command["arguments"]] if command["executable"] else []
+        reconcile_call(store)
+        proof = builder_proof.replay(store, ref, dict(candidate=store.cursor().candidate, revision=revision,
+                                                       builder_test=argv, item=key))
+    with store.transaction():
+        raw = store.record("user_words", {**reply, "words": words, "origin": item["origin"],
+                                          "rejected": picked == "clarify"})
+        if picked == "clarify":
+            return True
+        status = "field" if picked == "enabled" else picked
+        if proof:
+            verified = proof["status"] == "proven"
+            loop.record(store, revision, proof["id"], [key], {}, tried="Re-ran the saved item verification.",
+                        failed={} if verified else {key: f"Verification {proof['status']}. {subject['reason']}"})
+            loop.round_result(store, revision, "environment", proof["id"], [key], [key] if verified else [])
+            status = "verified" if verified else "again"
+        store.record(RESULT, {"request": ref, "status": status, "reply": raw,
+                              **({"proof": proof["id"]} if proof else {})})
+        if status == "again":
+            offer(store, revision, subject)
+    return True
+
+
+def release(store, revision):
+    fields, passed = {}, {}
+    for key, (_, item, result) in _latest(store, revision).items():
+        subject = item["subject"]
+        if result.get("status") == "verified":
+            continue
+        details = " ".join(filter(None, (subject["reason"], subject["owner_action"])))
+        why = loop.owner_history(store, revision, [key], details)
+        if result.get("status") == "pass":
+            passed[key] = why
+        else:
+            fields[key] = {"check": subject["check"], "why": why}
+    return fields, passed

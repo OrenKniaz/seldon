@@ -67,18 +67,20 @@ def stall_journey(tmp_path, monkeypatch):
         run.run()
     with closing(Run.reopen(project, provider, None)) as run:
         run.run()
+    with closing(Run.reopen(project, provider, None)) as run:
+        run.run()
         store = run.store
         offers = store.records("decision_request")
         assert offers[-1][2]["gate"] == "Walk stall", store.records("lead2_fault")
         stalls = [row for _, _, row in store.records("lead2_walk_stall")]
-        assert len(stalls) == 2
+        assert len(stalls) == 3
         assert all(row["target"] == target and row["lastStep"] == "opened" and row["cleanupVerified"]
                    and row["verdict"] is None for row in stalls)
 
     def answer(request):
         if request["gate"] == "Walk stall":
-            return dict(request=request["request"], replyId="another-way",
-                        selections=[dict(groupId="round", optionId="another")])
+            return dict(request=request["request"], replyId="carry-stall",
+                        selections=[dict(groupId="round", optionId="report")])
         from seldon.shared.decisions import Waiting
 
         raise Waiting()

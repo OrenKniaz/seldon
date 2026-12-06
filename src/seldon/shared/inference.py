@@ -231,7 +231,7 @@ def call(store, provider, question, check=lambda answer: None, retries=2, bindin
             if fresh and isinstance(error, Mismatch) and correction is None and session:
                 correction, retained = reason, None
                 if repair:
-                    question, apply_patch = repair(original, reason, answer)
+                    question, apply_patch = repair(original, reason, answer, attempt, failed_field)
                     continue
                 schema = original["schema"]
                 flat = original["renderContext"].get("flatAnswer")

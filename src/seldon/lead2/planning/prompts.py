@@ -4,6 +4,7 @@ import re
 
 from seldon.shared.questions import labelled
 from seldon.shared.schema import REFS, TEXT, array, choice, obj
+from seldon.lead2.common.repeated_work import RETURN_FIELDS
 from seldon.lead2.store.contracts import OPTION_FIELDS, SPEC_EDITS, SPEC_STORY, TITLE, YES_NO
 from seldon.lead2.store.graph import CONTEXT, LINEAGE
 from .dream_map import MAP
@@ -28,7 +29,8 @@ ALIGN = obj(aligned=YES_NO, product_name=TEXT, idea_sentence=array({"type": "int
 STACK = obj(stack=SPEC_EDITS["design"], questions=QUESTIONS)
 LINKS = "\n".join(f"{kind} → {', '.join(sorted(b for a, b in LINEAGE | CONTEXT if a == kind))}"
                   for kind in sorted({a for a, _ in LINEAGE | CONTEXT}))
-REVIEW = obj(findings=TEXT, unresolved_issue=TITLE, finding_id=TITLE, same_as_previous=YES_NO,
+REVIEW = obj(**RETURN_FIELDS, findings=TEXT, unresolved_issue=TITLE, finding_id=TITLE, same_as_previous=YES_NO,
+             verified=REFS,
              questions=array(obj(id=TEXT, recommended_id=TEXT, alternative_id=TEXT, **QUESTION_FIELDS)),
              **OPTION_FIELDS)
 TASK = {
@@ -71,7 +73,7 @@ Keep agreed field checks out of local proof and build blockers. If a finding con
 check, use its field ID. For a new blocking finding, use a stable short finding_id, reusing shown IDs.
 Answer same_as_previous yes (true) if it is the same unresolved condition as the previous finding, even
 if the wording or proposed fix differs. Give unresolved_issue and finding_id "" when no blocker remains.
-For a repeated finding, carry it to notes or offer a concrete material owner choice that hasn't been asked.
+For a repeated finding, offer a concrete material owner choice if the owner's input would resolve it.
 Use the finding ID as the question ID for an owner choice about that finding.
 For id "pickup" with recommended_id "counter" or alternative_id "locker", use those IDs in option_id.
 New refs belong to their option. Keep access [] unless changed.""",

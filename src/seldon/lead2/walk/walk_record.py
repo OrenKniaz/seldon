@@ -1,8 +1,10 @@
 """C9/C15/C26: candidate-bound observations and release notes."""
 
 from seldon.shared import gitwork
-from seldon.lead2.build import build_brief
+from seldon.lead2.build import build_brief, environment
+from seldon.lead2.build.build_exit import owner_items
 from seldon.lead2.common.field_access import access_fields
+from seldon.lead2.common import repeated_work as loop
 from seldon.lead2.store import SpecStore
 from seldon.lead2.store.graph import Delta
 from .observations import observation, observations, read_walk
@@ -33,9 +35,11 @@ def finish_walk(store, target, snapshot, last, stories, prior, request, evidence
             "finding": key, "reason": f"{limit['check']} — {limit['why']}", "stories": [], "build_limit": True}))
     approved_review = store.read(store.cursor().B)["subject"].get("review")
     for ref, _, finding in store.records("lead2_planning_note"):
-        if finding["review"] == approved_review and finding["id"] not in fields:
-            notes.append(store.record("lead2_release_item", {**stamp, "kind": "untested", "source": ref,
-                "finding": finding["id"], "reason": finding["reason"], "stories": [], "build_limit": True}))
+        if (finding["review"] == approved_review or finding.get("correction")) and finding["id"] not in fields:
+            kind = "rough" if finding.get("limited") and not finding.get("environment_bound") else "untested"
+            notes.append(store.record("lead2_release_item", {**stamp, "kind": kind, "source": ref,
+                "finding": finding["id"], "reason": finding["reason"], "stories": [], "build_limit": True,
+                "cannot_complete": bool(finding.get("limited"))}))
     history = [*prior.get("history", ()), *prior.get("results", {}).values(), *prior.get("notes", ())]
     changed = prior.get("changes", {})
     if prior and prior["revision"] != snapshot.revision:
@@ -67,8 +71,12 @@ def release_notes(store, run):
     lean = store.read(run["leanQA"]) if run.get("leanQA") else None
     items = []
     rows, advice = observations(store, run), record.get("notes", {})
+    limits = loop.limits(store, run["revision"])
+    env_fields, env_passed = environment.release(store, run["revision"])
     history = [observation(store, ref) for ref in run.get("history", ())]
     for key in sorted(rows, key=lambda key: not advice.get(key, {}).get("surprise_later")):
+        if key in limits or key in env_fields or key in env_passed:
+            continue
         row, note = rows[key], advice.get(key, {})
         outcome, kind = row.get("outcome"), row["kind"]
         text = owner_text(note.get("sentence", row["reason"]), store.cursor().scratch)
@@ -88,6 +96,25 @@ def release_notes(store, run):
                 section=section, candidate=candidate, revision=revision,
                 blocked=bool(blocked), repair=bool(blocked and key not in deferred),
                 fixable=not untested, stories=row["stories"], observation=row["ref"]))
+    delivery = store.read(store.read(run["target"])["delivery"])
+    checks = build_brief.field_checks(delivery) | env_fields
+    for key, row in rows.items():
+        if row.get("build_limit") and row.get("source"):
+            source = store.read(row["source"])
+            if source.get("environment_bound"):
+                checks[key] = {"check": row["reason"], "why": "Owner check."}
+    for key, row in limits.items():
+        text = " ".join(filter(None, (row["reason"], row["owner_need"])))
+        if row["environment_bound"]:
+            checks[key] = {"check": row["check"] or row["reason"], "why": text}
+        items.append(dict(id=key, text=text, artifact=None, label="Cannot complete here",
+                          section="untested" if row["environment_bound"] else "weaker",
+                          candidate=run["candidate"], revision=run["revision"], blocked=False,
+                          repair=False, fixable=False, stories=[], observation=None))
+    for key, reason in env_passed.items():
+        items.append(dict(id=key, text=reason, artifact=None, label="Verification skipped",
+                          section="untested", candidate=run["candidate"], revision=run["revision"],
+                          blocked=False, repair=False, fixable=False, stories=[], observation=None))
     current_ids = {row["id"] for row in items}
     items.extend(dict(id=row["id"], text=row["reason"], artifact=row.get("artifact"), label="Earlier observation",
                       section="history", candidate=row["candidate"], revision=row["revision"], blocked=False,
@@ -95,12 +122,18 @@ def release_notes(store, run):
                       and bool(set(row["stories"]) & run["stories"].keys()),
                       stories=row["stories"], observation=row["ref"])
                  for row in history if row["id"] not in current_ids and row.get("outcome") != "works")
+    exclusions = owner_items(store, run["revision"], "drop")
     result = dict(ref=release, candidate=run["candidate"], revision=run["revision"],
+                ownerFieldChecks={key: dict(label=key, observable=row["check"], procedure=row["why"])
+                                  for key, row in checks.items()},
+                deliveryExclusions={key: row["check"] for key, row in exclusions.items()},
                 works=[], items=items, changes=run.get("changes", {}), gaps=list(trace_gaps(store, run)))
     if lean:
         required = lean["required"]
         result.update(requiredPromises=required, builderTest=lean["builder"], runnerKit=lean["kit"],
-                      recommendAccept=all(row["status"] == "proven" for row in required.values())
+                      recommendAccept=not (limits or env_fields or env_passed)
+                      and not any(row.get("cannot_complete") for row in rows.values())
+                      and all(row["status"] == "proven" for row in required.values())
                       and not any(row["status"] == "failed" for row in lean["kit"].values())
                       and lean["builder"]["status"] != "failed"
                       and not any(row.get("outcome") == "broken" and row["candidate"] == run["candidate"]

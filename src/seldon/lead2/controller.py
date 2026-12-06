@@ -16,8 +16,13 @@ from .store import SpecStore
 class FreshRun(Run):
     def step(self):
         from seldon.shared import model_settings
+        from seldon.lead2.build import environment
 
-        pending = self.store.cursor().decision
+        cursor = self.store.cursor()
+        if not cursor.decision and cursor.state in {LEAD2_READY, LEAD2_WALK, "C"}:
+            if environment.consume(self.store, SpecStore(self.store).snapshot().revision, self.provider):
+                return cursor.state
+        pending = cursor.decision
         if pending and self.store.read(pending)["gate"] == model_settings.GATE:
             model_settings.accept(self.store, self.user)
             return self.store.cursor().state

@@ -228,6 +228,15 @@ def start_run(dream: str, folder: str, *, setup=None, cards=False, plan_transpor
 def relay_answer(run, request, words=None, replyId=None, selections=None):
     """Submit a reply through the persisted front door used by chat and CLI."""
     value = state(run)
+    if any(row["request"] == request for row in value["pendingRequests"]):
+        from . import owner_cards
+
+        with opened(run) as store:
+            receipt, submitted = owner_cards.submit(store, request, words, replyId, selections, None, Refusal)
+        value = state(run)
+        if submitted and value["controller"] != "running":
+            value = spawn(run)
+        return {**value, "backgroundReply": receipt}
     if replyId:
         with opened(run) as store:
             if receipt := chat.reply_receipt(store, request, replyId):

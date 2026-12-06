@@ -5,6 +5,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from seldon.lead2.common import chat
+from seldon.lead2.common import repeated_work as loop
 from seldon.shared import gitwork
 from seldon.shared.decisions import Waiting
 from seldon.shared.processes import UncertainCleanup, reconcile_call
@@ -21,13 +22,18 @@ def attempt(store, workspace, target, candidate, revision):
         yield
     except WalkStalled as error:
         clean = error.cleanup_verified
-        store.record("lead2_walk_stall", {
+        ref = store.record("lead2_walk_stall", {
             "target": target, "candidate": candidate, "revision": revision,
             "outcome": "stalled", "verdict": None,
             "suite": replay.capture(workspace, candidate) if clean else None,
             "diagnostics": error.diagnostics, "cleanupVerified": clean,
             **error.diagnosis, "stories": [error.diagnosis["story"]] if error.diagnosis["story"] else [],
         })
+        check = error.diagnosis["check"] or target
+        stopped = error.diagnosis["lastStep"] or "no completed step"
+        loop.record(store, revision, ref, [check], {}, tried=f"Reached {stopped}.",
+                    failed={check: error.diagnosis["expected"]})
+        loop.round_result(store, revision, "stall", ref, [check], [])
         if not clean:
             raise UncertainCleanup(f"Verify the walk process cleanup using {error.diagnostics} before resuming.")
     except UncertainCleanup:
@@ -39,10 +45,6 @@ def attempt(store, workspace, target, candidate, revision):
             gitwork.git(store.root.parent, "worktree", "remove", "--force", workspace)
 
 
-def position(row):
-    return row["check"], row["story"], row["lastStep"]
-
-
 def direction(store, ref):
     return next((row["direction"] for _, _, row in reversed(store.records("lead2_walk_direction"))
                  if row["stall"] == ref), "")
@@ -51,6 +53,11 @@ def direction(store, ref):
 def check_replay_cleanup(ref, receipt):
     if receipt.get("executionStarted") and not receipt["cleanupVerified"]:
         raise UncertainCleanup(f"Replay cleanup is unverified. Inspect receipt {ref} before resuming.")
+
+
+def deferred(store, target, revision):
+    return next((row["check"] or target for _, _, row in reversed(store.records("lead2_walk_stall"))
+                 if row["target"] == target and (row["check"] or target) in loop.limits(store, revision)), None)
 
 
 def prepare(store, target, candidate, revision, replay_ref=None, receipt=None):
@@ -69,16 +76,19 @@ def prepare(store, target, candidate, revision, replay_ref=None, receipt=None):
     if not row["cleanupVerified"]:
         raise UncertainCleanup(f"Verify the walk process cleanup using {row['diagnostics']} before resuming.")
     advice = direction(store, ref)
-    if not advice and any(position(old) == position(row) and set(row["steps"]) <= set(old["steps"])
-                          for _, old in history[:-1]):
+    check = row["check"] or target
+    if check in loop.exhausted(store, revision, [check]) or loop.stagnant(store, revision, "stall"):
         step = row["lastStep"] or "no completed step"
         report = (f"Build `{row['candidate']}`, revision {row['revision']}. "
                   f"Check `{row['check']}` stalled again with no verdict. "
                   f"Last completed step was {step}. Expected observation is {row['expected']} "
                   f"Diagnostics are in {row['diagnostics']}.")
-        groups = [chat.group(chat.ROUND, "How should the check continue?", chat.walk_options())]
+        options = chat.options(("report", "Carry this to C", "Keep the unfinished check visible at release review."),
+                               ("pause", "Pause", "Wait for the owner to resume."))
+        groups = [chat.group(chat.ROUND, "How should the check continue?", options)]
         chat.request(store, GATE, row["revision"], groups,
-                     proposal=report, summary="Saved check stalled", stall=ref, candidate=row["candidate"])
+                     proposal=loop.owner_history(store, revision, [check], report),
+                     summary="Saved check stalled", stall=ref, candidate=row["candidate"])
         raise Waiting()
     return ref, row["suite"], {
         "Stalled saved check": {
@@ -88,6 +98,7 @@ def prepare(store, target, candidate, revision, replay_ref=None, receipt=None):
             "Start with that check and its launch and seed prerequisites. Use fresh disposable data. "
             "Exercise the blocked step directly or add a meaningful checkpoint, then finish the other assigned stories."
         ),
+        "Earlier attempts": loop.context(store, revision, [check]),
     }
 
 
@@ -100,6 +111,10 @@ def reply(store, user, ref, item):
         store.cursor(replace(store.cursor(), decision=None, failure=""))
         if picked in {"owner", "pause"}:
             chat.set_paused(store, True)
+        elif picked in {"report", "other"}:
+            row = store.read(stall)
+            key = row["check"] or row["target"]
+            loop.defer(store, row["revision"], source, {key: chat.reply_text(response, choices) or row["expected"]})
         else:
             advice = ("Use a different method to observe the blocked action directly on disposable data."
                       if picked == "another" else words)

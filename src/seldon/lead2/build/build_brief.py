@@ -5,6 +5,7 @@ from pathlib import Path
 
 from seldon.shared.schema import REFS, TEXT, array, choice, obj
 from .build_fields import field_checks as field_checks
+from seldon.lead2.common.repeated_work import RETURN_FIELDS
 from seldon.lead2.store.graph import PROOF
 from seldon.lead2.common.views import _details, _stories
 
@@ -15,11 +16,17 @@ BOOLEAN = {"type": "boolean"}
 
 
 WORK = obj(
+    **RETURN_FIELDS,
     outcome=choice("done", "partial", "blocked"),
     note=TEXT,
     acknowledged=BOOLEAN,
     ready_delivery_id=STRING,
-    remaining=array(obj(id=STRING, check=STRING)),
+    remaining=array(obj(id=STRING, plan_id=STRING, check=STRING,
+                        status=choice("in_progress", "built_unverified_env", "blocked_by", "cannot_complete"),
+                        reason=STRING, owner_action=STRING, blocked_by=STRING,
+                        verification=obj(executable=STRING, arguments=REFS))),
+    verified=REFS,
+    prerequisites=array(obj(id=STRING, why=STRING)),
     field_checks=array(obj(id=TEXT, check=TEXT, why=TEXT)),
     code_map=array(obj(promise=STRING, modules=REFS, tests=REFS)),
     fixes=array(
@@ -147,6 +154,6 @@ def _field(value, field):
         return str(value).lower() == "true"
     text = value.strip() if isinstance(value, str) else ""
     if "enum" in field:
-        default = "partial" if "partial" in field["enum"] else "pending"
+        default = next((x for x in ("partial", "in_progress") if x in field["enum"]), "pending")
         return text.lower() if text.lower() in field["enum"] else default
     return text or ("Continue the unfinished work." if field.get("minLength") else "")

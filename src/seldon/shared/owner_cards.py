@@ -136,9 +136,10 @@ def submit(store, request, words, reply_id, selections, legacy, refusal):
         current = cursor.decision if cursor.state not in TERMINAL else None
         accepted = chat.accepted_release(store) if (
             not current and store.read(cursor.kickoff).get("mode") == chat.MODE) else None
-        if request != (current or accepted):
+        background = chat.background_requests(store).get(request)
+        if request != (current or accepted) and not background:
             return {"status": "stale", "currentRequest": current, "state": cursor.state}, False
-        item = store.read(current or store.read(accepted)["request"])
+        item = background or store.read(current or store.read(accepted)["request"])
         if "ask" not in item or not bound(store, item):
             return {"status": "stale", "currentRequest": current, "state": cursor.state}, False
         prior = submission(store, request)
