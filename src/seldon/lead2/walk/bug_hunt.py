@@ -11,17 +11,22 @@ from seldon.shared.decisions import Waiting
 from seldon.shared.processes import reconcile_call
 from seldon.shared.schema import REFS, TEXT, array, choice, obj
 from seldon.shared.walk_activity import WalkStalled
-from . import hunt_replay, stalls, walk_digest
+from . import hunt_replay, hunt_sequences, stalls, walk_digest
 
 KIND = "LEAD2-HUNT"
 TURN = obj(**loop.RETURN_FIELDS, note=STRING, probes=array(obj(
     executable=TEXT, arguments=REFS, files=REFS, reason=TEXT, expected=TEXT, observed=TEXT,
     actions=REFS, promises=REFS, related_findings=REFS,
     severity=choice("Critical", "Major", "Standard", "Minor"),
-)), questions=array(obj(reason=TEXT)))
+)), questions=array(obj(reason=TEXT)), sequences=hunt_sequences.ANSWERS)
 BRIEF = """Map owner-visible defects across everyday journeys and their interactions. Start the product
 in this checkout using its normal instructions, then exercise it with disposable local data.
 Choose your own probes, especially where everyday actions interact through shared state.
+Also attempt the named sequences wherever the app supports them. For each shown ID, report
+attempted with the zero-based index of its entry in probes, not applicable when the app lacks the capability,
+or owner question with the decision needed when expected behavior is unspecified.
+If setup prevents you from saving a replay, leave the sequence unanswered and describe the limitation.
+Use null for the probe index when reporting not applicable or an owner question.
 The checkout omits builder verification files. Investigate the behavior the owner encounters in the app.
 Use a headless browser for behavior a person needs to see. Leave product files untouched.
 
@@ -62,7 +67,8 @@ def _explore(store, provider, work, view, focus, retry_ids):
 
     graph = SpecStore(store, readonly=True).snapshot(revision).graph
     words = store.read(store.cursor().kickoff)["words"]
-    facts = {"Owner's words": list(dict.fromkeys([words, *(row["words"] for row in graph.nodes.values()
+    facts = {"Named sequences": hunt_sequences.LABELS,
+             "Owner's words": list(dict.fromkeys([words, *(row["words"] for row in graph.nodes.values()
                                                           if row["kind"] == "dream")])),
              "Commitments": {ref: row for ref, row in graph.nodes.items()
                              if row["kind"] in ("person", "story", "promise")}}
@@ -77,7 +83,8 @@ def _explore(store, provider, work, view, focus, retry_ids):
     if not answer:
         recovered, completed = inference.completed_call(store, target, KIND, candidate) or (None, None)
         try:
-            _, body = inference.call(store, provider, recovered or draft, completed=completed, normalise=loop.defaults,
+            _, body = inference.call(store, provider, recovered or draft, completed=completed,
+                normalise=hunt_sequences.defaults,
                 consume=lambda ref, _: store.record("lead2_hunt_answer", {**work, "answer": ref}))
         except WalkStalled as error:
             with stalls.attempt(store, workspace, target, candidate, revision):
@@ -102,11 +109,13 @@ def attach(store, provider, walk, prior=None):
     previous = [(ref, row) for ref, _, row in store.records("lead2_hunt_finding") if row["revision"] == revision]
     limits = loop.limits(store, revision)
     prior_ids = {ref for ref, row in previous if row["target"] != target and ref not in limits}
-    receipts, notes = {}, []
+    receipts, dispositions, notes = {}, {}, []
     for ref, row in previous:
         if ref in prior_ids:
             output = hunt_replay.run(store, work, view, ref, row["command"])
             receipts[ref] = output
+            dispositions.update(dict.fromkeys(row.get("sequences", ()),
+                                              dict(status="attempted", receipt=output["ref"])))
             notes.append(_note(work, row, output, finding=ref))
     focus = None
     failed = {key for key, row in receipts.items() if row["outcome"] == "failed"}
@@ -124,19 +133,27 @@ def attach(store, provider, walk, prior=None):
     if not stalls.deferred(store, target, revision) and (not focus or retry_ids or (not exhausted and
                                   (delivery.get("shared_journeys", ["unknown"]) or not delivery.get("repairs")))):
         work, source, answer, approved, retry_ids = _explore(store, provider, work, view, focus, retry_ids)
+        answers = {row["id"]: row for row in answer.get("sequences", ()) if row["id"] in hunt_sequences.LABELS}
+        dispositions = {key: dict(status=row["status"], reason=row["reason"])
+                        for key, row in answers.items() if row["status"] != "attempted"}
         known = {row["index"]: ref for ref, row in previous if row["target"] == target}
         for index, claim in enumerate(answer["probes"]):
             promises = sorted(set(claim["promises"]) & approved.keys())
             related = sorted(set(claim["related_findings"]) & prior_ids)
             command = hunt_replay.save(work, view, claim)
+            sequences = [key for key, row in answers.items() if row["status"] == "attempted" and row["probe"] == index]
             row = {**work, **{key: claim[key] for key in ("reason", "expected", "observed", "actions", "severity")},
-                   "source": source, "index": index, "promises": promises, "related": related, "command": command}
+                   "source": source, "index": index, "promises": promises, "related": related,
+                   "command": command, "sequences": sequences}
             ref = known.get(index) or store.record("lead2_hunt_finding", row)
             output = hunt_replay.run(store, work, view, ref, command)
             notes.append(_note(work, row, output, finding=ref))
+            dispositions.update(dict.fromkeys(sequences, dict(status="attempted", receipt=output["ref"])))
+        questions = [*answer["questions"], *(dict(finding=key, reason=row["reason"])
+                     for key, row in dispositions.items() if row["status"] == "owner question")]
         notes.extend(dict(candidate=candidate, revision=revision, source=source, ownerQuestion=True,
                           kind="rough", stories=[], promises=[], outcome="can't-test-here", **row)
-                     for row in answer["questions"])
+                     for row in questions)
     with store.transaction():
         if "workspace" in work:
             declared = {row["id"] for row in answer.get("cannot_complete", ())}
@@ -148,7 +165,7 @@ def attach(store, provider, walk, prior=None):
             unresolved = {row["finding"] for row in notes if row.get("outcome") == "broken"}
             loop.round_result(store, revision, "hunt", source, assigned | unresolved, verified)
         refs = [store.record("lead2_release_item", row) for row in notes]
-        store.record("lead2_hunt", dict(walk=walk["ref"], revision=revision, notes=refs))
+        store.record("lead2_hunt", dict(walk=walk["ref"], revision=revision, notes=refs, sequences=dispositions))
         walk_digest.write(store, walk["ref"])
     if "workspace" in work:
         with stalls.attempt(store, work["workspace"], target, candidate, revision):

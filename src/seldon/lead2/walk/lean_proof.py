@@ -10,12 +10,10 @@ from seldon.shared import gitwork, inference
 from seldon.shared.processes import reconcile_call
 from seldon.shared.schema import TEXT, choice, obj
 from seldon.shared.states import LEAD2_WALK
-from . import builder_proof, check_rounds, checker_execution as checks, checker_tool, checker_reuse, lean_kit, replay
-from . import stalls
+from . import builder_proof, check_rounds, checker_execution as checks, checker_reuse, checker_tool, replay, stalls
 from .walk_record import finish_walk
 
 CORE = "LEAD2-LEAN-CHECK"
-KIT = "LEAD2-LEAN-KIT"
 SEVERITY = choice("Critical", "Major", "Standard", "Minor")
 CORE_BRIEF = """Write one tailored executable check per supplied promise, using the supplied filenames.
 Use normal product actions and disposable data. Choose setup that can distinguish the promised result
@@ -46,17 +44,16 @@ def register(tool, store, attempt, revision, candidate):
     checker_tool.register_run_check(tool, store, attempt, work, verify)
 
 
-def _call(store, provider, work, kind, schema, brief, facts, *, tool=None, consume=lambda *_: None):
+def _call(store, provider, work, schema, brief, facts, tool, consume):
     target, candidate = work["target"], work["candidate"]
-    recovered, completed = inference.completed_call(store, target, kind, candidate) or (None, None)
-    question = build_brief.question(kind, schema, brief, Candidate=candidate, **facts)
+    recovered, completed = inference.completed_call(store, target, CORE, candidate) or (None, None)
+    question = build_brief.question(CORE, schema, brief, Candidate=candidate, **facts)
     question["execution"] = dict(walk=work["workspace"], evidence=work["evidence"],
                                  checkerTarget=target)
-    if tool:
-        question["execution"]["planTool"] = dict(project=str(store.root.parent), revision=work["revision"],
-                                                  candidate=candidate, checker=tool)
+    question["execution"]["planTool"] = dict(project=str(store.root.parent), revision=work["revision"],
+                                             candidate=candidate, checker=tool)
     return inference.call(store, provider, recovered or question, completed=completed, consume=consume,
-                          normalise=loop.defaults if kind == CORE else None)
+                          normalise=loop.defaults)
 
 
 def _core_name(ref):
@@ -70,7 +67,8 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
     stamp = dict(target=target, candidate=candidate, revision=revision)
     graph = snapshot.graph
     active = {ref for row in stories.values() for ref in row["promises"]}
-    required = {ref: graph.nodes[ref] for ref in sorted(required_proof.for_revision(store, snapshot, plan))
+    planned = required_proof.for_revision(store, snapshot, plan)
+    required = {ref: graph.nodes[ref] for ref in sorted(planned)
                 if ref in active or last["outcome"] == "done"}
     note = dict(**stamp, source=request["delivery"])
     evidence = Path(store.cursor().scratch) / "walk" / f"lean-{target}"
@@ -84,17 +82,16 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
                                 {"reason": "The owner dropped this from the delivery."})
                    | dict.fromkeys(owner_items(store, revision, "field"), {"reason": "Owner field check."}))
     held = environment_held | owner_holds.keys()
-    excluded = {_core_name(key) for key in limits.keys() | held}
-    saved = checker_reuse.rerun(store, work, request["delivery"], excluded) if old else {}
+    reusable = {_core_name(key) for key in planned if key not in (limits.keys() | held)}
+    saved = checker_reuse.rerun(store, work, request["delivery"], reusable) if old else {}
     outputs = {store.read(ref).get("file"): ref for ref in saved.values()}
     due = {ref: {**row, "file": _core_name(ref)} for ref, row in required.items()
            if ref not in limits and ref not in held and replay.SUITE + _core_name(ref) not in outputs}
     core_meta = old.get("coreMeta", {})
-    kit_meta = old.get("kitMeta", {})
     stalled = stalls.deferred(store, target, revision)
     if stalled in due:
         due.pop(stalled)
-    if (due or not old) and not stalled:
+    if due and not stalled:
         _, resume_suite, recovery = stalls.prepare(store, target, candidate, revision)
         prior_attempt = next((row for _, _, row in reversed(store.records("lead2_lean_attempt"))
                               if row["target"] == target), {})
@@ -108,24 +105,14 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
         if marker is None:
             marker = store.record("lead2_lean_attempt", work)
         with stalls.attempt(store, workspace, target, candidate, revision):
-            if due:
-                def dispatch(schema, prompt, facts, consume):
-                    context = {**recovery, **facts}
-                    if recovery:
-                        context["Earlier attempts"] = {**recovery["Earlier attempts"],
-                                                       **facts.get("Earlier attempts", {})}
-                    return _call(store, provider, work, CORE, schema, prompt, context,
-                                 tool=marker, consume=consume)
+            def dispatch(schema, prompt, facts, consume):
+                context = {**recovery, **facts}
+                if recovery:
+                    context["Earlier attempts"] = {**recovery["Earlier attempts"], **facts.get("Earlier attempts", {})}
+                return _call(store, provider, work, schema, prompt, context, marker, consume)
 
-                check_rounds.run(store, work, due, core_meta, outputs, obj(reason=TEXT, severity=SEVERITY),
-                                 CORE_BRIEF, dispatch, lambda names: _capture(store, work, marker, names), _core_name)
-            if not old:
-                approved = approved_nodes(graph)
-                _, kit_meta = _call(store, provider, work, KIT, lean_kit.SCHEMA, lean_kit.BRIEF,
-                                    {"Product map": last.get("product_map", {}),
-                                     "Approved promises and decisions": approved, **recovery})
-                names = [name for _, name in lean_kit.materialize(workspace, kit_meta, approved)]
-                outputs.update(_capture(store, work, marker, names))
+            check_rounds.run(store, work, due, core_meta, outputs, obj(reason=TEXT, severity=SEVERITY),
+                             CORE_BRIEF, dispatch, lambda names: _capture(store, work, marker, names), _core_name)
     dispositions = (dict.fromkeys(environment_held, {"reason": "Verification is on hold."})
                     | loop.limits(store, revision) | owner_holds)
     required_rows = {}
@@ -133,21 +120,17 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
         receipt = None if ref in dispositions else outputs.get(replay.SUITE + _core_name(ref))
         meta = core_meta.get(ref, {}) if receipt else dispositions.get(ref, {})
         required_rows[ref] = _result(store, receipt, meta, promise["result"])
-    kit_rows = {item: _result(store, outputs.get(replay.SUITE + lean_kit.filename(item)), meta,
-                              item, kit=True) for item, meta in kit_meta.items()
-                if meta["policy"] != "unavailable"}
     builder = builder_proof.replay(store, request["delivery"], last)
     notes = []
     handled = {key for _, _, row in store.records("lead2_walk_repair") for key in row["defects"]}
-    current = {**required_rows, **{f"lean-kit-{key}": row for key, row in kit_rows.items()}}
-    for key, row in current.items():
+    for key, row in required_rows.items():
         if row["status"] != "failed":
             continue
         execution = store.read(row["receipt"])
         details = dict(reason=row["reason"], severity=row["severity"], expected=row["label"],
                        observed=row["diagnostic"], actions=[f"Run {execution['file']} on the candidate."])
         notes.append(store.record("lead2_release_item", dict(
-            **note, finding=key, stories=[], promises=[key] if key in required else [],
+            **note, finding=key, stories=[], promises=[key],
             kind="rough", reason=row["reason"], outcome="broken", wrong_or_lost_result=True,
             huntRecheck=key in handled, reproduction=checks.bundle(store, execution, "result", details),
         )))
@@ -155,8 +138,8 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
     guide = next((gitwork.git(project, "show", f"{candidate}:{path}") for path in
                   ("TRY.md", "TRY.txt", "README.md") if path in files), "")
     with store.transaction():
-        proof = store.record("lead2_lean_proof", dict(**note, required=required_rows, kit=kit_rows,
-                             builder=builder, coreMeta=core_meta, kitMeta=kit_meta))
+        proof = store.record("lead2_lean_proof", dict(**note, required=required_rows, builder=builder,
+                                                     coreMeta=core_meta))
         finish_walk(store, target, snapshot, last, stories, prior, request, evidence, note,
                     notes, _frames(store, evidence, note, required_rows, stories), guide,
                     lean=proof, replays=list(saved.values()))
@@ -181,11 +164,10 @@ def _capture(store, work, attempt, names):
     return results
 
 
-def _result(store, ref, meta, label, *, kit=False):
+def _result(store, ref, meta, label):
     output = checks.output_receipt(store, store.read(ref)) if ref else {}
     setup = checks.assertion_result(output, "setup")
     outcome = checks.assertion_result(output, "result")
-    observed = checks.assertion_result(output, "observed") if kit else {}
     complete = bool(ref and output.get("outcomes", {}).get(Path(store.read(ref)["file"]).name) == "passed")
     ordered = output.get("assertionOrder", ())
     verified = setup.get("outcome") == "passed" and (
@@ -193,14 +175,11 @@ def _result(store, ref, meta, label, *, kit=False):
     status = "unexercised"
     if verified and complete:
         status = {"passed": "proven", "failed": "failed"}.get(outcome.get("outcome"), "unexercised")
-        if status == "unexercised" and observed.get("outcome") == "passed":
-            status = "owner question"
     reason = meta.get("reason", "No independent check was available.")
-    if ref and not kit and status == "unexercised":
+    if ref and status == "unexercised":
         reason = setup.get("diagnostic") or "The independent check did not verify the result on this build."
     return dict(label=label, status=status, setupVerified=verified, receipt=ref, reason=reason,
-                severity=meta.get("severity"), diagnostic=outcome.get("diagnostic", ""),
-                observed=observed.get("diagnostic", ""))
+                severity=meta.get("severity"), diagnostic=outcome.get("diagnostic", ""))
 
 
 def _frames(store, evidence, stamp, required_rows, stories):

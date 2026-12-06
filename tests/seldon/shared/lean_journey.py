@@ -16,6 +16,7 @@ def lean_journey(tmp_path, monkeypatch, case):
     monkeypatch.delenv("SELDON_ON", raising=False)
     claim_fault = case in {"claim-tagged", "claim-untagged"}
     lean = case
+    stale_case = case in {"good", "fault", "repair-limit", "repair-other"}
     related = case == "related"
     overlap = case == "hunt-overlap"
     longpath = case == "longpath"
@@ -38,6 +39,7 @@ def lean_journey(tmp_path, monkeypatch, case):
     seed = "app/seed.cjs"
     seed_kit = "checks/kit/seed-helper.cjs"
     seed_observations = []
+    policy_question = "Should a stale save preserve the first change or warn before overwriting?"
 
     def plan(facts):
         by_title = {}
@@ -112,29 +114,6 @@ def lean_journey(tmp_path, monkeypatch, case):
                     assert not response.is_error
                 answer = {ref: dict(reason=earlier_reason if held_repair else
                                     "Read 15 on the initially opened board.", severity="Major")}
-            elif kind == "LEAD2-LEAN-KIT":
-                workspace = Path(execution["walk"])
-                adapters = workspace / "checks/walk/lean-adapters"
-                adapters.mkdir(parents=True, exist_ok=True)
-                (adapters / "stale.cjs").write_text(
-                    "const app = require('../../../stub-app.cjs');\n"
-                    "module.exports = {...app, fixture: async () => ({record: 1, initial: 0, first: 1, second: 2})};\n",
-                    encoding="utf-8")
-                approved = next(iter(facts["Approved promises and decisions"]))
-                (adapters / "repeat.cjs").write_text(
-                    "const app = require('../../../direct-action.cjs');\n"
-                    "module.exports = {...app, fixture: async () => ({record: 1})};\n", encoding="utf-8")
-                (adapters / "blank.cjs").write_text(
-                    "const app = require('../../../append-action.cjs');\n"
-                    "module.exports = {...app, fixture: async () => ({record: 1})};\n", encoding="utf-8")
-                answer = {item: dict(policy="unavailable", approved_id="", reason="No such app capability.",
-                                     severity="Minor") for item in ("reload", "back")}
-                answer["repeat"] = dict(policy="single-write", approved_id=approved,
-                                        reason="A direct action should be recorded once.", severity="Major")
-                answer["blank"] = dict(policy="reject", approved_id=approved,
-                                       reason="Blank input should add no append-only event.", severity="Major")
-                answer["stale"] = dict(policy="preserve-or-warn", approved_id=approved,
-                                       reason="A stale edit loses the earlier save.", severity="Major")
             elif kind == "WORK":
                 workspace = Path(execution["cwd"])
                 if builds:
@@ -190,34 +169,15 @@ def lean_journey(tmp_path, monkeypatch, case):
                         answer.update(outcome="partial", remaining=[dict(id=count_id, check=field_check)],
                                       prerequisites=[dict(id=count_id, why=field_prerequisite)])
                     return json.dumps(answer), f"builder-{len(builds)}"
-                (workspace / "stub-app.cjs").write_text(
-                    "const assert = require('node:assert/strict');\n"
-                    "let value = 0; const trace = [];\n"
-                    "exports.open = async () => ({initial: value});\n"
-                    "exports.read = async session => { trace.push(session.initial); return session.initial; };\n"
-                    "exports.edit = async (session, next) => { session.next = next; };\n"
-                    "exports.save = async session => {\n"
-                    "  assert.deepEqual(trace, [0, 0]);\n"
-                    + ("  if (session.initial !== value) return 'conflict';\n"
-                       if lean not in {"fault", "repair-limit", "repair-other"} else "")
-                    + "  value = session.next; return 'saved';\n};\n"
-                    "exports.persisted = async () => value;\n", encoding="utf-8")
-                (workspace / "direct-action.cjs").write_text(
-                    "let committed = 2; let pending;\n"
-                    "exports.open = async () => ({});\n"
-                    "exports.count = async () => committed;\n"
-                    + ("exports.save = async () => { committed++; };\n" if lean == "bad-creation" else
-                       "exports.save = () => pending ??= Promise.resolve().then(() => { committed++; });\n"),
-                    encoding="utf-8")
-                (workspace / "append-action.cjs").write_text(
-                    "let committed = 2;\n"
-                    "exports.open = async () => ({text: 'new'});\n"
-                    "exports.count = async () => committed;\n"
-                    "exports.edit = async (session, text) => { session.text = text; };\n"
-                    "exports.read = async session => session.text;\n"
-                    "exports.save = async session => {\n"
-                    + ("  if (!session.text.trim()) return 'required';\n" if lean != "bad-creation" else "")
-                    + "  committed++; return 'saved';\n};\n", encoding="utf-8")
+                if stale_case or case == "sequence-policy":
+                    guard = (case != "fault" or len(builds) > 1) and case not in {"repair-limit", "repair-other"}
+                    (workspace / "edits.cjs").write_text(
+                        "let value = 0;\n"
+                        "exports.open = () => ({initial: value});\n"
+                        "exports.save = (session, next) => {\n"
+                        + ("  if (session.initial !== value) return 'conflict';\n" if guard else "")
+                        + "  value = next; return 'saved';\n};\n"
+                        "exports.persisted = () => value;\n", encoding="utf-8")
                 (workspace / "builder-test.cjs").write_text(
                     "require('node:assert/strict').equal(require('node:fs').readFileSync('board.txt','utf8'),'15');",
                     encoding="utf-8")
@@ -264,6 +224,32 @@ def lean_journey(tmp_path, monkeypatch, case):
                 assert "Accepted plan" not in facts and "Screenshots and artifacts" not in facts
                 answer = dict(note="Explored the board.", probes=[],
                               questions=[dict(reason="Should the board retain the last filter?")])
+                if stale_case and len(hunts) == 1:
+                    script = workspace / "hunt-stale.cjs"
+                    script.write_text(
+                        "const app = require('./edits.cjs');\n"
+                        "const first = app.open();\n"
+                        "const second = app.open();\n"
+                        "if (first.initial !== 0 || second.initial !== 0) process.exit(2);\n"
+                        "app.save(first, 1);\n"
+                        "if (app.persisted() !== 1) process.exit(2);\n"
+                        "app.save(second, 2);\n"
+                        "const persisted = app.open().initial;\n"
+                        "console.log(persisted);\n"
+                        "process.exit(persisted === 1 ? 0 : 1);\n", encoding="utf-8")
+                    answer["probes"] = [dict(executable="node", arguments=[script.name], files=[script.name],
+                        reason="A stale edit can overwrite the first saved count.", expected="1",
+                        observed="1" if case == "good" else "2", promises=required, severity="Major",
+                        actions=["Open two sessions", "Save first", "Save stale session", "Reopen"],
+                        related_findings=[])]
+                    answer["sequences"] = [dict(id="stale", status="attempted", probe=0,
+                                                reason="Reopen after competing edits.")]
+                if case in {"sequence-missing", "sequence-policy"} and "Named sequences" in facts:
+                    answer["sequences"] = [dict(id="blank", status="not applicable", probe=None,
+                                                reason="The board has no required text input.")]
+                    if case == "sequence-policy":
+                        answer["sequences"].append(dict(id="stale", status="owner question", probe=None,
+                                                        reason=policy_question))
                 if claim_fault or case in {"hunt-limit", "hunt-repeat", "repair-reask"}:
                     if len(hunts) == 1:
                         answer["probes"] = [dict(executable="node",
@@ -346,8 +332,10 @@ def lean_journey(tmp_path, monkeypatch, case):
             dict(groupId=group["id"], optionId=group["default"]) for group in item["ask"]["groups"]])
 
     provider = Worker()
-    with closing(Run(product, tmp_path / "workers", "Keep the count and export status visible.",
-                     {}, provider, user)) as run:
+    words = "Keep the count and export status visible."
+    if stale_case:
+        words += " A stale edit must preserve the first saved count."
+    with closing(Run(product, tmp_path / "workers", words, {}, provider, user)) as run:
         end = run.run()
         assert not end.failure, run.store.records("lead2_fault")
         if overlap:
@@ -359,6 +347,39 @@ def lean_journey(tmp_path, monkeypatch, case):
             assert mismatch["candidate"] == control["candidate"]
         state = frontdoor.state(product)
         offer = state["waitingFor"]
+        if case in {"good", "fault"}:
+            assert end.state == offer["gate"] == "C"
+            assert len(builds) == (2 if case == "fault" else 1)
+            replays = run.store.records("lead2_hunt_replay")
+            repairs = run.store.records("lead2_walk_repair")
+            if case == "fault":
+                (failed, passed) = [row for _, _, row in replays]
+                assert (failed["exitCode"], failed["stdout"].strip()) == (1, "2")
+                (_, _, repair), = repairs
+                assert repair["defects"] == [failed["finding"]] == [passed["finding"]]
+                assert repair["candidate"] == failed["candidate"] != passed["candidate"]
+            else:
+                assert not repairs
+            receipt, _, passed = replays[-1]
+            assert (passed["candidate"], passed["exitCode"], passed["stdout"].strip()) == (end.candidate, 0, "1")
+            assert state["releaseNotes"]["hunterSequences"]["stale"]["receipt"] == receipt
+            assert "Stale two-session edit · attempted" in offer["ask"]["proposal"]
+        if case in {"sequence-missing", "sequence-policy"}:
+            assert end.state == offer["gate"] == "C" and len(builds) == 1
+            notes = state["releaseNotes"]
+            if case == "sequence-missing":
+                rows = notes.get("hunterSequences", {})
+                assert set(rows) == {"stale", "repeat", "blank", "reload", "back"}
+                assert rows["back"]["status"] == "not attempted"
+                assert "Back after confirm · not attempted" in offer["ask"]["proposal"]
+                assert rows["blank"]["status"] == "not applicable"
+            else:
+                assert any(row["id"] == "stale" and row["section"] == "questions"
+                           and row["text"] == policy_question for row in notes["items"])
+                assert notes["hunterSequences"]["stale"]["status"] == "owner question"
+                assert "### Owner questions" in offer["ask"]["proposal"]
+                assert policy_question in offer["ask"]["proposal"]
+            return
         if longpath:
             assert end.state == offer["gate"] == "C" and len(builds) == 2
             replays = [row for _, _, row in run.store.records("lead2_hunt_replay")]
@@ -431,7 +452,7 @@ def lean_journey(tmp_path, monkeypatch, case):
                 (check,) = state["releaseNotes"]["requiredPromises"].values()
                 assert check["status"] == "failed" and "Reopen loses the count." in check["reason"]
             return
-        if not claim_fault and case not in {"fault", "bad-creation", "repair-other", "hunt-repeat"}:
+        if not claim_fault and case not in {"repair-other", "hunt-repeat"}:
             assert end.state == "C"
         else:
             assert end.state == "L2-WALK" and offer["gate"] == "Related findings"
@@ -463,6 +484,8 @@ def lean_journey(tmp_path, monkeypatch, case):
             assert required["status"] == "failed"
             assert "Reopen loses the count." in required["reason"]
             assert len(judgments) == (case != "claim-tagged")
+        elif case == "repair-other":
+            assert required["status"] == "failed" and "A stale edit can overwrite" in required["reason"]
         else:
             assert required["status"] == ("unexercised" if case == "unreachable" else "passed")
         if case == "good" or claim_fault:
@@ -471,13 +494,12 @@ def lean_journey(tmp_path, monkeypatch, case):
             if claim_fault:
                 assert "**failed**" in proposal and "Reopen loses the count." in proposal
         assert required["setupVerified"] == (case != "unreachable")
-        assert notes["runnerKit"]["stale"]["status"] == ("failed" if case in {"fault", "repair-other"} else "proven")
-        assert notes["runnerKit"]["repeat"]["status"] == ("failed" if case == "bad-creation" else "proven")
-        assert notes["runnerKit"]["blank"]["status"] == ("failed" if case == "bad-creation" else "proven")
         assert notes["builderTest"]["status"] == "proven"
         assert notes["builderTest"]["candidate"] == state["releaseNotes"]["candidate"]
-        assert notes["recommendAccept"] == (case in {"good", "unrelated", "related", "hunt-overlap", "fresh-after-stalls"})
-        assert "Should the board retain the last filter?" in state["waitingFor"]["ask"]["proposal"]
+        assert notes["recommendAccept"] == (case in {
+            "good", "fault", "unrelated", "related", "hunt-overlap", "fresh-after-stalls"})
+        if case != "fault":
+            assert "Should the board retain the last filter?" in state["waitingFor"]["ask"]["proposal"]
         if repair_case:
             assert len(builds) == 5
             assert [row["outcome"] for _, _, row in run.store.records("lead2_hunt_replay")

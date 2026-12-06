@@ -58,7 +58,7 @@ class ProviderFailure(RuntimeError):
 
 def role_for(kind, context):
     return {"REVIEW": "reviewer", "LEAD2-CHUNK": "reviewer", "WORK": "build", "JUDGE": "judge",
-            "LEAD2-WALK": "judge", "LEAD2-HUNT": "judge", "LEAD2-LEAN-CHECK": "judge", "LEAD2-LEAN-KIT": "judge",
+            "LEAD2-WALK": "judge", "LEAD2-HUNT": "judge", "LEAD2-LEAN-CHECK": "judge",
             "RECEIPT": "judge", "FLOW": "demo", "PRODUCT": "demo",
             "DECIDE": "decider"}.get(kind, "planner")
 

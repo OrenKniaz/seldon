@@ -179,7 +179,7 @@ def render(question):
             rule = "" if resumed else WRITE_RULE
             return "\n\n".join(filter(None, (prompt, facts, rule))), (
                 "Work here. Keep checks headless and generated files out of Git. Do not commit.")
-        if question["kind"] in {"LEAD2-LEAN-CHECK", "LEAD2-LEAN-KIT", "LEAD2-HUNT"}:
+        if question["kind"] in {"LEAD2-LEAN-CHECK", "LEAD2-HUNT"}:
             if question["kind"] != "LEAD2-HUNT":
                 return prompt + "\n\n" + facts, (
                     "You are the independent checker. Use the disposable checkout. "

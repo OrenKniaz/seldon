@@ -381,9 +381,6 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
                     "fs.readFileSync('index.html','utf8'), /15 places/));\n};", encoding="utf-8")
                 answer[ref] = dict(reason="Read the count fixture.", severity="Major")
             return json.dumps(answer)
-        if kind == "LEAD2-LEAN-KIT":
-            return json.dumps({name: dict(policy="unavailable", approved_id="", reason="Static fixture.",
-                                          severity="Minor") for name in ("stale", "repeat", "blank", "reload", "back")})
         assert kind == "LEAD2-HUNT"
         return json.dumps(dict(note="Checked the count.", probes=[], questions=[]))
 

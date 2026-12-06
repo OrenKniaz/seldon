@@ -146,11 +146,11 @@ def release_proposal(store, run, notes):
             lines.append(f"- {row['label']} · {status} {row['reason']}")
         builder = notes["builderTest"]
         lines += ["", f"**{builder['label']}** · {builder['status']}"]
-        if notes["runnerKit"]:
-            lines += ["", "### Runner checks"]
-            lines.extend(f"- {row['label']} · {row['status']} · {row['reason']}"
-                         + (f" · {row['observed'].strip()}" if row["status"] == "owner question" else "")
-                         for row in notes["runnerKit"].values())
+    if sequences := notes.get("hunterSequences"):
+        lines += ["", "### Hunter checks"]
+        lines.extend(f"- {row['label']} · {row['status']}"
+                     + (f" · {row['reason']}" if row["status"] == "not applicable" else "")
+                     for row in sequences.values())
     if fields := notes.get("ownerFieldChecks"):
         lines += ["", "### Owner field checks · unverified locally"]
         lines.extend(f"- {row['label']} — {row['observable']} {row['procedure']}" for row in fields.values())

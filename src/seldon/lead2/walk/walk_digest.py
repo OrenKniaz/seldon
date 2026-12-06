@@ -48,7 +48,7 @@ def write(store, walk_ref):
 
 def _findings(store, walk):
     proof = store.read(walk["leanQA"])
-    rows = {**proof["required"], **proof["kit"]}
+    rows = proof["required"]
     return (Counter(row["status"] for row in rows.values()),
             [(key, row["diagnostic"] or row["reason"], row["receipt"])
              for key, row in rows.items() if row["status"] != "proven"])

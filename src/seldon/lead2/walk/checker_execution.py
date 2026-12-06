@@ -6,7 +6,7 @@ from shutil import copyfile
 from uuid import uuid4
 
 from seldon.shared import gitwork
-from . import lean_kit, replay, stalls
+from . import replay, stalls
 
 EXECUTION = "lead2_checker_output"
 HELPER = "checks/kit/checker-assert.cjs"
@@ -25,7 +25,6 @@ def stage(workspace):
         helper.unlink()
     if not helper.is_file() or helper.read_bytes() != SOURCE.read_bytes():
         copyfile(SOURCE, helper)
-    lean_kit.stage(workspace)
 
 
 def capture(workspace, candidate, name):

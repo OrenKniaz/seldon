@@ -1,6 +1,5 @@
 """A foreground hunt that keeps emitting provider events still escalates a stalled app check."""
 
-import json
 import sys
 from contextlib import closing
 from dataclasses import replace
@@ -41,10 +40,6 @@ def stall_journey(tmp_path, monkeypatch):
 
     class Provider:
         def invoke(self, question, started):
-            if question["kind"] == "LEAD2-LEAN-KIT":
-                answer = {name: dict(policy="unavailable", approved_id="", reason="No editing controls.",
-                                     severity="Minor") for name in ("stale", "repeat", "blank", "reload", "back")}
-                return json.dumps(answer), None
             assert question["kind"] == "LEAD2-HUNT"
             return native.invoke(question, started)
 

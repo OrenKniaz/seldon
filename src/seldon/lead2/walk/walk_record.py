@@ -8,6 +8,7 @@ from seldon.lead2.common.field_access import access_fields
 from seldon.lead2.common import repeated_work as loop
 from seldon.lead2.store import SpecStore
 from seldon.lead2.store.graph import Delta
+from . import bug_hunt, hunt_sequences
 from .observations import observation, observations, read_walk
 from .owner_guide import owner_text
 from .preview import launch_recipe
@@ -121,6 +122,9 @@ def release_notes(store, run, provider=None):
                                   for key, row in checks.items()},
                 deliveryExclusions={key: row["check"] for key, row in exclusions.items()},
                 works=[], items=items, changes=run.get("changes", {}), gaps=list(trace_gaps(store, run)))
+    if run["final"]:
+        hunt = bug_hunt.recorded(store, run["ref"]) or {}
+        result["hunterSequences"] = hunt_sequences.project(hunt.get("sequences", {}))
     if lean:
         failures = {key: row for key, row in rows.items() if row.get("outcome") == "broken"
                     and (row["candidate"], row["revision"]) == (run["candidate"], run["revision"])
@@ -149,11 +153,10 @@ def release_notes(store, run, provider=None):
                 prior = f"passed: {check['reason']}" if check["status"] == "passed" else check["reason"]
                 reason = owner_text(row["reason"], store.cursor().scratch)
                 required[promise] = dict(check, status="failed", reason=f"{prior} · [{key}] {reason}")
-        result.update(requiredPromises=required, builderTest=lean["builder"], runnerKit=lean["kit"],
+        result.update(requiredPromises=required, builderTest=lean["builder"],
                       recommendAccept=not (limits or env_fields or env_passed)
                       and not any(row.get("cannot_complete") for row in rows.values())
                       and all(row["status"] == "passed" for row in required.values())
-                      and not any(row["status"] == "failed" for row in lean["kit"].values())
                       and lean["builder"]["status"] != "failed"
                       and not any(row.get("outcome") == "broken" and row["candidate"] == run["candidate"]
                                   for row in rows.values()))

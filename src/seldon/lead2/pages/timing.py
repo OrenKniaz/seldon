@@ -5,7 +5,7 @@ from seldon.lead2.common.chat import current_activity_attempts
 PHASES = {
     "LEAD2-ALIGN": "planning_pre_spec", "LEAD2-STACK": "planning_pre_spec",
     "LEAD2-SPEC": "planning_spec",
-    "LEAD2-REQUIRED-PROOF": "planning_spec", "LEAD2-LEAN-CHECK": "walk", "LEAD2-LEAN-KIT": "walk",
+    "LEAD2-REQUIRED-PROOF": "planning_spec", "LEAD2-LEAN-CHECK": "walk",
     "LEAD2-HUNT": "walk", "REVIEW": "planning_review",
     "WORK": "build", "LEAD2-CHUNK": "build", "LEAD2-STEER": "build", "LEAD2-BUILD-DIRECTION": "build",
     "LEAD2-REPAIR-DIRECTION": "walk",

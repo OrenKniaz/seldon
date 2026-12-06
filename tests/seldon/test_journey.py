@@ -35,7 +35,8 @@ def test_fresh_lead_foreground_stall_journey(tmp_path, monkeypatch):
 
 
 @pytest.mark.fast
-@pytest.mark.parametrize("case", ["good", "fault", "unreachable", "bad-creation", "related", "repair-other",
+@pytest.mark.parametrize("case", ["good", "fault", "sequence-missing", "sequence-policy",
+                                  "unreachable", "related", "repair-other",
                                   "unrelated", "checker-limit", "checker-repeat", "repair-limit", "hunt-limit",
                                   "hunt-repeat", "hunt-overlap", "longpath", "fresh-after-stalls", "held-repair",
                                   "repair-reask", "claim-tagged", "claim-untagged"])
@@ -111,9 +112,6 @@ def test_fresh_lead_day_two_keeps_prior_behavior_on_the_changed_build(tmp_path, 
             return dict(reason="Count board review", findings="One visible board.")
         if kind == "LEAD2-REQUIRED-PROOF":
             return dict(required=list(facts["Promises"]))
-        if kind == "LEAD2-LEAN-KIT":
-            return {name: dict(policy="unavailable", approved_id="", reason="No mutable records.",
-                               severity="Minor") for name in ("stale", "repeat", "blank", "reload", "back")}
         if kind == "LEAD2-LEAN-CHECK":
             workspace = Path(execution["walk"])
             suite = workspace / "checks/walk"
@@ -1946,9 +1944,6 @@ def _build_item_status_journey(product, arm, monkeypatch):
 
 def _coat_qa(question):
     kind = question["kind"]
-    if kind == "LEAD2-LEAN-KIT":
-        return json.dumps({name: dict(policy="unavailable", approved_id="", reason="No editing controls.",
-                                      severity="Minor") for name in ("stale", "repeat", "blank", "reload", "back")})
     if kind == "LEAD2-HUNT":
         return json.dumps(dict(note="Opened the recovered claim.", probes=[], questions=[]))
     assert kind == "LEAD2-LEAN-CHECK"
