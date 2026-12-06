@@ -2138,10 +2138,12 @@ def _walk_selected_coat_delivery(product, tmp_path, monkeypatch, later_delivery,
         from seldon.lead2.walk import builder_proof
         from seldon.shared import processes
 
-        def short_attempt(*args, **kwargs):
-            return processes.execute(*args, **dict(kwargs, silence_window=.9))
+        def replay_attempt(command, *args, **kwargs):
+            if command[-1] == "import threading; threading.Event().wait()":
+                kwargs["silence_window"] = .9
+            return processes.execute(command, *args, **kwargs)
 
-        monkeypatch.setattr(builder_proof, "execute", short_attempt)
+        monkeypatch.setattr(builder_proof, "execute", replay_attempt)
     final_build = 1 if blocked else 3 if feedback else 4
     field = "field-venue-printer"
     work = [dict(id="work-claim", check="Recover the coat from its receipt.")]
@@ -2196,7 +2198,7 @@ def _walk_selected_coat_delivery(product, tmp_path, monkeypatch, later_delivery,
                         "work-tablet: Recover the claim on a replacement tablet.")
                     (workspace / "tablet.txt").write_text("Recovered on replacement", encoding="utf-8")
                     suite = ({"builder_test": dict(executable=sys.executable,
-                                                   arguments=["-c", "import time; time.sleep(4)"])}
+                                                   arguments=["-c", "import threading; threading.Event().wait()"])}
                              if replay_gate else {})
                     return json.dumps(dict(outcome="done", acknowledged=True,
                                            ready_delivery_id="delivery-2", **suite)), "coat-builder"
