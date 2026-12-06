@@ -3,11 +3,10 @@
 from dataclasses import replace
 
 from .planner_check import delivery_plan
-from seldon.shared import features
 from seldon.lead2.common import chat
-from . import dream_map, link_observables, prompts
+from . import dream_map, prompts
 from seldon.lead2.store.contracts import PRIORITY
-from .planning_state import advance
+from seldon.shared.states import advance
 from seldon.lead2.common.views import b_changes, b_summary, delivery_name, planning_view
 
 
@@ -70,8 +69,9 @@ def _offer_b(store, spec, cursor, provider):
     original = plan
     if issues or order != plan["build_order"]:
         plan = {**plan, "build_order": order, "delivery_issues": issues}
-    if features.enabled("linkObservables"):
-        plan = link_observables.add_to_plan(store, provider, snapshot, plan)
+    from . import required_proof
+
+    plan = required_proof.add_to_plan(store, provider, snapshot, plan)
     if plan != original:
         plan_ref = store.record("lead2_plan", plan)
         store.cursor(replace(cursor, leadPlan=plan_ref))

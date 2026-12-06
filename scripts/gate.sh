@@ -14,7 +14,7 @@ export PYTHONPATH="src${path_separator}tests/seldon"
 export TMPDIR="$root/temp" TEMP="$root/temp" TMP="$root/temp"
 export PYTHONDONTWRITEBYTECODE=1
 # Landing gate = fresh Lead + the shared pieces it uses (scripts/gate-keep.txt).
-# --all runs the full archive suite (old Lead + paused Orchestrator) on demand.
+# --all runs the full retained suite on demand.
 args=() all=
 for a in "${@:2}"; do [[ $a == --all ]] && all=1 || args+=("$a"); done
 if [[ -n $all ]]; then

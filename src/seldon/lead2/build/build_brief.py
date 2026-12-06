@@ -32,18 +32,6 @@ WORK = obj(
     ),
 )
 
-TOOL_WORK = obj(**{key: field for key, field in WORK["properties"].items()
-                   if key not in {"code_map", "fixes"}})
-TOOL_NOTE = (
-    "Unsure what a promise means or when it falls short? Try promise(id).\n"
-    "Unsure which feature, story or role it belongs to, or who should see it? "
-    "Try search(text), then promise(id).\n"
-    "Forgot a step, a stress condition, or an owner decision? Try trace(id).\n"
-    "Before calling a story done, glance at its promises and link the checks that cover them.\n"
-    "After a check runs, report what happened. For a selected finding, report the fix against HEAD."
-)
-
-
 STEER = obj(
     disposition=choice("continue", "walk", "ask", "pause"),
     open_work_ids=REFS,
@@ -62,13 +50,19 @@ STEER = obj(
 GUIDE = Path(__file__).with_name("builder-guide.txt").read_text("utf-8")
 
 
+def lean_work(schema):
+    return obj(**schema["properties"], builder_test=obj(executable=STRING, arguments=REFS),
+               builder_test_files=REFS, shared_journeys=REFS,
+               product_map=obj(entry_points=REFS, role_accounts=REFS, starting_records=REFS))
+
+
 def promise_refs(graph):
     refs = [ref for ref, node in graph.nodes.items() if node["kind"] == "promise"]
     prefixes = Counter(ref[:8] for ref in refs)
     return {ref[:8] if prefixes[ref[:8]] == 1 else ref: ref for ref in refs}
 
 
-def brief(graph, order, demos, kickoff, *, plan_tool=False):
+def brief(graph, order, demos, kickoff):
     words = {n["words"]: None for n in graph.nodes.values() if n["kind"] == "dream" and n["words"] != kickoff}
     lines = [kickoff.rstrip(), *words, "Stories and promises"]
     promises = {ref: node for ref, node in graph.nodes.items() if node["kind"] == "promise"}
@@ -99,7 +93,7 @@ def brief(graph, order, demos, kickoff, *, plan_tool=False):
             if n["kind"] == "design"
         ),
         *(n["contract"] for n in graph.nodes.values() if n["kind"] == "interface"),
-        "Promise IDs" if plan_tool else "Promise IDs for your code map",
+        "Promise IDs for your code map",
     ]
     for label, ref in promise_refs(graph).items():
         related = graph.follow(ref, PROOF)
@@ -117,13 +111,7 @@ def brief(graph, order, demos, kickoff, *, plan_tool=False):
         "Chosen demos",
         *(demos or ["None chosen."]),
         "How we work",
-        (GUIDE.replace(
-            "When only field checks remain, return done. Use fixes only for selected walker findings. "
-            "For each give its ID,\ncause (design ID, promise ID or path), and relevant modules and tests. "
-            "Use shown promise IDs and tracked paths.\n"
-            "Repeat shared paths. Apply and acknowledge changes.",
-            "When only field checks remain, return done. Apply and acknowledge changes.",
-        ) if plan_tool else GUIDE),
+        GUIDE,
     ]
     return "\n\n".join(lines)
 

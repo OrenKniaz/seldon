@@ -7,7 +7,7 @@ from seldon.lead2.common import chat
 from seldon.lead2.common.views import promise_sections
 from seldon.lead2.store.graph import Delta, edited
 from .planner_check import validate
-from .planning_state import advance
+from seldon.shared.states import advance
 
 
 def direction(store, ref):
@@ -74,6 +74,8 @@ def propose(store, spec, before, source, answer, context):
     inference.correct(store, source, answer, errors)
     promises = Delta(before.graph, proposed.graph).promises()
     lines = ["\n\n".join(words), *promise_sections(promises, kept=True)]
+    if promises["added"] or promises["changed"]:
+        lines.append("New and changed promises will need independent evidence at release.")
     choices = chat.options(
         (chat.APPROVE, "Build this change", "Apply the displayed scope and continue building."),
         (chat.REVISE, "Refine it", "Describe what should change in this proposal."),

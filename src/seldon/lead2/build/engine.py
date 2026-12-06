@@ -2,13 +2,11 @@
 
 from pathlib import Path
 
-from seldon.shared import desktop, features, gitwork, inference
-from seldon.orchestrator import lead
+from seldon.shared import desktop, gitwork, inference
 from seldon.shared.providers import Frozen
-from seldon.skills import pointers
 from . import build_brief
 from .build_fields import _fields_for, deferred_fields
-from .build_return import _recover, _returned
+from .build_return import _recover, _returned, builder_attempts
 from .build_tasks import _answer, _scope_question, _task
 from .build_walk import _walk
 from seldon.lead2.common.delivery_plan import _deliveries, _next_delivery, delivery_after, delivery_index
@@ -36,6 +34,14 @@ def step(store, spec, provider, user):
     session, recovered = _recover(store, spec, last)
     if recovered:
         return
+    if last:
+        from seldon.lead2.walk import builder_proof
+        from seldon.shared.processes import UncertainCleanup
+
+        try:
+            builder_proof.replay(store, cursor.leadReturn, last)
+        except UncertainCleanup as error:
+            pause_run(store, str(error))
     if not workspace.exists():
         gitwork.git(store.root.parent, "worktree", "add", "--detach", str(workspace), cursor.candidate)
         session = None
@@ -45,6 +51,8 @@ def step(store, spec, provider, user):
     repairs = {
         ref: row for ref, _, row in store.records("lead2_walk_repair") if ref not in last.get("feedback", [])
     }
+    if repairs:
+        session = None
     offered = {row["demo"] for _, _, row in store.records("lead2_walk_target")}
     points = store.records("lead2_demo_point")
     demo = next((ref for ref, _, _ in points if ref not in offered), None)
@@ -73,9 +81,8 @@ def step(store, spec, provider, user):
                 _walk(store, cursor.leadReturn, None, last.get("repairs", []), change)
         return
     kickoff = store.read(cursor.kickoff)
-    plan_tool = features.enabled("planTool")
-    schema = build_brief.TOOL_WORK if plan_tool else build_brief.WORK
-    prompt = build_brief.brief(snapshot.graph, order, demos, kickoff["words"], plan_tool=plan_tool)
+    schema = build_brief.lean_work(build_brief.WORK)
+    prompt = build_brief.brief(snapshot.graph, order, demos, kickoff["words"])
     facts = {
         "Delivery references": order,
         "Chosen demo references": demos,
@@ -83,13 +90,19 @@ def step(store, spec, provider, user):
         "Field checks agreed at B": access_fields(plan),
         **({"Local work to finish": task} if task else {}),
         **({"Owner's build direction": direction} if direction else {}),
-        **({"Last builder report": last["note"]} if last else {}),
-        **pointers("local-app-run", "build-to-mock", "walk-kit", "local-backup-restore"),
+        **({"Last builder report": last["note"]} if last and not repairs else {}),
     }
+    facts["QA handoff"] = (
+        "Give one command that runs your suite from a fresh checkout, including disposable setup if needed. "
+        "For node checks/all.cjs, use builder_test executable 'node' and arguments ['checks/all.cjs']. "
+        "Leave executable empty if you have no suite. List its tracked scripts and fixtures "
+        "in builder_test_files. Return the normal app entry points, "
+        "disposable role accounts and starting records in product_map. On a repair, name the user "
+        "journeys affected by shared save/state changes in shared_journeys; use [] for a local fix, "
+        "or ['unknown'] if impact is uncertain."
+    )
     if store.records("lead2_approved_mock") and (look := desktop.stage_mock(cursor.scratch, workspace)):
         facts["Approved look"] = look
-    if plan_tool:
-        facts["Plan tool"] = build_brief.TOOL_NOTE
     if offered_demo:
         facts["Next return"] = (
             f"Work toward {offered_demo}. When it is ready for an independent walk, return partial "
@@ -147,14 +160,8 @@ def step(store, spec, provider, user):
         "revision": snapshot.revision,
         "offeredDemo": offered_demo,
         "feedback": list(repairs),
-        "nativeHelpers": features.enabled("lead2Helpers"),
         "evidence": str(Path(cursor.scratch) / "build-evidence"),
     }
-    if plan_tool:
-        question["execution"]["planTool"] = dict(
-            project=str(store.root.parent), revision=snapshot.revision, candidate=cursor.candidate,
-            workspace=str(workspace), repairs=list(repairs),
-        )
     try:
         inference.call(
             store, provider, question, normalise=build_brief.normalise,
@@ -163,7 +170,7 @@ def step(store, spec, provider, user):
     except Frozen as error:
         if not error.cleanup_verified:
             raise
-        attempt, _ = lead.attempts(store, cursor.B)[-1]
+        attempt, _ = builder_attempts(store, cursor.B)[-1]
         answer = build_brief.normalise({"outcome": "blocked", "note": str(error)}, schema)
         with store.transaction():
             source = store.record("answer", {"attempt": attempt, "answer": answer, "interrupted": True})

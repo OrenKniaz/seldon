@@ -7,7 +7,7 @@ from subprocess import SubprocessError
 from seldon.lead2.pages.timing import USAGE, time_and_cost
 from seldon.shared import gitwork
 from seldon.shared.store import encode
-from . import checker_events, checker_execution, replay
+from . import checker_execution, hunt_replay
 
 DIRECTORY = "walk-digests"
 DIGEST = "DIGEST.md"
@@ -21,17 +21,16 @@ def write(store, walk_ref):
         folder.mkdir(parents=True, exist_ok=True)
         executions = {ref: (row, checker_execution.output_receipt(store, row))
                       for ref, _, row in store.records(checker_execution.EXECUTION) if row["target"] == walk["target"]}
-        coverage, refusals, failures = _findings(store, walk, executions)
+        statuses, failures = _findings(store, walk)
+        for ref, _, row in store.records(hunt_replay.RECORD):
+            if row["target"] == walk["target"]:
+                executions[ref] = ({"file": f"Hunt replay {row['finding']}"}, row)
+                statuses[row["outcome"]] += 1
+                if row["outcome"] != "passed":
+                    failures.append((row["finding"], store.read(row["finding"])["reason"], ref))
         files = []
         lines = [f"# Walk digest · {walk_ref}", "", f"Build `{walk['candidate']}` · revision {walk['revision']}", ""]
-        if (store.root / checker_events.EVENTS).is_file():
-            lines += [f"[Tuple event log]({checker_events.EVENTS})", ""]
-            files.append(checker_events.EVENTS)
-        for title, counts in (("Coverage", coverage), ("Refusals by reason", refusals)):
-            lines += [f"## {title}", "", *(f"- {name}: {count}" for name, count in sorted(counts.items()))]
-            if not counts:
-                lines.append("None recorded.")
-            lines.append("")
+        lines += ["## Check status", "", *(f"- {name}: {count}" for name, count in sorted(statuses.items())), ""]
         lines += _timing(store, executions)
         lines += ["## Failures and gaps", ""]
         links = {}
@@ -47,46 +46,12 @@ def write(store, walk_ref):
         store.record("lead2_diagnostic_failure", dict(target=walk["target"], artifact=DIGEST, reason=str(error)))
 
 
-def _findings(store, walk, executions):
-    if not walk.get("checker2"):
-        results = {key: store.read(ref) for key, ref in walk["results"].items()}
-        failures = []
-        for ref in dict.fromkeys([*walk["results"].values(), *walk["notes"]]):
-            row = store.read(ref)
-            if row.get("outcome") == "works":
-                continue
-            script = replay.saved_script(store, row)
-            file = script["name"] if isinstance(script, dict) else script
-            check = {"file": replay.SUITE + file, "suite": walk.get("suite")} if file else {}
-            if isinstance(script, dict):
-                check["content"] = script["content"]
-            output = store.read(row["replay"]) if row.get("replay") else row
-            executions[ref] = (check, output)
-            failures.append((row.get("story") or ref, row["reason"], ref))
-        return Counter(row["outcome"] for row in results.values()), {}, failures
-
-    from .checker_projection import status
-
-    checker = status(store, walk["revision"], walk["candidate"], target=walk["target"])
-    coverage = Counter(checker["counts"])
-    coverage.update(owner_field=len(checker.get("ownerFieldChecks", {})),
-                    planner_not_applicable=len(checker.get("notApplicableLinks", {})))
-    reports = checker["receipts"]
-    latest = {row["tuple"]: row for row in reports if not row.get("rejected")}
-    adverse = {"partial", "blocked", "not_applicable", "replay", "defect"}
-    coverage.update(row["disposition"] for key, row in latest.items()
-                    if key in checker["tuples"] and row["disposition"] in adverse)
-    coverage["unreported"] = len(checker["tuples"].keys() - latest.keys())
-    coverage["local_links"] = len(checker["tuples"])
-    refused = Counter(row["reason"] for row in reports if row.get("rejected"))
-    failures = [(row["tuple"], row["detail"] or row["repro"]["reason"], row["outputRef"])
-                for row in reports if row.get("rejected") or row["disposition"] in adverse]
-    for ref, (check, output) in executions.items():
-        if not output.get("passed"):
-            failures.append((check["file"], output.get("reason") or "Execution failed.", ref))
-        failures.extend((f"{check['file']} · {label}", item.get("diagnostic") or item["outcome"], ref)
-                        for label, item in output.get("assertions", {}).items() if item["outcome"] != "passed")
-    return coverage, refused, failures
+def _findings(store, walk):
+    proof = store.read(walk["leanQA"])
+    rows = {**proof["required"], **proof["kit"]}
+    return (Counter(row["status"] for row in rows.values()),
+            [(key, row["diagnostic"] or row["reason"], row["receipt"])
+             for key, row in rows.items() if row["status"] != "proven"])
 
 
 def _timing(store, executions):

@@ -9,7 +9,7 @@ from zipfile import ZipFile
 from seldon.shared import gitwork
 from seldon.lead2.walk.replay import saved_script
 from seldon.lead2.walk.observations import evidence_rows, observations, read_walk
-from seldon.lead2.walk import walk_digest, checker_events
+from seldon.lead2.walk import walk_digest
 
 
 def digest(store, route):
@@ -19,7 +19,7 @@ def digest(store, route):
     files = next((row["files"] for _, _, row in store.records(walk_digest.RECORD) if row["walk"] == ref), ())
     if (name or walk_digest.DIGEST) not in files:
         return None
-    root = store.root if name == checker_events.EVENTS else store.root / walk_digest.DIRECTORY / ref
+    root = store.root / walk_digest.DIRECTORY / ref
     path = (root / (name or walk_digest.DIGEST)).resolve()
     if (not root.resolve().is_relative_to(store.root.resolve()) or path.parent != root.resolve()
             or path.name != (name or walk_digest.DIGEST) or not path.is_file()):

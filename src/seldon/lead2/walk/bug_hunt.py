@@ -1,154 +1,161 @@
-"""C14/C15/C26: a fresh session finds failures independently of coverage credit."""
+"""C14/C15/C26: explore interactions and replay owner-visible defects."""
 
 from pathlib import Path
 
-from seldon.lead2.build import build_brief
-from seldon.shared.decisions import Waiting
+from seldon.lead2.build.build_brief import STRING, question
+from seldon.lead2.store import SpecStore
 from seldon.shared import gitwork, inference
+from seldon.shared.decisions import Waiting
 from seldon.shared.processes import reconcile_call
-from seldon.shared.schema import TEXT, array, choice, obj
+from seldon.shared.schema import REFS, TEXT, array, choice, obj
 from seldon.shared.walk_activity import WalkStalled
-from . import checker_execution as checks, replay, stalls
+from . import hunt_replay, stalls, walk_digest
 
 KIND = "LEAD2-HUNT"
-TURN = obj(note=build_brief.STRING, findings=array(obj(
-    file=TEXT, assertion=TEXT, reason=TEXT, expected=TEXT, observed=TEXT, actions=array(TEXT),
+TURN = obj(note=STRING, probes=array(obj(
+    executable=TEXT, arguments=REFS, files=REFS, reason=TEXT, expected=TEXT, observed=TEXT,
+    actions=REFS, promises=REFS, related_findings=REFS,
     severity=choice("Critical", "Major", "Standard", "Minor"),
-)))
-BRIEF = """Find owner-visible failures by exercising the running app. Choose your own probes and when to finish.
-Drive behavior with executable tests. Use a browser only for things a person needs to see.
-Use disposable local data and the app's normal setup and product actions. Leave the product untouched.
+)), questions=array(obj(reason=TEXT)))
+BRIEF = """Map owner-visible defects across everyday journeys and their interactions. Start the product
+in this checkout using its normal instructions, then exercise it with disposable local data.
+Choose your own probes, especially where everyday actions interact through shared state.
+The checkout omits builder verification files. Investigate the behavior the owner encounters in the app.
+Use a headless browser for behavior a person needs to see. Leave product files untouched.
 
-Save reproducible tests in checks/walk as .cjs files exporting an async function. Use
-await require('../kit/checker-assert.cjs')(id, () => assert...) for the named assertion.
-Each script must recreate its fixture and run via node checks/kit/walk.cjs <file>.
-Only report failures you observed. Give the exact file and assertion plus expected behavior,
-observed behavior, actions, and severity. Critical means a missing or wholly broken promise,
-Major a main behavior that fails in normal use, Standard usable with friction, and Minor
-a small edge case. Use only the supplied plan and working checkout. Leave other runs,
-environment files, reference materials, prior findings and machine settings alone.
-Return a short digest of what you tried and any limits."""
-
-
-def candidate_view(project, candidate):
-    """Keep the app and documented launch recipe, with the independent walk kit."""
-    kit = {f"checks/kit/{path.name}" for path in replay.RUNNER.parent.glob("*.cjs")} | {checks.HELPER}
-    removed = [(path, "000000", "") for path in gitwork.paths(project, candidate)
-               if path.startswith(("checks/", "tests/")) and path not in kit]
-    return gitwork.import_commits(project, candidate, [removed])[0] if removed else candidate
-
-
-def explore(store, provider, target, candidate, revision, plan, *, checkout=None):
-    """Return the recorded claims and their workspace for independent execution."""
-    reconcile_call(store)
-    stamp = dict(target=target, candidate=candidate, revision=revision)
-    work = next((row for _, _, row in reversed(store.records("lead2_hunt_workspace"))
-                 if all(row[key] == value for key, value in stamp.items())), None)
-    if work is None or not Path(work["workspace"]).is_dir():
-        project = store.root.parent
-        workspace = gitwork.admit(project, store.cursor().scratch, checkout or candidate_view(project, candidate))
-        evidence = Path(store.cursor().scratch) / "walk" / Path(workspace).name
-        evidence.mkdir(parents=True, exist_ok=True)
-        work = dict(stamp, workspace=workspace, evidence=str(evidence))
-        store.record("lead2_hunt_workspace", work)
-    source = next((ref for ref, _, row in reversed(store.records("lead2_hunt_answer"))
-                   if row["target"] == target), None)
-    if source:
-        answer = store.read(store.read(source)["answer"])["answer"]
-        return work, source, answer
-    recovered, completed = inference.completed_call(store, target, KIND, candidate) or (None, None)
-    workspace = work["workspace"]
-    checks.stage(workspace)
-    question = build_brief.question(KIND, TURN, BRIEF, **{
-        "Owner's words": store.read(store.cursor().kickoff)["words"],
-        "Accepted plan": plan, "Candidate": candidate, "Screenshots and artifacts": work["evidence"],
-    })
-    question["execution"] = dict(walk=workspace, evidence=work["evidence"])
-    try:
-        _, answer = inference.call(store, provider, recovered or question, completed=completed,
-            consume=lambda answer_ref, _: store.record("lead2_hunt_answer", dict(stamp, answer=answer_ref)))
-    except WalkStalled as error:
-        with stalls.attempt(store, workspace, target, candidate, revision):
-            raise error
-        raise Waiting() from error
-    source = store.records("lead2_hunt_answer")[-1][0]
-    return work, source, answer
-
-
-def witness(store, work, source, findings):
-    """Replay each reported script once and project the same bundle used by the checker."""
-    saved = {row["file"]: row for _, _, row in store.records(checks.EXECUTION) if row["attempt"] == source}
-    for finding in findings:
-        name = checks.filename(finding["file"])
-        workspace = work["workspace"]
-        path = Path(workspace) / "checks" / "walk" / name
-        if not name or not path.is_file() or path.resolve() != path.absolute():
-            yield finding, {}
-            continue
-        file = "checks/walk/" + name
-        if file not in saved:
-            candidate = work["candidate"]
-            suite = checks.capture(workspace, candidate, name)
-            ref = checks.execute(store, source, work, suite, candidate, name)
-            saved[file] = store.read(ref)
-        execution = saved[file]
-        output = checks.output_receipt(store, execution)
-        bundle = checks.bundle(store, execution, finding["assertion"], finding)
-        yield finding, {**bundle, "assertionOutput": checks.assertion_result(output, finding["assertion"])}
+Give each observed defect and useful passing regression check its expected and actual result,
+steps, impact, and an ordinary
+runnable replay command (executable and arguments). Include the paths of any new scripts or
+fixtures the command needs. Make it work from a clean checkout. The replay exits 0 when the
+behavior works, 1 only when the stated mismatch is observed, and another status when setup
+or the probe cannot finish. Describe the mismatch in its output. Use the owner words and
+commitments to decide what should happen. Cite applicable promise IDs when present.
+If the expected behavior needs an owner decision, report it in questions instead.
+Severity is Critical for a missing or wholly broken promise, Major for main behavior that
+fails in ordinary use, Standard for usable behavior with friction, and Minor for a small edge.
+Use only this checkout. Leave other runs, environment files and machine settings alone."""
+FOCUS = """Explore the repaired journeys and neighboring behaviors affected by the change.
+Use the replay results below. For new findings, identify earlier findings that share the same
+user journey or root cause in related_findings. Use their displayed IDs. Leave the list empty
+for unrelated findings. Report a persistent replay using its existing result in your digest."""
 
 
 def recorded(store, walk):
     return next((row for _, _, row in reversed(store.records("lead2_hunt")) if row["walk"] == walk), None)
 
 
-def attach(store, provider, walk, plan, prior=None):
-    """Attach exploratory evidence to completed coverage, through its existing repair path."""
-    target, candidate, revision = (walk[key] for key in ("target", "candidate", "revision"))
-    previous = recorded(store, prior) if prior else None
-    if previous and previous["revision"] == revision:
-        work = dict(target=target, candidate=candidate, revision=revision,
-                    evidence=str(Path(store.cursor().scratch) / "walk" / f"hunt-{target}"))
-        source, results = previous["source"], _recheck(store, work, previous)
+def _checkout(store, work, delivery):
+    project = store.root.parent
+    candidate = work["candidate"]
+    tests = set(delivery.get("builder_test_files", ())) | {
+        path for row in delivery.get("code_map", ()) for path in row.get("tests", ())}
+    removed = [(path, "000000", "") for path in gitwork.paths(project, candidate)
+               if path.startswith(("checks/", "tests/")) or path in tests]
+    view = gitwork.import_commits(project, candidate, [removed])[0] if removed else candidate
+    return gitwork.admit(project, store.cursor().scratch, view)
+
+
+def _explore(store, provider, work, delivery, focus):
+    target, candidate, revision = (work[key] for key in ("target", "candidate", "revision"))
+    _, _, recovery = stalls.prepare(store, target, candidate, revision)
+    workspace = next((row["workspace"] for _, _, row in reversed(store.records("lead2_hunt_workspace"))
+                      if row["target"] == target and Path(row["workspace"]).is_dir()), None)
+    if not workspace:
+        workspace = _checkout(store, work, delivery)
+        store.record("lead2_hunt_workspace", {**work, "workspace": workspace})
+    from .lean_proof import approved_nodes
+
+    graph = SpecStore(store, readonly=True).snapshot(revision).graph
+    words = store.read(store.cursor().kickoff)["words"]
+    facts = {"Owner's words": list(dict.fromkeys([words, *(row["words"] for row in graph.nodes.values()
+                                                          if row["kind"] == "dream")])),
+             "Commitments": {ref: row for ref, row in graph.nodes.items()
+                             if row["kind"] in ("person", "story", "promise")}}
+    prompt = BRIEF + ("\n\n" + FOCUS if focus else "")
+    draft = question(KIND, TURN, prompt, **facts, **(focus or {}), **recovery)
+    draft["execution"] = dict(walk=workspace, evidence=work["evidence"])
+    # Bind recovery to the recorded execution envelope without putting the candidate in the brief.
+    draft["execution"]["candidate"] = candidate
+    answer = next(((ref, row["answer"]) for ref, _, row in reversed(store.records("lead2_hunt_answer"))
+                   if row["target"] == target), None)
+    if not answer:
+        recovered, completed = inference.completed_call(store, target, KIND, candidate) or (None, None)
+        try:
+            _, body = inference.call(store, provider, recovered or draft, completed=completed,
+                consume=lambda ref, _: store.record("lead2_hunt_answer", {**work, "answer": ref}))
+        except WalkStalled as error:
+            with stalls.attempt(store, workspace, target, candidate, revision):
+                raise error
+            raise Waiting() from error
+        source = store.records("lead2_hunt_answer")[-1][0]
     else:
-        work, source, answer = explore(store, provider, target, candidate, revision, plan)
-        results = ((None, claim, bundle) for claim, bundle in witness(store, work, source, answer["findings"]))
-    notes = []
-    # Execute outside the store transaction; each replay keeps its own process receipt.
-    for finding, claim, bundle in results:
-        outcome = bundle.get("assertionOutput", {}).get("outcome")
-        if outcome == "passed" and finding is None:
-            continue
-        notes.append(dict(source=source, candidate=candidate, revision=revision, kind="rough",
-                          finding=finding, stories=[], promises=[], reason=claim["reason"],
-                          outcome={"failed": "broken", "passed": "works"}.get(outcome, "can't-test-here"),
-                          wrong_or_lost_result=outcome == "failed", reproduction=bundle))
+        source, ref = answer
+        body = store.read(ref)["answer"]
+    return {**work, "workspace": workspace}, source, body, approved_nodes(graph)
+
+
+def attach(store, provider, walk, prior=None):
+    reconcile_call(store)
+    target, candidate, revision = (walk[key] for key in ("target", "candidate", "revision"))
+    evidence = Path(store.cursor().scratch) / "walk" / f"hunt-{target}"
+    evidence.mkdir(parents=True, exist_ok=True)
+    work = dict(target=target, candidate=candidate, revision=revision, evidence=str(evidence))
+    delivery = store.read(store.read(target)["delivery"])
+    prior_hunt = recorded(store, prior) if prior else None
+    previous = [(ref, row) for ref, _, row in store.records("lead2_hunt_finding") if row["revision"] == revision]
+    prior_ids = {ref for ref, row in previous if row["target"] != target}
+    receipts, notes = {}, []
+    for ref, row in previous:
+        if ref in prior_ids:
+            output = hunt_replay.run(store, work, ref, row["command"])
+            receipts[ref] = output
+            notes.append(_note(work, row, output, finding=ref))
+    focus = None
+    if prior_hunt and prior_hunt["revision"] == revision:
+        before = store.read(prior)["candidate"]
+        focus = {"Affected user journeys": delivery.get("shared_journeys", ["unknown"]),
+                 "Product diff": gitwork.git(store.root.parent, "diff", "--no-ext-diff", "--no-textconv",
+                                            before, candidate, "--"),
+                 "Earlier findings": {ref: row["reason"] for ref, row in previous if ref in prior_ids},
+                 "Replay results": {ref: row["outcome"] for ref, row in receipts.items()}}
+    failed = any(row["outcome"] == "failed" for row in receipts.values())
+    if not focus or failed or delivery.get("shared_journeys", ["unknown"]) or not delivery.get("repairs"):
+        work, source, answer, approved = _explore(store, provider, work, delivery, focus)
+        known = {row["index"]: ref for ref, row in previous if row["target"] == target}
+        for index, claim in enumerate(answer["probes"]):
+            promises = sorted(set(claim["promises"]) & approved.keys())
+            related = sorted(set(claim["related_findings"]) & prior_ids)
+            command = hunt_replay.save(store, work, claim)
+            row = {**work, **{key: claim[key] for key in ("reason", "expected", "observed", "actions", "severity")},
+                   "source": source, "index": index, "promises": promises, "related": related, "command": command}
+            ref = known.get(index) or store.record("lead2_hunt_finding", row)
+            output = hunt_replay.run(store, work, ref, command)
+            notes.append(_note(work, row, output, finding=ref))
+        notes.extend(dict(candidate=candidate, revision=revision, source=source, ownerQuestion=True,
+                          kind="rough", stories=[], promises=[], outcome="can't-test-here", **row)
+                     for row in answer["questions"])
     with store.transaction():
         refs = [store.record("lead2_release_item", row) for row in notes]
-        store.record("lead2_hunt", dict(walk=walk["ref"], revision=revision, source=source, notes=refs))
+        store.record("lead2_hunt", dict(walk=walk["ref"], revision=revision, notes=refs))
+        walk_digest.write(store, walk["ref"])
     if "workspace" in work:
         with stalls.attempt(store, work["workspace"], target, candidate, revision):
             pass
 
 
-def _recheck(store, work, previous):
-    project = store.root.parent
-    candidate = work["candidate"]
-    view = candidate_view(project, candidate)
-    for ref in previous["notes"]:
-        row = store.read(ref)
-        old = row["reproduction"]
-        if not old.get("suite"):
-            continue
-        name = checks.filename(old["file"])
-        repair = next(((key, receipt) for key, _, receipt in store.records(checks.EXECUTION)
-                       if receipt["target"] == work["target"] and receipt["earlier"] == ref), None)
-        if repair is None:
-            suite = replay.checkout(project, view, old, extra=(checks.HELPER,))
-            key = checks.execute(store, previous["source"], work, suite, candidate, name, earlier=ref)
-            repair = (key, store.read(key))
-        _, execution = repair
-        claim = {key: old[key] for key in ("reason", "expected", "observed", "actions", "severity")}
-        bundle = checks.bundle(store, execution, old["assertion"], claim)
-        yield row.get("finding") or ref, claim, {
-            **bundle, "assertionOutput": checks.assertion_result(checks.output_receipt(store, execution), old["assertion"]),
-        }
+def _note(work, row, output, *, finding):
+    outcome = output["outcome"]
+    reason = row["reason"]
+    if outcome == "failed" and row["candidate"] != work["candidate"]:
+        reason = f"The saved replay failed on this build. {reason}"
+    if outcome == "unexercised":
+        reason = f"Saved replay could not verify this finding. {reason}"
+    command = row["command"] or {}
+    return dict(candidate=work["candidate"], revision=work["revision"], source=row["source"],
+                kind="rough", finding=finding, stories=[], promises=row["promises"], reason=reason,
+                related=row["related"], outcome={"failed": "broken", "passed": "works"}.get(outcome, "can't-test-here"),
+                wrong_or_lost_result=outcome == "failed",
+                reproduction={**{key: row[key] for key in ("expected", "observed", "actions", "severity")},
+                              "command": [command["executable"], *command["arguments"]] if command else [],
+                              "replayFiles": command.get("files", []), "exitCode": output["exitCode"],
+                              "stdout": output["stdout"], "stderr": output["stderr"], "receipt": output["ref"]})

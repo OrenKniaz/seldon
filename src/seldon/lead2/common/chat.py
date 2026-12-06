@@ -12,7 +12,7 @@ from seldon.shared.states import LEAD2_BUILT as BUILT
 from seldon.shared.states import LEAD2_MODE as MODE
 from seldon.shared.states import LEAD2_READY as READY
 from seldon.shared.states import LEAD2_WALK as WALK
-from seldon.lead2.store import SpecStore, plan_usage
+from seldon.lead2.store import SpecStore
 from .views import render_person
 
 ROUND = "round"
@@ -59,8 +59,6 @@ def state(store, cursor, run, active, submitted=False, full_spec=False):
     result["calls"] = [metrics.get(ref, {"attempt": ref, "kind": row["operation"],
                                        "elapsedSeconds": None, "freshPlusOutputTokens": None})
                        for ref, _, row in attempts]
-    if usage := plan_usage.summary(store):
-        result["planToolUsage"] = usage
     if cursor.B:
         approval = store.read(cursor.B)
         subject = approval["subject"]

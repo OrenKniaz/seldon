@@ -1,9 +1,0 @@
-Compare the screens at 390px with the approved look.
-Check layout, type, signed-in name and controls. On every screen and person-facing report or export,
-read the dates and times, including activity, history and status messages. Check that they are local and readable.
-With several real records, check the core actions and waiting items placed in the mock's first viewport
-are visible before scrolling. Exercise opposing action outcomes and saved states
-in the ordinary story on a populated phone screen. Compare their labels and named treatments with the mock.
-Give one visual note per screen with a 390px PNG. Save PNGs directly in 'Save screenshots here'
-and return their basenames. Leave a screenshot field blank if unavailable. Put taste in quality notes.
-A misleading treatment with correct saved behavior is a broken visual note.

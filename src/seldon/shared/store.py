@@ -8,7 +8,7 @@ import threading
 import types
 import uuid
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass, field, fields, replace
+from dataclasses import asdict, dataclass, field, fields
 from functools import lru_cache
 from typing import get_args, get_origin, get_type_hints
 
@@ -49,27 +49,6 @@ class RunRow:
     qualityVerdicts: list[str] = field(default_factory=list)
 
 
-@dataclass(frozen=True)
-class UnitRow:
-    lineage: str = ""
-    wave: int = 0
-    state: str = "NEW"
-    base: str | None = None
-    worktree: str | None = None
-    T: str | None = None
-    P: str | None = None
-    thread: str | None = None
-    callFolder: str | None = None
-    callAttempt: str | None = None
-    report: str | None = None
-    recoveries: int = 0
-    failure: str = ""
-    observations: list[str] = field(default_factory=list)
-    judgment: str | None = None
-    integrated: str | None = None
-    waiting: str = ""
-
-
 @lru_cache(maxsize=None)
 def row_hints(model):
     return get_type_hints(model)
@@ -90,8 +69,8 @@ def checked(value, model):
     for name, hint in row_hints(model).items():
         if not matches(getattr(value, name), hint):
             raise ValueError(f"{model.__name__}.{name}: expected {hint}")
-    from .states import RUN, UNIT
-    if value.state not in (RUN if model is RunRow else UNIT):
+    from .states import LEAD2_RUN
+    if value.state not in LEAD2_RUN.keys() | {"STOPPED"}:
         raise ValueError(f"Unknown {model.__name__} state: {value.state}")
     return value
 
@@ -122,16 +101,11 @@ class Store:
         self.root.mkdir(exist_ok=True)
         (self.root / "artifacts").mkdir(exist_ok=True)
         self._lock = threading.RLock()
-        self.integration_lock = threading.RLock()
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS run (id INTEGER PRIMARY KEY CHECK(id=1), cursor TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS plan_revision (id INTEGER PRIMARY KEY, parent INTEGER,
-                                                      document TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS record
                 (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, body TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS unit (id TEXT PRIMARY KEY, body TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS recovery (id TEXT PRIMARY KEY, body TEXT NOT NULL);
         """)
 
     @property
@@ -161,27 +135,6 @@ class Store:
                     self.db.rollback()
                 raise
 
-    def units(self):
-        return {ref: decoded(body, UnitRow) for ref, body in
-                self.db.execute("SELECT id,body FROM unit ORDER BY rowid")}
-
-    def recovery(self, ref, value=None):
-        if value is not None:
-            self.db.execute("INSERT INTO recovery VALUES (?,?) "
-                            "ON CONFLICT(id) DO UPDATE SET body=excluded.body",
-                            (ref, encode(value)))
-        row = self.db.execute("SELECT body FROM recovery WHERE id=?", (ref,)).fetchone()
-        state = json.loads(row[0]) if row else {}
-        return state if state and not state.get("resolved") else dict(
-            rounds=0, stage=0, question=None, answer=None, attempts=[], seen=[], coached=False)
-
-    def unit(self, ref, value=None):
-        if value is not None:
-            self.db.execute("INSERT INTO unit VALUES (?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body",
-                            (ref, encode(asdict(checked(value, UnitRow)))))
-        row = self.db.execute("SELECT body FROM unit WHERE id=?", (ref,)).fetchone()
-        return decoded(row[0], UnitRow) if row else None
-
     def cursor(self, value=None):
         if value is not None:
             self.db.execute("INSERT INTO run VALUES(1,?) "
@@ -208,32 +161,6 @@ class Store:
             query += " WHERE kind=?"
             args = (kind,)
         return [(f"r{i}", k, json.loads(b)) for i, k, b in self.db.execute(query + " ORDER BY id", args)]
-
-    def revision(self, document, parent=None):
-        from seldon.orchestrator import architecture, judgment
-        with self.transaction():
-            row = self.db.execute("INSERT INTO plan_revision(parent,document) VALUES (?,?)",
-                                  (parent, encode(document)))
-            if parent is not None:
-                affected = architecture.stale_units(self.plan(parent), document) & self.units().keys()
-                if affected:
-                    cursor = self.cursor()
-                    self.record("contract_change", {"revision": row.lastrowid, "parent": parent,
-                                                    "consumers": sorted(affected)})
-                    for ref in affected - {"guide"}:  # guide_written is independent of contract text.
-                        self.unit(ref, replace(self.unit(ref), judgment=None))
-                    fields = {}
-                    for field in ("requirementVerdicts", "qualityVerdicts"):
-                        fields[field] = [r for r in getattr(cursor, field) if not affected.intersection(
-                            judgment.owners(document, self.read(r)["kind"], self.read(r)["subject"]))]
-                    fields["demoVerdicts"] = [r for r in cursor.demoVerdicts if not affected.intersection(
-                        self.read(r)["scopeTrees"])]
-                    self.cursor(replace(cursor, **fields, productVerdict=None))
-            return row.lastrowid
-
-    def plan(self, revision):
-        row = self.db.execute("SELECT document FROM plan_revision WHERE id=?", (revision,)).fetchone()
-        return json.loads(row[0])
 
     def artifact(self, content, producer):
         key = hashlib.sha256(content).hexdigest()

@@ -2,7 +2,7 @@
 
 from seldon.shared import desktop
 from seldon.lead2.common import chat
-from .planning_state import advance
+from seldon.shared.states import advance
 from seldon.lead2.store import SpecStore
 
 

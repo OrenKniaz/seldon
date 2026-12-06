@@ -4,8 +4,6 @@ import argparse
 import json
 import uuid
 
-from seldon.lead2.common import chat
-
 from .frontdoor import Refusal, display, drive, models_run, relay_answer, resume_run, server, start_run, state
 
 
@@ -65,7 +63,7 @@ def main():
     elif args.command in {"start", "state", "answer", "models", "resume"}:
         try:
             if args.command == "start":
-                value = start_run(args.dream, args.folder, mode=chat.MODE, plan_transport="cli")
+                value = start_run(args.dream, args.folder, plan_transport="cli")
             elif args.command == "state":
                 value = display(args.run)
             elif args.command == "resume":

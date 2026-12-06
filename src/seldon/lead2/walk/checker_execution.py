@@ -3,11 +3,10 @@
 import re
 from pathlib import Path
 from shutil import copyfile
-from time import time
 from uuid import uuid4
 
 from seldon.shared import gitwork
-from . import checker_events, replay, stalls
+from . import lean_kit, replay, stalls
 
 EXECUTION = "lead2_checker_output"
 HELPER = "checks/kit/checker-assert.cjs"
@@ -26,6 +25,7 @@ def stage(workspace):
         helper.unlink()
     if not helper.is_file() or helper.read_bytes() != SOURCE.read_bytes():
         copyfile(SOURCE, helper)
+    lean_kit.stage(workspace)
 
 
 def capture(workspace, candidate, name):
@@ -37,9 +37,8 @@ def capture(workspace, candidate, name):
     return gitwork.import_commits(workspace, suite, [[(HELPER, "100644", blob)]])[0]
 
 
-def execute(store, attempt, session, suite, base, name, *, earlier=None, expectations=None):
+def execute(store, attempt, session, suite, base, name, *, earlier=None):
     stamp = {key: session[key] for key in ("candidate", "revision", "target")}
-    stamp["expectations"] = expectations or {}
     project = store.root.parent
     candidate = stamp["candidate"]
     file = replay.SUITE + name
@@ -56,7 +55,6 @@ def execute(store, attempt, session, suite, base, name, *, earlier=None, expecta
     clean = True
     try:
         stage(workspace)
-        started = time()
         output, _ = replay.run(store, workspace, evidence, [{"script": name}], stamp,
                                target=stamp["target"], checker=True)
         receipt = store.read(output)
@@ -65,11 +63,6 @@ def execute(store, attempt, session, suite, base, name, *, earlier=None, expecta
         with store.transaction():
             ref = store.record(EXECUTION, dict(**stamp, attempt=attempt, suite=overlay, file=file, output=output,
                                                blob=blob, earlier=earlier))
-            checker_events.emit(store, stamp["target"], attempt, "attempted", receipt["attemptedTuples"],
-                                at=started, test_file=file, output_ref=ref)
-            for assertion, row in receipt["assertions"].items():
-                checker_events.emit(store, stamp["target"], attempt, "assertion", row.get("tupleIds", ()),
-                                    test_file=file, output_ref=ref, assertion=assertion, outcome=row["outcome"])
         stalls.check_replay_cleanup(output, receipt)
         return ref
     finally:

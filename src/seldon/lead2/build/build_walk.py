@@ -1,6 +1,6 @@
 """C15/C16: hand a builder delivery and affected repair stories to the independent walk."""
 
-from seldon.shared.states import LEAD2_RUN, advance
+from seldon.shared.states import advance
 
 
 def _walk(store, delivery, demo, repair_refs=(), change=None, *, field_only=None):
@@ -17,4 +17,4 @@ def _walk(store, delivery, demo, repair_refs=(), change=None, *, field_only=None
         request["prior"] = prior
     with store.transaction():
         target = store.record("lead2_walk_target", request)
-        advance(store, "walk", target, transitions=LEAD2_RUN, failure="")
+        advance(store, "walk", target, failure="")

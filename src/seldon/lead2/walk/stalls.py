@@ -53,7 +53,8 @@ def check_replay_cleanup(ref, receipt):
         raise UncertainCleanup(f"Replay cleanup is unverified. Inspect receipt {ref} before resuming.")
 
 
-def prepare(store, target, candidate, revision, replay_ref, receipt):
+def prepare(store, target, candidate, revision, replay_ref=None, receipt=None):
+    receipt = receipt or {}
     check_replay_cleanup(replay_ref, receipt)
     history = [(ref, row) for ref, _, row in store.records("lead2_walk_stall")
                if (row["target"], row["candidate"], row["revision"]) == (target, candidate, revision)]

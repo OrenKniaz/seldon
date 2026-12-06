@@ -1,52 +1,29 @@
 """C15/C16/C26: independently walk the stories and offer the owner's release decision."""
 
 from dataclasses import replace
-from functools import partial
-from pathlib import Path
 from urllib.parse import quote
 
-from seldon.shared import features, gitwork, inference, owner_cards
-from seldon.shared.desktop import MOCK, SHOT
-from seldon.shared.processes import UncertainCleanup, reconcile_call
-from seldon.shared.schema import REFS, TEXT, array, choice, obj
-from seldon.shared.states import ACCEPTED_RELEASE, LEAD2_RUN, advance as advance_run
-from seldon.skills import pointers
-from seldon.lead2.build import build_brief
+from seldon.shared import gitwork, owner_cards
+from seldon.shared.processes import UncertainCleanup
+from seldon.shared.states import ACCEPTED_RELEASE, advance
 from seldon.lead2.common import chat
 from seldon.lead2.common.delivery_plan import _deliveries, delivery_index
 from seldon.lead2.common.views import promise_sections
-from . import coverage, filmstrip, replay, stalls
-from seldon.lead2.build.build_brief import BOOLEAN, STRING as S
 from seldon.lead2.store import SpecStore
-from seldon.lead2.common.field_access import access_fields
-from .observations import observation
-from .walk_record import (
-    CATEGORIES, RELEASE_SECTIONS, current_walk, matches_offer, release_notes, review_findings, save_walk,
-)
+from . import bug_hunt, coverage, filmstrip, lean_proof, stalls
+from .repair_rounds import owner_direction, repeated
 
-SCOPE = obj(promise=TEXT, scenario=TEXT, role=TEXT, owner_path=BOOLEAN)
-OBSERVED = dict(outcome=choice("works", "broken", "can't-test-here"), reason=TEXT,
-                coverage=array(SCOPE),
-                screenshot=S, script=S, wrong_result_why=TEXT, wrong_or_lost_result=BOOLEAN)
-WALK = obj(
-    stories=array(obj(story=TEXT, **OBSERVED)),
-    notes=array(obj(kind=choice(*CATEGORIES), stories=REFS, finding=S, **OBSERVED)),
-    guide_path=S,
-)
-advance = partial(advance_run, transitions=LEAD2_RUN)
-BRIEF, LOOK_BRIEF = (Path(__file__).with_name(name).read_text("utf-8")
-                     for name in ("walk-brief.txt", "walk-look.txt"))
+from .walk_record import RELEASE_SECTIONS, current_walk, matches_offer, release_notes
+
+REPAIR_DECISION = "Related findings"
+
 
 def step(store, spec, provider, user):
     cursor = store.cursor()
     if address := cursor.decision or chat.accepted_release(store):
         if cursor.decision and (item := store.read(address))["gate"] == stalls.GATE:
             return stalls.reply(store, user, address, item)
-        if cursor.decision and item["gate"] == "Checker direction":
-            from .checker2 import reply
-
-            return reply(store, user, address, item)
-        return _reply(store, spec, user, address)
+        return _reply(store, spec, provider, user, address)
     if cursor.state in ACCEPTED_RELEASE:
         return
     target, _, request = store.records("lead2_walk_target")[-1]
@@ -59,30 +36,30 @@ def step(store, spec, provider, user):
             return _walk(store, snapshot, provider, target, request)
         except UncertainCleanup as error:
             chat.pause_run(store, str(error))
-    if run["final"] and features.enabled("bugHunt"):
-        from . import bug_hunt
-
+    notes = release_notes(store, run)
+    if run["final"]:
         if not bug_hunt.recorded(store, run["ref"]):
-            plan, _, _ = _deliveries(store, store.read(cursor.B))
             try:
-                bug_hunt.attach(store, provider, run, plan, request.get("prior"))
+                bug_hunt.attach(store, provider, run, request.get("prior"))
             except UncertainCleanup as error:
                 chat.pause_run(store, str(error))
             return
-    notes = release_notes(store, run)
-    broken = [item for item in notes["items"] if item["blocked"]]
+    items = [row for row in notes["items"] if row["repair"]]
+    escalated = repeated(store, run, items)
+    automatic = [row["id"] for row in items if row["id"] not in escalated]
+    if escalated:
+        options = chat.options(
+            ("fix-now", "Fix these now", "Send the related findings back for another repair."),
+            ("release-notes", "Take them as release notes", "Carry the unresolved findings to release review."),
+            ("stop", "Stop", "End with the current build."),
+        )
+        return _offer(store, run, notes, gate=REPAIR_DECISION, options=options,
+                      question="Two repair rounds addressed related findings. What should happen now?",
+                      repair_ids=sorted(escalated))
+    if automatic:
+        return _repair(store, run, items, automatic)
     if cursor.state == "C":
-        return advance(store, "repair", target) if broken else _offer(store, run, notes)
-    ids = [row["id"] for row in notes["items"] if row["repair"] and not row["repeated"]]
-    if ids:
-        return _repair(store, run, notes["items"], ids)
-    if broken:
-        retry = ("retry", "Try a different approach", "Tell the builder what to try.") if any(
-            row["repair"] for row in broken) else ("retry", "Retry the independent walk", "Check the unresolved outcome.")
-        choices = chat.options(retry,
-                               (chat.CHANGE, "Change the agreed scope", "Describe what should change."),
-                               ("stop", "Stop here", "End with the current build."))
-        return _offer(store, run, notes, gate="Walk decision", options=choices)
+        return _offer(store, run, notes)
     advance(store, "proved" if run["final"] else "continue", target)
 
 def _walk(store, snapshot, provider, target, request):
@@ -90,113 +67,18 @@ def _walk(store, snapshot, provider, target, request):
     graph = snapshot.graph
     stories = coverage.stories(graph)
     plan, order, _ = _deliveries(store, store.read(store.cursor().B))
-    agreed = access_fields(plan)
     if last["outcome"] != "done" and (point := request["demo"]):
         through = delivery_index(order, store.read(point))
         shown = {ref for row in plan["build_order"][:through] for ref in row.get("stories", ())}
         stories = {ref: row for ref, row in stories.items() if ref in shown}
     prior = store.read(request["prior"]) if request.get("prior") else {}
-    if prior and features.enabled("bugHunt"):
-        from .bug_hunt import recorded
-
-        if hunt := recorded(store, request["prior"]):
+    if prior:
+        if hunt := bug_hunt.recorded(store, request["prior"]):
             prior = {**prior, "notes": [*prior["notes"], *hunt["notes"]]}
     candidate = last["candidate"]
-    if features.enabled("checker2") or features.enabled("linkObservables"):
-        from .checker2 import walk
-
-        if not gitwork.has_commit(store.root.parent, candidate):
-            chat.pause_run(store, f"Build {candidate} is unavailable. Restore its Git objects, then resume.")
-        return walk(store, snapshot, provider, target, request, last, stories, plan, prior)
-    before = SpecStore(store).snapshot(prior["revision"]).graph if prior else graph
-    selected = {key: observation(store, ref) for key, ref in request.get("items", {}).items()}
-    affected, checks, followup = coverage.plan(store, before, graph, prior, stories, selected)
-    replay_ref, receipt = next(((ref, row) for ref, _, row in reversed(store.records("lead2_replay"))
-                                if row.get("target") == target), (None, {}))
-    project = store.root.parent
-    if not gitwork.has_commit(project, candidate):
+    if not gitwork.has_commit(store.root.parent, candidate):
         chat.pause_run(store, f"Build {candidate} is unavailable. Restore its Git objects, then resume.")
-    reconcile_call(store)
-    stall_ref, retained_suite, guidance = stalls.prepare(store, target, candidate, snapshot.revision,
-                                                         replay_ref, receipt)
-    suite = replay.checkout(project, candidate, prior)
-    recovered, completed = inference.completed_call(store, target, "LEAD2-WALK", candidate) or ({}, None)
-    if recovered.get("execution", {}).get("stall") != stall_ref:
-        recovered, completed = {}, None
-    previous = recovered.get("execution", {}).get("walk")
-    present = previous and Path(previous).is_dir()
-    workspace = previous if present else gitwork.admit(project, store.cursor().scratch,
-                                                       retained_suite or suite or candidate)
-    scratch = Path(store.cursor().scratch)
-    saved_evidence = recovered.get("execution", {}).get("evidence") or receipt.get("evidenceDir")
-    evidence = Path(saved_evidence) if saved_evidence else scratch / "walk" / Path(workspace).name
-    evidence.mkdir(parents=True, exist_ok=True)
-    look = [str(scratch / path) for path in (MOCK, SHOT) if (scratch / path).is_file()]
-    with stalls.attempt(store, workspace, target, candidate, snapshot.revision):
-        if not completed:
-            replay.stage_kit(workspace)
-        passed = []
-        if checks:
-            if not replay_ref:
-                replay_ref, _ = replay.run(store, workspace, evidence, checks, last, target=target,
-                                           unavailable="" if suite else "The saved suite commit is unavailable.")
-                record = store.read(replay_ref)
-                stalls.check_replay_cleanup(replay_ref, record)
-                if record.get("walkStall"):
-                    return
-            passed = coverage.observed(store, replay_ref, checks, followup)
-        due = coverage.assignment(graph, stories, passed, followup, affected)
-        chosen = {story: stories[story] for story in due}
-        save = partial(save_walk, store, target, snapshot, last, stories, chosen, prior, request, evidence, workspace,
-                       field_ids=agreed, passed=passed, followup=followup)
-
-        def observe(source, answer):
-            if recovered and not present:
-                for row in (*answer["stories"], *answer["notes"]):
-                    row["script"] = ""
-            save(source, answer)
-
-        question = build_brief.question("LEAD2-WALK", WALK, BRIEF + ("\n" + LOOK_BRIEF if look else ""), **{
-            "Owner's words": [node["words"] for node in graph.nodes.values() if node["kind"] == "dream"],
-            "Candidate": last["candidate"],
-            "Save screenshots here": str(evidence),
-            **pointers("local-app-run", "walk-kit", "local-backup-restore"),
-            "Stories to walk": chosen,
-            "Coverage to check": due,
-            "Roles": {ref: node for ref, node in graph.nodes.items() if node["kind"] == "person"},
-            "Not tested here": build_brief.field_checks(last),
-            "Field checks agreed at B": agreed,
-            "Agreed behaviors": {ref: graph.nodes[ref] for row in chosen.values() for ref in row["promises"]},
-            "Scenarios": {ref: graph.nodes[ref] for row in chosen.values()
-                          for ref in row["walks"]},
-            "Saved checks needing independent diagnosis or replacement": followup,
-            "Owner's direction for this walk": request.get("direction", ""),
-            "Review findings": review_findings(store, last["candidate"]) if not prior else {},
-            "Notes selected for this fix": {key: row["reason"] for key, row in selected.items()
-                                            if not row.get("story") and key not in {p["id"] for p in passed}},
-            "Previous outcomes for these stories": {
-                story: observation(store, ref)["reason"] for story, ref in prior.get("results", {}).items() if story in chosen},
-        })
-        if look:
-            question["facts"]["Approved look"] = look
-        question["facts"].update(guidance)
-        question["execution"] = {"walk": workspace, "evidence": str(evidence), "stall": stall_ref}
-        if features.enabled("planTool"):
-            question["facts"]["Plan tool"] = (
-                "Unsure what was promised for this role? Try promise(id) before deciding.\n"
-                "If the story or role is unclear, try search(text), then promise(id).\n"
-                "For a step, stress condition, or owner decision you might have missed, try trace(id)."
-            )
-            question["execution"]["planTool"] = dict(
-                project=str(project), revision=snapshot.revision, candidate=candidate,
-            )
-        if recovered:
-            recovered["execution"].update(question["execution"])
-        if replay_ref and not chosen and selected.keys() <= {row["id"] for row in passed}:
-            with store.transaction():
-                save(replay_ref, dict(stories=[], notes=[], guide_path=""))
-            return
-        inference.call(store, provider, recovered or question, consume=observe, completed=completed)
+    return lean_proof.walk(store, snapshot, provider, target, request, last, stories, plan, prior)
 
 
 def _repair(store, run, targets, ids, direction=""):
@@ -209,7 +91,7 @@ def _repair(store, run, targets, ids, direction=""):
         graph = SpecStore(store).snapshot(run["revision"]).graph
         promises = {p for row in items for p in store.read(row["observation"]).get("promises", ())}
         ref = store.record("lead2_walk_repair", {
-            "target": run["target"], "prior": prior, "defects": [row["id"] for row in items],
+            "target": run["target"], "revision": run["revision"], "prior": prior, "defects": [row["id"] for row in items],
             "stories": sorted({story for row in items for story in row["stories"]}),
             "observations": {row["id"]: row["observation"] for row in items},
             "candidate": run["candidate"],
@@ -220,18 +102,23 @@ def _repair(store, run, targets, ids, direction=""):
             advance(store, "repair", ref)
         advance(store, "repair", ref)
 
-def _offer(store, run, notes, gate="C", options=None, question="How should we continue?"):
+def _offer(store, run, notes, gate="C", options=None, question="How should we continue?", repair_ids=None):
     choices = options or chat.options(
         (chat.APPROVE, "Accept this build", "Accept the walked build with these release notes."),
         (chat.CHANGE, "Change the app", "Describe what should change."),
         (chat.REVISE, "Fix these findings", "Enter the item IDs you want fixed, separated by spaces."),
         ("stop", "Stop here", "End with the current build."))
+    if gate == "C" and notes.get("recommendAccept") is False:
+        choices = [option for option in choices if option["id"] != chat.APPROVE] + [
+            dict(option, label="Accept anyway") for option in choices if option["id"] == chat.APPROVE
+        ]
     frames = filmstrip.frames(store, run) if gate == "C" and owner_cards.enabled_for(store) else []
     groups = [chat.group(chat.ROUND, question, choices), *filmstrip.groups(frames)]
+    bound_findings = {"repairIds": repair_ids} if repair_ids else {}
     chat.request(store, gate, run["revision"], groups,
                  proposal=release_proposal(store, run, notes), summary="Release notes",
                  candidate=run["candidate"], walk=run["ref"], release=notes["ref"],
-                 details={"frames": frames} if frames else None)
+                 details={"frames": frames} if frames else None, **bound_findings)
 
 
 def release_proposal(store, run, notes):
@@ -239,6 +126,21 @@ def release_proposal(store, run, notes):
 
     base = registered_links(store.root.parent).get("statusPage", "")
     lines = [f"Build `{notes['candidate']}` · spec revision {notes['revision']}", "", "### What works"]
+    if "requiredPromises" in notes:
+        lines = lines[:-2]
+        recommendation = ("Seldon recommends accepting this build." if notes["recommendAccept"] else
+                          "Seldon recommends resolving the outstanding release evidence before accepting.")
+        lines += ["", f"**{recommendation}**", "", "### Required promises"]
+        lines.extend(f"- {row['label']} · **{row['status']}**"
+                     + (f" · {row['reason']}" if row["status"] != "proven" else "")
+                     for row in notes["requiredPromises"].values())
+        builder = notes["builderTest"]
+        lines += ["", f"**{builder['label']}** · {builder['status']}"]
+        if notes["runnerKit"]:
+            lines += ["", "### Runner checks"]
+            lines.extend(f"- {row['label']} · {row['status']} · {row['reason']}"
+                         + (f" · {row['observed'].strip()}" if row["status"] == "owner question" else "")
+                         for row in notes["runnerKit"].values())
     for row in notes["works"]:
         link = f" [Screenshot]({base}walk-shot/{quote(row['artifact'])})" if row["artifact"] and base else ""
         lines.append(f"- {row['text']} [{row['citation']}]{link}")
@@ -246,8 +148,6 @@ def release_proposal(store, run, notes):
         lines += ["", "### Owner field checks · unverified locally"]
         for row in fields.values():
             lines.append(f"- {row['label']} — {row['observable']} {row['procedure']}")
-    if links := notes.get("notApplicableLinks"):
-        lines += ["", "### Not applicable", *(f"- {row['label']} — {row['reason']}" for row in links.values())]
     lines.extend(promise_sections(notes["changes"]))
     if (run.get("launch") or run.get("guide_text")) and base:
         lines += ["", f"[Open the build and walk]({base}walk) · [Follow the proof]({base}proof)"]
@@ -256,18 +156,6 @@ def release_proposal(store, run, notes):
         if not items:
             continue
         lines += ["", f"### {title}"]
-        if section == "unverified":
-            lines += ["", notes["ownerCheck"], ""]
-            by_role = {}
-            for row in items:
-                for role, scenarios in row["byRole"].items():
-                    by_role.setdefault(role, set()).update(scenarios)
-            role_groups = {}
-            for role, scenarios in by_role.items():
-                role_groups.setdefault(tuple(sorted(scenarios)), []).append(role)
-            lines.extend(f"- {'/'.join(roles)} — {' / '.join(scenarios)}"
-                         for scenarios, roles in role_groups.items())
-            lines += [""]
         for row in items:
             provenance = ""
             if section == "history" or row["candidate"] != notes["candidate"]:
@@ -286,7 +174,7 @@ def release_proposal(store, run, notes):
         lines += ["", "### Missing proof links", *(f"- {gap}" for gap in notes["gaps"])]
     return "\n".join(lines)
 
-def _reply(store, spec, user, ref):
+def _reply(store, spec, provider, user, ref):
     accepted = chat.accepted_release(store) == ref
     request = store.read(ref)["request"] if accepted else ref
     item = store.read(request)
@@ -295,11 +183,13 @@ def _reply(store, spec, user, ref):
     run = current_walk(store, spec.snapshot().revision)
     notes = release_notes(store, run) if run else None
     bound = matches_offer(run, notes, subject)
+    picked = next((row["optionId"] for row in choices if row["group"] == chat.ROUND), None)
+    text = chat.reply_text(reply, choices)
+    if bound and item["gate"] == REPAIR_DECISION and picked == "other":
+        picked = owner_direction(store, provider, item["ask"]["groups"][0]["options"], text)
     with store.transaction():
         if ref != (store.cursor().decision or chat.accepted_release(store)):
             return
-        picked = next((row["optionId"] for row in choices if row["group"] == chat.ROUND), None)
-        text = chat.reply_text(reply, choices)
         if accepted and (not bound or not text):
             return
         if bound and picked == chat.REVISE:
@@ -317,6 +207,18 @@ def _reply(store, spec, user, ref):
                 advance(store, "repair", raw)
         elif picked == "stop":
             advance(store, "stop", raw)
+        elif item["gate"] == REPAIR_DECISION:
+            ids = subject["repairIds"]
+            if picked == "release-notes":
+                store.record("lead2_repair_disposition", {
+                    "revision": run["revision"], "findings": ids, "ownerReply": raw,
+                })
+            elif picked == "fix-now":
+                _repair(store, run, notes["items"], ids, text)
+            else:
+                _offer(store, run, notes, gate=REPAIR_DECISION, repair_ids=ids,
+                       options=item["ask"]["groups"][0]["options"],
+                       question="How should Seldon handle these related findings?")
         elif picked == chat.APPROVE and item["gate"] == "C" and not text:
             scripted = store.read(store.cursor().kickoff)["setup"].get("scriptedUser", False)
             approval = store.record("approval", {"request": ref, "subject": subject,
@@ -327,15 +229,7 @@ def _reply(store, spec, user, ref):
         elif text and (accepted or picked == chat.CHANGE or item["gate"] == "C"):
             _change(store, request, subject, raw)
         elif picked == chat.CHANGE:
-            _offer(store, run, notes, gate=item["gate"], options=item["ask"]["groups"][0]["options"],
-                   question="What would you like to change in this app?")
-        elif (picked == "retry" or text) and item["gate"] == "Walk decision":
-            defects = [row["id"] for row in notes["items"] if row["repair"]]
-            if defects:
-                _repair(store, run, notes["items"], defects, text)
-            else:
-                previous = store.read(run["target"])
-                store.record("lead2_walk_target", {**previous, "direction": text})
+            _offer(store, run, notes, question="What would you like to change in this app?")
 
 
 def _change(store, request, subject, raw):

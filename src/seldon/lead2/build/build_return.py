@@ -1,18 +1,63 @@
 """C9/C18/C23: recover and record builder returns against a captured Git candidate."""
 
+import json
 from dataclasses import replace
 from pathlib import Path
 
 from seldon.shared import gitwork
-from seldon.orchestrator import lead
-from seldon.shared.processes import reconcile_call
+from seldon.shared.processes import UncertainCleanup, reconcile_call
+from seldon.shared.providers import recorded
+from seldon.shared.schema import validate
 from . import build_brief
 from .build_fields import _fields_for
 from seldon.lead2.common.delivery_plan import _deliveries
 
 
+def builder_attempts(store, assignment):
+    return [(ref, body) for ref, _, body in store.records("attempt")
+            if store.read(body["question"]).get("execution", {}).get("lead") == assignment]
+
+
+def recover_recording(question, folder):
+    """Read the native return and recover the thread from a stopped builder."""
+    receipt = folder / "result.json"
+    result = json.loads(receipt.read_text("utf-8")) if receipt.is_file() else None
+    if result is not None and not result["cleanupVerified"]:
+        raise UncertainCleanup("Builder cleanup is unverified. Inspect " + str(receipt))
+    stdout = folder / "stdout.bin"
+    output = stdout.read_text("utf-8", errors="replace") if stdout.is_file() else ""
+    native = recorded(folder)
+    session = native.session(output) or question["execution"].get("session")
+    if result is None or result["timedOut"]:
+        return None, session
+    try:
+        return native.answer(output), session
+    except RuntimeError:
+        return None, session
+
+
+def recover_return(store, attempt, question, folder):
+    """Recover a finished builder receipt, or carry its recorded thread into the next turn."""
+    question = store.read(question)
+    answer, session = recover_recording(question, folder)
+    if answer is None:
+        return None, session
+    try:
+        try:
+            body = json.loads(answer)
+        except ValueError:
+            body = answer
+        raw = build_brief.normalise(body, question["schema"])
+        validate(raw, question["schema"])
+    except ValueError as error:
+        store.record("invalid_lead_receipt", {"attempt": attempt, "error": str(error)})
+        return None, session
+    return store.record("answer", {"attempt": attempt, "kind": "WORK", "answer": raw,
+                                   "recovered": True}), session
+
+
 def _recover(store, spec, last):
-    attempts = lead.attempts(store, store.cursor().B)
+    attempts = builder_attempts(store, store.cursor().B)
     if not attempts or any(row["attempt"] == attempts[-1][0] for _, _, row in store.records("attempt_end")):
         return last.get("session"), False
     ref, attempt = attempts[-1]
@@ -22,7 +67,7 @@ def _recover(store, spec, last):
     )
     with store.transaction():
         result, session = (
-            lead.recover_return(store, ref, attempt["question"], folder, build_brief.normalise)
+            recover_return(store, ref, attempt["question"], folder)
             if folder
             else (None, None)
         )
@@ -55,9 +100,7 @@ def _returned(store, spec, source, answer, session=None):
     demo = execution.get("offeredDemo")
     if answer["outcome"] != "partial" or answer.get("ready_delivery_id") != demo:
         demo = None
-    plan_tool = bool(execution.get("planTool"))
-    trace = (dict(plan_tool=True, code_map=[], fixes={}, advice=[]) if plan_tool else
-             _legacy_trace(spec.snapshot(revision).graph, workspace, candidate, answer, last, selected))
+    trace = _legacy_trace(spec.snapshot(revision).graph, workspace, candidate, answer, last, selected)
     fields = _fields_for(plan, last, answer)
     body = {
         "candidate": candidate,
@@ -73,7 +116,14 @@ def _returned(store, spec, source, answer, session=None):
         "repairs": delivered or (last.get("repairs", []) if last.get("outcome") != "done" else []),
         "feedback": sorted(set(last.get("feedback", []) + delivered)),
         **trace,
+        **({"builder_test_files": answer["builder_test_files"] or last.get("builder_test_files", [])}
+           if "builder_test_files" in answer else {}),
+        **{key: answer[key] for key in ("shared_journeys", "product_map") if key in answer},
     }
+    if command := answer.get("builder_test"):
+        executable = command["executable"]
+        body["builder_test"] = ([executable, *command["arguments"]] if executable
+                                else last.get("builder_test", []))
     ref = store.record("lead2_return", body)
     if demo:
         store.record(

@@ -14,9 +14,6 @@ from .store import SpecStore
 
 
 class FreshRun(Run):
-    def _reopen(self):
-        """The selected phase reconciles its own provider work."""
-
     def step(self):
         from seldon.shared import model_settings
 

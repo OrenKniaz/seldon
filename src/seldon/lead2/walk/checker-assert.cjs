@@ -1,16 +1,11 @@
 const { AssertionError } = require('node:assert/strict');
 const { setTimeout: pause } = require('node:timers/promises');
 
-// Keep the scope beside the assertion in the saved test.
-module.exports = async function assertion(id, tupleIds, verify) {
-  if (typeof tupleIds === 'function') {
-    verify = tupleIds;
-    tupleIds = [];
-  }
+module.exports = async function assertion(id, verify) {
   const frame = process.env.SELDON_WALK_REPLAY_FRAME;
   if (!frame) return verify();
   const record = (outcome, diagnostic = '') => process.stderr.write(
-    `\x1e${frame}${JSON.stringify({assertion: id, tupleIds, outcome, diagnostic})}\x1f`
+    `\x1e${frame}${JSON.stringify({assertion: id, outcome, diagnostic})}\x1f`
   );
   record('started');
   let outcome = 'passed';

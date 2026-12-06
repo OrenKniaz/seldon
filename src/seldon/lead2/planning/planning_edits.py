@@ -9,7 +9,7 @@ from seldon.lead2.common.field_access import merge_access
 from .planning_gates import _offer_a
 from .planning_look import _mock_options, _picked_mock, resolve_look
 from .planning_review import _finish_review
-from .planning_state import advance
+from seldon.shared.states import advance
 from .prices import for_plan
 from seldon.lead2.common.views import changed_promises
 

@@ -9,7 +9,7 @@ from seldon.lead2.store.contracts import PRIORITY, normalise_edits
 from .planning_edits import _add_words, _finish_plan
 from .planning_look import _approve_look
 from .planning_review import _finish_review
-from .planning_state import advance
+from seldon.shared.states import advance
 from seldon.lead2.common.views import b_summary, changed_promises, planning_facts
 
 

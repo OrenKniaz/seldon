@@ -47,21 +47,13 @@ work. Seldon is the layer around the agent that handles the parts a good tech le
 - **Spec before code.** Each milestone is a plain-words spec: what the person can do, how we'll see
   it, and what would mean it isn't met. Coding starts only after the person approves it.
 - **One strong builder.** The builder owns execution, including any parallel sub-agents.
-- **Independent proof.** Seldon runs the product, walks the user path, and judges what the person
-  would experience, including human-style UI/UX feedback. Earlier promises are re-proved at every
-  milestone.
+- **Independent proof.** Seldon verifies the required promises and explores everyday journeys for defects.
+  It replays the builder and independent evidence after repairs and brings recurring findings to the owner.
 - **Memory.** Decisions, promises and evidence live in a local SQLite store, not in a chat window.
 
 Design principle: **code owns structure, the LLM owns meaning.** Every decision Seldon makes is one
 schema-bound LLM call. Code handles state, identity and execution, and never pretends to understand
 semantics.
-
-## Two shapes
-
-| Shape | What it is | Status |
-|---|---|---|
-| **Lead** (planner only) | One builder per milestone. Seldon plans, remembers and proves. | Current focus |
-| **Orchestrator** (planner + workers) | Splits a dream along real seams and runs builders in parallel waves under just-in-time contracts. | Paused until Lead is solid |
 
 ## Status
 
@@ -147,7 +139,7 @@ output directory.
 - [Verification research](docs/research/README.md)
 - [CHARTER.md](docs/design/CHARTER.md): the binding goal and core pieces
 - [CHARTER-LEAD.md](docs/design/CHARTER-LEAD.md) and [BLUEPRINT-LEAD.md](docs/design/BLUEPRINT-LEAD.md): the Lead shape
-- [BLUEPRINT.md](docs/design/BLUEPRINT.md): the Orchestrator shape for large dreams
+- [BLUEPRINT.md](docs/design/BLUEPRINT.md): the design for large dreams
 
 ## License
 

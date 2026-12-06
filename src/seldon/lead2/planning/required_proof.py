@@ -1,0 +1,38 @@
+"""C8/C15: the owner approves which promises need evidence at B."""
+
+from seldon.lead2.build import build_brief
+from seldon.lead2.store import SpecStore
+from seldon.lead2.store.graph import Delta
+from seldon.shared import inference
+from seldon.shared.schema import REFS, obj
+
+KIND = "LEAD2-REQUIRED-PROOF"
+
+
+def add_to_plan(store, provider, snapshot, plan):
+    if plan.get("required_proof_revision") == snapshot.revision:
+        return plan
+    promises = {ref: row for ref, row in snapshot.graph.nodes.items() if row["kind"] == "promise"}
+    question = build_brief.question(
+        KIND, obj(required=REFS),
+        "Select the promise IDs that need behavioral evidence before recommending acceptance. "
+        "Use the owner's actual stakes and the accepted design. Include material promises even if "
+        "proving them will need field access. Return IDs from the supplied promises.",
+        **{"Owner's words": store.read(store.cursor().kickoff)["words"], "Promises": promises},
+    )
+    source, answer = inference.call(store, provider, question)
+    refs = set(answer["required"])
+    return {**plan, "required_proof_revision": snapshot.revision, "required_proof_source": source,
+            "required_proof": [ref for ref in promises if ref in refs]}
+
+
+def for_revision(store, snapshot, plan):
+    """Owner-approved release changes carry proof for their new and changed promises."""
+    spec = SpecStore(store, readonly=True)
+    base = spec.pins().get("B")
+    required = dict.fromkeys(plan.get("required_proof", ()))
+    if base is not None and snapshot.revision != base:
+        original = spec.snapshot(base)
+        changes = Delta(original.graph, snapshot.graph).promises()
+        required.update(dict.fromkeys((*changes["added"], *changes["changed"])))
+    return required.keys() & snapshot.graph.nodes.keys()

@@ -115,7 +115,11 @@ def b_summary(graph, plan, groups, picked, *, changes=""):
         if label := observation_label(graph, key):
             procedure = f" {row['procedure']}" if row["procedure"] else ""
             observations.append(f"- {label} · {surfaces[row['surface']]} — {row['observable']}{procedure}")
-    return "\n".join(["### Promises", *promises, "", "### Build order",
+    required = [graph.nodes[ref]["result"] for ref in plan.get("required_proof", ()) if ref in graph.nodes]
+    return "\n".join(["### Promises", *promises,
+                      *(["", "### Evidence required before recommending acceptance",
+                         *(f"- {line}" for line in required)] if required else []),
+                      "", "### Build order",
                       *(f"{i}. {delivery_name(item)}" for i, item in enumerate(order, 1)),
                       "", "### Demonstrations", *(demos or ["None selected."]),
                       "", "### Local proof", *(f"- {_details(n)}" for n in graph.nodes.values() if n["kind"] == "check"),

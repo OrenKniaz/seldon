@@ -139,7 +139,7 @@ def submit(store, request, words, reply_id, selections, legacy, refusal):
         if request != (current or accepted):
             return {"status": "stale", "currentRequest": current, "state": cursor.state}, False
         item = store.read(current or store.read(accepted)["request"])
-        if "ask" not in item or not bound(store, item) or decisions.retired_owner_question(store, item):
+        if "ask" not in item or not bound(store, item):
             return {"status": "stale", "currentRequest": current, "state": cursor.state}, False
         prior = submission(store, request)
         if prior and not folded(store, prior[1], prior[0]):

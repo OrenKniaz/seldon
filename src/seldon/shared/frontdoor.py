@@ -13,7 +13,6 @@ from pathlib import Path
 from typing import Literal, NotRequired, TypedDict
 
 from . import decisions, providers
-from seldon.orchestrator import lead
 from .decisions import Waiting
 from seldon.lead2.common import chat
 from .run import Run
@@ -76,47 +75,11 @@ def state(run: str, full_spec: bool = False):
     with opened(run) as store:
         cursor = store.cursor()
         active = running(store)
-        if store.read(cursor.kickoff).get("mode") == chat.MODE:
-            reply = read_answer(side(run) / "answer.json") if cursor.decision and active else None
-            submitted = bool(reply and reply["request"] == cursor.decision and
-                             not acknowledged(store, reply))
-            return chat.state(store, cursor, run, active, submitted, full_spec)
-        waiting = ({"request": cursor.decision, **store.read(cursor.decision)}
-                   if cursor.decision and cursor.state not in TERMINAL else None)
-        if waiting and (decisions.retired_owner_question(store, waiting)
-                        or waiting["subject"].get("leadRecovery") and "ask" not in waiting):
-            waiting = None
-        relay = RELAY
-        if waiting:
-            is_round = grouped(waiting)
-            ask = waiting.get("ask")
-            waiting = {key: waiting[key] for key in ("request", "gate", "subject")}
-            if is_round:
-                relay = ROUND_RELAY
-                waiting["ask"] = {**ask, "groups": [
-                    {**group, "options": group["options"] + (
-                        [] if any(o["id"] == "other" for o in group["options"])
-                        else [{"id": "other", **OTHER}])}
-                    for group in ask["groups"]
-                ]}
-            elif ask:
-                waiting["ask"] = {"question": ask["question"], "options": [
-                    {"label": option["label"], "means": option["means"]} for option in ask["options"]
-                ] + [OTHER]}
-        outcomes = store.records("outcome")
-        next_step = ("Use start with a new folder for your next dream." if cursor.state in TERMINAL else
-                     f"{relay} Use answer with request {cursor.decision}." if waiting else
-                     "Use pause to pause this run." if active else "Use resume to continue this run.")
-        status = ("ACCEPTED" if cursor.state in ("ACCEPTED", "SCRIPTED_C") else
-                  "STOPPED" if cursor.state == "STOPPED" else
-                  "RUNNING" if waiting and active else "WAITING" if waiting else
-                  "PAUSED" if cursor.failure else "RUNNING")
-        return {"status": status, "reason": cursor.failure, "run": str(Path(run).resolve()), "state": cursor.state,
-                "controller": "running" if active else "idle", "waitingFor": waiting,
-                "units": {ref: {key: getattr(row, key) for key in ("state", "waiting", "failure")}
-                          for ref, row in store.units().items()},
-                "outcome": outcomes[-1][2] if outcomes else None, "next": next_step,
-                **(lead.progress(store) if lead.enabled(store) else {})}
+        if store.read(cursor.kickoff).get("mode") != chat.MODE:
+            raise Refusal("This run requires the earlier version that created it.")
+        reply = read_answer(side(run) / "answer.json") if cursor.decision and active else None
+        submitted = bool(reply and reply["request"] == cursor.decision and not acknowledged(store, reply))
+        return chat.state(store, cursor, run, active, submitted, full_spec)
 
 
 def spawn(run):
@@ -160,8 +123,7 @@ def pause(run: str):
             if time.monotonic() >= deadline:
                 raise Refusal("Controller still owns the run; wait for it to exit, then use pause")
             time.sleep(.02)
-        if store.read(store.cursor().kickoff).get("mode") == chat.MODE:
-            chat.set_paused(store, True)
+        chat.set_paused(store, True)
     return state(run)
 
 
@@ -232,13 +194,13 @@ def drive(run):
 
 def display(run, value=None):
     value = state(run) if value is None else value
-    if value.get("mode") == chat.MODE:
-        from seldon.lead2.pages.status_page import links
-        value.update(links(Path(run)))
+    from seldon.lead2.pages.status_page import links
+
+    value.update(links(Path(run)))
     return value
 
 
-def start_run(dream: str, folder: str, *, setup=None, cards=False, mode=None, plan_transport=None):
+def start_run(dream: str, folder: str, *, setup=None, cards=False, plan_transport=None):
     """Start a new run from the user's dream in a new product folder."""
     project = Path(folder).resolve()
     if project.exists():
@@ -253,8 +215,8 @@ def start_run(dream: str, folder: str, *, setup=None, cards=False, mode=None, pl
         facts["planTransport"] = plan_transport
     if cards:
         facts.update(ownerCards=True, ownerCardsStartedAt=time.time())
-    loop = Run(project, root / "workers", dream, facts, None, None, mode=mode)
-    configure = loop._kickoff_mode == chat.MODE and (setup is None or facts.get("providerCatalog") is not None)
+    loop = Run(project, root / "workers", dream, facts, None, None)
+    configure = setup is None or facts.get("providerCatalog") is not None
     try:
         if configure:
             from . import model_settings
@@ -266,7 +228,7 @@ def start_run(dream: str, folder: str, *, setup=None, cards=False, mode=None, pl
 def relay_answer(run, request, words=None, replyId=None, selections=None):
     """Submit a reply through the persisted front door used by chat and CLI."""
     value = state(run)
-    if value.get("mode") == chat.MODE and replyId:
+    if replyId:
         with opened(run) as store:
             if receipt := chat.reply_receipt(store, request, replyId):
                 recorded = store.read(receipt)
@@ -278,7 +240,7 @@ def relay_answer(run, request, words=None, replyId=None, selections=None):
     waiting = value["waitingFor"]
     release = value.get("releaseApproval")
     current = release or (waiting or {}).get("request")
-    if value.get("mode") == chat.MODE and request != current:
+    if request != current:
         return value
     if release:
         if not words or selections:
@@ -291,20 +253,11 @@ def relay_answer(run, request, words=None, replyId=None, selections=None):
         raise Refusal("Use answer request " + current)
     target = side(run) / "answer.json"
     if release or grouped(waiting):
-        if value.get("mode") == chat.MODE:
-            response = chat.answer(request, words, replyId, selections, Refusal)
-        elif not replyId or (words is None) == (not selections):
-            raise Refusal(f"Use answer request {request} with a replyId and either words or selections")
-        else:
-            response = {"request": request, "replyId": replyId,
-                        **({"words": words} if words is not None else {"selections": selections})}
+        response = chat.answer(request, words, replyId, selections, Refusal)
         with opened(run) as store, store.transaction():
             current = store.cursor().decision or (chat.accepted_release(store) if release else None)
             if current != request:
-                if value.get("mode") == chat.MODE:
-                    return state(run)
-                raise Refusal(f"Use answer request {current}" if current
-                              else "No request is waiting; use state")
+                return state(run)
             if acknowledged(store, response):
                 return state(run)
             prior = read_answer(target)

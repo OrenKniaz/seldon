@@ -2,7 +2,7 @@
 
 from seldon.lead2.common import chat
 from seldon.lead2.common.field_access import access_fields
-from .planning_state import advance
+from seldon.shared.states import advance
 
 
 def focused_findings(store):
