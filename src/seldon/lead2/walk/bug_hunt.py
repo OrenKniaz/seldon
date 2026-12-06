@@ -22,9 +22,12 @@ TURN = obj(**loop.RETURN_FIELDS, note=STRING, probes=array(obj(
 BRIEF = """Map owner-visible defects across everyday journeys and their interactions. Start the product
 in this checkout using its normal instructions, then exercise it with disposable local data.
 Choose your own probes, especially where everyday actions interact through shared state.
-Also attempt the named sequences wherever the app supports them. For each shown ID, report
-attempted with the zero-based index of its entry in probes, not applicable when the app lacks the capability,
-or owner question with the decision needed when expected behavior is unspecified.
+Also attempt the named sequences wherever the app supports them. Link each attempted sequence
+to its entry in probes by zero-based index. An ordinary app error during normal use is a defect
+even when the exact desired response is unspecified. Save a replay that checks the action returns
+normally. For example, if a competing save crashes, replay the crash even if the owner has yet to
+choose a conflict policy. Use owner question for an error-free policy choice, or not applicable
+when the app lacks the capability.
 If setup prevents you from saving a replay, leave the sequence unanswered and describe the limitation.
 Use null for the probe index when reporting not applicable or an owner question.
 The checkout omits builder verification files. Investigate the behavior the owner encounters in the app.
@@ -37,7 +40,7 @@ fixtures the command needs. Make it work from a clean checkout. The replay exits
 behavior works, 1 only when the stated mismatch is observed, and another status when setup
 or the probe cannot finish. Describe the mismatch in its output. Use the owner words and
 commitments to decide what should happen. Cite applicable promise IDs when present.
-If the expected behavior needs an owner decision, report it in questions instead.
+Use questions for error-free policy choices that need an owner decision.
 Use a shown finding ID for an unavailable recheck, or a new hunt- ID for an unavailable new probe.
 Severity is Critical for a missing or wholly broken promise, Major for main behavior that
 fails in ordinary use, Standard for usable behavior with friction, and Minor for a small edge.
@@ -136,14 +139,15 @@ def attach(store, provider, walk, prior=None):
                                   (delivery.get("shared_journeys", ["unknown"]) or not delivery.get("repairs")))):
         work, source, answer, approved, retry_ids = _explore(store, provider, work, view, focus, retry_ids)
         answers = {row["id"]: row for row in answer.get("sequences", ()) if row["id"] in hunt_sequences.LABELS}
-        dispositions = {key: dict(status=row["status"], reason=row["reason"])
-                        for key, row in answers.items() if row["status"] != "attempted"}
+        for key, row in answers.items():
+            if row["status"] != "attempted":
+                dispositions.setdefault(key, dict(status=row["status"], reason=row["reason"]))
         known = {row["index"]: ref for ref, row in previous if row["target"] == target}
         for index, claim in enumerate(answer["probes"]):
             promises = sorted(set(claim["promises"]) & approved.keys())
             related = sorted(set(claim["related_findings"]) & prior_ids)
             command = hunt_replay.save(work, view, claim)
-            sequences = [key for key, row in answers.items() if row["status"] == "attempted" and row["probe"] == index]
+            sequences = [key for key, row in answers.items() if row["probe"] == index]
             row = {**work, **{key: claim[key] for key in ("reason", "expected", "observed", "actions", "severity")},
                    "source": source, "index": index, "promises": promises, "related": related,
                    "command": command, "sequences": sequences}

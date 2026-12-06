@@ -72,6 +72,8 @@ def release_notes(store, run, provider=None):
     items = []
     rows = observations(store, run)
     limits = loop.limits(store, run["revision"])
+    owner_replies = {ref for ref, _, _ in store.records("user_words")} if limits else set()
+    required = lean["required"] if lean else {}
     env_fields, env_passed = environment.release(store, run["revision"])
     history = [observation(store, ref) for ref in run.get("history", ())]
     delivery = store.read(store.read(run["target"])["delivery"])
@@ -80,11 +82,14 @@ def release_notes(store, run, provider=None):
         if row.get("build_limit") and row.get("source") and store.read(row["source"]).get("environment_bound"):
             checks[key] = {"check": row["reason"], "why": "Owner check."}
         outcome, kind = row.get("outcome"), row["kind"]
-        if outcome == "works" or key in limits or key in env_fields or key in env_passed:
-            continue
         candidate, revision = row.get("candidate"), row.get("revision")
         current = (candidate, revision) == (run["candidate"], run["revision"])
         blocked = current and outcome == "broken" and bool(row.get("wrong_or_lost_result"))
+        if outcome == "works" or key in env_fields or key in env_passed:
+            continue
+        limit = limits.get(key)
+        if limit and (not blocked or key not in required or limit["source"] in owner_replies):
+            continue
         untested = kind == "untested" or outcome == "can't-test-here"
         applies = current or (revision == run["revision"] and untested and key in fields)
         section = "questions" if row.get("ownerQuestion") else "untested" if untested else "weaker"
@@ -130,7 +135,7 @@ def release_notes(store, run, provider=None):
                     and (row["candidate"], row["revision"]) == (run["candidate"], run["revision"])
                     and row.get("reproduction", {}).get("receipt")}
         required = {key: dict(row, status="passed") if row["status"] == "proven" else row
-                    for key, row in lean["required"].items()}
+                    for key, row in required.items()}
         unlinked = {key: row for key, row in failures.items() if not row["promises"]}
         if provider is not None and required and unlinked and "linkSource" not in record:
             graph = SpecStore(store, readonly=True).snapshot(run["revision"]).graph

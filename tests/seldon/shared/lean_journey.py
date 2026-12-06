@@ -17,6 +17,8 @@ def lean_journey(tmp_path, monkeypatch, case):
     claim_fault = case in {"claim-tagged", "claim-untagged"}
     lean = case
     stale_case = case in {"good", "fault", "repair-limit", "repair-other"}
+    sequence_error = case == "sequence-error"
+    limited_receipt = case in {"receipt-pass-limit", "receipt-fail-limit"}
     related = case == "related"
     overlap = case == "hunt-overlap"
     longpath = case == "longpath"
@@ -40,6 +42,7 @@ def lean_journey(tmp_path, monkeypatch, case):
     seed_kit = "checks/kit/seed-helper.cjs"
     seed_observations = []
     policy_question = "Should a stale save preserve the first change or warn before overwriting?"
+    check_limit = "The venue display was outside this check's coverage."
 
     def plan(facts):
         by_title = {}
@@ -115,7 +118,11 @@ def lean_journey(tmp_path, monkeypatch, case):
                     response = asyncio.run(app.call_tool("run_check", {"test_file": promise["file"]}))
                     assert not response.is_error
                 answer = {ref: dict(reason=earlier_reason if held_repair else
+                                    "Read the count on the initially opened board." if limited_receipt else
                                     "Read 15 on the initially opened board.", severity="Major")}
+                if limited_receipt:
+                    answer["cannot_complete"] = [dict(id=ref, reason=check_limit,
+                        owner_need="Check the venue display on site.", environment_bound=True)]
             elif kind == "WORK":
                 workspace = Path(execution["cwd"])
                 if builds:
@@ -165,6 +172,8 @@ def lean_journey(tmp_path, monkeypatch, case):
                                                           else "Board and export are ready"))
                                       for key in execution["workIds"]])
                 (workspace / "board.txt").write_text("15", encoding="utf-8")
+                if case == "receipt-fail-limit" and len(builds) == 1:
+                    (workspace / "board.txt").write_text("14", encoding="utf-8")
                 count_id = next(key for key, label in facts["Plan work IDs"].items() if label == "Current count")
                 if held_repair:
                     if len(builds) == 1:
@@ -174,17 +183,21 @@ def lean_journey(tmp_path, monkeypatch, case):
                         answer.update(outcome="partial", remaining=[dict(id=count_id, check=field_check)],
                                       prerequisites=[dict(id=count_id, why=field_prerequisite)])
                     return json.dumps(answer), f"builder-{len(builds)}"
-                if stale_case or case == "sequence-policy":
+                if stale_case or sequence_error or case == "sequence-policy":
                     guard = (case != "fault" or len(builds) > 1) and case not in {"repair-limit", "repair-other"}
+                    stale = ("throw Error('Stale save crashed')" if sequence_error and len(builds) == 1
+                             else "return 'conflict'")
                     (workspace / "edits.cjs").write_text(
                         "let value = 0;\n"
                         "exports.open = () => ({initial: value});\n"
                         "exports.save = (session, next) => {\n"
-                        + ("  if (session.initial !== value) return 'conflict';\n" if guard else "")
+                        + (f"  if (session.initial !== value) {stale};\n" if guard else "")
                         + "  value = next; return 'saved';\n};\n"
                         "exports.persisted = () => value;\n", encoding="utf-8")
+                builder_file, builder_value = ("export", "ready") if limited_receipt else ("board", "15")
                 (workspace / "builder-test.cjs").write_text(
-                    "require('node:assert/strict').equal(require('node:fs').readFileSync('board.txt','utf8'),'15');",
+                    f"require('node:assert/strict').equal(require('node:fs')"
+                    f".readFileSync('{builder_file}.txt','utf8'),'{builder_value}');",
                     encoding="utf-8")
                 if overlap:
                     (workspace / seed).parent.mkdir(exist_ok=True)
@@ -253,8 +266,29 @@ def lean_journey(tmp_path, monkeypatch, case):
                     answer["sequences"] = [dict(id="blank", status="not applicable", probe=None,
                                                 reason="The board has no required text input.")]
                     if case == "sequence-policy":
+                        seen = subprocess.run(["node", "-e",
+                            "const app = require('./edits.cjs'); const first = app.open(), second = app.open(); "
+                            "app.save(first, 1); console.log(app.save(second, 2));"],
+                            cwd=workspace, capture_output=True, text=True)
+                        assert (seen.returncode, seen.stdout.strip()) == (0, "conflict")
                         answer["sequences"].append(dict(id="stale", status="owner question", probe=None,
                                                         reason=policy_question))
+                if sequence_error and len(hunts) == 1:
+                    script = workspace / "hunt-stale.cjs"
+                    script.write_text(
+                        "const app = require('./edits.cjs');\n"
+                        "const first = app.open(), second = app.open();\n"
+                        "if (app.save(first, 1) !== 'saved') process.exit(2);\n"
+                        "try { console.log(app.save(second, 2)); }\n"
+                        "catch (error) { console.log(error.message); process.exit(1); }\n",
+                        encoding="utf-8")
+                    seen = subprocess.run(["node", script.name], cwd=workspace, capture_output=True, text=True)
+                    assert (seen.returncode, seen.stdout.strip()) == (1, "Stale save crashed")
+                    answer.update(probes=[dict(executable="node", arguments=[script.name], files=[script.name],
+                        reason="A stale save crashes.", expected="The save returns normally.",
+                        observed=seen.stdout.strip(), promises=required, severity="Major",
+                        actions=["Open two sessions", "Save first", "Save stale session"], related_findings=[])],
+                        sequences=[dict(id="stale", status="owner question", probe=0, reason=policy_question)])
                 if claim_fault or case in {"hunt-limit", "hunt-repeat", "repair-reask"}:
                     if len(hunts) == 1:
                         answer["probes"] = [dict(executable="node",
@@ -352,6 +386,35 @@ def lean_journey(tmp_path, monkeypatch, case):
             assert mismatch["candidate"] == control["candidate"]
         state = frontdoor.state(product)
         offer = state["waitingFor"]
+        if limited_receipt:
+            assert end.state == offer["gate"] == "C"
+            notes = state["releaseNotes"]
+            (key, check), = notes["requiredPromises"].items()
+            assert check_limit in notes["ownerFieldChecks"][key]["procedure"]
+            if case == "receipt-pass-limit":
+                assert check["status"] == "passed" and check["receipt"]
+                assert "Read the count on the initially opened board." in offer["ask"]["proposal"]
+            else:
+                (_, _, repair), = run.store.records("lead2_walk_repair")
+                assert repair["defects"] == [key]
+                failed = run.store.read(repair["observations"][key])
+                assert failed["candidate"] == repair["candidate"] != notes["candidate"]
+                assert failed["reproduction"]["assertionOutput"]["outcome"] == "failed"
+                assert (check["status"], check["receipt"]) == ("unexercised", None)
+            return
+        if sequence_error:
+            assert end.state == offer["gate"] == "C"
+            (_, _, repair), = run.store.records("lead2_walk_repair")
+            ((fail_ref, _, failed), (pass_ref, _, passed)) = run.store.records("lead2_hunt_replay")
+            assert repair["defects"] == [failed["finding"]] == [passed["finding"]]
+            assert failed["candidate"] == repair["candidate"] != passed["candidate"] == end.candidate
+            assert (failed["exitCode"], failed["stdout"].strip()) == (1, "Stale save crashed")
+            assert (passed["exitCode"], passed["stdout"].strip()) == (0, "conflict")
+            assert state["releaseNotes"]["hunterSequences"]["stale"]["receipt"] == pass_ref
+            assert policy_question not in offer["ask"]["proposal"]
+            first_hunt = run.store.records("lead2_hunt")[0][2]
+            assert first_hunt["sequences"]["stale"] == {"status": "attempted", "receipt": fail_ref}
+            return
         expected_rule = {"held-repair": "build-prerequisite", "repair-limit": "build-same-approach",
                          "checker-limit": "declared-limit", "checker-repeat": "core-attempts",
                          "repair-reask": "repair-attempts", "hunt-limit": "declared-limit",

@@ -47,7 +47,8 @@ def test_fresh_lead_replay_process_journey(tmp_path, monkeypatch, runner, scenar
 
 
 @pytest.mark.fast
-@pytest.mark.parametrize("case", ["good", "fault", "sequence-missing", "sequence-policy",
+@pytest.mark.parametrize("case", ["good", "fault", "sequence-missing", "sequence-policy", "sequence-error",
+                                  "receipt-pass-limit", "receipt-fail-limit",
                                   "unreachable", "related", "repair-other",
                                   "unrelated", "checker-limit", "checker-repeat", "repair-limit", "hunt-limit",
                                   "hunt-repeat", "hunt-overlap", "longpath", "fresh-after-stalls", "held-repair",

@@ -47,6 +47,7 @@ def run(store, work, due, metadata, outputs, schema, prompt, dispatch, capture, 
                                       lambda ref, _: store.record(TURN, {"target": target, "answer": ref}))
         rows = {key: answer[key] for key in active}
         declined = loop.declared_limits(answer, active)
+        # A limit stops launching checks. The execution ledger still supplies proof.
         files = capture([name(key) for key in active.keys() - declined.keys()])
         failed = {key: row["result"] for key, row in active.items() if replay.SUITE + name(key) not in files}
         verified = {key for key in active if (ref := files.get(replay.SUITE + name(key)))

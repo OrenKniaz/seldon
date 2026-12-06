@@ -115,11 +115,7 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
                              CORE_BRIEF, dispatch, lambda names: _capture(store, work, marker, names), _core_name)
     dispositions = (dict.fromkeys(environment_held, {"reason": "Verification is on hold."})
                     | loop.limits(store, revision) | owner_holds)
-    required_rows = {}
-    for ref, promise in required.items():
-        receipt = None if ref in dispositions else outputs.get(replay.SUITE + _core_name(ref))
-        meta = core_meta.get(ref, {}) if receipt else dispositions.get(ref, {})
-        required_rows[ref] = _result(store, receipt, meta, promise["result"])
+    required_rows = _required_results(store, stamp, required, core_meta, dispositions)
     builder = (dict(label=builder_proof.LABEL, status="unexercised",
                     reason="The builder returned unfinished work. Finish the delivery before replaying its suite.")
                if request.get("fieldOnly") and last["outcome"] != "done" else
@@ -164,6 +160,21 @@ def _capture(store, work, attempt, names):
                          and gitwork.git(work["workspace"], "rev-parse", f"{row['suite']}^{{tree}}") == tree), None)
         results[replay.SUITE + name] = existing or checks.execute(
             store, attempt, work, suite, work["candidate"], name)
+    return results
+
+
+def _required_results(store, stamp, required, metadata, dispositions):
+    by_file = {replay.SUITE + _core_name(key): key for key in required}
+    results = {key: _result(store, None, dispositions.get(key, {}), promise["result"])
+               for key, promise in required.items()}
+    rank = {"unexercised": 0, "proven": 1, "failed": 2}
+    for ref, _, execution in store.records(checks.EXECUTION):
+        if (execution["candidate"], execution["revision"]) != (stamp["candidate"], stamp["revision"]):
+            continue
+        if key := by_file.get(execution["file"]):
+            row = _result(store, ref, metadata.get(key, {}), required[key]["result"])
+            if rank[row["status"]] >= rank[results[key]["status"]]:
+                results[key] = row
     return results
 
 
