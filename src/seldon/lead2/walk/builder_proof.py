@@ -3,7 +3,7 @@
 from pathlib import Path
 from uuid import uuid4
 
-from seldon.shared import desktop, gitwork
+from seldon.shared import desktop, gitwork, rule_hits
 from seldon.shared.processes import execute
 from . import stalls
 
@@ -29,14 +29,14 @@ def replay(store, delivery, last):
                          env=desktop.environment(temporary), output_dir=evidence)
     started, clean = output.get("executionStarted", False), output.get("cleanupVerified", False)
     exit_code = output.get("exitCode")
-    status = ("proven" if exit_code == 0 else "failed") if clean and exit_code is not None else "unexercised"
+    status = ("proven" if exit_code == 0 else "failed") if clean and exit_code is not None and not output.get("timedOut") else "unexercised"
     row = dict(delivery=delivery, candidate=candidate, revision=last["revision"], argv=argv,
                label=LABEL, status=status, exitCode=exit_code, executionStarted=started,
                cleanupVerified=clean, evidenceDir=str(evidence) if argv else None,
                **({"processControl": output["processControl"]} if started and not clean else {}))
     if "item" in last:
         row["item"] = last["item"]
-    ref = store.record(RECORD, row)
+    ref = rule_hits.replay_result(store, RECORD, row, output, last.get("item", delivery))
     stalls.dispose(store, workspace, ref, row)
     stalls.check_replay_cleanup(ref, row)
     return dict(id=ref, **row)

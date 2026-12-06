@@ -84,3 +84,10 @@ def stall_journey(tmp_path, monkeypatch):
         end = run.run()
         assert end.state == "C", run.store.records("lead2_fault")
         assert len(run.store.records("lead2_hunt")) == 1
+        from seldon.shared import rule_hits
+
+        hits = rule_hits.rows(run.store)
+        clocks = [row for row in hits if row["ruleId"] == "walk-foreground-silence"]
+        assert [run.store.read(row["cause"])["lastStep"] for row in clocks] == ["opened"] * 3
+        (limit,) = [row for row in hits if row["ruleId"] == "walk-stall-attempts"]
+        assert (limit["itemId"], limit["count"], limit["disposition"]) == ("reopen", 3, "carry-unverified")

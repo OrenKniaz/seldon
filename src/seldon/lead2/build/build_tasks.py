@@ -2,7 +2,7 @@
 
 from dataclasses import replace
 
-from seldon.shared import decisions, inference
+from seldon.shared import decisions, inference, rule_hits
 from . import build_brief, build_exit
 from .build_walk import _walk
 from seldon.lead2.common import chat, repeated_work as loop
@@ -41,6 +41,9 @@ def _answer(store, spec, provider, user, ref):
         raw = store.record("user_words", {**reply, "words": words, "origin": item["origin"]})
         if item["gate"] == "Build question":
             field = item["subject"].get("field_question")
+            picked = next((c["optionId"] for c in choices if c["group"] == chat.ROUND), None)
+            if picked:
+                rule_hits.resolve(store, ref, raw, {item["subject"].get("rule_item") or revision: picked})
             direction = reply.get("words") or "\n".join(
                 c["text"] or ("" if paused else c["meaning"] or c["label"]) for c in choices
             )
@@ -83,7 +86,7 @@ def _answer(store, spec, provider, user, ref):
                              reason="Try a stronger model or higher effort for the builder.")
 
 
-def _ask(store, revision, source, proposal, groups=(), field="", ids=(), models=False):
+def _ask(store, revision, source, proposal, groups=(), field="", ids=(), models=False, rule=None, rule_item=None, count=1):
     if not groups:
         question = "How should we continue this delivery?"
         choices = chat.options(
@@ -93,9 +96,12 @@ def _ask(store, revision, source, proposal, groups=(), field="", ids=(), models=
         if models:
             choices += chat.options(("models", "Change builder models", "Try a stronger model or higher effort."))
         groups = [chat.group(chat.ROUND, question, choices)]
-    chat.request(store, "Build question", revision, groups, proposal=proposal,
-                 summary=groups[0]["question"], source=source, field_question=[field] if field else [],
-                 work_ids=list(ids))
+    with store.transaction():
+        ref = chat.request(store, "Build question", revision, groups, proposal=proposal,
+                           summary=groups[0]["question"], source=source, field_question=[field] if field else [],
+                           work_ids=list(ids), **({"rule_item": rule_item} if rule_item else {}))
+        if ref and rule:
+            rule_hits.hit(store, rule, rule_item or revision, count, "ask-owner", source, request=ref)
 
 
 def _task(store, provider, last, snapshot, fields, deferred, new_spec, change, plan, local, directions):
@@ -104,19 +110,35 @@ def _task(store, provider, last, snapshot, fields, deferred, new_spec, change, p
     if advice := directions.get(source):
         if advice.get("disposition") in {"field", "drop", "report"}:
             return local, ""
-        ids, words = local.keys() & advice["ids"] or local.keys(), advice["work"]
+        addressed = advice["ids"]
+        scoped = "disposition" in advice
+        ids = local.keys() & addressed
+        if not scoped and not ids:
+            ids = local.keys()
+        words = advice["work"]
         return {key: f"{check}\n{words}" if words and key in ids else check
-                for key, check in local.items()}, words if not local else ""
+                for key, check in local.items()}, words if not (local or scoped) else ""
     scope_unacknowledged = blocked and last["acknowledged"] != last["revision"]
-    boundary = next((ref for ref, _, _ in reversed(store.records("lead2_build_direction"))), None)
-    repeated = scope_unacknowledged or loop.stagnant(store, snapshot.revision, "work", boundary) is not None
-    if repeated:
+    if scope_unacknowledged:
         settings = store.records("provider_setup")
         if settings and int(settings[-1][0][1:]) > int(source[1:]):
             return local, "Continue with the owner's updated provider setup."
-        return _ask(store, snapshot.revision, source, last["note"], models=bool(settings))
+        return _ask(store, snapshot.revision, source, last["note"], models=bool(settings),
+                    rule="build-unacknowledged-scope")
     if new_spec or (local and not blocked):
         return local, ""
+    if last["outcome"] == "partial" and not build_exit.remaining(last):
+        boundaries = [records[-1][0] for kind in ("lead2_build_direction", "lead2_walk_target")
+                      if (records := store.records(kind))]
+        after = max((int(ref[1:]) for ref in boundaries), default=0)
+        rounds = [row for ref, _, row in store.records(loop.ROUND)
+                  if int(ref[1:]) > after and row["scope"] == snapshot.revision
+                  and row["phase"] == "build-partial"][-loop.ROUTE_AFTER:]
+        if len(rounds) == loop.ROUTE_AFTER and not any(
+            row["ids"] or row["verified"] or row["changed"] for row in rounds
+        ):
+            return _ask(store, snapshot.revision, source, last["note"], rule="build-no-work-reported",
+                        count=len(rounds))
     asked = {key for row in directions.values() for key in row.get("field_question") or ()}
     facts = {
         "Builder report": last["note"],
@@ -154,4 +176,6 @@ def _task(store, provider, last, snapshot, fields, deferred, new_spec, change, p
     if disposition == "ask" and groups and len(groups[0]["options"]) >= 2:
         return _ask(store, snapshot.revision, source, last["note"], groups,
                     field if field in fields else "", answer["open_work_ids"])
-    return _ask(store, snapshot.revision, source, last["note"])
+    rule = ("build-field-already-addressed" if disposition == "ask" and field and
+            (field in deferred or field in asked) else "build-option-minimum" if groups else None)
+    return _ask(store, snapshot.revision, source, last["note"], rule=rule, rule_item=field if rule else None)

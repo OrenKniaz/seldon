@@ -455,7 +455,9 @@ function stemsOf(rows) {
 
 function attention(frame, i, stems) {
   const out = [];
-  if (frame.activity === "Waiting on you") {
+  if (frame.ruleHit) {
+    out.push({kind: "wait", tag: "Limits Seldon hit", text: frame.detail});
+  } else if (frame.activity === "Waiting on you") {
     const w = i === data.frames.length - 1 && data.waiting;
     out.push({kind: "wait", tag: "Waiting on you", text: w && w.gate === "C" ? `Your OK on ${data.idea.label}: accept, fix these, or stop`
       : w?.title || frame.detail || "Answer in chat"});
@@ -496,6 +498,7 @@ function say(i, m) {
     const old = was.get(r.promise);
     if (r.lvl < 0 && (!old || old.lvl >= 0)) bugs.push(r); else if (r.lvl >= 3 && (!old || old.lvl < 3)) won.push(r);
   }
+  if (frame.ruleHit) return frame.detail;
   let line = frame.activity === "Waiting on you" ? "Waiting on you · " + (frame.detail || "answer in chat") : frame.activity;
   if (frame.chunk && frame.stage === 6) line += " · " + frame.chunk;
   if (bugs.length) line = `Bug found: “${bugs[0].feature.label}”. It goes back to the builder.`;

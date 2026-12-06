@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from seldon.shared import desktop, gitwork, inference
+from seldon.shared import desktop, gitwork, inference, rule_hits
 from seldon.shared.providers import Frozen
 from . import build_brief, build_exit, environment, items
 from .build_fields import _fields_for, deferred_fields
@@ -200,3 +200,4 @@ def step(store, spec, provider, user):
             source = store.record("answer", {"attempt": attempt, "answer": answer, "interrupted": True})
             _returned(store, spec, source, answer, error.session)
             store.record("attempt_end", {"attempt": attempt, "result": source})
+            rule_hits.hit(store, "provider-silence", attempt, 1, "retain-partial-build", source)

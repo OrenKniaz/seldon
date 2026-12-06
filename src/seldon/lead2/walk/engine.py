@@ -2,7 +2,7 @@
 
 from dataclasses import replace
 
-from seldon.shared import gitwork, owner_cards
+from seldon.shared import gitwork, owner_cards, rule_hits
 from seldon.shared.processes import UncertainCleanup
 from seldon.shared.states import ACCEPTED_RELEASE, advance
 from seldon.lead2.common import chat
@@ -10,7 +10,7 @@ from seldon.lead2.common.delivery_plan import _deliveries, delivery_index
 from seldon.lead2.common import repeated_work as loop
 from seldon.lead2.common.views import promise_sections
 from seldon.lead2.store import SpecStore
-from . import bug_hunt, coverage, filmstrip, lean_proof, stalls
+from . import bug_hunt, coverage, filmstrip, lean_proof, stalls, walk_digest
 from .walk_record import RELEASE_SECTIONS, current_walk, matches_offer, release_notes
 
 REPAIR_DECISION = "Related findings"
@@ -46,17 +46,19 @@ def step(store, spec, provider, user):
         return
     notes = release_notes(store, run)
     items = [row for row in notes["items"] if row["repair"]]
-    history, capped, rounds, answered_ids = loop.work_guard(store, run["revision"], (row["id"] for row in items))
+    history, capped, answered_ids = loop.work_guard(store, run["revision"], (row["id"] for row in items))
     assigned = {key for _, _, repair in store.records("lead2_walk_repair") for key in repair["defects"]}
-    escalated = assigned & history.keys() & (capped | rounds)
+    escalated = capped & assigned
     automatic = history.keys() - escalated
     if automatic:
-        return _repair(store, run, items, automatic)
+        withheld = {key: len(history[key]) for key in escalated}
+        return _repair(store, run, items, automatic, withheld=withheld)
     if escalated:
         options = loop.work_options(history.values(), answered_ids & escalated, "fix-now", "release-notes")
         return _offer(store, run, notes, gate=REPAIR_DECISION, options=options,
                       question="The earlier attempts left these findings open. What should happen now?",
-                      repair_ids=sorted(escalated), threshold=sorted(capped & escalated))
+                      repair_ids=sorted(escalated), threshold=sorted(escalated),
+                      counts={key: len(history[key]) for key in escalated})
     if cursor.state == "C":
         return _offer(store, run, release_notes(store, run, provider))
     advance(store, "proved" if run["final"] else "continue", target)
@@ -88,7 +90,7 @@ def _walk(store, snapshot, provider, target, request):
     return lean_proof.walk(store, snapshot, provider, target, request, last, stories, plan, prior)
 
 
-def _repair(store, run, targets, ids, direction="", *, threshold=None):
+def _repair(store, run, targets, ids, direction="", *, threshold=None, withheld=None):
     with store.transaction():
         prior = store.read(run["target"]).get("prior")
         at_release = store.cursor().state == "C"
@@ -106,31 +108,46 @@ def _repair(store, run, targets, ids, direction="", *, threshold=None):
             "expected": {p: graph.nodes[p] for p in sorted(promises & graph.nodes.keys())},
             "direction": direction or "Fix the selected items in one batch. Keep other behavior working.",
         })
+        for key, count in sorted((withheld or {}).items()):
+            rule_hits.hit(store, "repair-attempts", key, count, "assign-other-findings-first", ref)
         if at_release:
             advance(store, "repair", ref)
         advance(store, "repair", ref)
 
 def _offer(store, run, notes, gate="C", options=None, question="How should we continue?",
-           repair_ids=None, threshold=None):
+           repair_ids=None, threshold=None, counts=None, rule_request=None):
     choices = options or chat.options(
         (chat.APPROVE, "Accept this build", "Accept the walked build with these release notes."),
         (chat.CHANGE, "Change the app", "Describe what should change."),
         (chat.REVISE, "Fix these findings", "Enter the item IDs you want fixed, separated by spaces."),
         ("stop", "Stop here", "End with the current build."))
-    if gate == "C" and notes.get("recommendAccept") is False:
+    qualified = gate == "C" and notes.get("recommendAccept") is False
+    if qualified:
         choices = [option for option in choices if option["id"] != chat.APPROVE] + [
             dict(option, label="Accept anyway") for option in choices if option["id"] == chat.APPROVE
         ]
     frames = filmstrip.frames(store, run) if gate == "C" and owner_cards.enabled_for(store) else []
     groups = [chat.group(chat.ROUND, question, choices), *filmstrip.groups(frames)]
     bound_findings = {"repairIds": repair_ids, "threshold": threshold or []} if repair_ids else {}
-    proposal = release_proposal(store, run, notes)
-    if repair_ids:
-        proposal = loop.owner_history(store, run["revision"], repair_ids, proposal, work=True)
-    chat.request(store, gate, run["revision"], groups,
-                 proposal=proposal, summary="Release notes",
-                 candidate=run["candidate"], walk=run["ref"], release=notes["ref"],
-                 details={"frames": frames} if frames else None, **bound_findings)
+    if rule_request:
+        bound_findings["ruleRequest"] = rule_request
+    with store.transaction():
+        if store.cursor().decision:
+            return
+        if qualified:
+            rule_hits.hit(store, "release-proof", run["ref"], 1, "offer-accept-anyway", notes["ref"])
+        proposal = release_proposal(store, run, notes)
+        if repair_ids:
+            proposal = loop.owner_history(store, run["revision"], repair_ids, proposal, work=True)
+        ref = chat.request(store, gate, run["revision"], groups,
+                           proposal=proposal, summary="Release notes",
+                           candidate=run["candidate"], walk=run["ref"], release=notes["ref"],
+                           details={"frames": frames} if frames else None, **bound_findings)
+        if ref:
+            for key, count in sorted((counts or {}).items()):
+                rule_hits.hit(store, "repair-attempts", key, count, "ask-owner", run["ref"], request=ref)
+    if ref and gate == "C":
+        walk_digest.write(store, run["ref"])
 
 
 def release_proposal(store, run, notes):
@@ -177,7 +194,7 @@ def release_proposal(store, run, notes):
             lines.append(f"- {address}{label}{row['text']}{provenance}")
     if notes["gaps"]:
         lines += ["", "### Missing proof links", *(f"- {gap}" for gap in notes["gaps"])]
-    return "\n".join(lines)
+    return "\n".join(lines + rule_hits.section(store))
 
 def _reply(store, spec, provider, user, ref):
     accepted = chat.accepted_release(store) == ref
@@ -215,6 +232,10 @@ def _reply(store, spec, provider, user, ref):
             advance(store, "stop", raw)
         elif item["gate"] == REPAIR_DECISION:
             ids = subject["repairIds"]
+            if picked in {"release-notes", "field", "fix-now"}:
+                action = {"release-notes": "carry-unverified", "field": "owner-field-check",
+                          "fix-now": "keep-going"}[picked]
+                rule_hits.resolve(store, subject.get("ruleRequest", request), raw, dict.fromkeys(ids, action))
             if picked == "release-notes":
                 store.record("lead2_repair_disposition", {
                     "revision": run["revision"], "findings": ids, "ownerReply": raw,
@@ -227,7 +248,7 @@ def _reply(store, spec, provider, user, ref):
             else:
                 _offer(store, run, notes, gate=REPAIR_DECISION, repair_ids=ids, threshold=subject.get("threshold"),
                        options=item["ask"]["groups"][0]["options"],
-                       question="How should Seldon handle these findings?")
+                       rule_request=subject.get("ruleRequest", request), question="How should Seldon handle these findings?")
         elif picked == chat.APPROVE and item["gate"] == "C" and not text:
             scripted = store.read(store.cursor().kickoff)["setup"].get("scriptedUser", False)
             approval = store.record("approval", {"request": ref, "subject": subject,

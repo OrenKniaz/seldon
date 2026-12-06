@@ -2,7 +2,7 @@
 
 from dataclasses import replace
 
-from seldon.shared import decisions, desktop
+from seldon.shared import decisions, desktop, rule_hits
 from seldon.lead2.common import chat
 from . import prompts, release_change, review_options
 from seldon.lead2.store.contracts import PRIORITY, normalise_edits
@@ -166,6 +166,8 @@ def _answer(store, spec, user, cursor):
             elif gate == "A":
                 event = "approve-small" if receipt["size"] in ("micro", "small") else "approve"
                 advance(store, event, approval, A=approval, leadPlan=None)
+                if event == "approve-small":
+                    rule_hits.hit(store, "stack-size-route", approval, 1, "plan-without-separate-stack", approval)
             else:
                 advance(store, "approve", approval, B=approval)
         else:

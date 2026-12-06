@@ -6,7 +6,7 @@ from pathlib import Path
 from shutil import copyfile
 from uuid import uuid4
 
-from seldon.shared import desktop, gitwork
+from seldon.shared import desktop, gitwork, rule_hits
 from seldon.shared.processes import execute
 from seldon.shared.walk_activity import WalkActivity
 
@@ -138,7 +138,7 @@ def run(store, workspace, evidence, rows, last, *, target=None, unavailable="", 
         stories = {story for row, name in scripts if name == check for story in row.get("stories", ())}
         stall = {**stall, "stories": sorted((stories | {stall["story"]}) - {""}),
                  "outcome": "stalled", "verdict": None}
-    ref = store.record("lead2_checker_execution" if checker else "lead2_replay", {
+    row = {
         "target": target, "candidate": last["candidate"], "revision": last["revision"],
         "observations": [row["ref"] for row in rows if "ref" in row], "seconds": result.get("seconds", 0),
         "passed": bool(passed), "reason": reason, "output": output, "error": error,
@@ -150,5 +150,7 @@ def run(store, workspace, evidence, rows, last, *, target=None, unavailable="", 
         **({"assertions": assertions, "assertionOrder": list(assertions)} if checker else {}),
         "evidenceDir": str(evidence), **({"walkStall": stall} if stall else {}),
         **({"processControl": result["processControl"]}
-           if result.get("executionStarted") and not result["cleanupVerified"] else {})})
+           if result.get("executionStarted") and not result["cleanupVerified"] else {})}
+    kind = "lead2_checker_execution" if checker else "lead2_replay"
+    ref = rule_hits.replay_result(store, kind, row, result, (stall or {}).get("check") or target)
     return ref, reason

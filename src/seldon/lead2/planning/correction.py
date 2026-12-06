@@ -4,6 +4,7 @@ from collections import Counter, defaultdict
 
 from seldon.lead2.common import chat, repeated_work as loop
 from seldon.lead2.store.contracts import TITLE
+from seldon.shared import rule_hits
 from seldon.shared.answers import Mismatch
 from seldon.shared.decisions import Waiting
 from seldon.shared.schema import array, choice, obj
@@ -24,15 +25,21 @@ def prepare(store, revision, cycle):
     issues = pending(store, cycle)
     if issues and issues.keys() <= loop.limits(store, cycle).keys():
         return _park(store, cycle, issues)
-    waiting = loop.exhausted(store, cycle, issues)
-    rounds = loop.stagnant(store, cycle, "correction")
-    if rounds:
-        waiting.update(issues)
+    waiting = loop.exhausted_counts(store, cycle, issues)
     if waiting:
-        cursor = store.cursor()
-        loop.offer(store, revision, cycle, {key: issues[key] for key in waiting},
-                   "How should we handle these unresolved plan corrections?",
-                   can_report=bool(cursor.leadPlan and not cursor.requestedChange), history_ids=rounds)
+        with store.transaction():
+            cursor = store.cursor()
+            recent = [row for _, _, row in store.records(loop.ROUND)
+                      if row["scope"] == cycle and row["phase"] == "correction"][-loop.ROUTE_AFTER:]
+            history_ids = {key for row in recent for key in row["ids"]}
+            request = loop.offer(store, revision, cycle, {key: issues[key] for key in waiting},
+                                 "How should we handle these unresolved plan corrections?",
+                                 can_report=bool(cursor.leadPlan and not cursor.requestedChange), history_ids=history_ids)
+            if request:
+                cause = store.records(PENDING)[-1][0]
+                for key, count in waiting.items():
+                    rule_hits.hit(store, "planning-correction-attempts", key, count, "ask-owner", cause,
+                                  request=request)
         raise Waiting()
     return issues
 

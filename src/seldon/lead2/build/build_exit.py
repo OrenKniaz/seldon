@@ -4,7 +4,7 @@ from dataclasses import replace
 
 from seldon.lead2.common import chat
 from seldon.lead2.common import repeated_work as loop
-from seldon.shared import decisions
+from seldon.shared import decisions, rule_hits
 from . import items
 
 GATE = "Unfinished build work"
@@ -35,8 +35,9 @@ def offer(store, revision, source, report, local, answered):
         return False
     needs = prerequisites(report)
     blockers = {row["id"]: row for row in report.get("remaining", ()) if row.get("status") == items.BLOCKED}
-    history, capped, rounds, answered_ids = loop.work_guard(store, revision, local)
-    guard = local.keys() & (set(report.get("repeats", ())) | rounds | capped)
+    history, capped, answered_ids = loop.work_guard(store, revision, local)
+    repeats = set(report.get("repeats", ()))
+    guard = local.keys() & (repeats | capped)
     guard = {key for key in guard if history[key]}
     affected = guard | local.keys() & needs.keys() | {key for key in blockers.keys() & local if history[key]}
     if source in answered:
@@ -61,9 +62,16 @@ def offer(store, revision, source, report, local, answered):
             label = f" ({labels[dependency]})" if dependency in labels else ""
             text += f" — Blocked by {dependency}{label}. {blocker['reason']}"
         lines.append(text)
-    chat.request(store, GATE, revision, [chat.group(chat.ROUND, question, choices)],
-                 proposal=loop.owner_history(store, revision, affected, "\n".join(lines), work=True),
-                 summary=question, source=source, work_ids=sorted(affected), threshold=sorted(capped & affected))
+    with store.transaction():
+        ref = chat.request(store, GATE, revision, [chat.group(chat.ROUND, question, choices)],
+                           proposal=loop.owner_history(store, revision, affected, "\n".join(lines), work=True),
+                           summary=question, source=source, work_ids=sorted(affected),
+                           threshold=sorted(capped & affected))
+        if ref:
+            for key in sorted(affected):
+                rule = ("build-attempts" if key in capped else "build-same-approach" if key in guard
+                        else "build-prerequisite" if key in needs else "build-blocked")
+                rule_hits.hit(store, rule, key, len(history[key]), "ask-owner", source, request=ref)
     return True
 
 
@@ -79,7 +87,7 @@ def answer(store, spec, provider, ref, item, reply, words, choices):
         direction = loop.owner_direction(store, provider, "LEAD2-BUILD-DIRECTION", options, text,
                                     work_ids=ids, **{"Unfinished work": item["ask"]["proposal"]})
         ids = sorted(set(ids).intersection(direction["work_ids"]))
-        picked = direction["option"] if ids else "clarify"
+        picked = direction["option"] if ids and direction["option"] != "other" else "clarify"
     paused = picked == "provide"
     pause_reason = ""
     if paused:
@@ -111,6 +119,10 @@ def answer(store, spec, provider, ref, item, reply, words, choices):
                 "disposition": picked, "ids": ids, "work": work,
                 "threshold": sorted(set(ids) & set(subject.get("threshold", ()))),
             })
+            action = {"continue": "keep-going", "provide": "pause-for-prerequisite",
+                      "field": "owner-field-check", "drop": "owner-dropped", "report": "carry-unverified"}[picked]
+            rule_hits.resolve(store, ref, raw, {key: action if key in ids else "keep-going"
+                                               for key in subject["work_ids"]})
             store.cursor(replace(cursor, decision=None, failure=pause_reason))
     if paused or picked == "clarify":
         raise decisions.Waiting()

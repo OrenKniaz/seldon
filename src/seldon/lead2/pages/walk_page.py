@@ -16,7 +16,7 @@ def digest(store, route):
     ref, _, name = route.partition("/")
     if not re.fullmatch(r"r[0-9]+", ref):
         return None
-    files = next((row["files"] for _, _, row in store.records(walk_digest.RECORD) if row["walk"] == ref), ())
+    files = next((row["files"] for _, _, row in reversed(store.records(walk_digest.RECORD)) if row["walk"] == ref), ())
     if (name or walk_digest.DIGEST) not in files:
         return None
     root = store.root / walk_digest.DIRECTORY / ref

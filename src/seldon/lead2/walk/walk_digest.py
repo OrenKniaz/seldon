@@ -5,7 +5,7 @@ from pathlib import Path
 from subprocess import SubprocessError
 
 from seldon.lead2.pages.timing import USAGE, time_and_cost
-from seldon.shared import gitwork
+from seldon.shared import gitwork, rule_hits
 from seldon.shared.store import encode
 from . import checker_execution, hunt_replay
 
@@ -40,6 +40,7 @@ def write(store, walk_ref):
             lines.append(f"- `{scope}` — {' '.join(reason.split())}" + links.get(ref, ""))
         if not failures:
             lines.append("None recorded.")
+        lines.extend(rule_hits.section(store, heading="##"))
         (folder / DIGEST).write_text("\n".join(lines) + "\n", encoding="utf-8")
         store.record(RECORD, {"walk": walk_ref, "files": [DIGEST, *files]})
     except OSError as error:

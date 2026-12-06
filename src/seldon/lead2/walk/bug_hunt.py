@@ -6,7 +6,7 @@ from pathlib import Path
 from seldon.lead2.build.build_brief import STRING, question
 from seldon.lead2.common import repeated_work as loop
 from seldon.lead2.store import SpecStore
-from seldon.shared import gitwork, inference
+from seldon.shared import gitwork, inference, rule_hits
 from seldon.shared.decisions import Waiting
 from seldon.shared.processes import reconcile_call
 from seldon.shared.schema import REFS, TEXT, array, choice, obj
@@ -119,7 +119,8 @@ def attach(store, provider, walk, prior=None):
             notes.append(_note(work, row, output, finding=ref))
     focus = None
     failed = {key for key, row in receipts.items() if row["outcome"] == "failed"}
-    exhausted = loop.exhausted(store, revision, failed)
+    counts = loop.exhausted_counts(store, revision, failed)
+    exhausted = counts.keys()
     retry_ids = failed - exhausted
     if prior_hunt and prior_hunt["revision"] == revision:
         before = store.read(prior)["candidate"]
@@ -130,7 +131,8 @@ def attach(store, provider, walk, prior=None):
                                       if ref in prior_ids - exhausted},
                  "Prior repair attempts": loop.context(store, revision, prior_ids - exhausted),
                  "Replay results": {ref: row["outcome"] for ref, row in receipts.items() if ref not in exhausted}}
-    if not stalls.deferred(store, target, revision) and (not focus or retry_ids or (not exhausted and
+    deferred = stalls.deferred(store, target, revision)
+    if not deferred and (not focus or retry_ids or (not exhausted and
                                   (delivery.get("shared_journeys", ["unknown"]) or not delivery.get("repairs")))):
         work, source, answer, approved, retry_ids = _explore(store, provider, work, view, focus, retry_ids)
         answers = {row["id"]: row for row in answer.get("sequences", ()) if row["id"] in hunt_sequences.LABELS}
@@ -165,7 +167,14 @@ def attach(store, provider, walk, prior=None):
             unresolved = {row["finding"] for row in notes if row.get("outcome") == "broken"}
             loop.round_result(store, revision, "hunt", source, assigned | unresolved, verified)
         refs = [store.record("lead2_release_item", row) for row in notes]
-        store.record("lead2_hunt", dict(walk=walk["ref"], revision=revision, notes=refs, sequences=dispositions))
+        ref = store.record("lead2_hunt", dict(walk=walk["ref"], revision=revision, notes=refs,
+                                              sequences=dispositions))
+        if deferred:
+            rule_hits.hit(store, "walk-stall-deferred", deferred, 1, "skip-foreground-hunt", ref)
+        elif focus:
+            action = "replay-only" if "workspace" in work else "skip-focused-hunt"
+            for key, count in sorted(counts.items()):
+                rule_hits.hit(store, "hunt-attempts", key, count, action, ref)
         walk_digest.write(store, walk["ref"])
     if "workspace" in work:
         with stalls.attempt(store, work["workspace"], target, candidate, revision):

@@ -407,6 +407,12 @@ def test_fresh_lead_native_liveness_journey(tmp_path, monkeypatch):
         assert b"model_reasoning_summary" in (folders[0] / "summary-rejected-stderr.bin").read_bytes()
         assert resumed["reasoningSummary"] == "unsupported" and "reasoningSummaryFallback" not in resumed
         assert b'"reasoning"' in (folders[1] / "stdout.bin").read_bytes()
+        hits = [row for _, _, row in run.store.records("rule_hit")]
+        assert {row["ruleId"]: (row["itemId"], row["next"]) for row in hits} == {
+            "provider-summary-unsupported": (first["attempt"], "retry-without-summary-setting"),
+            "provider-silence": (first["attempt"], "resume-provider-thread"),
+        }
+        assert len(hits) == 2
     finally:
         run.close()
 
@@ -1416,6 +1422,10 @@ def test_spec_correction_addresses_journey(tmp_path, monkeypatch, unknown):
             offer = frontdoor.state(product)["waitingFor"]
             assert offer["gate"] == "Repeated work"
             assert "draft:retire" in offer["ask"]["proposal"] and "draft:story" in offer["ask"]["proposal"]
+            assert set(offer["subject"]["loop_issues"]) == {"draft:retire"}
+            (hit,) = [row for _, _, row in run.store.records("rule_hit")
+                      if row["ruleId"] == "planning-correction-attempts"]
+            assert (hit["itemId"], hit["count"], hit["request"]) == ("draft:retire", 3, offer["request"])
             assert "Attempt 2" in offer["ask"]["proposal"] and correction_retries
             assert spec.snapshot().revision == approved.revision
             assert run.store.cursor().B is None
@@ -1655,6 +1665,11 @@ def _hold_unchanged_coat_delivery(product):
         assert returns[0][2]["candidate"] == returns[1][2]["candidate"]
         assert not run.store.records("lead2_walk_target")
         offer = frontdoor.state(product)["waitingFor"]
+        (hit,) = [row for _, _, row in run.store.records("rule_hit") if row["ruleId"] == "build-no-work-reported"]
+        assert (hit["itemId"], hit["count"], hit["cause"], hit["request"]) == (
+            offer["subject"]["lead2_revision"], 3, returns[-1][0], offer["request"],
+        )
+        assert offer["subject"]["work_ids"] == []
     group, = offer["ask"]["groups"]
     assert offer["gate"] == "Build question" and offer["subject"]["source"] == returns[-1][0]
     assert [row["id"] for row in group["options"]] == ["continue", "pause", "other"]
@@ -1841,7 +1856,7 @@ def _build_item_status_journey(product, arm, monkeypatch):
                 return json.dumps(dict(outcome="partial", acknowledged=True, note=f"Pass {count}",
                     remaining=remaining, worked=[dict(id=key, change=f"Checked receipt {count}", changed=reask)],
                     retry=[decision] if count > 1 else [], verified=verified)), "builder"
-            if arm == "progress" and count == 4 or env and count == 2:
+            if arm in {"progress", "renamed"} and count == 4 or env and count == 2:
                 assert "Connect the local printer" not in facts.get("Local work to finish", "")
                 if arm == "env-split":
                     assert execution["workIds"] == {first_id: "Finish the unrelated guide"}
@@ -1880,6 +1895,9 @@ def _build_item_status_journey(product, arm, monkeypatch):
                 assert end.state == "L2-READY" and offer["gate"] == "Unfinished build work"
                 count = 2 if arm == "same-approach" else 3
                 assert len(builds) == count
+                rule = "build-same-approach" if arm == "same-approach" else "build-attempts"
+                (hit,) = [row for _, _, row in run.store.records("rule_hit") if row["ruleId"] == rule]
+                assert (hit["itemId"], hit["count"], hit["next"]) == (first_id, count, "ask-owner")
                 group, = offer["ask"]["groups"]
                 assert {row["id"] for row in group["options"]} == {"continue", "field", "report", "other"}
                 assert all(f"Checked receipt {i}" in offer["ask"]["proposal"] for i in range(1, count + 1))
@@ -1932,7 +1950,7 @@ def _build_item_status_journey(product, arm, monkeypatch):
                 else:
                     frontdoor.relay_answer(product, pending["request"], replyId=option, selections=[
                         dict(groupId="round", optionId=option)])
-        if arm in {"blocked", "renamed"}:
+        if arm == "blocked":
             for _ in range(3):
                 if frontdoor.state(product)["waitingFor"]:
                     break
@@ -1941,16 +1959,18 @@ def _build_item_status_journey(product, arm, monkeypatch):
         else:
             end = run.run()
         state = frontdoor.state(product)
-        if arm in {"blocked", "renamed"}:
+        if arm == "blocked":
             assert end.state == "L2-READY" and state["waitingFor"]
-            if arm == "blocked":
-                assert len(builds) == 1 and "work-power" in state["waitingFor"]["ask"]["proposal"]
-            else:
-                assert len(builds) == 3 and "Work pass 3" in state["waitingFor"]["ask"]["proposal"]
-                assert len({item["id"] for item in state["discoveredWork"] if item["label"].startswith("worker-label")}) == 3
+            assert len(builds) == 1 and "work-power" in state["waitingFor"]["ask"]["proposal"]
             return
         assert end.state == "C", run.store.records("lead2_fault")
         assert len(builds) == (2 if env or arm == "bounce" else 1 if arm == "cannot" else 4)
+        hits = [row for _, _, row in run.store.records("rule_hit")]
+        if env:
+            (hit,) = [row for row in hits if row["ruleId"] == "environment-prerequisite"]
+            assert run.store.read(hit["cause"])["subject"]["id"] == hit["itemId"]
+        if arm in {"renamed", "progress"}:
+            assert not any(row["ruleId"].startswith("build-") for row in hits)
         if arm in {"env", "env-field", "env-other", "bounce"}:
             assert first_id in state["releaseNotes"]["ownerFieldChecks"] and not state["pendingRequests"]
         if arm == "env-split":

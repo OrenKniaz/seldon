@@ -1,6 +1,6 @@
 """C6/C8: offer, revise and bind the owner's choice of product look."""
 
-from seldon.shared import desktop
+from seldon.shared import desktop, rule_hits
 from seldon.lead2.common import chat
 from seldon.shared.states import advance
 from seldon.lead2.store import SpecStore
@@ -91,5 +91,6 @@ def resolve_look(store, cursor, revision, source, answer):
             )
         ):
             advance(store, "revise", look["ref"])
+            rule_hits.hit(store, "mock-choice-unavailable", look["ref"], 1, "redraw-mockups", source)
         return True
     return False

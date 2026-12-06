@@ -1,5 +1,6 @@
 """C15/C20: read candidate proof, acceptance and defect history for the status page."""
 
+from seldon.lead2.walk.checker_execution import output_receipt
 from seldon.lead2.walk.owner_guide import owner_steps, owner_text
 from .status_common import _cell, record_number
 from .status_walk import observed_row, walk_history, walk_sequence
@@ -21,7 +22,7 @@ def read_proof(store, spec, revision, run):
     recheck = _later_replay(store, revision, shown["ref"])
     replay = "\n".join(
         f"{name} · {outcome}" for ref in shown.get("replays", ())
-        for name, outcome in _replay_outcomes(store.read(ref)).items()
+        for name, outcome in _replay_outcomes(output_receipt(store, store.read(ref))).items()
     )
     graph = spec.snapshot(revision).graph
     people = {}
@@ -79,7 +80,7 @@ def read_proof(store, spec, revision, run):
 def _replay_outcomes(output):
     if "assertions" in output and output["assertions"]:
         return {name: row["outcome"] for name, row in output["assertions"].items()}
-    return output["outcomes"]
+    return output.get("outcomes", {})
 
 
 def _acceptance(store, walk_ref):

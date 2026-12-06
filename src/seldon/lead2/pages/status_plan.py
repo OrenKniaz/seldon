@@ -3,6 +3,7 @@
 from collections import deque
 from datetime import datetime
 
+from seldon.shared import rule_hits
 from seldon.shared.states import LEAD2_BUILT, LEAD2_READY, LEAD2_WALK
 from seldon.lead2.common.delivery_plan import _deliveries, delivery_progress
 from seldon.lead2.store.evidence import promise_status
@@ -30,6 +31,7 @@ EVENTS = (
     "lead2_return",
     "lead2_walk",
     "lead2_walk_repair",
+    rule_hits.RECORD,
 )
 
 
@@ -115,6 +117,7 @@ def _timeline(store, spec, revisions):
             projected["judgment"] = judgment_rows(walking, state, repair, last.get("candidate"), revision)
         return projected
 
+    hits = {row["id"]: row for row in rule_hits.rows(store)}
     frames = [frame()]
     for number, kind, event in records:
         detail = ""
@@ -167,6 +170,10 @@ def _timeline(store, spec, revisions):
         elif kind == "lead2_walk_repair":
             repair = True
         projected = frame(detail)
+        if kind == rule_hits.RECORD:
+            hit = hits[f"r{number}"]
+            frames.append({**projected, "activity": "Limits Seldon hit",
+                           "detail": rule_hits.label(hit), "ruleHit": hit})
         if projected != frames[-1]:
             frames.append(projected)
         if kind == "answer" and state == "L2-STACK" and (choices := event["answer"].get("stack")):

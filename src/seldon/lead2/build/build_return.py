@@ -126,7 +126,9 @@ def _returned(store, spec, source, answer, session=None):
         loop.record(store, revision, source, worked, {**answer, "cannot_complete": explicit}, tried={key: row["change"] for key, row in worked.items()},
                     failed={key: row["check"] for key, row in remaining.items()},
                     changed_work={key for key, row in worked.items() if changed and row["changed"]})
-        loop.round_result(store, revision, "work", source, assigned, verified - remaining.keys(), changed=changed)
+        if outcome == "partial":
+            loop.round_result(store, revision, "build-partial", source, worked.keys() | remaining.keys(),
+                              verified - remaining.keys(), changed=changed)
     for row in answer["remaining"]:
         if row.get("status") == items.ENV and (row["id"] in worked or row["id"] in discovered):
             environment.offer(store, revision, row)

@@ -1,10 +1,13 @@
 """C1/C18/C23: run Fresh Lead independently of the legacy execution loop."""
 
 from dataclasses import replace
+from subprocess import TimeoutExpired
+
+from seldon.shared import rule_hits
 
 from seldon.shared.decisions import Waiting
 from seldon.shared.processes import UncertainCleanup
-from seldon.shared.providers import Frozen, ProviderFailure
+from seldon.shared.providers import Deadline, Frozen, ProviderFailure
 from seldon.shared.questions import AnswerRejected
 from seldon.shared.run import Run
 from seldon.shared.states import ACCEPTED_RELEASE, LEAD2_READY, LEAD2_WALK, TERMINAL
@@ -42,11 +45,21 @@ class FreshRun(Run):
         except Waiting:
             pass
         except Exception as error:
+            cause = error if isinstance(error, ProviderFailure) else error.__cause__
             with self.store.transaction():
-                self.store.record("lead2_fault", {"reason": str(error)})
+                fault = self.store.record("lead2_fault", {"reason": str(error)})
                 cursor = self.store.cursor()
                 self.store.cursor(replace(cursor, failure=_reason(error, cursor.state == LEAD2_READY)))
-            cause = error if isinstance(error, ProviderFailure) else error.__cause__
+                if isinstance(cause, ProviderFailure):
+                    failures = self.store.records("provider_failure")
+                    ref, _, failure = failures[-1] if failures else (fault, None, {"attempt": cursor.kickoff})
+                    rule = ("provider-silence" if isinstance(cause, Frozen) else "provider-deadline"
+                            if isinstance(cause, Deadline) else "provider-unavailable")
+                    action = "pause-for-cleanup" if not cause.cleanup_verified else "pause"
+                    rule_hits.hit(self.store, rule, failure["attempt"], 1, action, ref)
+                elif isinstance(error, (TimeoutExpired, AnswerRejected, planning.UnusableAnswer)):
+                    rule = "git-or-process-timeout" if isinstance(error, TimeoutExpired) else "provider-answer-limit"
+                    rule_hits.hit(self.store, rule, cursor.leadReturn or cursor.kickoff, 1, "pause", fault)
             if isinstance(cause, ProviderFailure) and cause.quota and cause.cleanup_verified:
                 from seldon.shared import model_settings
                 model_settings.suggest_quota(self.store)

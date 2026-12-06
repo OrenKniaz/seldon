@@ -1,5 +1,6 @@
 """R15: count attempts by ID, carry their history, and route declared limits."""
 
+from seldon.shared import rule_hits
 from seldon.shared.schema import TEXT, array, obj
 
 _BOOL = {"type": "boolean"}
@@ -33,9 +34,9 @@ def history(store, scope, ids, *, work=None, after=None):
     return result
 
 
-def exhausted(store, scope, ids):
-    return {key for key, tries in history(store, scope, ids, work=False).items()
-            if repeated_rounds(tries, lambda row: row["attempted"])}
+def exhausted_counts(store, scope, ids):
+    return {key: count for key, tries in history(store, scope, ids, work=False).items()
+            if (count := sum(row["attempted"] for row in tries)) >= ROUTE_AFTER}
 
 
 def context(store, scope, ids, *, work=None):
@@ -65,13 +66,6 @@ def round_result(store, scope, phase, source, ids, verified, *, changed=False):
                          "verified": sorted(set(verified) - prior), "changed": changed})
 
 
-def stagnant(store, scope, phase, after=None):
-    rounds = [row for ref, _, row in store.records(ROUND) if _same_scope(row["scope"], scope)
-              and row["phase"] == phase and (not after or int(ref[1:]) > int(after[1:]))][-ROUTE_AFTER:]
-    if repeated_rounds(rounds, lambda row: not (row["verified"] or row.get("changed"))):
-        return set().union(*(row["ids"] for row in rounds))
-
-
 def record(store, scope, source, ids, answer, *, tried, failed, work_attempt=True, changed_work=None):
     """Consume the agent's decision only for IDs this turn owns."""
     ids = set(ids)
@@ -90,8 +84,13 @@ def record(store, scope, source, ids, answer, *, tried, failed, work_attempt=Tru
             row["limit"] = {name: limits[key][name] for name in ("reason", "owner_need", "environment_bound")}
         items[key] = row
     if items:
-        store.record(ATTEMPT, {"scope": scope, "source": source, "items": items,
-                               **({"work": True} if changed_work is not None else {})})
+        with store.transaction():
+            ref = store.record(ATTEMPT, {"scope": scope, "source": source, "items": items,
+                                         **({"work": True} if changed_work is not None else {})})
+            if work_attempt:
+                for key in sorted(limits):
+                    action = "owner-field-check" if limits[key]["environment_bound"] else "carry-unverified"
+                    rule_hits.hit(store, "declared-limit", key, 1, action, ref)
 
 
 def declared_limits(answer, ids, *, include_retry=True):
@@ -123,7 +122,7 @@ def work_guard(store, scope, ids):
     after = {key: seq for seq in sorted(directions) for key in directions[seq]}
     attempts = history(store, scope, ids, work=True, after=after)
     capped = {key for key, tries in attempts.items() if len(tries) >= ROUTE_AFTER}
-    return attempts, capped, stagnant(store, scope, "work", f"r{max(directions, default=0)}") or set(), after.keys()
+    return attempts, capped, after.keys()
 
 
 def work_options(history, reasked, keep="continue", report="report"):
@@ -146,7 +145,7 @@ def offer(store, revision, scope, issues, question, *, can_report=True, history_
     else:
         choices += chat.options(("report", "Keep the draft issue", "Record the limit and wait for a usable plan."))
     proposal = owner_history(store, scope, issues.keys() | set(history_ids or ()), "\n".join(issues.values()))
-    chat.request(store, GATE, revision, [chat.group(chat.ROUND, question, choices)],
+    return chat.request(store, GATE, revision, [chat.group(chat.ROUND, question, choices)],
                  proposal=proposal, summary=question, loop_scope=scope, loop_issues=issues, **subject)
 
 
@@ -166,10 +165,13 @@ def reply(store, spec, user, ref, item, apply):
             store.cursor(replace(cursor, decision=None))
             return None, "", None
         raw = store.record("user_words", {**response, "words": words, "origin": item["origin"]})
-        store.cursor(replace(cursor, decision=None, failure=""))
+        action = ("pause" if choice == "pause" else "carry-unverified"
+                  if choice == "report" or "check_target" in subject else "send-owner-direction")
+        rule_hits.resolve(store, ref, raw, dict.fromkeys(subject["loop_issues"], action))
         if choice == "pause":
             chat.set_paused(store, True)
-        if choice != "pause":
+        else:
+            store.cursor(replace(cursor, decision=None, failure=""))
             apply(choice, chat.reply_text(response, choices), raw, subject)
     if choice == "pause":
         raise Waiting()
@@ -179,10 +181,6 @@ def defer(store, scope, source, issues, *, field=False):
     rows = [dict(id=key, reason=reason, owner_need="", environment_bound=field) for key, reason in issues.items()]
     record(store, scope, source, issues, {"cannot_complete": rows}, tried="Owner carried this to C.", failed=issues,
            work_attempt=False)
-
-
-def repeated_rounds(rounds, matches):
-    return sum(matches(round_) for round_ in rounds) >= ROUTE_AFTER
 
 
 def owner_direction(store, provider, kind, choices, words, *, work_ids=(), **facts):

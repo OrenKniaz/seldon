@@ -91,8 +91,8 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
     stalled = stalls.deferred(store, target, revision)
     if stalled in due:
         due.pop(stalled)
-    if due and not stalled:
-        _, resume_suite, recovery = stalls.prepare(store, target, candidate, revision)
+    if due:
+        _, resume_suite, recovery = (None, None, {}) if stalled else stalls.prepare(store, target, candidate, revision)
         prior_attempt = next((row for _, _, row in reversed(store.records("lead2_lean_attempt"))
                               if row["target"] == target), {})
         workspace = prior_attempt.get("workspace")

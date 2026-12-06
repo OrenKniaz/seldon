@@ -5,7 +5,7 @@ import os
 import time
 from pathlib import Path
 
-from . import answers, questions
+from . import answers, questions, rule_hits
 from .answers import ConsumptionFailure, Mismatch
 from .providers import NATIVE, Deadline, Frozen, ProviderFailure, ResumeUnavailable, lead2_call, role_for
 from .schema import obj
@@ -129,46 +129,49 @@ def call(store, provider, question, check=lambda answer: None, retries=2, bindin
                     return raw
                 return provider(current)
             except ProviderFailure as error:
-                store.record("provider_failure", {"attempt": attempt, "reason": str(error),
-                    "transient": error.transient, "cleanupVerified": error.cleanup_verified,
-                    "receipt": error.receipt, **({"session": error.session} if walk or copilot else {}),
-                    **({"resumeUnavailable": True}
-                       if execution.get("checkerTarget") and isinstance(error, ResumeUnavailable) else {})})
-                if fresh and isinstance(error, Frozen):
-                    if not error.cleanup_verified:
-                        raise
-                    session = error.session or session
-                    if session:
-                        store.record("call_session", {"attempt": attempt, "session": session})
-                    if resumed_frozen:
-                        raise
-                    resumed_frozen = True
-                    if session and kind == "WORK" and correction is None:
-                        current = {**current, "renderContext": {**current["renderContext"],
-                            "resumePrompt": "Continue from the existing files and your last step."}}
-                    previous = attempt
-                    continue
-                same_session = copilot and current["facts"].get("Exact corrections")
-                if (session and not same_session and fresh
-                        and isinstance(error, ResumeUnavailable) and error.cleanup_verified):
-                    session, previous = None, attempt
-                    if execution.get("checkerTarget"):
-                        current = {**current, "facts": {**current["facts"],
-                            "Checker session": "Replacement provider thread. Resume from the recorded scopes."}}
-                    continue
-                if walk:
-                    session = session or error.session
-                    if not (session and recovery < 2 and isinstance(error, Deadline) and error.cleanup_verified):
-                        raise
-                    previous = attempt
-                    continue
-                if (isinstance(error, ResumeUnavailable) or not error.transient
-                        or not error.cleanup_verified
-                        or lead):
-                    raise
-                if recovery - resumed_frozen >= 2:
+                action, rule, exhausted = None, "provider-recovery", False
+                with store.transaction():
+                    failure = store.record("provider_failure", {"attempt": attempt, "reason": str(error),
+                        "transient": error.transient, "cleanupVerified": error.cleanup_verified,
+                        "receipt": error.receipt, **({"session": error.session} if walk or copilot else {}),
+                        **({"resumeUnavailable": True}
+                           if execution.get("checkerTarget") and isinstance(error, ResumeUnavailable) else {})})
+                    same_session = copilot and current["facts"].get("Exact corrections")
+                    if fresh and isinstance(error, Frozen):
+                        if error.cleanup_verified:
+                            session = error.session or session
+                            if session:
+                                store.record("call_session", {"attempt": attempt, "session": session})
+                            if not resumed_frozen:
+                                resumed_frozen = True
+                                rule = "provider-silence"
+                                action = "resume-provider-thread" if session else "retry-provider-call"
+                                if session and kind == "WORK" and correction is None:
+                                    current = {**current, "renderContext": {**current["renderContext"],
+                                        "resumePrompt": "Continue from the existing files and your last step."}}
+                    elif session and not same_session and fresh and isinstance(error, ResumeUnavailable):
+                        if error.cleanup_verified:
+                            session, action, rule = None, "open-replacement-thread", "provider-session-unavailable"
+                            if execution.get("checkerTarget"):
+                                current = {**current, "facts": {**current["facts"],
+                                    "Checker session": "Replacement provider thread. Resume from the recorded scopes."}}
+                    elif walk:
+                        session = session or error.session
+                        if session and recovery < 2 and isinstance(error, Deadline) and error.cleanup_verified:
+                            action, rule = "resume-provider-thread", "provider-deadline"
+                    elif error.transient and error.cleanup_verified and not lead and not isinstance(error, ResumeUnavailable):
+                        exhausted = recovery - resumed_frozen >= 2
+                        if not exhausted:
+                            action = "retry-provider-call"
+                            if isinstance(error, Deadline):
+                                rule = "provider-deadline"
+                    if action and recovery < (3 if fresh else 2):
+                        rule_hits.hit(store, rule, attempt, recovery + 1, action, failure)
+                        previous = attempt
+                        continue
+                if exhausted:
                     raise RuntimeError(f"{error}; receipt: {error.receipt}") from error
-                previous = attempt
+                raise
             finally:
                 if fresh:
                     receipt = native_folder / "result.json" if native_folder else None
@@ -178,19 +181,28 @@ def call(store, provider, question, check=lambda answer: None, retries=2, bindin
                     usage = ({"fresh_input_tokens": used["input_tokens"] - cached,
                               "cached_input_tokens": cached, "output_tokens": used["output_tokens"]}
                              if used else None)
-                    store.record("lead2_call_metric", {"attempt": attempt, "kind": kind,
+                    metric = {"attempt": attempt, "kind": kind,
                         "elapsedSeconds": measured.get("seconds", time.monotonic() - begin),
                         "freshPlusOutputTokens": measured.get("freshPlusOutputTokens"),
                         "frozen": measured.get("frozen", False), "usage": usage,
                         **({"reasoningSummary": measured["reasoningSummary"],
                             "reasoningSummaryFallback": "reasoningSummaryFallback" in measured}
-                           if "reasoningSummary" in measured else {})})
+                           if "reasoningSummary" in measured else {})}
+                    with store.transaction():
+                        ref = store.record("lead2_call_metric", metric)
+                        if measured.get("reasoningSummaryFallback"):
+                            rule_hits.hit(store, "provider-summary-unsupported", attempt, 1,
+                                          "retry-without-summary-setting", ref)
 
     changes = []
 
-    def recorded(body):
+    def recorded(body, retry_count):
         changes[:] = body.get("normalisations", [])
-        return store.record("provider_reply", {"attempt": attempt, "finishedAt": time.time(), **body})
+        with store.transaction():
+            ref = store.record("provider_reply", {"attempt": attempt, "finishedAt": time.time(), **body})
+            if body["errors"] and retry_count is not None:
+                rule_hits.hit(store, "provider-schema", attempt, retry_count, "ask-for-exact-correction", ref)
+        return ref
 
     original, correction, apply_patch = question, None, None
     while True:
@@ -225,10 +237,16 @@ def call(store, provider, question, check=lambda answer: None, retries=2, bindin
                 + (str(error) if isinstance(error, ValueError) else
                    f"unexpected {type(error).__name__} while turning this field into records. "
                    "Send this field using the supplied handles and facts; if it repeats, pause for a Seldon fix."))
-            store.record("consumption_failure", {"attempt": attempt, "kind": kind,
-                "field": failed_field, "reason": reason, "exceptionType": type(error).__name__,
-                "answer": answer})
-            if fresh and isinstance(error, Mismatch) and correction is None and session:
+            exact = fresh and isinstance(error, Mismatch) and correction is None and session
+            disabled = {name.strip() for name in os.getenv("SELDON_OFF", "").split(",")}
+            fallback = normalise is None and correction is None and not walk and "answerRepair" not in disabled
+            with store.transaction():
+                failed = store.record("consumption_failure", {"attempt": attempt, "kind": kind,
+                    "field": failed_field, "reason": reason, "exceptionType": type(error).__name__,
+                    "answer": answer})
+                if exact or fallback:
+                    rule_hits.hit(store, "provider-consumption", attempt, 1, "ask-for-exact-correction", failed)
+            if exact:
                 correction, retained = reason, None
                 if repair:
                     question, apply_patch = repair(original, reason, answer, attempt, failed_field)
@@ -243,8 +261,7 @@ def call(store, provider, question, check=lambda answer: None, retries=2, bindin
                 question = {**original, "prompt": prompt, "schema": corrected if flat else obj(answer=corrected),
                             "facts": {} if flat else {"Owner's words": ""}}
                 continue
-            disabled = {name.strip() for name in os.getenv("SELDON_OFF", "").split(",")}
-            if normalise is not None or correction is not None or walk or "answerRepair" in disabled:
+            if not fallback:
                 raise ConsumptionFailure(f"Seldon's fault using {kind}.{failed_field}: {reason}") from error
             correction = {"Rejected answer": answer, "Errors": [reason]}
             retained = None

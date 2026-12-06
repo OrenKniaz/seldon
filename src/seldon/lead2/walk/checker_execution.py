@@ -5,7 +5,7 @@ from pathlib import Path
 from shutil import copyfile
 from uuid import uuid4
 
-from seldon.shared import gitwork
+from seldon.shared import gitwork, rule_hits
 from . import replay, stalls
 
 EXECUTION = "lead2_checker_output"
@@ -45,9 +45,11 @@ def execute(store, attempt, session, suite, base, name, *, earlier=None):
     overlay = replay.checkout(project, candidate, dict(candidate=base, suite=suite), extra=(HELPER,))
     evidence.mkdir(parents=True)
     if not overlay or file not in gitwork.paths(project, overlay):
-        return store.record(EXECUTION, dict(**stamp, attempt=attempt, suite=suite, file=file,
-                                            earlier=earlier,
-                                            reason="The saved test file is unavailable."))
+        with store.transaction():
+            ref = store.record(EXECUTION, dict(**stamp, attempt=attempt, suite=suite, file=file,
+                                               earlier=earlier, reason="The saved test file is unavailable."))
+            rule_hits.hit(store, "checker-saved-test-unavailable", file, 1, "leave-unexercised", ref)
+        return ref
     gitwork.git(project, "update-ref", "refs/seldon/checker/" + overlay, overlay)
     with store.transaction():
         workspace = gitwork.admit(project, store.cursor().scratch, overlay)

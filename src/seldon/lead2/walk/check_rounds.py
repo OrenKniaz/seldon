@@ -1,6 +1,7 @@
 """C15/R15: retry unfinished checker assignments by their promise IDs."""
 
 from seldon.lead2.common import repeated_work as loop
+from seldon.shared import rule_hits
 from seldon.shared.decisions import Waiting
 from seldon.shared.schema import obj
 from . import checker_execution as checks, replay
@@ -22,14 +23,15 @@ def run(store, work, due, metadata, outputs, schema, prompt, dispatch, capture, 
                    if replay.SUITE + name(key) not in outputs and key not in limits}
         if not pending:
             return
-        waiting = loop.exhausted(store, scope, pending)
-        rounds = loop.stagnant(store, scope, "core")
-        if rounds:
-            waiting.update(pending)
+        waiting = loop.exhausted_counts(store, scope, pending)
         active = {key: row for key, row in pending.items() if key not in waiting}
         if not active:
-            loop.offer(store, scope, scope, {key: pending[key]["result"] for key in waiting},
-                       "How should we handle these unfinished checks?", check_target=target, history_ids=rounds)
+            with store.transaction():
+                request = loop.offer(store, scope, scope, {key: pending[key]["result"] for key in waiting},
+                                     "How should we handle these unfinished checks?", check_target=target)
+                if request:
+                    for key, count in waiting.items():
+                        rule_hits.hit(store, "core-attempts", key, count, "ask-owner", target, request=request)
             raise Waiting()
         fact = {"Required promises": active}
         directions = [row["words"] for _, _, row in store.records("lead2_check_direction") if row["target"] == target]
@@ -56,6 +58,8 @@ def run(store, work, due, metadata, outputs, schema, prompt, dispatch, capture, 
             loop.record(store, scope, source, attempts, answer, tried=tried, failed=failed)
             loop.round_result(store, scope, "core", source, active, verified)
             completed[source] = {"target": target, "answer": source, "metadata": rows, "outputs": files}
-            store.record(ROUND, completed[source])
+            ref = store.record(ROUND, completed[source])
+            for key, count in waiting.items():
+                rule_hits.hit(store, "core-attempts", key, count, "check-other-promises-first", ref)
         metadata.update(rows)
         outputs.update(files)

@@ -1,7 +1,7 @@
 """R17: keep owner access requests independent of the controller's blocking decision."""
 
 from seldon.lead2.common import chat, repeated_work as loop
-from seldon.shared import owner_cards
+from seldon.shared import owner_cards, rule_hits
 from seldon.shared.processes import reconcile_call
 
 GATE = "Enable verification"
@@ -35,11 +35,20 @@ def offer(store, revision, row):
     )
     title = "Can you enable verification for this item?"
     text = f"{key} · {row['check']}\n{row['reason']}\n{row['owner_action']}"
+    with store.transaction():
+        _request(store, revision, row, key, choices, title, text)
+
+
+def _request(store, revision, row, key, choices, title, text):
     ref = chat.request(store, GATE, revision, [chat.group(chat.ROUND, title, choices)],
                        proposal=loop.owner_history(store, revision, [key], text), summary=title,
                        background=True, **{k: row[k] for k in ("id", "check", "reason", "owner_action", "verification")})
-    if key in loop.exhausted(store, revision, [key]):
-        store.record(RESULT, {"request": ref, "status": "field"})
+    counts = loop.exhausted_counts(store, revision, [key])
+    if key in counts:
+        result = store.record(RESULT, {"request": ref, "status": "field"})
+        rule_hits.hit(store, "environment-attempts", key, counts[key], "owner-field-check", result)
+    else:
+        rule_hits.hit(store, "environment-prerequisite", key, 1, "ask-owner-for-access", ref, request=ref)
 
 
 def consume(store, revision, provider):
@@ -60,7 +69,8 @@ def _reply(store, revision, provider, ref, item, response):
         picked = loop.owner_direction(store, provider, "LEAD2-BUILD-DIRECTION", item["ask"]["groups"][0]["options"],
                                       chat.reply_text(reply, choices), **{"Environment request": item["ask"]["proposal"]})["option"]
     proof = None
-    if picked == "enabled" and key not in loop.exhausted(store, revision, [key]):
+    counts = loop.exhausted_counts(store, revision, [key])
+    if picked == "enabled" and key not in counts:
         command = subject["verification"]
         argv = [command["executable"], *command["arguments"]] if command["executable"] else []
         reconcile_call(store)
@@ -78,8 +88,12 @@ def _reply(store, revision, provider, ref, item, response):
                         failed={} if verified else {key: f"Verification {proof['status']}. {subject['reason']}"})
             loop.round_result(store, revision, "environment", proof["id"], [key], [key] if verified else [])
             status = "verified" if verified else "again"
-        store.record(RESULT, {"request": ref, "status": status, "reply": raw,
-                              **({"proof": proof["id"]} if proof else {})})
+        result = store.record(RESULT, {"request": ref, "status": status, "reply": raw,
+                                       **({"proof": proof["id"]} if proof else {})})
+        rule_hits.resolve(store, ref, result, {key: {"field": "owner-field-check", "pass": "owner-skipped",
+                                                      "again": "verification-still-unavailable"}.get(status, status)})
+        if picked == "enabled" and key in counts:
+            rule_hits.hit(store, "environment-attempts", key, counts[key], "owner-field-check", result)
         if status == "again":
             offer(store, revision, subject)
     return True

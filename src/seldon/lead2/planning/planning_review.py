@@ -3,6 +3,7 @@
 from seldon.lead2.common import chat
 from seldon.lead2.common.field_access import access_fields
 from seldon.lead2.common import repeated_work as loop
+from seldon.shared import rule_hits
 from seldon.shared.states import advance
 
 
@@ -67,6 +68,7 @@ def _finish_review(store, revision, answer_ref, groups=(), *, source=None):
         loop.round_result(store, cycle, "review", answer_ref, assigned,
                           set(answer.get("verified", ())) & previous.keys() - open_issues.keys())
     limits = loop.limits(store, cycle)
+    offered = {group["id"] for group in groups}
     if key in limits:
         groups = [group for group in groups if group["id"] != key]
     groups = [group for group in groups if not (group["id"] == key and deferred)]
@@ -78,6 +80,8 @@ def _finish_review(store, revision, answer_ref, groups=(), *, source=None):
             groups = ()
         else:
             groups = [group for group in groups if group["id"] not in asked]
+    for group_id in sorted(offered - {group["id"] for group in groups}):
+        rule_hits.hit(store, "review-choice-suppressed", group_id, 1, "continue-review", answer_ref)
     if groups:
         options = store.record(
             "lead2_review_options",
@@ -101,10 +105,12 @@ def _finish_review(store, revision, answer_ref, groups=(), *, source=None):
         )
         return
     if issue and not deferred and not source and key not in limits:
-        rounds = loop.stagnant(store, cycle, "review")
-        if key in loop.exhausted(store, cycle, [key]) or rounds:
-            loop.offer(store, revision, cycle, {key: issue}, "How should we handle this unresolved review finding?",
-                       review=answer_ref, history_ids=rounds)
+        counts = loop.exhausted_counts(store, cycle, [key])
+        if key in counts:
+            request = loop.offer(store, revision, cycle, {key: issue},
+                                 "How should we handle this unresolved review finding?", review=answer_ref)
+            if request:
+                rule_hits.hit(store, "review-attempts", key, counts[key], "ask-owner", answer_ref, request=request)
             store.cursor(review_cursor(store, answer_ref))
             return
         if key:

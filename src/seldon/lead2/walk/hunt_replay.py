@@ -4,7 +4,7 @@ from pathlib import Path
 from subprocess import TimeoutExpired
 from uuid import uuid4
 
-from seldon.shared import desktop, gitwork
+from seldon.shared import desktop, gitwork, rule_hits
 from seldon.shared.processes import execute
 from . import stalls
 
@@ -49,6 +49,7 @@ def run(store, work, view, finding, command):
     evidence = Path(work["evidence"]) / uuid4().hex
     command = command or {}
     result, diagnostics, workspace = {}, list(command.get("unavailable", ())), None
+    timed_out = False
     try:
         if executable := command.get("executable"):
             base, files = view(), command.get("files")
@@ -62,6 +63,7 @@ def run(store, work, view, finding, command):
         else:
             diagnostics.append("No replay executable was saved.")
     except (OSError, RuntimeError, TimeoutExpired) as error:
+        timed_out = isinstance(error, TimeoutExpired)
         diagnostics.append(f"Replay setup failed: {error}")
     clean = result.get("cleanupVerified", False)
     started = result.get("executionStarted", False)
@@ -72,7 +74,11 @@ def run(store, work, view, finding, command):
                evidenceDir=str(evidence), stdout=result.get("stdout", b"").decode(errors="replace"),
                stderr="\n".join([*diagnostics, result.get("stderr", b"").decode(errors="replace")]),
                **({"processControl": result["processControl"]} if started and not clean else {}))
-    ref = store.record(RECORD, row)
+    with store.transaction():
+        ref = rule_hits.replay_result(store, RECORD, row, result, finding, setup_timed_out=timed_out)
+        if command.get("unavailable"):
+            rule_hits.hit(store, "hunt-fixture-unavailable", finding, len(command["unavailable"]),
+                          f"replay-{verdict}", ref)
     stalls.dispose(store, workspace, ref, row)
     stalls.check_replay_cleanup(ref, row)
     return dict(ref=ref, **row)

@@ -44,7 +44,8 @@ def ask(provider, question, record, retries=2, normalise=None, *, correct_schema
             errors = str(error).splitlines()
         record({"rawAnswer": raw, "errors": errors,
                 **({"schemaErrors": errors, "schemaCorrection": attempt > 0} if correct_schema else {}),
-                **({"normalisations": changes} if not errors and changes else {})})
+                **({"normalisations": changes} if not errors and changes else {})},
+               attempt + 1 if attempt < retries else None)
         if not errors:
             return answer
         rejected.append({"Rejected answer": raw, "Errors": errors})

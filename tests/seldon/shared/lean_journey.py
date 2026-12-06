@@ -62,13 +62,15 @@ def lean_journey(tmp_path, monkeypatch, case):
             kind, facts, execution = (question[key] for key in ("kind", "facts", "execution"))
             if kind == "LEAD2-ALIGN":
                 answer = dict(reason="The count and export are independent.", aligned=True, product_name="Board",
-                    size="small", size_reason="Two outputs", idea_sentence=[1],
+                    size="medium" if case == "good" else "small", size_reason="Two outputs", idea_sentence=[1],
                     person=[dict(ref="staff", role="Staff"), dict(ref="manager", role="Manager")],
                     story=[dict(ref="board", story="Read the count", title="Board"),
                            dict(ref="export", story="Read the export status", title="Export")],
                     link=[dict(source="brief", targets=["board", "export"]),
                           dict(source="staff", targets=["board", "export"]),
                           dict(source="manager", targets=["board"])])
+            elif kind == "LEAD2-STACK" and case == "good":
+                answer = dict(reason="Use the existing Node runtime.", stack=[], questions=[])
             elif kind == "LEAD2-SPEC":
                 answer = plan(facts)
             elif kind == "REVIEW":
@@ -137,8 +139,10 @@ def lean_journey(tmp_path, monkeypatch, case):
                                 for key in execution["workIds"]],
                         note="Reproduced the same failed count.")), "repairer"
                 if stagnant and len(builds) == 5:
-                    assert any(row["reason"] == "Count is lost on export-again."
-                               for batch in facts["Repair records"].values() for row in batch["findings"].values())
+                    reasons = {row["reason"] for batch in facts["Repair records"].values()
+                               for row in batch["findings"].values()}
+                    assert reasons == {f"Count is lost on {name}."
+                                       for name in ("switch", "resume", "export-again")}, reasons
                     for name in ("reopen", "switch", "resume", "export-again"):
                         (workspace / f"{name}.txt").write_text("15", encoding="utf-8")
                 if case == "repair-limit" and len(builds) == 3:
@@ -348,6 +352,23 @@ def lean_journey(tmp_path, monkeypatch, case):
             assert mismatch["candidate"] == control["candidate"]
         state = frontdoor.state(product)
         offer = state["waitingFor"]
+        expected_rule = {"held-repair": "build-prerequisite", "repair-limit": "build-same-approach",
+                         "checker-limit": "declared-limit", "checker-repeat": "core-attempts",
+                         "repair-reask": "repair-attempts", "hunt-limit": "declared-limit",
+                         "fresh-after-stalls": "repair-attempts"}.get(case)
+        hits = run.store.records("rule_hit")
+        if expected_rule:
+            assert any(row["ruleId"] == expected_rule for _, _, row in hits)
+        if case != "good":
+            (stack_route,) = [row for _, _, row in hits if row["ruleId"] == "stack-size-route"]
+            assert run.store.read(stack_route["cause"])["size"] == "small"
+        if stagnant:
+            (hit,) = [row for _, _, row in hits if row["ruleId"] == "repair-attempts"]
+            assert (hit["count"], hit["next"]) == (3, "assign-other-findings-first")
+            assert run.store.read(hit["itemId"])["reason"] == "Count is lost on reopen."
+        if case == "good":
+            assert not hits
+            assert offer["ask"]["proposal"].rstrip().endswith("### Limits Seldon hit")
         if case in {"good", "fault"}:
             assert end.state == offer["gate"] == "C"
             assert len(builds) == (2 if case == "fault" else 1)
@@ -434,6 +455,21 @@ def lean_journey(tmp_path, monkeypatch, case):
             state = frontdoor.state(product)
             assert len(builds) == 7 and state["waitingFor"]["gate"] == "C"
             assert finding in state["releaseNotes"]["ownerFieldChecks"]
+            from seldon.lead2.pages.status_read import status
+            from seldon.lead2.pages.walk_page import digest
+
+            projected = status(run.store)
+            decisions = [frame["ruleHit"] for frame in projected["frames"] if "ruleHit" in frame
+                         and frame["ruleHit"]["ruleId"] == "repair-attempts"]
+            assert [(row["itemId"], row["count"], row["disposition"]) for row in decisions] == [
+                (finding, 3, "keep-going"), (finding, 3, "owner-field-check"),
+            ]
+            _, _, walk = run.store.records("lead2_release_notes")[-1]
+            body = digest(run.store, f"{walk['walk']}/DIGEST.md")[1].decode()
+            for action in ("keep going", "owner field check"):
+                rendered = f"repair-attempts · {finding} · 3 · {action}"
+                assert rendered in state["waitingFor"]["ask"]["proposal"] and rendered in body
+            assert len([row for _, _, row in run.store.records("rule_hit") if row["ruleId"] == "repair-attempts"]) == 2
             return
         if case.startswith("checker-"):
             if case == "checker-repeat":
