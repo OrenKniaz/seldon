@@ -7,8 +7,8 @@ def register_run_check(tool, store, attempt, session, verify):
     @tool
     def run_check(test_file: str) -> dict:
         """Run a saved checks/walk .cjs file on a clean candidate and return its assertion receipt."""
-        verify()
         name = checks.filename(test_file)
+        verify(name)
         candidate = session["candidate"]
         suite = checks.capture(session["workspace"], candidate, name)
         ref = checks.execute(store, attempt, session, suite, candidate, name)

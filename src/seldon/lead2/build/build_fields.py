@@ -22,7 +22,3 @@ def deferred_fields(plan):
         for ref, row in access_fields(plan).items()
         if row.get("deferred")
     }
-
-
-def _fields_for(plan, last, answer=None):
-    return field_checks(answer or {}) | field_checks(last) | deferred_fields(plan)

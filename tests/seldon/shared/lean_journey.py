@@ -2,11 +2,12 @@
 
 import asyncio
 import json
+import shlex
 import subprocess
 from contextlib import closing
 from pathlib import Path
 
-from seldon.shared import frontdoor
+from seldon.shared import frontdoor, gitwork
 from seldon.shared.decisions import Waiting
 from seldon.shared.run import Run
 from seldon.shared.store import Store
@@ -16,7 +17,7 @@ def lean_journey(tmp_path, monkeypatch, case):
     monkeypatch.delenv("SELDON_ON", raising=False)
     claim_fault = case in {"claim-tagged", "claim-untagged"}
     lean = case
-    stale_case = case in {"good", "fault", "repair-limit", "repair-other"}
+    stale_case = case in {"good", "fault", "repair-other"}
     sequence_error = case == "sequence-error"
     limited_receipt = case in {"receipt-pass-limit", "receipt-fail-limit"}
     related = case == "related"
@@ -34,10 +35,12 @@ def lean_journey(tmp_path, monkeypatch, case):
     checker_attempts, hunts, judgments = [], [], []
     product = tmp_path / "product"
     builds = []
+    build_prompts, owner_questions, primary_blocker = [], [], []
+    env_step = "Read the count on the venue display."
+    recipe = "Run node board.cjs. Seeded demo: staff@example.test."
     counts = {"Current count": ("board", "15"), "Export readiness": ("export", "ready")}
     earlier_reason = "The initial board displays the wrong count."
-    field_check = "Read the count on the venue display."
-    field_prerequisite = "The venue display is off site."
+    environment_need = "Node 20 is required for the venue display browser check."
     seed = "app/seed.cjs"
     seed_kit = "checks/kit/seed-helper.cjs"
     seed_observations = []
@@ -85,6 +88,14 @@ def lean_journey(tmp_path, monkeypatch, case):
                 workspace = Path(execution["walk"])
                 (ref, promise), = facts["Required promises"].items()
                 assert promise["result"] == "Current count"
+                if case == "qa-limit":
+                    checker_attempts.append(question)
+                    return json.dumps({ref: dict(reason=env_step, severity="Major"), "cannot_complete": [
+                        dict(id=ref, reason=env_step, owner_need="Connect the venue display.", environment_bound=True)
+                    ]}), "board-checker"
+                if case == "qa-env":
+                    mark(question, ref, workspace)
+                    return json.dumps({ref: dict(reason=env_step, severity="Major")}), "board-checker"
                 if case.startswith("checker-"):
                     checker_attempts.append(question)
                     step = len(checker_attempts)
@@ -125,26 +136,49 @@ def lean_journey(tmp_path, monkeypatch, case):
                         owner_need="Check the venue display on site.", environment_bound=True)]
             elif kind == "WORK":
                 workspace = Path(execution["cwd"])
-                if builds:
-                    assignment = execution["workIds"]
-                    assert execution["session"] is None, f"Expected a fresh repair session for {assignment!r}"
-                    assert facts.get("Repair records"), f"Expected a repair record for {assignment!r}"
+                from seldon.shared.providers import render_question
+
+                prompt, _ = render_question(question)
+                build_prompts.append((execution.get("session"), prompt))
                 builds.append(workspace)
-                if reask and 2 <= len(builds) <= 7:
-                    (workspace / "repair.txt").write_text(f"Pass {len(builds) - 1}", encoding="utf-8")
-                    verified = []
-                    if len(builds) == 6:
-                        assert (workspace / "export.txt").read_text(encoding="utf-8") == "ready"
-                        verified = [key for key, outcome in facts["Plan work IDs"].items()
-                                    if outcome == "Export readiness"]
-                    (key,) = execution["workIds"]
-                    return json.dumps(dict(outcome="done", acknowledged=True, verified=verified,
-                        worked=[dict(id=key, change=f"Checked reopen receipt {len(builds) - 1}", changed=True)])), "repairer"
-                if stagnant and 2 <= len(builds) <= 4:
-                    return json.dumps(dict(outcome="done", acknowledged=True, verified=required,
-                        worked=[dict(id=key, change="Reproduced the same failed count")
-                                for key in execution["workIds"]],
-                        note="Reproduced the same failed count.")), "repairer"
+                turn = len(builds)
+                references = facts["Plan references"]
+                count_id = next((key for key, label in references.items() if label == "Current count"), required[0]
+                                 if required else None)
+                if turn == 1:
+                    assert "Read Current count" in prompt and "Read Export readiness" in prompt
+                    assert "Test these yourself before you return done" in prompt
+                    (workspace / "board.cjs").write_text("console.log('15');", encoding="utf-8")
+                elif execution["session"] is None:
+                    assert facts["Repair records"]
+                answer = dict(outcome="done", launch_recipe=recipe)
+                if case in {"environment-repeat", "plan-id-repeat"}:
+                    (workspace / "board.txt").write_text("15", encoding="utf-8")
+                    (workspace / "export.txt").write_text("ready", encoding="utf-8")
+                    (workspace / "probe.txt").write_text("ready", encoding="utf-8")
+                    (workspace / f"feature-{turn}.txt").write_text("Local work", encoding="utf-8")
+                    if turn == 1:
+                        primary_blocker.append(count_id)
+                    if case == "environment-repeat":
+                        assert turn <= 2, "The builder was called again for an already reserved prerequisite."
+                        if turn == 2:
+                            assert execution["session"] == "builder"
+                            assert "Finish everything else without it" in prompt
+                            assert environment_need in prompt
+                        return json.dumps(dict(outcome="blocked", blocker_id=primary_blocker[0],
+                                               environment_need=environment_need, launch_recipe=recipe)), "builder"
+                    assert turn <= 4, "The owner was not asked after the third return for the same plan ID."
+                    key = next(key for key, label in references.items() if label == "Export readiness"
+                               ) if turn == 2 else count_id
+                    return json.dumps(dict(outcome="blocked", blocker_id=key,
+                                           owner_question=f"Choose how to proceed with {key}.",
+                                           launch_recipe=recipe)), "builder"
+                if case == "env-mark" and turn == 1:
+                    mark(question, count_id, workspace)
+                if 1 < turn <= 4 and stagnant or reask and turn > 1:
+                    if reask:
+                        (workspace / "repair.txt").write_text(f"Pass {turn - 1}", encoding="utf-8")
+                    return json.dumps(answer), "repairer"
                 if stagnant and len(builds) == 5:
                     reasons = {row["reason"] for batch in facts["Repair records"].values()
                                for row in batch["findings"].values()}
@@ -152,39 +186,15 @@ def lean_journey(tmp_path, monkeypatch, case):
                                        for name in ("switch", "resume", "export-again")}, reasons
                     for name in ("reopen", "switch", "resume", "export-again"):
                         (workspace / f"{name}.txt").write_text("15", encoding="utf-8")
-                if case == "repair-limit" and len(builds) == 3:
-                    (key,) = facts["Earlier attempts"]
-                    assert "Tried alternate fixture" in facts["Earlier attempts"][key][0]["tried"]
-                    return json.dumps(dict(outcome="done", acknowledged=True,
-                        worked=[dict(id=key, change="Tried a clean service")], retry=[dict(id=key,
-                        different=False, reason="Repeated save requires an unavailable service.",
-                        owner_need="Supply an isolated service.", environment_bound=False)])), "repairer"
-                if case == "repair-limit" and len(builds) == 2:
-                    return json.dumps(dict(outcome="done", acknowledged=True,
-                                           note="Tried alternate fixture without success.",
-                                           worked=[dict(id=key, change="Tried alternate fixture")
-                                                   for key in execution["workIds"]])), "repairer"
                 (workspace / "export.txt").write_text("ready", encoding="utf-8")
                 (workspace / "probe.txt").write_text("ready", encoding="utf-8")
-                answer = dict(outcome="done", note="Board and export are ready.", acknowledged=True,
-                              worked=[dict(id=key, change=(f"Tried reopen fixture {len(builds)}."
-                                                          if (claim_fault or case.startswith("hunt-")) and len(builds) > 1
-                                                          else "Board and export are ready"))
-                                      for key in execution["workIds"]])
                 (workspace / "board.txt").write_text("15", encoding="utf-8")
-                if case == "receipt-fail-limit" and len(builds) == 1:
+                if (held_repair or case == "receipt-fail-limit") and turn == 1:
                     (workspace / "board.txt").write_text("14", encoding="utf-8")
-                count_id = next(key for key, label in facts["Plan work IDs"].items() if label == "Current count")
-                if held_repair:
-                    if len(builds) == 1:
-                        (workspace / "board.txt").write_text("14", encoding="utf-8")
-                    else:
-                        assert len(builds) == 2, "Expected the owner field decision after the final partial"
-                        answer.update(outcome="partial", remaining=[dict(id=count_id, check=field_check)],
-                                      prerequisites=[dict(id=count_id, why=field_prerequisite)])
-                    return json.dumps(answer), f"builder-{len(builds)}"
+                if held_repair and turn == 2:
+                    answer.update(outcome="blocked", blocker_id=count_id, environment_need=environment_need)
                 if stale_case or sequence_error or case == "sequence-policy":
-                    guard = (case != "fault" or len(builds) > 1) and case not in {"repair-limit", "repair-other"}
+                    guard = (case != "fault" or len(builds) > 1) and case != "repair-other"
                     stale = ("throw Error('Stale save crashed')" if sequence_error and len(builds) == 1
                              else "return 'conflict'")
                     (workspace / "edits.cjs").write_text(
@@ -194,11 +204,6 @@ def lean_journey(tmp_path, monkeypatch, case):
                         + (f"  if (session.initial !== value) {stale};\n" if guard else "")
                         + "  value = next; return 'saved';\n};\n"
                         "exports.persisted = () => value;\n", encoding="utf-8")
-                builder_file, builder_value = ("export", "ready") if limited_receipt else ("board", "15")
-                (workspace / "builder-test.cjs").write_text(
-                    f"require('node:assert/strict').equal(require('node:fs')"
-                    f".readFileSync('{builder_file}.txt','utf8'),'{builder_value}');",
-                    encoding="utf-8")
                 if overlap:
                     (workspace / seed).parent.mkdir(exist_ok=True)
                     (workspace / seed).write_text(
@@ -207,12 +212,6 @@ def lean_journey(tmp_path, monkeypatch, case):
                     (workspace / seed_kit).write_text("exports.initial = 15;", encoding="utf-8")
                     (workspace / "checks/kit/browser.cjs").write_text(
                         "module.exports = () => 'builder helper';\n", encoding="utf-8")
-                answer.update(builder_test=dict(executable="node", arguments=["builder-test.cjs"]),
-                              builder_test_files=["builder-test.cjs", seed, seed_kit] if overlap else
-                              ["builder-test.cjs"],
-                              shared_journeys=["Board"] if repair_case else [],
-                              product_map=dict(entry_points=["Board"], role_accounts=[], starting_records=[]),
-                              code_map=[dict(promise=count_id, modules=[], tests=["builder-test.cjs"])])
                 for name in ("reopen", "switch", "resume", "export-again"):
                     (workspace / (name + ".txt")).write_text("0", encoding="utf-8")
                 if reask and len(builds) == 8:
@@ -235,7 +234,6 @@ def lean_journey(tmp_path, monkeypatch, case):
             elif kind == "LEAD2-HUNT":
                 hunts.append(question)
                 workspace = Path(execution["walk"])
-                assert not (workspace / "builder-test.cjs").exists()
                 if overlap:
                     seeded = subprocess.run(["node", seed], cwd=workspace, capture_output=True, text=True)
                     seed_observations.append((seeded.returncode, seeded.stdout.strip()))
@@ -301,7 +299,6 @@ def lean_journey(tmp_path, monkeypatch, case):
                                 owner_need="Check the venue display on site.", environment_bound=True)]
                     elif not reask:
                         (key,) = facts["Earlier attempts"]
-                        assert facts["Earlier attempts"][key][-1]["tried"] == f"Tried reopen fixture {len(builds)}."
                         answer["retry"] = [dict(id=key, different=case != "hunt-limit",
                                                reason="Reopen needs a saved fixture.",
                                                owner_need="Provide the saved fixture.", environment_bound=True)]
@@ -348,8 +345,7 @@ def lean_journey(tmp_path, monkeypatch, case):
                                     f"if (require('node:child_process').execFileSync(process.execPath, "
                                     f"['{seed}'], {{encoding:'utf8', stdio:['ignore','pipe','pipe']}}).trim() !== '15') "
                                     "throw Error('Seed command returned the wrong count'); "
-                                    "if (require('node:fs').existsSync('builder-test.cjs')) "
-                                    "throw Error('Builder test leaked into replay'); } "
+                                    "} "
                                     "catch (error) { console.error(error.message); process.exit(2); } "
                                     f"console.log(seen); process.exit(seen === '{expected}' ? 0 : 1);"],
                                     files=[helper])
@@ -357,14 +353,24 @@ def lean_journey(tmp_path, monkeypatch, case):
                 raise AssertionError(kind)
             return json.dumps(answer), None
 
+    def mark(question, key, workspace):
+        from seldon.lead2.common.work_marks import launcher
+
+        # Exercise the real worker command against the active run from the worker's checkout.
+        script = launcher(tmp_path, question["execution"]["markTool"])
+        subprocess.run([*script, key, "env", "--missing", "Venue access is unavailable.",
+                        "--enable", "Connect the venue display.", "--check", shlex.join(["node", "board.cjs"]),
+                        "--observable", env_step], cwd=workspace, check=True, capture_output=True, text=True)
+
     def user(item):
-        if case == "repair-limit" and item["gate"] == "Unfinished build work":
-            assert "Supply an isolated service" in item["ask"]["proposal"]
-            return dict(request=item["request"], replyId="report-repair", selections=[
-                dict(groupId="round", optionId="report")])
-        if held_repair and item["gate"] == "Unfinished build work":
-            return dict(request=item["request"], replyId="field-count", selections=[
-                dict(groupId="round", optionId="field")])
+        if item["gate"] == "Build progress":
+            assert case == "plan-id-repeat"
+            owner_questions.append(item)
+            assert len(builds) == 4
+            assert primary_blocker[0] in item["ask"]["proposal"]
+            assert [row["id"] for row in item["ask"]["groups"][0]["options"]] == ["keep", "qa", "other"]
+            return dict(request=item["request"], replyId="qa-now", selections=[
+                dict(groupId="round", optionId="qa")])
         if item["gate"] in {"C", "Related findings", "Repeated work"}:
             raise Waiting()
         return dict(request=item["request"], replyId=item["gate"], selections=[
@@ -386,6 +392,28 @@ def lean_journey(tmp_path, monkeypatch, case):
             assert mismatch["candidate"] == control["candidate"]
         state = frontdoor.state(product)
         offer = state["waitingFor"]
+        if case in {"environment-repeat", "plan-id-repeat", "env-mark", "qa-env", "qa-limit"}:
+            assert end.state == offer["gate"] == "C"
+            assert recipe in hunts[0]["facts"]["Launch recipe"]
+            notes = state["releaseNotes"]
+            (key, check), = notes["requiredPromises"].items()
+            if case == "environment-repeat":
+                assert len(builds) == 2
+                assert not owner_questions
+                (field,) = notes["ownerFieldChecks"].values()
+                assert field["observable"] == environment_need
+                assert offer["ask"]["proposal"].count(environment_need) == 1
+                assert (check["status"], check["receipt"]) == ("unexercised", None)
+                assert gitwork.git(product, "show", f"{end.candidate}:feature-2.txt") == "Local work"
+            elif case == "plan-id-repeat":
+                assert len(owner_questions) == 1 and len(builds) == 4
+                assert all(session == "builder" and prompt.splitlines()[0] == "Continue."
+                           for session, prompt in build_prompts[1:])
+                assert check["status"] == "passed"
+            else:
+                assert check["status"] == "unexercised" and not check["receipt"]
+                assert "Connect the venue display." in notes["ownerFieldChecks"][key]["procedure"]
+            return
         if limited_receipt:
             assert end.state == offer["gate"] == "C"
             notes = state["releaseNotes"]
@@ -415,7 +443,7 @@ def lean_journey(tmp_path, monkeypatch, case):
             first_hunt = run.store.records("lead2_hunt")[0][2]
             assert first_hunt["sequences"]["stale"] == {"status": "attempted", "receipt": fail_ref}
             return
-        expected_rule = {"held-repair": "build-prerequisite", "repair-limit": "build-same-approach",
+        expected_rule = {"held-repair": "environment-prerequisite",
                          "checker-limit": "declared-limit", "checker-repeat": "core-attempts",
                          "repair-reask": "repair-attempts", "hunt-limit": "declared-limit",
                          "fresh-after-stalls": "repair-attempts"}.get(case)
@@ -476,7 +504,7 @@ def lean_journey(tmp_path, monkeypatch, case):
                 assert not Path(cache_file).parents[4].exists(), cache_file
             return
         if held_repair:
-            assert end.state == offer["gate"] == "C" and len(builds) == 2
+            assert end.state == offer["gate"] == "C" and len(builds) == 3
             notes = state["releaseNotes"]
             (key, check), = notes["requiredPromises"].items()
             walks = run.store.records("lead2_walk")
@@ -486,11 +514,11 @@ def lean_journey(tmp_path, monkeypatch, case):
             current, _, history = offer["ask"]["proposal"].partition("### Earlier evidence")
             field = notes["ownerFieldChecks"].get(key, {})
             assert {
-                "current disposition": "Owner field check" in check["reason"] and earlier_reason not in current,
+                "current disposition": "on hold" in check["reason"] and earlier_reason not in current,
                 "labelled history": earlier_reason in history and old_candidate in history,
-                "late field decision": (field.get("observable"), field.get("procedure")),
+                "late environment need": field.get("observable"),
             } == {"current disposition": True, "labelled history": True,
-                  "late field decision": (field_check, field_prerequisite)}
+                  "late environment need": environment_need}
             return
         if reask:
             assert len(builds) == 4 and offer["gate"] == "Related findings"
@@ -506,7 +534,7 @@ def lean_journey(tmp_path, monkeypatch, case):
             assert len(builds) == 7, "Repair exceeded the renewed allowance"
             assert final.state == "L2-WALK" and next_offer["gate"] == offer["gate"]
             assert final.candidate != end.candidate and next_offer["request"] != offer["request"]
-            assert all(f"Checked reopen receipt {i}" in next_offer["ask"]["proposal"] for i in range(1, 7))
+            assert "Attempt 6" in next_offer["ask"]["proposal"]
             group, = next_offer["ask"]["groups"]
             assert group["default"] == "field"
             assert [row["id"] for row in group["options"]] == ["field", "fix-now", "release-notes", "other"]
@@ -553,16 +581,13 @@ def lean_journey(tmp_path, monkeypatch, case):
             assert ("Provide a usable fixture" if case == "checker-limit" else "Current count") in (
                 state["waitingFor"]["ask"]["proposal"])
             return
-        if case in {"repair-limit", "hunt-limit"}:
+        if case == "hunt-limit":
             assert end.state == "C" and offer["gate"] == "C"
-            if case == "repair-limit":
-                assert len(builds) == 3 and "Supply an isolated service" in offer["ask"]["proposal"]
-            else:
-                assert len(builds) == len(hunts) == 2
-                assert "Provide the saved fixture" in offer["ask"]["proposal"]
-                assert "hunt-offsite" in state["releaseNotes"]["ownerFieldChecks"]
-                (check,) = state["releaseNotes"]["requiredPromises"].values()
-                assert check["status"] == "failed" and "Reopen loses the count." in check["reason"]
+            assert len(builds) == len(hunts) == 2
+            assert "Provide the saved fixture" in offer["ask"]["proposal"]
+            assert "hunt-offsite" in state["releaseNotes"]["ownerFieldChecks"]
+            (check,) = state["releaseNotes"]["requiredPromises"].values()
+            assert check["status"] == "failed" and "Reopen loses the count." in check["reason"]
             return
         if not claim_fault and case not in {"repair-other", "hunt-repeat"}:
             assert end.state == "C"
@@ -573,8 +598,7 @@ def lean_journey(tmp_path, monkeypatch, case):
         if offer["gate"] == "Related findings":
             if claim_fault or case == "hunt-repeat":
                 assert len(builds) == 4 and len(hunts) >= 2
-                assert "Attempt 3" in offer["ask"]["proposal"] and "Tried reopen fixture 4." in (
-                    offer["ask"]["proposal"])
+                assert "Attempt 3" in offer["ask"]["proposal"]
             def take_notes(item):
                 if item["gate"] == "C":
                     raise Waiting()
@@ -606,13 +630,7 @@ def lean_journey(tmp_path, monkeypatch, case):
             if claim_fault:
                 assert "**failed**" in proposal and "Reopen loses the count." in proposal
         assert required["setupVerified"] == (case != "unreachable")
-        assert notes["builderTest"]["status"] == "proven"
-        assert notes["builderTest"]["candidate"] == state["releaseNotes"]["candidate"]
-        if case in {"good", "hunt-overlap"}:
-            deliveries = [ref for ref, _, row in run.store.records("lead2_return") if row["outcome"] == "done"]
-            exercised = [row["delivery"] for _, _, row in run.store.records("lead2_builder_proof")
-                         if row["executionStarted"]]
-            assert exercised == deliveries and len(exercised) == len(builds)
+        assert notes["builderTest"]["status"] == "unexercised"
         assert notes["recommendAccept"] == (case in {
             "good", "fault", "unrelated", "related", "hunt-overlap", "fresh-after-stalls"})
         if case != "fault":

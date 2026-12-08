@@ -365,7 +365,9 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
         if kind == "WORK":
             workspace = Path(execution["cwd"])
             assert mock in (workspace / ".seldon/design/approved-mock.html").read_text(encoding="utf-8")
-            assert "Lose Wi-Fi just before the swap" in question["prompt"]
+            from seldon.shared.providers import render_question
+
+            assert "Lose Wi-Fi just before the swap" in render_question(question)[0]
             (workspace / "index.html").write_text("<h1>15 places</h1>", encoding="utf-8")
             return json.dumps(dict(outcome="done", acknowledged=True, note="Live count is ready."))
         if kind == "LEAD2-LEAN-CHECK":

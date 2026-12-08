@@ -50,11 +50,12 @@ def test_fresh_lead_replay_process_journey(tmp_path, monkeypatch, runner, scenar
 @pytest.mark.parametrize("case", ["good", "fault", "sequence-missing", "sequence-policy", "sequence-error",
                                   "receipt-pass-limit", "receipt-fail-limit",
                                   "unreachable", "related", "repair-other",
-                                  "unrelated", "checker-limit", "checker-repeat", "repair-limit", "hunt-limit",
+                                  "unrelated", "checker-limit", "checker-repeat", "hunt-limit",
                                   "hunt-repeat", "hunt-overlap", "longpath", "fresh-after-stalls", "held-repair",
-                                  "repair-reask", "claim-tagged", "claim-untagged"])
+                                  "repair-reask", "claim-tagged", "claim-untagged", "environment-repeat",
+                                  "plan-id-repeat", "env-mark", "qa-env", "qa-limit"])
 def test_fresh_lead_lean_qa_reaches_c_with_candidate_evidence(tmp_path, monkeypatch, case):
-    """Default proof, command replay, and recurring-finding owner decisions through C."""
+    """The core build reaches C through independent QA, including repeated blocker fault twins."""
     from shared.lean_journey import lean_journey
 
     lean_journey(tmp_path, monkeypatch, case)
@@ -149,7 +150,9 @@ def test_fresh_lead_day_two_keeps_prior_behavior_on_the_changed_build(tmp_path, 
                 assert (workspace / "board.html").read_text() == "<h1>15</h1>"
                 assert facts["Owner's change"] == change
                 if accepted:
-                    assert execution["session"] is None and retained_result in question["prompt"]
+                    from seldon.shared.providers import render_question
+
+                    assert execution["session"] is None and retained_result in render_question(question)[0]
             if len(builds) == 3:
                 batch, = facts["Repair records"].values()
                 finding, = batch["findings"].values()
@@ -337,7 +340,8 @@ print(json.dumps(dict(type='turn.completed', usage=usage)))
         session = None
         threads = []
         for resume in (False, True, True, False):
-            question = build_brief.question("WORK", build_brief.WORK, "Build the tool.")
+            from seldon.lead2.build.plain import WORK
+            question = build_brief.question("WORK", WORK, "Build the tool.")
             question["execution"].update(cwd=str(run.project), session=session if resume else None)
             _, answer = inference.call(run.store, provider, question, normalise=build_brief.normalise)
             assert answer["outcome"] == "done"
@@ -397,7 +401,7 @@ def test_fresh_lead_native_liveness_journey(tmp_path, monkeypatch):
         "  time.sleep(.22)\n"
         "else:\n"
         " assert sys.argv[sys.argv.index('resume') + 1] == thread\n"
-        " assert 'Continue from the existing files' in sys.stdin.read()\n"
+        " assert 'Continue.' in sys.stdin.read()\n"
         " for _ in range(7):\n"
         "  send(type='item.completed', item={'type':'reasoning'})\n"
         "  time.sleep(.22)\n"
@@ -409,7 +413,8 @@ def test_fresh_lead_native_liveness_journey(tmp_path, monkeypatch):
     provider = providers.Provider(tmp_path / "calls", setup, timeout=.1)
     run = Run(tmp_path / "product", tmp_path / "workers", "Build a small tool.", setup, provider, None)
     try:
-        question = build_brief.question("WORK", build_brief.WORK, "Build the tool.")
+        from seldon.lead2.build.plain import WORK
+        question = build_brief.question("WORK", WORK, "Build the tool.")
         question["execution"]["cwd"] = str(run.project)
         _, answer = inference.call(run.store, provider, question, normalise=build_brief.normalise)
         assert answer["outcome"] == "done"
@@ -656,27 +661,10 @@ else:
 
 
 @pytest.mark.fast
-@pytest.mark.parametrize(("loose_answer", "review_reply", "build_reply"), [
-    (False, "button", None), (False, "other", None), (True, None, None),
-    (True, "repeat", "ready"), (True, "repeat", "blocked"), (True, "repeat", "capture-feedback"),
-    (True, "repeat", "direction-continue"), (True, "repeat", "direction-other"),
-    (True, "repeat", "direction-scope"), (True, "repeat", "steer-empty"), (True, "repeat", "no-id"),
-    (True, "repeat", "field-only"),
-    (True, "repeat", "repeat-empty"),
-    (True, "repeat", "stale-direction"), (True, "repeat", "steer-subset"),
-    *((True, "repeat", f"exit-{arm}") for arm in (
-        "provide", "field", "drop", "other", "progress", "prerequisite", "limit",
-    )),
-    (True, "limit", "exit-progress"),
-    *((True, "repeat", f"status-{arm}") for arm in (
-        "env", "env-enabled", "env-field", "env-pass", "env-other", "bounce", "blocked", "cannot", "renamed", "progress",
-        "env-split", "focused", "changing", "repeat", "same-approach", "reask",
-    )),
-    *((True, "repeat", f"envrow-{arm}") for arm in (
-        "same-plan", "alone", "unlinked", "field", "repeat", "enabled", "relabel",
-    )),
+@pytest.mark.parametrize(("loose_answer", "review_reply"), [
+    (False, "button"), (False, "other"), (True, None), (True, "repeat"), (True, "limit"),
 ])
-def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, review_reply, build_reply):
+def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, review_reply):
     """A stale reply cannot approve a new vision or undo a review repair before B.
 
     The graph-only journey bypasses kickoff, the provider, displayed options and bind-on-reopen.
@@ -696,12 +684,10 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
     other = ("A volunteer can also hand off to the next shift while a coat is still out. "
              "I'll check the physical label printer later.")
     calls = []
-    delivery = "Complete product" if loose_answer and not build_reply else "Check in and recover a coat"
+    delivery = "Complete product" if loose_answer else "Check in and recover a coat"
     card_case = not loose_answer and review_reply == "button"
-    later_delivery = "Recover claims on a replacement tablet"
-    final_delivery = "Look up a lost claim"
-    build_order = [delivery, later_delivery, final_delivery] if build_reply else [delivery]
-    demos = ["delivery-1", "delivery-2"] if build_reply else ["delivery-1"]
+    build_order = [delivery]
+    demos = ["delivery-1"]
     draft = {"build_order": [dict(outcome="Check in and recover a coat", stories=[])]}
     access = [{"need": "Desk tablet", "supplier": "Volunteer lead", "deferred": False},
               {"id": "field-venue-printer", "need": "Check the label printer at the venue.",
@@ -858,12 +844,8 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
                               link("brief", "lost"), link(role, "lost")])
             order = [{**draft["build_order"][0], "stories": [story, *(
                 row["ref"] for row in flat(edits)["story"] if row["ref"] != story)]}]
-            if loose_answer and not build_reply:
+            if loose_answer:
                 order[0]["stories"].append("unknown-story")
-            if build_reply:
-                for ref, title in (("setup", later_delivery), ("lost", final_delivery)):
-                    order[0]["stories"].remove(ref)
-                    order.append(dict(outcome=title, stories=[ref]))
             answer = dict(reason="Specify the complete handoff", **flat(edits), build_order=order,
                           mock_content="<h1>Pickup queue</h1><p>3 coats waiting</p>",
                           mockups=[dict(id="queue", label="Queue first", means="Show handoffs at the top",
@@ -1200,7 +1182,6 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
         b = reply("demo", *((ref, "show", {}) for ref in demos))
         groups = {g["id"]: g for g in b["ask"]["groups"]}
         assert groups["delivery-1"]["default"] == "skip"
-        assert ("delivery-2" in groups) == bool(build_reply)
         assert "1. Check in" not in groups["delivery-1"]["question"]
         assert "Restart the tablet before the second shift scans the receipt" not in b["ask"]["proposal"]
         assert "### Local proof" in b["ask"]["proposal"] and "Claim restart test" in b["ask"]["proposal"]
@@ -1295,53 +1276,13 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
             expected_calls += ([] if review_reply == "limit" else ["REVIEW"]) + ["LEAD2-SPEC"]
         if review_reply == "other":
             expected_calls.append("LEAD2-SPEC")
-        if loose_answer and not build_reply:
+        if loose_answer:
             assert any("unknown-story" in reason for _, _, row in run.store.records("lead2_correction")
                        for reason in row["remaining"])
         assert not any("editable design ID" in reason for _, _, row in run.store.records("lead2_correction")
                        for reason in row["remaining"])
         assert calls == ["LEAD2-ALIGN"] * 3 + ["LEAD2-STACK"] * (2 if loose_answer else 0) + [
             "LEAD2-SPEC", "LEAD2-SPEC", *expected_calls]  # The second picks the look for her.
-        if build_reply and build_reply.startswith("envrow-"):
-            _environment_item_identity_journey(product, build_reply.removeprefix("envrow-"), monkeypatch)
-        elif build_reply and build_reply.startswith("status-"):
-            _build_item_status_journey(product, build_reply.removeprefix("status-"), monkeypatch)
-        elif build_reply and build_reply.startswith("exit-"):
-            _build_exit_journey(product, build_reply.removeprefix("exit-"))
-            if review_reply == "limit":
-                c = frontdoor.state(product)["waitingFor"]["ask"]["proposal"]
-                assert "Queue review needs real receipts." in c
-        elif build_reply == "repeat-empty":
-            _hold_unchanged_coat_delivery(product)
-        elif build_reply and build_reply not in {"ready", "blocked", "capture-feedback", "field-only"}:
-            _recover_blocked_coat_delivery(product, monkeypatch, build_reply)
-        elif build_reply == "field-only":
-            calls = []
-
-            class FieldProvider:
-                def invoke(self, question, _):
-                    calls.append(question["kind"])
-                    if len(calls) == 1:
-                        return json.dumps(dict(outcome="partial", acknowledged=True, remaining=[],
-                                               note="Local process recovery passed. The printer is off-site.",
-                                               field_checks=[dict(id="field-venue-printer",
-                                                   check="Try the real printer", why="Off-site")])), "worker"
-                    assert question["facts"]["Local work"] == {}
-                    return json.dumps(dict(disposition="walk")), "planner"
-
-            run.close()
-            reopened = Run.reopen(product, FieldProvider(), None)
-            try:
-                assert reopened.step() == "L2-READY"
-                assert reopened.step() == "L2-WALK"
-                assert calls == ["WORK", "LEAD2-STEER"]
-                (_, _, target), = reopened.store.records("lead2_walk_target")
-                assert target["fieldOnly"] and reopened.store.read(target["delivery"])["outcome"] == "partial"
-                assert reopened.store.read(target["delivery"])["field_checks"][0]["id"] == "field-venue-printer"
-            finally:
-                reopened.close()
-        elif build_reply:
-            _walk_selected_coat_delivery(product, tmp_path, monkeypatch, later_delivery, build_reply)
     finally:
         run.close()
 
@@ -1472,888 +1413,6 @@ def test_spec_correction_addresses_journey(tmp_path, monkeypatch, unknown):
         assert all(body not in json.dumps(addresses) for body in (*draft_stories.values(), absent))
     finally:
         run.close()
-
-
-def _recover_blocked_coat_delivery(product, monkeypatch, arm):
-    """A blocked return stays open until the same builder acts on owner direction."""
-    import asyncio
-    from contextlib import closing
-
-    from mcp.server.mcpserver.exceptions import ToolError
-
-    from seldon.lead2.store import SpecStore
-    from seldon.shared import frontdoor
-
-    work_id = "" if arm == "no-id" else "work-claim"
-    check = "Recover the coat from its receipt."
-    blocked = dict(outcome="blocked", acknowledged=True, remaining=[dict(id=work_id, check=check)],
-                   note="The local receipt lookup fails.")
-    other_work = {"work-tablet": "Recover the tablet's count after restart."}
-    if arm in {"steer-subset", "stale-direction"}:
-        blocked["remaining"].extend(dict(id=key, check=text) for key, text in other_work.items())
-    local = {row["id"]: row["check"] for row in blocked["remaining"] if row["id"]}
-    guidance = "Use the receipt index to find the matching coat."
-    lan = "Use the shared receipt index over the LAN."
-    changed_result = "The shift export includes each outstanding claim and its storage rail"
-    builds, steering, walked = [], [], []
-    expected_work = None
-    approved_revision = None
-
-    def held(store, ref, revision):
-        cursor = store.cursor()
-        assert (cursor.state, cursor.B, cursor.candidate, cursor.leadReturn) == (
-            "L2-READY", original.B, original.candidate, ref,
-        )
-        assert SpecStore(store).snapshot().revision == revision
-        returns = store.records("lead2_return")
-        assert all(row["outcome"] == "blocked" and not row.get("handoff") for _, _, row in returns)
-        assert store.read(ref)["remaining"] == blocked["remaining"]
-        assert not (store.records("lead2_demo_point") or store.records("lead2_walk_target")
-                    or store.records("lead2_fault") or walked)
-
-    class Provider:
-        def invoke(self, question, _):
-            kind, facts, execution = question["kind"], question["facts"], question["execution"]
-            if kind == "LEAD2-STEER":
-                steering.append(question)
-                assert facts["Local work"] == local
-                if arm == "steer-subset":
-                    return json.dumps(dict(disposition="continue", open_work_ids=["work-tablet"])), "coat-steerer"
-                owner_question = {} if arm in {"steer-empty", "no-id"} else dict(
-                    field_id="", question="How should we handle receipt recovery?",
-                    recommended="Local", recommended_means="Use the receipt index on this tablet.",
-                    alternative="Local", alternative_means=lan,
-                )
-                assert "What remains locally, and what decision, if any, do you need?" in question["prompt"]
-                ids = ["work-retired"] if arm == "stale-direction" else []
-                return json.dumps(dict(disposition="ask", open_work_ids=ids, owner_question=owner_question)), (
-                    "coat-steerer")
-            if kind == "WORK":
-                workspace = Path(execution["cwd"])
-                claim = workspace / "claim.txt"
-                builds.append(question)
-                if len(builds) == 1:
-                    claim.write_text("Receipt missing", encoding="utf-8")
-                    return json.dumps(blocked), "coat-builder"
-                assert len(builds) == 2 and execution["session"] == "coat-builder"
-                if arm == "steer-subset":
-                    assert facts["Local work to finish"] == "work-tablet: Recover the tablet's count after restart."
-                    claim.write_text("Coat recovered", encoding="utf-8")
-                    return json.dumps(dict(outcome="done", acknowledged=True)), "coat-builder"
-                assert gitwork.git(workspace, "rev-parse", "HEAD") == original.candidate
-                assert facts["Delivery references"] == builds[0]["facts"]["Delivery references"]
-                assert facts["Chosen demo references"] == builds[0]["facts"]["Chosen demo references"]
-                assert execution["revision"] == (approved_revision or revision)
-                with frontdoor.opened(product) as store:
-                    held(store, original.leadReturn, approved_revision or revision)
-                if approved_revision:
-                    assert changed_result in "\n".join(facts["Accepted changes since your last acknowledgement"])
-                    return json.dumps({**blocked, "acknowledged": False}), "coat-builder"
-                if work_id:
-                    assert facts["Local work to finish"] == "\n".join(
-                        f"{key}: {text}\n{expected_work}" for key, text in local.items()
-                    )
-                else:
-                    assert facts["Owner's build direction"] == expected_work
-                assert "Accepted changes since your last acknowledgement" not in facts
-                claim.write_text("Coat recovered", encoding="utf-8")
-                return json.dumps(dict(outcome="done", acknowledged=True)), "coat-builder"
-            if kind == "LEAD2-HUNT":
-                assert (Path(execution["walk"]) / "claim.txt").read_text(encoding="utf-8") == "Coat recovered"
-                walked.append(execution["candidate"])
-            return _coat_qa(question), "independent-checker"
-
-    provider = Provider()
-
-    def drive(path):
-        with closing(Run.reopen(path, provider, lambda _: frontdoor.read_answer(
-                frontdoor.side(path) / "answer.json"))) as run:
-            run.run()
-        return frontdoor.state(path)
-
-    def tool(name, **args):
-        return asyncio.run(frontdoor.server().call_tool(name, {"run": str(product), **args}))
-
-    def answer(shown, option, text=None):
-        group = shown["ask"]["groups"][0]
-        selection = dict(groupId=group["id"], optionId=option, **({"text": text} if text else {}))
-        result = tool("answer", request=shown["request"], replyId=f"answer-{shown['request']}",
-                      selections=[selection])
-        assert not result.is_error, result
-        return json.loads(result.content[0].text)
-
-    def recovery_request(status, ref, rev):
-        assert status["status"] == "WAITING", status
-        shown = status["waitingFor"]
-        assert shown["gate"] == "Build question"
-        assert shown["subject"] == dict(lead2_revision=rev, source=ref, field_question=[], work_ids=[])
-        assert [o["label"] for o in shown["ask"]["groups"][0]["options"]] == [
-            "Continue as is", "Pause this build", "Other",
-        ]
-        return shown
-
-    monkeypatch.setattr(frontdoor, "spawn", drive)
-    status = drive(product)
-    if arm == "steer-subset":
-        assert status["state"] == "C" and len(builds) == 2 and len(steering) == 1
-        return
-    with frontdoor.opened(product) as store:
-        original = store.cursor()
-        spec = SpecStore(store)
-        revision = spec.snapshot().revision
-        assert len(builds) == len(steering) == 1
-        held(store, original.leadReturn, revision)
-        if arm == "direction-scope":
-            ref, promise = next((ref, row) for ref, row in spec.snapshot().graph.nodes.items()
-                                if row.get("action") == "Export outstanding claims")
-            proposal = spec.apply(dict(
-                revision=revision, mode="scope-proposal", reason="Add the storage rail to the shift export",
-                edits=[dict(op="amend", id=ref, node={**promise, "result": changed_result})],
-            ), author="scripted planner")
-            assert not proposal.accepted and spec.snapshot().revision == revision
-    original_request = status["waitingFor"]
-    assert original_request["gate"] == "Build question"
-    assert original_request["subject"]["work_ids"] == (["work-retired"] if arm == "stale-direction" else [])
-    if arm in {"no-id", "steer-empty"}:
-        recovery_request(status, original.leadReturn, revision)
-    else:
-        options = original_request["ask"]["groups"][0]["options"]
-        assert [(o["id"], o["label"]) for o in options] == [("o1", "Local"), ("o2", "Local"), ("other", "Other")]
-    if arm == "direction-scope":
-        status = answer(original_request, "o1")
-        scope = status["waitingFor"]
-        assert scope["gate"] == "scope" and scope["subject"]["lead2_revision"] == proposal.revision
-        approved_revision = proposal.revision
-        status = answer(scope, "approve")
-        assert status["waitingFor"]["gate"] == "Build question"
-        with frontdoor.opened(product) as store:
-            current = store.cursor().leadReturn
-            assert len(builds) == 2 and len(steering) == 1 and current != original.leadReturn
-            assert SpecStore(store).decision("scope", approved_revision)
-            held(store, current, approved_revision)
-        return
-    if arm == "direction-continue":
-        with pytest.raises(ToolError, match=f"Use answer request {original_request['request']}"):
-            tool("resume")
-        expected_work = lan
-        status = answer(original_request, "o2")
-    else:
-        expected_work = guidance
-        status = answer(original_request, "other", guidance)
-    with frontdoor.opened(product) as store:
-        assert status["state"] == "C" and len(builds) == 2 and len(steering) == 1
-        (_, _, direction), = store.records("lead2_build_direction")
-        assert direction["source"] == original.leadReturn and direction["work"] == expected_work
-        (_, _, first), (ref, _, done) = store.records("lead2_return")
-        assert first["outcome"] == "blocked" and done["outcome"] == "done" and not done.get("handoff")
-        assert walked == [done["candidate"]] and done["candidate"] != first["candidate"]
-        (_, _, target), = store.records("lead2_walk_target")
-        assert target == {"delivery": ref, "demo": None}
-        assert not store.records("lead2_demo_point") and not store.records("lead2_fault")
-
-
-def _hold_unchanged_coat_delivery(product):
-    """Repeated partials with no named work still leave a resumable owner question."""
-    from contextlib import closing
-
-    from seldon.shared import frontdoor
-
-    remaining = []
-    report = dict(outcome="partial", acknowledged=True, remaining=remaining, note="The receipt still fails.")
-    calls = []
-
-    class Provider:
-        def invoke(self, question, _):
-            kind = question["kind"]
-            calls.append(kind)
-            if kind == "LEAD2-STEER":
-                assert calls.count("WORK") in (1, 2)
-                return json.dumps(dict(disposition="continue")), "coat-steerer"
-            assert kind == "WORK"
-            builds = calls.count("WORK")
-            assert question["execution"]["session"] == ("coat-builder" if builds > 1 else None)
-            if builds <= 3:
-                return json.dumps(report), "coat-builder"
-            assert builds == 4
-            return json.dumps(dict(outcome="done", acknowledged=True)), "coat-builder"
-
-    provider = Provider()
-    with closing(Run.reopen(product, provider, None)) as run:
-        assert run.run().state == "L2-READY"
-        returns = run.store.records("lead2_return")
-        assert [(row["outcome"], row["remaining"]) for _, _, row in returns] == [("partial", remaining)] * 3
-        assert returns[0][2]["candidate"] == returns[1][2]["candidate"]
-        assert not run.store.records("lead2_walk_target")
-        offer = frontdoor.state(product)["waitingFor"]
-        (hit,) = [row for _, _, row in run.store.records("rule_hit") if row["ruleId"] == "build-no-work-reported"]
-        assert (hit["itemId"], hit["count"], hit["cause"], hit["request"]) == (
-            offer["subject"]["lead2_revision"], 3, returns[-1][0], offer["request"],
-        )
-        assert offer["subject"]["work_ids"] == []
-    group, = offer["ask"]["groups"]
-    assert offer["gate"] == "Build question" and offer["subject"]["source"] == returns[-1][0]
-    assert [row["id"] for row in group["options"]] == ["continue", "pause", "other"]
-    reply = dict(request=offer["request"], replyId="pause-build",
-                 selections=[dict(groupId=group["id"], optionId="pause")])
-    with closing(Run.reopen(product, provider, lambda _: reply)) as run:
-        run.run()
-        assert calls.count("WORK") == 3
-    paused = frontdoor.state(product)
-    assert paused["status"] == "PAUSED" and paused["waitingFor"] is None
-    with closing(Run.reopen(product, provider, None)) as run:
-        assert run.step() == "L2-READY" and calls.count("WORK") == 4
-        assert run.step() == "L2-WALK"
-
-
-def _build_exit_journey(product, arm):
-    """Changing the patch and report wording cannot hide an open deployment from the owner."""
-    from contextlib import closing
-
-    from seldon.shared import frontdoor
-    from seldon.shared.providers import render_question
-
-    stuck_id = None
-    check = "Deploy and restore the workshop from a Compose backup."
-    builds = []
-    answered = False
-
-    class Provider:
-        def invoke(self, question, _):
-            nonlocal stuck_id
-            kind = question["kind"]
-            if kind == "LEAD2-BUILD-DIRECTION":
-                assert question["facts"]["Owner's words"] == "Leave the deployment out of this delivery."
-                return json.dumps(dict(option="drop", work_ids=[stuck_id],
-                                       reason="The owner excludes deployment.")), "planner"
-            if kind != "WORK":
-                return _coat_qa(question), "checker"
-            builds.append(question)
-            number = len(builds)
-            stuck_id = stuck_id or next(iter(question["facts"]["Plan work IDs"]))
-            if number == 2 or number == 3 and arm not in {"progress", "drop", "other"}:
-                prompt, _ = render_question(question)
-                assert "Polish pass 1" in prompt
-                if number == 3:
-                    assert "Use the preflight logs" in prompt
-            workspace = Path(question["execution"]["cwd"])
-            (workspace / "claim.txt").write_text("Coat recovered", encoding="utf-8")
-            (workspace / "polish.txt").write_text(str(number), encoding="utf-8")
-            if answered or arm == "progress" and number == 4:
-                facts = question["facts"]
-                if arm in {"field", "prerequisite"}:
-                    assert stuck_id in facts["Field checks for C"]
-                if arm in {"field", "prerequisite", "drop", "other"}:
-                    assert stuck_id not in facts.get("Local work to finish", "")
-                if arm in {"prerequisite", "other"}:
-                    assert "work-guide" in facts["Local work to finish"]
-                if arm == "provide":
-                    assert stuck_id in facts["Local work to finish"]
-                    assert question["execution"]["session"] == "coat-builder"
-                return json.dumps(dict(outcome="done", acknowledged=True)), "coat-builder"
-            work_id = f"work-{number}" if arm == "progress" else stuck_id
-            answer = dict(outcome="partial", acknowledged=True, note=f"Polish pass {number}",
-                          remaining=[dict(id=work_id, check=f"{check} Pass {number}.")],
-                          worked=[dict(id=work_id, change=f"Polish pass {number}", changed=True)])
-            if number > 1:
-                prior_id = f"work-{number - 1}" if arm == "progress" else stuck_id
-                answer["retry"] = [dict(id=prior_id, different=True, reason="Use the preflight logs", owner_need="Start Docker on the deployment host.",
-                                        environment_bound=False)]
-            if arm == "prerequisite" or arm in {"provide", "drop", "other"} and number == 2:
-                answer["prerequisites"] = [dict(id=work_id, why="Start the Docker engine.")]
-            if arm == "prerequisite" or arm in {"field", "drop", "other"}:
-                answer["remaining"].append(dict(id="work-guide", check="Finish the local guide."))
-            if arm == "limit" and number == 2:
-                answer["remaining"][0].update(status="cannot_complete", reason="The Compose engine is unavailable.",
-                                              owner_action="Start Docker on the deployment host.")
-            return json.dumps(answer), "coat-builder"
-
-    provider = Provider()
-    with closing(Run.reopen(product, provider, None)) as run:
-        if arm in {"progress", "limit"}:
-            assert run.run().state == "C"
-            assert len(builds) == (4 if arm == "progress" else 2)
-            if arm == "limit":
-                proposal = frontdoor.state(product)["waitingFor"]["ask"]["proposal"]
-                assert "The Compose engine is unavailable" in proposal
-                assert "Start Docker on the deployment host" in proposal
-            return
-        expected = 1 if arm == "prerequisite" else 3 if arm == "field" else 2
-        for _ in range(expected + 1):
-            run.step()
-        assert len(builds) == expected, f"Started WORK {len(builds)} without an owner exit"
-    offer = frontdoor.state(product)["waitingFor"]
-    group, = offer["ask"]["groups"]
-    expected_options = (["continue", "field", "report", "other"] if arm == "field" else
-                        ["provide", "field", "drop", "other"])
-    assert [row["id"] for row in group["options"]] == expected_options
-    assert check in offer["ask"]["proposal"]
-    reply = dict(request=offer["request"], replyId="owner-build-exit")
-    if arm == "other":
-        reply["words"] = "Leave the deployment out of this delivery."
-    else:
-        reply["selections"] = [dict(groupId=group["id"], optionId="field" if arm == "prerequisite" else arm)]
-    answered = True
-    with closing(Run.reopen(product, provider, lambda _: reply)) as run:
-        if arm == "provide":
-            assert run.run().state == "L2-READY"
-            assert len(builds) == expected
-            assert frontdoor.state(product)["status"] == "PAUSED"
-        else:
-            run.step()
-    with closing(Run.reopen(product, provider, None)) as run:
-        assert run.run().state == "C"
-        assert len(builds) == expected + 1
-    state = frontdoor.state(product)
-    proposal = state["waitingFor"]["ask"]["proposal"]
-    if arm in {"field", "prerequisite"}:
-        assert "Owner field checks" in proposal
-        assert check in state["releaseNotes"]["ownerFieldChecks"][stuck_id]["observable"]
-        item, = (row for row in state["releaseNotes"]["items"] if row["id"] == stuck_id)
-        assert item["section"] == "untested"
-    if arm in {"drop", "other"}:
-        assert "Dropped from this delivery" in proposal
-        assert check in state["releaseNotes"]["deliveryExclusions"][stuck_id]
-        assert stuck_id not in state["releaseNotes"]["ownerFieldChecks"]
-
-
-def _build_item_status_journey(product, arm, monkeypatch):
-    """The controller binds IDs, holds only waiting items, and dispatches verifications once."""
-    from contextlib import closing
-
-    from seldon.shared import frontdoor
-
-    builds = []
-    first_id = None
-    env = arm.startswith("env")
-    reask = arm == "reask"
-    guard = reask or arm in {"focused", "changing", "repeat", "same-approach"}
-
-    class Provider:
-        def invoke(self, question, _):
-            nonlocal first_id
-            if question["kind"] == "LEAD2-BUILD-DIRECTION":
-                assert question["facts"]["Owner's words"] == "I'll test the printer at C."
-                return json.dumps(dict(option="field", reason="The owner will check it.")), "planner"
-            if question["kind"] != "WORK":
-                return _coat_qa(question), "checker"
-            builds.append(question)
-            count = len(builds)
-            execution, facts = question["execution"], question["facts"]
-            workspace = Path(execution["cwd"])
-            if reask:
-                (workspace / "deployment.txt").write_text(f"Layer {count}", encoding="utf-8")
-                if count == 1:
-                    (workspace / "sibling.txt").write_text("ready", encoding="utf-8")
-            if count == 4 or arm not in {"repeat", "renamed"}:
-                (workspace / "claim.txt").write_text("Coat recovered", encoding="utf-8")
-            first_id = first_id or next(iter(facts.get("Plan work IDs", {"fake-plan": "Deploy"})))
-            if guard:
-                keys = list(facts["Plan work IDs"])
-                first, sibling = keys[:2]
-                expected = 7 if reask else 4 if arm in {"repeat", "changing"} else 3
-                verified = []
-                if reask and count == 5:
-                    assert (workspace / "sibling.txt").read_text(encoding="utf-8") == "ready"
-                    verified = [sibling]
-                if count == expected:
-                    if arm == "focused":
-                        assert sibling in execution["workIds"], "Untouched sibling lost its assignment"
-                    if arm in {"repeat", "same-approach"}:
-                        assert first in execution["workIds"]
-                    return json.dumps(dict(outcome="done", acknowledged=True, worked=[
-                        dict(id=key, change="Finished the check") for key in execution["workIds"]
-                    ])), "builder"
-                if arm == "changing":
-                    (workspace / "deployment.txt").write_text(f"Layer {count}", encoding="utf-8")
-                key = keys[count - 1] if arm == "changing" else first
-                remaining = [dict(id=value, check="Verify the deployment", status="in_progress",
-                                  reason="Inspect the deployment receipts.") for value in
-                             (keys[:3] if arm == "changing" else [first, sibling] if arm == "focused" and count == 1 else [key])]
-                decision = dict(id=sibling if arm == "focused" else key,
-                                different=arm not in {"focused", "same-approach"},
-                                reason="Inspect the deployment receipts.", owner_need="",
-                                environment_bound=False)
-                return json.dumps(dict(outcome="partial", acknowledged=True, note=f"Pass {count}",
-                    remaining=remaining, worked=[dict(id=key, change=f"Checked receipt {count}", changed=reask)],
-                    retry=[decision] if count > 1 else [], verified=verified)), "builder"
-            if arm in {"progress", "renamed"} and count == 4 or env and count == 2:
-                assert "Connect the local printer" not in facts.get("Local work to finish", "")
-                if arm == "env-split":
-                    assert execution["workIds"] == {first_id: "Finish the unrelated guide"}
-                    (workspace / "guide.txt").write_text("Local guide finished", encoding="utf-8")
-                return json.dumps(dict(outcome="done", acknowledged=True)), "builder"
-            status = {"blocked": "blocked_by", "cannot": "cannot_complete"}.get(
-                arm, "built_unverified_env" if env or arm == "bounce" and count == 2 else "in_progress")
-            item = dict(id=f"worker-label-{count}", check="Verify the deployment", status=status,
-                        plan_id=first_id if arm != "renamed" else "", reason="Connect the local printer",
-                        owner_action="Enable the USB printer on the workshop computer", blocked_by="work-power",
-                        verification=dict(executable=sys.executable,
-                                          arguments=["-c", f"raise SystemExit({int(arm != 'env-enabled')})"]))
-            items = [item]
-            if env:
-                items.append(dict(id="work-guide", check="Finish the unrelated guide", status="in_progress",
-                                  reason="Write the printer guide."))
-            if arm == "env-split":
-                item.update(id="venue-printer-check", plan_id="", check="Print a receipt on the venue printer.")
-                items[1]["id"] = first_id
-            if arm == "progress":
-                ids = list(facts.get("Plan work IDs", {}))
-                item["plan_id"] = ids[min(count, len(ids)) - 1] if ids else first_id
-            verified = list(facts.get("Plan work IDs", {}))[:count - 1] if arm == "progress" else []
-            worked_ids = execution["workIds"] if arm == "renamed" else [first_id if arm == "env-split" else item["id"]]
-            return json.dumps(dict(outcome="partial", acknowledged=True, note=f"Work pass {count}",
-                                   remaining=items, verified=verified,
-                                   **({"builder_test": dict(executable=sys.executable, arguments=["-c", "pass"])}
-                                      if arm == "env-enabled" else {}),
-                                   worked=[dict(id=key, change=f"Work pass {count}") for key in worked_ids])), "builder"
-
-    provider = Provider()
-    with closing(Run.reopen(product, provider, None)) as run:
-        run.step()
-        if guard:
-            end = run.run()
-            if reask or arm in {"repeat", "same-approach"}:
-                offer = frontdoor.state(product)["waitingFor"]
-                assert end.state == "L2-READY" and offer["gate"] == "Unfinished build work"
-                count = 2 if arm == "same-approach" else 3
-                assert len(builds) == count
-                rule = "build-same-approach" if arm == "same-approach" else "build-attempts"
-                (hit,) = [row for _, _, row in run.store.records("rule_hit") if row["ruleId"] == rule]
-                assert (hit["itemId"], hit["count"], hit["next"]) == (first_id, count, "ask-owner")
-                group, = offer["ask"]["groups"]
-                assert {row["id"] for row in group["options"]} == {"continue", "field", "report", "other"}
-                assert all(f"Checked receipt {i}" in offer["ask"]["proposal"] for i in range(1, count + 1))
-                if reask:
-                    assert group["default"] == "continue"
-                reply = dict(request=offer["request"], replyId="keep-working",
-                             selections=[dict(groupId=group["id"], optionId=group["default"] if reask else "continue")])
-                with closing(Run.reopen(product, provider, lambda _: reply)) as resumed:
-                    assert resumed.step() == "L2-READY"
-                candidate = end.candidate
-                with closing(Run.reopen(product, provider, None)) as resumed:
-                    end = resumed.run()
-                if reask:
-                    next_offer = frontdoor.state(product)["waitingFor"]
-                    assert len(builds) == 6, "WORK exceeded the renewed allowance"
-                    assert end.state == "L2-READY" and next_offer["gate"] == offer["gate"]
-                    assert end.candidate != candidate and next_offer["request"] != offer["request"]
-                    assert all(f"Checked receipt {i}" in next_offer["ask"]["proposal"] for i in range(1, 7))
-                    group, = next_offer["ask"]["groups"]
-                    assert group["default"] == "field"
-                    assert [row["id"] for row in group["options"]] == ["field", "continue", "report", "other"]
-                    reply = dict(request=next_offer["request"], replyId="owner-check",
-                                 selections=[dict(groupId=group["id"], optionId=group["default"])])
-                    with closing(Run.reopen(product, provider, lambda _: reply)) as resumed:
-                        resumed.step()
-                    with closing(Run.reopen(product, provider, None)) as resumed:
-                        assert resumed.run().state == "C"
-                    state = frontdoor.state(product)
-                    assert len(builds) == 6 and state["waitingFor"]["gate"] == "C"
-                    assert state["releaseNotes"]["ownerFieldChecks"][first_id]["observable"] == "Verify the deployment"
-                else:
-                    assert end.state == "C" and len(builds) == count + 1
-            else:
-                assert end.state == "C" and len(builds) == (4 if arm == "changing" else 3)
-            return
-        if arm == "bounce":
-            run.step()
-        if env or arm == "bounce":
-            pending, = frontdoor.state(product).get("pendingRequests", ())
-            assert "Enable the USB printer" in pending["ask"]["proposal"]
-            assert frontdoor.state(product)["waitingFor"] is None
-            if arm == "env-split":
-                assert pending["gate"] == "Enable verification"
-                assert "Print a receipt on the venue printer." in pending["ask"]["proposal"]
-            if arm in {"bounce", "env-enabled", "env-field", "env-pass", "env-other"}:
-                monkeypatch.setattr(frontdoor, "spawn", frontdoor.state)
-                option = "enabled" if arm == "bounce" else arm.removeprefix("env-")
-                if option == "other":
-                    frontdoor.relay_answer(product, pending["request"], replyId=option, words="I'll test the printer at C.")
-                else:
-                    frontdoor.relay_answer(product, pending["request"], replyId=option, selections=[
-                        dict(groupId="round", optionId=option)])
-        if arm == "blocked":
-            for _ in range(3):
-                if frontdoor.state(product)["waitingFor"]:
-                    break
-                run.step()
-            end = run.store.cursor()
-        else:
-            end = run.run()
-        state = frontdoor.state(product)
-        if arm == "blocked":
-            assert end.state == "L2-READY" and state["waitingFor"]
-            assert len(builds) == 1 and "work-power" in state["waitingFor"]["ask"]["proposal"]
-            return
-        assert end.state == "C", run.store.records("lead2_fault")
-        assert len(builds) == (2 if env or arm == "bounce" else 1 if arm == "cannot" else 4)
-        hits = [row for _, _, row in run.store.records("rule_hit")]
-        if env:
-            (hit,) = [row for row in hits if row["ruleId"] == "environment-prerequisite"]
-            assert run.store.read(hit["cause"])["subject"]["id"] == hit["itemId"]
-        if arm in {"renamed", "progress"}:
-            assert not any(row["ruleId"].startswith("build-") for row in hits)
-        if arm in {"env", "env-field", "env-other", "bounce"}:
-            assert first_id in state["releaseNotes"]["ownerFieldChecks"] and not state["pendingRequests"]
-        if arm == "env-split":
-            fields = state["releaseNotes"]["ownerFieldChecks"]
-            (field_id,) = [key for key, field in fields.items()
-                           if field["observable"] == "Print a receipt on the venue printer."]
-            assert first_id not in fields and field_id != first_id
-        if arm == "env-pass":
-            assert any(row["label"] == "Verification skipped" and row["id"] == first_id
-                       for row in state["releaseNotes"]["items"])
-        if arm == "env-enabled":
-            evidence, = (row for _, _, row in run.store.records("lead2_builder_proof") if row.get("item") == first_id)
-            assert evidence["status"] == "proven" and first_id not in state["releaseNotes"]["ownerFieldChecks"]
-            partials = {ref for ref, _, row in run.store.records("lead2_return") if row["outcome"] == "partial"}
-            assert not [row for _, _, row in run.store.records("lead2_builder_proof")
-                        if row["delivery"] in partials and row["executionStarted"]]
-        if arm == "bounce":
-            counters = [row for _, _, row in run.store.records("lead2_loop_attempt") if first_id in row["items"]]
-            assert len(counters) == 3
-        if arm == "cannot":
-            assert "Connect the local printer" in state["waitingFor"]["ask"]["proposal"]
-
-
-def _environment_item_identity_journey(product, arm, monkeypatch):
-    """A shared plan link separates environment verification from the stable local assignment."""
-    from contextlib import closing
-
-    from seldon.shared import frontdoor
-
-    env_check = "Print a claim on the venue printer."
-    local_check = "Finish the local claim guide."
-    plan_id = None
-    rounds = 0
-
-    class Provider:
-        def invoke(self, question, _):
-            nonlocal rounds, plan_id
-            if question["kind"] != "WORK":
-                return _coat_qa(question), "checker"
-            rounds += 1
-            workspace = Path(question["execution"]["cwd"])
-            facts = question["facts"]
-            if rounds == 1:
-                (workspace / "claim.txt").write_text("Coat recovered", encoding="utf-8")
-                plan_id = next(iter(facts["Plan work IDs"]))
-                self.env = dict(id="venue-print", plan_id="" if arm == "unlinked" else plan_id,
-                                check=env_check, status="built_unverified_env", reason="The printer is off-site.",
-                                owner_action="Connect the venue printer.",
-                                verification=dict(executable=sys.executable, arguments=[
-                                    "-c", "from pathlib import Path; assert Path('claim.txt').is_file()"]))
-                self.local = dict(id="guide", plan_id=plan_id, check=local_check, reason="Update the guide.")
-                return json.dumps(dict(outcome="done" if arm == "alone" else "partial", acknowledged=True,
-                                       remaining=[self.env] if arm == "alone" else [self.env, self.local],
-                                       worked=[] if arm == "alone" else [
-                                           dict(id="guide", change="Drafted the local guide.")])), "builder"
-
-            assigned = question["execution"]["workIds"]
-            assert assigned == {plan_id: local_check}
-            if rounds == 2 and arm in {"repeat", "enabled", "relabel"}:
-                if arm == "repeat":
-                    (self.env["id"],) = facts["Checks waiting for owner access"]
-                if arm == "relabel":
-                    self.env["id"] = "relabelled-printer"
-                    self.local["id"] = "relabelled-guide"
-                return json.dumps(dict(outcome="partial", acknowledged=True, remaining=[self.env, self.local],
-                                       worked=[dict(id=self.local["id"], change="Added the receipt example.")])), "builder"
-            if arm == "relabel":
-                (attempts,) = facts["Earlier attempts"].values()
-                assert [(row["attempt"], row["tried"]) for row in attempts] == [
-                    (1, "Drafted the local guide."), (2, "Added the receipt example."),
-                ]
-            return json.dumps(dict(outcome="done", acknowledged=True)), "builder"
-
-    provider = Provider()
-    with closing(Run.reopen(product, provider, None)) as run:
-        run.step()
-        state = frontdoor.state(product)
-        assert state["waitingFor"] is None
-        assert len(state["pendingRequests"]) == 1, "The environment item must reach the owner"
-        pending, = state["pendingRequests"]
-        assert pending["gate"] == "Enable verification"
-        assert env_check in pending["ask"]["proposal"]
-        assert local_check not in pending["ask"]["proposal"]
-        (hit,) = [row for _, _, row in run.store.records("rule_hit") if row["ruleId"] == "environment-prerequisite"]
-        request = pending["request"]
-        assert hit["cause"] == request and hit["next"] == "ask-owner-for-access"
-        env_id = hit["itemId"]
-        if arm in {"repeat", "enabled", "relabel"}:
-            run.step()
-            (again,) = frontdoor.state(product)["pendingRequests"]
-            assert again["request"] == request
-        if arm in {"field", "enabled"}:
-            monkeypatch.setattr(frontdoor, "spawn", frontdoor.state)
-            frontdoor.relay_answer(product, request, replyId=arm, selections=[dict(groupId="round", optionId=arm)])
-        assert run.run().state == "C", run.store.records("lead2_fault")
-        state = frontdoor.state(product)
-        fields = state["releaseNotes"]["ownerFieldChecks"]
-        hits = [row for _, _, row in run.store.records("rule_hit") if row["ruleId"] == "environment-prerequisite"]
-        assert [row["itemId"] for row in hits] == [env_id]
-        if arm == "enabled":
-            (proof,) = [row for _, _, row in run.store.records("lead2_builder_proof") if row.get("item") == env_id]
-            assert proof["status"] == "proven"
-            assert env_id not in fields
-        else:
-            assert fields[env_id]["observable"] == env_check
-        if arm in {"field", "enabled"}:
-            assert not state["pendingRequests"]
-        if arm != "alone":
-            assert env_id != plan_id and plan_id not in fields
-
-
-def _coat_qa(question):
-    kind = question["kind"]
-    if kind == "LEAD2-HUNT":
-        return json.dumps(dict(note="Opened the recovered claim.", probes=[], questions=[]))
-    assert kind == "LEAD2-LEAN-CHECK"
-    workspace = Path(question["execution"]["walk"])
-    suite = workspace / "checks/walk"
-    suite.mkdir(parents=True, exist_ok=True)
-    rows = {}
-    for ref, promise in question["facts"]["Required promises"].items():
-        (suite / promise["file"]).write_text(
-            "const fs = require('node:fs'); const check = require('../kit/checker-assert.cjs');\n"
-            "module.exports = async () => { await check('setup', () => fs.accessSync('claim.txt'));"
-            " await check('result', () => require('node:assert/strict').equal("
-            "fs.readFileSync('claim.txt', 'utf8'), 'Coat recovered')); };", encoding="utf-8")
-        rows[ref] = dict(reason="Read the recovered claim.", severity="Major")
-    return json.dumps(rows)
-
-
-def _walk_selected_coat_delivery(product, tmp_path, monkeypatch, later_delivery, build_reply):
-    """Walk the offered candidate once and hand field-only work to final proof."""
-    from contextlib import closing
-
-    from seldon.lead2.build import build_brief
-    from seldon.shared.providers import _render_question
-    from seldon.shared.schema import obj
-
-    blocked = build_reply == "blocked"
-    feedback = build_reply == "capture-feedback"
-    replay_gate = not (blocked or feedback)
-    if replay_gate:
-        from seldon.lead2.walk import builder_proof
-        from seldon.shared import processes
-
-        def replay_attempt(command, *args, **kwargs):
-            if command[-1] == "import threading; threading.Event().wait()":
-                kwargs["silence_window"] = .9
-            return processes.execute(command, *args, **kwargs)
-
-        monkeypatch.setattr(builder_proof, "execute", replay_attempt)
-    final_build = 1 if blocked else 3 if feedback else 4
-    field = "field-venue-printer"
-    work = [dict(id="work-claim", check="Recover the coat from its receipt.")]
-    earlier = [dict(id="work-index", check="Recover the receipt index.")]
-    later = [dict(id="work-tablet", check="Recover the claim on a replacement tablet.")]
-    mapped_path = "claims.py"
-    module = "def recover_claim(receipts, code):\n    return receipts[code]\n"
-    heading = "Candidate validation feedback"
-    candidates, walked = [], []
-    builds = 0
-    rejection = None
-    promise = None
-
-    class Provider:
-        def invoke(self, question, started):
-            nonlocal builds, promise
-            execution, facts = question["execution"], question["facts"]
-            if question["kind"] == "LEAD2-STEER":
-                if blocked:
-                    assert builds == 1 and not facts["Local work"] and field in facts["Field checks"]
-                    return json.dumps(dict(disposition="walk")), "coat-steerer"
-                assert feedback and builds == 1
-                return json.dumps(dict(disposition="continue")), "coat-steerer"
-            if question["kind"] == "WORK":
-                assert execution["session"] == ("coat-builder" if builds else None)
-                workspace = Path(execution["cwd"])
-                if builds:
-                    assert gitwork.git(workspace, "rev-parse", "HEAD") == candidates[-1]
-                builds += 1
-                prompt, _ = _render_question(question)
-                if feedback and builds == 2:
-                    ref, previous = rejection
-                    assert heading in prompt, "The next rendered WORK dropped the persisted Build rejection"
-                    for value in (ref, previous["session"], previous["candidate"],
-                                  f"spec revision {previous['revision']}", str(workspace), *previous["advice"]):
-                        assert value in prompt
-                    assert "assigned Git checkout" in prompt
-                else:
-                    assert heading not in prompt
-                    if rejection:
-                        assert all(item not in prompt for item in rejection[1]["advice"])
-                if blocked:
-                    (workspace / "claim.txt").write_text("Coat recovered", encoding="utf-8")
-                    return json.dumps(dict(outcome="blocked" if builds == 1 else "done",
-                        acknowledged=True, note="The printer is off site.",
-                        remaining=[dict(id=field, check="Try the venue printer.")])), "coat-builder"
-                slot = "delivery-2" if builds == final_build else "delivery-1"
-                assert f"Work toward {slot}." in facts["Next return"]
-                if builds == final_build:
-                    assert facts["Local work to finish"] == (
-                        f"Complete delivery-2 · {later_delivery}.\n"
-                        "work-tablet: Recover the claim on a replacement tablet.")
-                    (workspace / "tablet.txt").write_text("Recovered on replacement", encoding="utf-8")
-                    suite = ({"builder_test": dict(executable=sys.executable,
-                                                   arguments=["-c", "import threading; threading.Event().wait()"])}
-                             if replay_gate else {})
-                    return json.dumps(dict(outcome="done", acknowledged=True,
-                                           ready_delivery_id="delivery-2", **suite)), "coat-builder"
-                if feedback:
-                    answer = dict(outcome="partial", acknowledged=True, remaining=[])
-                    if builds == 1:
-                        promise = next(line.split(": ", 1)[0] for line in prompt.splitlines()
-                                       if ": The next shift finds the same outstanding coat" in line)
-                        scratch = tmp_path / "scratch"
-                        scratch.mkdir()
-                        (scratch / mapped_path).write_bytes(module.encode())
-                    else:
-                        (workspace / mapped_path).write_bytes(module.encode())
-                        (workspace / "claim.txt").write_text("Coat recovered", encoding="utf-8")
-                        answer.update(ready_delivery_id="delivery-1", remaining=later)
-                    answer["code_map"] = [dict(promise=promise, modules=[mapped_path], tests=[])]
-                    return json.dumps(answer), "coat-builder"
-                answer = dict(outcome="partial", acknowledged=True, remaining=later if builds == 3 else work,
-                              builder_test=dict(executable=sys.executable, arguments=["-c", "pass"]))
-                if builds == 1:
-                    answer.update(delivery_id="delivery-1", note="The selected delivery is unfinished.", remaining=earlier)
-                else:
-                    answer.update(ready_delivery_id="delivery-1" if builds == 3 else "delivery-2",
-                                  note="Later work remains." if builds == 3 else "The receipt still fails.")
-                (workspace / "claim.txt").write_text(
-                    "Coat recovered" if builds == 3 else "Receipt missing", encoding="utf-8")
-                if builds in (2, 3):
-                    (row,) = earlier if builds == 2 else work
-                    assert facts["Local work to finish"] == f"{row['id']}: {row['check']}"
-                    answer["worked"] = [dict(id=row["id"], change="Finished the receipt index" if builds == 2
-                                             else "Recovered the coat from its receipt", changed=builds == 3)]
-                if builds == 2:
-                    return json.dumps(answer), "coat-builder"
-                folder = tmp_path / f"interrupted-work-{builds}"
-                folder.mkdir()
-                started(folder)
-                events = [dict(type="thread.started", thread_id="coat-builder"),
-                          dict(type="item.completed", item=dict(type="agent_message", text=json.dumps(answer))),
-                          dict(type="turn.completed")]
-                (folder / "stdout.bin").write_text("\n".join(map(json.dumps, events)), encoding="utf-8")
-                (folder / "result.json").write_text(json.dumps(dict(cleanupVerified=True, timedOut=False)),
-                                                    encoding="utf-8")
-                raise InterruptedError("Controller stopped after the provider finished")
-            kind = question["kind"]
-            if kind in {"LEAD2-LEAN-CHECK", "LEAD2-HUNT"}:
-                workspace = Path(execution["walk"])
-                candidate = facts.get("Candidate", execution.get("candidate"))
-                assert candidate == candidates[-1]
-                assert (workspace / "claim.txt").read_text(encoding="utf-8") == "Coat recovered"
-                if candidate not in walked:
-                    walked.append(candidate)
-            return _coat_qa(question), "independent-checker"
-
-    def finish(run):
-        assert run.run().state == "C", run.store.records("lead2_fault")
-
-    provider = Provider()
-    if blocked:
-        with closing(Run.reopen(product, provider, None)) as run:
-            assert run.step() == "L2-READY"
-            candidates.append(run.store.cursor().candidate)
-            assert not run.store.records("lead2_walk_target")
-            finish(run)
-            assert walked == candidates and not run.store.records("lead2_demo_point")
-        from seldon.shared.frontdoor import state
-
-        notes = state(str(product))["releaseNotes"]
-        assert any(row["id"] == field for row in notes["items"])
-        return
-    if feedback:
-        with closing(Run.reopen(product, provider, None)) as run:
-            initial = run.store.cursor().candidate
-            assert run.step() == "L2-READY"  # Ordinary partial return, with a scratch-only mapped file.
-            cursor = run.store.cursor()
-            candidates.append(cursor.candidate)
-            assert cursor.candidate == initial
-            assert not gitwork.git(product, "ls-tree", cursor.candidate, "--", mapped_path)
-            previous = run.store.read(cursor.leadReturn)
-            rejection = cursor.leadReturn, previous
-            entry, = previous["code_map"]
-            assert entry["promise"].startswith(promise) and not entry["modules"]
-            assert previous["advice"] == [
-                f"{entry['promise']} modules: replace {mapped_path!r} with a tracked repository-relative path."
-            ]
-            assert run.step() == "L2-READY"  # Ordinary continuation now writes into the assigned checkout.
-            cursor = run.store.cursor()
-            candidates.append(cursor.candidate)
-            assert gitwork.git(product, "show", f"{cursor.candidate}:{mapped_path}") == module.rstrip()
-            current = run.store.read(cursor.leadReturn)
-            assert current["code_map"] == [{**entry, "modules": [mapped_path]}]
-            assert not current["advice"]
-            assert run.step() == "L2-WALK"
-            assert run.step() == "L2-WALK"
-            assert run.step() == "L2-READY"
-            assert walked == candidates[-1:]
-            assert run.step() == "L2-READY"
-            candidates.append(run.store.cursor().candidate)
-            finish(run)
-            assert walked == candidates[-2:]
-        return
-    with closing(Run.reopen(product, provider, None)) as run, monkeypatch.context() as old:
-        fields = dict(build_brief.WORK["properties"])
-        fields["delivery_id"] = fields.pop("ready_delivery_id", build_brief.STRING)
-        old.setattr(build_brief, "WORK", obj(**fields))
-        with pytest.raises(InterruptedError):
-            run.step()
-    with closing(Run.reopen(product, provider, None)) as run:
-        assert run.step() == "L2-READY"  # Consume the old receipt and retain its patch.
-        candidates.append(run.store.cursor().candidate)
-        assert gitwork.git(product, "show", f"{candidates[-1]}:claim.txt") == "Receipt missing"
-        assert run.step() == "L2-READY"  # Continue the same writer without queuing a Walk.
-        candidates.append(run.store.cursor().candidate)
-        assert [(row["outcome"], row["remaining"]) for _, _, row in run.store.records("lead2_return")] == [
-            ("partial", earlier), ("partial", work)]
-        assert builds == 2 and not run.store.records("lead2_demo_point") and not walked
-        with pytest.raises(InterruptedError):
-            run.step()
-    with closing(Run.reopen(product, provider, None)) as run, monkeypatch.context() as old:
-        record = run.store.record
-
-        def ordinal_point(kind, body):
-            if kind == "lead2_demo_point":
-                body = {key: value for key, value in body.items() if key != "delivery"}
-            return record(kind, body)
-
-        old.setattr(run.store, "record", ordinal_point)
-        assert run.step() == "L2-READY"  # Recover the ready receipt and persist a historical point shape.
-        candidates.append(run.store.cursor().candidate)
-        assert candidates[-1] != candidates[0]
-    with closing(Run.reopen(product, provider, None)) as run:
-        assert run.step() == "L2-WALK"
-        assert run.step() == "L2-WALK"
-        assert run.step() == "L2-READY"
-        assert walked == candidates[-1:] and builds == 3
-        walk = run.store.records("lead2_walk")[-1][2]
-        assert not walk["final"]
-    with closing(Run.reopen(product, provider, None)) as run:
-        assert run.step() == "L2-READY"
-        candidates.append(run.store.cursor().candidate)
-        finish(run)
-        assert walked == candidates[-2:] and len(run.store.records("lead2_demo_point")) == 1
-        from seldon.lead2.pages.status_read import status
-        from seldon.lead2.walk.walk_digest import DIGEST, DIRECTORY
-        from seldon.shared.frontdoor import state
-
-        ready, final = [row for _, _, row in run.store.records("lead2_builder_proof") if row["executionStarted"]]
-        assert [ready["candidate"], final["candidate"]] == candidates[-2:]
-        assert (ready["status"], final["status"]) == ("proven", "unexercised")
-        (hit,) = [row for _, _, row in run.store.records("rule_hit") if row["ruleId"] == "replay-silence"]
-        assert run.store.read(hit["cause"]) == final
-        assert any(frame.get("ruleHit", {}).get("cause") == hit["cause"] for frame in status(run.store)["frames"])
-        proposal = state(product)["waitingFor"]["ask"]["proposal"]
-        assert "Limits Seldon hit" in proposal and "replay-silence" in proposal and final["reason"] in proposal
-        walk = run.store.records("lead2_walk")[-1][0]
-        assert "replay-silence" in (run.store.root / DIRECTORY / walk / DIGEST).read_text(encoding="utf-8")
 
 
 @pytest.mark.fast

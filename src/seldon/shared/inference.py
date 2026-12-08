@@ -146,9 +146,6 @@ def call(store, provider, question, check=lambda answer: None, retries=2, bindin
                                 resumed_frozen = True
                                 rule = "provider-silence"
                                 action = "resume-provider-thread" if session else "retry-provider-call"
-                                if session and kind == "WORK" and correction is None:
-                                    current = {**current, "renderContext": {**current["renderContext"],
-                                        "resumePrompt": "Continue from the existing files and your last step."}}
                     elif session and not same_session and fresh and isinstance(error, ResumeUnavailable):
                         if error.cleanup_verified:
                             session, action, rule = None, "open-replacement-thread", "provider-session-unavailable"

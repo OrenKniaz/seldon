@@ -5,6 +5,8 @@ from pathlib import Path
 
 from seldon.lead2.build.build_brief import STRING, question
 from seldon.lead2.common import repeated_work as loop
+from seldon.lead2.build import environment
+from seldon.lead2.common import work_marks
 from seldon.lead2.store import SpecStore
 from seldon.shared import gitwork, inference, rule_hits
 from seldon.shared.decisions import Waiting
@@ -55,7 +57,7 @@ def recorded(store, walk):
     return next((row for _, _, row in reversed(store.records("lead2_hunt")) if row["walk"] == walk), None)
 
 
-def _explore(store, provider, work, view, focus, retry_ids):
+def _explore(store, provider, work, view, focus, retry_ids, delivery):
     target, candidate, revision = (work[key] for key in ("target", "candidate", "revision"))
     _, _, recovery = stalls.prepare(store, target, candidate, revision)
     stalled = recovery.get("Stalled saved check", {}).get("check")
@@ -75,12 +77,19 @@ def _explore(store, provider, work, view, focus, retry_ids):
                                                           if row["kind"] == "dream")])),
              "Commitments": {ref: row for ref, row in graph.nodes.items()
                              if row["kind"] in ("person", "story", "promise")}}
+    if recipe := delivery.get("launch_recipe"):
+        facts["Launch recipe"] = recipe
     prompt = BRIEF + ("\n\n" + FOCUS if focus else "")
+    held = environment.held(store, revision) | loop.limits(store, revision).keys()
+    if held:
+        facts["Checks reserved for the owner at C"] = sorted(held)
+        prompt += "\nLeave the IDs reserved for the owner to check at C."
     prompt, facts = loop.brief(store, revision, retry_ids, prompt, {**facts, **(focus or {}), **recovery})
     draft = question(KIND, TURN, prompt, **facts)
     draft["execution"] = dict(walk=workspace, evidence=work["evidence"])
     # Bind recovery to the recorded execution envelope without putting the candidate in the brief.
     draft["execution"]["candidate"] = candidate
+    work_marks.attach(store, draft, revision, (facts["Commitments"].keys() | retry_ids) - held)
     answer = next(((ref, row["answer"]) for ref, _, row in reversed(store.records("lead2_hunt_answer"))
                    if row["target"] == target), None)
     if not answer:
@@ -111,7 +120,8 @@ def attach(store, provider, walk, prior=None):
     prior_hunt = recorded(store, prior) if prior else None
     previous = [(ref, row) for ref, _, row in store.records("lead2_hunt_finding") if row["revision"] == revision]
     limits = loop.limits(store, revision)
-    prior_ids = {ref for ref, row in previous if row["target"] != target and ref not in limits}
+    held = environment.held(store, revision)
+    prior_ids = {ref for ref, row in previous if row["target"] != target and ref not in limits and ref not in held}
     receipts, dispositions, notes = {}, {}, []
     for ref, row in previous:
         if ref in prior_ids:
@@ -137,7 +147,7 @@ def attach(store, provider, walk, prior=None):
     deferred = stalls.deferred(store, target, revision)
     if not deferred and (not focus or retry_ids or (not exhausted and
                                   (delivery.get("shared_journeys", ["unknown"]) or not delivery.get("repairs")))):
-        work, source, answer, approved, retry_ids = _explore(store, provider, work, view, focus, retry_ids)
+        work, source, answer, approved, retry_ids = _explore(store, provider, work, view, focus, retry_ids, delivery)
         answers = {row["id"]: row for row in answer.get("sequences", ()) if row["id"] in hunt_sequences.LABELS}
         for key, row in answers.items():
             if row["status"] != "attempted":
@@ -164,7 +174,8 @@ def attach(store, provider, walk, prior=None):
         if "workspace" in work:
             declared = {row["id"] for row in answer.get("cannot_complete", ())}
             new_limits = {key for key in declared if key.startswith("hunt-")}
-            assigned = retry_ids | (declared & (prior_ids - exhausted)) | new_limits
+            assigned = (retry_ids | (declared & (prior_ids - exhausted)) | new_limits) - work_marks.fields(
+                store, revision).keys()
             loop.record(store, revision, source, assigned, answer, tried=answer["note"],
                         failed={ref: row["reason"] for ref, row in previous if ref in assigned})
             verified = {row["finding"] for row in notes if row.get("outcome") == "works"}

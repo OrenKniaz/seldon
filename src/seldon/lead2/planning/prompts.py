@@ -175,7 +175,10 @@ def render(question):
             from seldon.shared.desktop import WRITE_RULE
             resumed = question["execution"].get("session")
             if resumed:
-                prompt = question["renderContext"].get("resumePrompt", "Continue the local work and check it.")
+                prompt = question["renderContext"].get("resumePrompt", "Continue.")
+                if question["execution"].get("continued"):
+                    facts = labelled({key: value for key, value in question["facts"].items()
+                                      if key in ("Owner's direction", "Finish the remaining work")})
             rule = "" if resumed else WRITE_RULE
             return "\n\n".join(filter(None, (prompt, facts, rule))), (
                 "Work here. Keep checks headless and generated files out of Git. Do not commit.")

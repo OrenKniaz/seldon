@@ -3,6 +3,7 @@
 from seldon.shared import gitwork, inference
 from seldon.shared.schema import REFS, obj
 from seldon.lead2.build import build_brief, environment
+from seldon.lead2.build.build_fields import field_checks
 from seldon.lead2.build.build_exit import owner_items
 from seldon.lead2.common.field_access import access_fields
 from seldon.lead2.common import repeated_work as loop
@@ -26,9 +27,9 @@ def current_walk(store, revision):
 
 def finish_walk(store, target, snapshot, last, stories, prior, request, evidence, stamp,
                 notes, evidence_refs, guide_text, *, lean, replays=()):
-    fields = build_brief.field_checks(last)
+    fields = field_checks(last)
     files = gitwork.paths(store.root.parent, last["candidate"])
-    guide_text = guide_text or prior.get("guide_text", "")
+    guide_text = guide_text or last.get("launch_recipe") or prior.get("guide_text", "")
     if not guide_text and not any(store.read(ref)["kind"] == "documentation" for ref in notes):
         notes.append(store.record("lead2_release_item", {**stamp, "kind": "documentation",
             "reason": "A setup guide was not available to the walker.", "stories": []}))
@@ -49,7 +50,7 @@ def finish_walk(store, target, snapshot, last, stories, prior, request, evidence
         changed = {key: nodes for key, nodes in Delta(before, snapshot.graph).promises().items()
                    if key != "kept" and nodes}
     walk = store.record("lead2_walk", {**stamp, "target": target,
-        "final": last["outcome"] == "done" or bool(request.get("fieldOnly")),
+        "final": last["outcome"] == "done" or bool(request.get("fieldOnly") or request.get("qaNow")),
         "stories": stories, "results": {}, "notes": notes, "evidence": evidence_refs,
         "history": list(dict.fromkeys(history)), "replays": replays, "changes": changed,
         "guide_text": guide_text, "launch": launch_recipe(evidence, files) or prior.get("launch"),
@@ -77,7 +78,7 @@ def release_notes(store, run, provider=None):
     env_fields, env_passed = environment.release(store, run["revision"])
     history = [observation(store, ref) for ref in run.get("history", ())]
     delivery = store.read(store.read(run["target"])["delivery"])
-    checks = build_brief.field_checks(delivery) | env_fields
+    checks = field_checks(delivery) | env_fields
     for key, row in rows.items():
         if row.get("build_limit") and row.get("source") and store.read(row["source"]).get("environment_bound"):
             checks[key] = {"check": row["reason"], "why": "Owner check."}
@@ -85,9 +86,10 @@ def release_notes(store, run, provider=None):
         candidate, revision = row.get("candidate"), row.get("revision")
         current = (candidate, revision) == (run["candidate"], run["revision"])
         blocked = current and outcome == "broken" and bool(row.get("wrong_or_lost_result"))
-        if outcome == "works" or key in env_fields or key in env_passed:
-            continue
+        held = key in env_fields or key in env_passed
         limit = limits.get(key)
+        if outcome == "works" or (not blocked and (held or limit and limit["environment_bound"])):
+            continue
         if limit and (not blocked or key not in required or limit["source"] in owner_replies):
             continue
         untested = kind == "untested" or outcome == "can't-test-here"
@@ -97,7 +99,7 @@ def release_notes(store, run, provider=None):
         items.append(dict(id=key, text=owner_text(row["reason"], store.cursor().scratch),
                           artifact=row.get("artifact"), label=label, section=section if applies else "history",
                           candidate=candidate, revision=revision, blocked=blocked,
-                          repair=blocked and key not in deferred, fixable=not untested,
+                          repair=blocked and not held and key not in deferred, fixable=not held and not untested,
                           stories=row["stories"], observation=row["ref"]))
     for key, row in limits.items():
         text = " ".join(filter(None, (row["reason"], row["owner_need"])))
@@ -115,7 +117,7 @@ def release_notes(store, run, provider=None):
     current_ids = {row["id"] for row in items}
     items.extend(dict(id=row["id"], text=row["reason"], artifact=row.get("artifact"), label="Earlier observation",
                       section="history", candidate=row["candidate"], revision=row["revision"], blocked=False,
-                      repair=False, fixable=row.get("outcome") == "broken"
+                      repair=False, fixable=row.get("outcome") == "broken" and row["id"] not in checks
                       and bool(set(row["stories"]) & run["stories"].keys()),
                       stories=row["stories"], observation=row["ref"])
                  for row in history if row.get("outcome") != "works" and (

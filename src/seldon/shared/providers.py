@@ -170,7 +170,7 @@ def setup_facts():
             "scriptedUser": True, "userOrigin": "dev runner scripted yes; not owner acceptance"}
 
 
-def terminal_answer(output):
+def terminal_answer(output, *, allow_empty=False):
     """Source lift: Codex terminal extraction from provider_response._response."""
     final, outcome = None, None
     for line in output.splitlines():
@@ -190,6 +190,8 @@ def terminal_answer(output):
             final = item.get("text")
     if outcome and outcome["type"] in ("turn.failed", "error"):
         raise RuntimeError(f"Codex turn failed: {outcome}")
+    if allow_empty and outcome and outcome["type"] == "turn.completed" and not isinstance(final, str):
+        return "{}"
     if not outcome or not isinstance(final, str):
         raise RuntimeError("Codex stream has no completed terminal answer")
     return final
@@ -272,6 +274,12 @@ def recorded(folder):
     invocation = Path(folder) / "invocation.json"
     return NATIVE[json.loads(invocation.read_text("utf-8"))["provider"].get("provider", "codex")
                   if invocation.is_file() else "codex"]
+
+
+def read_answer(native, output, question, exit_code):
+    if native is NATIVE["codex"] and exit_code == 0 and question["kind"] == "WORK" and question.get("renderContext", {}).get("flatAnswer"):
+        return terminal_answer(output, allow_empty=True)
+    return native.answer(output)
 
 
 def render_question(question, provider="codex", images=()):
@@ -372,6 +380,10 @@ class Provider:
             from seldon.lead2.plan_tool import local_prompt
 
             prompt += local_prompt(folder, scope)
+        if mark := question["execution"].get("markTool"):
+            from seldon.lead2.common.work_marks import prompt as mark_prompt
+
+            prompt += mark_prompt(folder, mark)
         (folder / "instructions.txt").write_text(instructions, encoding="utf-8")
         (folder / "prompt.txt").write_text(prompt, encoding="utf-8")
         session = question.get("execution", {}).get("session")
@@ -466,7 +478,7 @@ class Provider:
             if not result["cleanupVerified"] or result["timedOut"] and name != "codex":
                 raise RuntimeError("Provider cleanup unverified" if not result["cleanupVerified"]
                                    else "Provider timed out")
-            raw = native.answer(output)
+            raw = read_answer(native, output, question, result["exitCode"])
             if name == "copilot" and result["exitCode"] != 0:
                 raise RuntimeError(f"Copilot exited with status {result['exitCode']}")
         except RuntimeError as error:

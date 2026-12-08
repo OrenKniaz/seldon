@@ -1,13 +1,12 @@
 """C15/C16: hand a builder delivery and affected repair stories to the independent walk."""
 
-from seldon.shared import rule_hits
 from seldon.shared.states import advance
 
 
-def _walk(store, delivery, demo, repair_refs=(), change=None, *, field_only=None):
-    request = {"delivery": delivery, "demo": demo}
-    if field_only:
-        request["fieldOnly"] = field_only
+def _walk(store, delivery, repair_refs=(), change=None, *, qa_now=False):
+    request = {"delivery": delivery, "demo": None}
+    if qa_now:
+        request["qaNow"] = True
     repairs = [store.read(ref) for ref in repair_refs]
     if repairs:
         request.update(prior=repairs[-1]["prior"],
@@ -19,7 +18,3 @@ def _walk(store, delivery, demo, repair_refs=(), change=None, *, field_only=None
     with store.transaction():
         target = store.record("lead2_walk_target", request)
         advance(store, "walk", target, failure="")
-        if field_only:
-            rule_hits.hit(store, "build-field-only", target, 1, "walk-with-outstanding-field-checks", field_only)
-        elif demo:
-            rule_hits.hit(store, "build-demo-checkpoint", target, 1, "walk-selected-delivery", demo)

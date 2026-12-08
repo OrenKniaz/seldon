@@ -20,10 +20,6 @@ def _next_delivery(order, shown=()):
     return next((ref for ref in order if ref not in shown), None)
 
 
-def delivery_after(order, point):
-    return _next_delivery(list(order)[delivery_index(order, point):])
-
-
 def delivery_index(order, point):
     if delivery := point.get("delivery"):
         return list(order).index(delivery) + 1

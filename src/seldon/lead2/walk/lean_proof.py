@@ -5,6 +5,7 @@ from pathlib import Path
 from seldon.lead2.build import build_brief, environment
 from seldon.lead2.build.build_exit import owner_items
 from seldon.lead2.common import repeated_work as loop
+from seldon.lead2.common import work_marks
 from seldon.lead2.planning import required_proof
 from seldon.shared import gitwork, inference
 from seldon.shared.processes import reconcile_call
@@ -33,13 +34,15 @@ def approved_nodes(graph):
 def register(tool, store, attempt, revision, candidate):
     work = store.read(attempt)
 
-    def verify():
+    def verify(name):
         cursor = store.cursor()
         if ((work["revision"], work["candidate"]) != (revision, candidate)
                 or cursor.candidate != candidate or cursor.state != LEAD2_WALK or cursor.decision
                 or store.records("lead2_walk_target")[-1][0] != work["target"]
                 or any(row["target"] == work["target"] for _, _, row in store.records("lead2_walk"))):
             raise ValueError("Use the current independent check turn and candidate.")
+        if name in {_core_name(key) for key in work_marks.fields(store, revision)}:
+            raise ValueError("This check needs owner access and is reserved for C.")
 
     checker_tool.register_run_check(tool, store, attempt, work, verify)
 
@@ -52,6 +55,7 @@ def _call(store, provider, work, schema, brief, facts, tool, consume):
                                  checkerTarget=target)
     question["execution"]["planTool"] = dict(project=str(store.root.parent), revision=work["revision"],
                                              candidate=candidate, checker=tool)
+    work_marks.attach(store, question, work["revision"], facts["Required promises"])
     return inference.call(store, provider, recovered or question, completed=completed, consume=consume,
                           normalise=loop.defaults)
 
@@ -69,7 +73,7 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
     active = {ref for row in stories.values() for ref in row["promises"]}
     planned = required_proof.for_revision(store, snapshot, plan)
     required = {ref: graph.nodes[ref] for ref in sorted(planned)
-                if ref in active or last["outcome"] == "done"}
+                if ref in active or last["outcome"] == "done" or request.get("qaNow")}
     note = dict(**stamp, source=request["delivery"])
     evidence = Path(store.cursor().scratch) / "walk" / f"lean-{target}"
     evidence.mkdir(parents=True, exist_ok=True)
@@ -107,19 +111,25 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
         with stalls.attempt(store, workspace, target, candidate, revision):
             def dispatch(schema, prompt, facts, consume):
                 context = {**recovery, **facts}
+                if recipe := last.get("launch_recipe"):
+                    context["Launch recipe"] = recipe
                 if recovery:
                     context["Earlier attempts"] = {**recovery["Earlier attempts"], **facts.get("Earlier attempts", {})}
                 return _call(store, provider, work, schema, prompt, context, marker, consume)
 
             check_rounds.run(store, work, due, core_meta, outputs, obj(reason=TEXT, severity=SEVERITY),
                              CORE_BRIEF, dispatch, lambda names: _capture(store, work, marker, names), _core_name)
-    dispositions = (dict.fromkeys(environment_held, {"reason": "Verification is on hold."})
+    dispositions = (dict.fromkeys(environment.held(store, revision), {"reason": "Verification is on hold."})
                     | loop.limits(store, revision) | owner_holds)
     required_rows = _required_results(store, stamp, required, core_meta, dispositions)
-    builder = (dict(label=builder_proof.LABEL, status="unexercised",
-                    reason="The builder returned unfinished work. Finish the delivery before replaying its suite.")
-               if request.get("fieldOnly") and last["outcome"] != "done" else
-               builder_proof.replay(store, request["delivery"], last))
+    if not last.get("builder_test"):
+        builder = dict(label=builder_proof.LABEL, status="unexercised",
+                       reason="The release evidence comes from independent QA.")
+    elif request.get("fieldOnly") and last["outcome"] != "done":
+        builder = dict(label=builder_proof.LABEL, status="unexercised",
+                       reason="The builder returned unfinished work. Finish the delivery before replaying its suite.")
+    else:
+        builder = builder_proof.replay(store, request["delivery"], last)
     notes = []
     handled = {key for _, _, row in store.records("lead2_walk_repair") for key in row["defects"]}
     for key, row in required_rows.items():

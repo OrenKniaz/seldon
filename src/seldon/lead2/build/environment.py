@@ -1,6 +1,7 @@
 """R17: keep owner access requests independent of the controller's blocking decision."""
 
 from seldon.lead2.common import chat, repeated_work as loop
+from seldon.lead2.common import work_marks
 from seldon.shared import owner_cards, rule_hits
 from seldon.shared.processes import reconcile_call
 
@@ -19,8 +20,15 @@ def pending(store, revision):
     return {ref: item for ref, item, result in _latest(store, revision).values() if not result}
 
 
+def builder_fields(store, revision):
+    return {row["blocker"]: {"check": row["environment_need"], "why": "Needs owner access."}
+            for _, _, row in store.records("lead2_return")
+            if row["revision"] == revision and row.get("environment_need")}
+
+
 def held(store, revision):
-    return {key for key, (_, _, result) in _latest(store, revision).items() if result.get("status") != "verified"}
+    return ({key for key, (_, _, result) in _latest(store, revision).items() if result.get("status") != "verified"}
+            | work_marks.fields(store, revision).keys() | builder_fields(store, revision).keys())
 
 
 def offer(store, revision, row):
@@ -100,7 +108,7 @@ def _reply(store, revision, provider, ref, item, response):
 
 
 def release(store, revision):
-    fields, passed = {}, {}
+    fields, passed = work_marks.fields(store, revision) | builder_fields(store, revision), {}
     for key, (_, item, result) in _latest(store, revision).items():
         subject = item["subject"]
         if result.get("status") == "verified":
