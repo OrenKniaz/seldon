@@ -2,16 +2,19 @@
 
 from seldon.lead2.store.contracts import SPEC_EDITS, SPEC_STORY, TITLE
 from seldon.shared.schema import REFS, TEXT, array, choice, obj
-from .dream_map import MAP
+from .dream_map import MAP, MAP_COLLECTIONS
 
-QUESTIONS = array(obj(question=TEXT, recommended=TEXT, recommended_means=TEXT,
+QUESTIONS = array(obj(id=TITLE, question=TEXT, recommended=TEXT, recommended_means=TEXT,
                       alternative=TEXT, alternative_means=TEXT))
 UNDERSTAND = dict(product_name=TEXT, idea_headline=TEXT, owner_person=TITLE,
                   size_reason=TEXT, questions=QUESTIONS, map=MAP, in_scope=REFS, settled=REFS,
+                  build_work=REFS, merge_people=array(obj(source=TEXT, target=TEXT)),
+                  remove_map=array(obj(collection=choice(*MAP_COLLECTIONS), id=TEXT)),
+                  matched_answers=array(obj(question=TEXT, receipt=TEXT)),
                   story=SPEC_STORY,
                   **{kind: SPEC_EDITS[kind] for kind in ("person", "retire", "link", "unlink")})
 IDEA = obj(title=TEXT, story=TEXT, why=TEXT, cost=TEXT, people=REFS, surface=TITLE, revises=TITLE)
-EXPAND = dict(ideas=array(IDEA), thin=REFS)
+EXPAND = dict(ideas=array(IDEA), thin=REFS, reopenUnderstanding=TITLE)
 
 STATE_BACK = """First read the whole brief, source materials and owner replies for the scale of the ambition
 and the quality the owner expects. State that ambition in one concrete line that covers the whole product
@@ -20,20 +23,33 @@ even if the next tranche is narrow. Raise the quality bar with product insight; 
 job excellent at its own scale. A restart instruction, old work package or planning procedure is not the product.
 Show the next tranche in in_scope and the exclusions from that tranche in map.outOfScope.
 
-Identify the distinct experiences or tools the ambition calls for. A core product, the way people develop,
-tune, test or research it, and the way people demonstrate it can be separate surfaces with different users
-and success criteria. Include only surfaces supported by this dream. Name each in map.surfaces with a stable
+Identify the distinct experiences or tools the product provides to its users. A specialist tool for testing,
+tuning, research or demonstration can be part of the product when people use the delivered capability.
+Include only surfaces supported by this dream. Name each in map.surfaces with a stable
 id, a label, and a concrete outcome that says what excellent looks like there. Preserve consequential known
 controls, modes and evidence in the relevant walks, including later work where it defines the larger ambition.
-Inventory every distinct role in the materials and owner replies before writing walks. Include behind-the-scenes
-and specialist users with their actual jobs, even when one person fills multiple roles. Do not collapse tuning,
-research, preparation, operation, evaluation, or other distinct jobs into a generic operator.
-Use the same ref in person and map.roles (reuse shown person handles). Give every person a walk, including
-people already in the graph. Walk their job separately on each relevant surface: use its id in each tile's
+
+Use one person record per distinct product user or user group, even when that user does several distinct jobs.
+Keep all those jobs in their walks. Ownership, reviewing or building this project belongs to development.
+Include someone who also runs development only for the jobs where they use the delivered product. Set
+owner_person only if the owner is also a named product user. Put requested implementation or verification
+tasks in build_work, with their order and acceptance constraints where given. Keep them out of product stories.
+
+Use the same ref in person and map.roles (reuse shown person handles). Give every product user a walk.
+Walk their job on each relevant surface: use its id in each tile's
 surface, with an action and result per step, from first setup through use, handoff, evidence or recovery as relevant.
 Order steps within each moment; link real handoffs. Explain uncertainty in a gap where the documents leave a job unclear.
-Add or update linked base stories
-for the user's brief and choices. Give new stories only when supported by that input. Distinguish the core
+
+On a correction, return the complete product map with every unaffected person, surface and walk. Reuse their
+IDs and keep existing tile IDs when changing who carries out a step. Omission keeps existing map entries.
+Use remove_map with the collection and existing ID to remove obsolete surfaces, steps, links, gaps or
+exclusions. Use merge_people with shown person IDs, one source per row and the final surviving user as
+target. Seldon carries over the source's walks and trace links. Use retire for a person who should leave
+the product map without a successor, or an obsolete unagreed story. Merge and retire each source only once.
+Return the current build_work and next tranche in full.
+
+Add or update linked base stories for the user's brief and choices. Give new stories only when supported
+by that input. Distinguish the core
 job from useful supporting work and niceties. Edit shown refs, give new items distinct refs, and return
 only changed graph records and links. For example {"source":"brief","targets":["observe-result"]}.
 Keep the previously accepted expansion stories unless the owner explicitly changes them.
@@ -42,10 +58,17 @@ Show explicit decisions from the owner's words in settled and rely on the provid
 Ask about your biggest remaining uncertainties about who, what, why or what counts as success. Prefer
 concrete alternatives about the experience, capability, priorities and evidence. Put a question in either
 questions or a role-specific map gap. Give a recommendation first and a practical consequence for each
-option. Do not ask about a settled choice. Leave design mechanics until they are material to the outcome.
+option. Give each question a stable q-prefixed ID and reuse it for the same question. Use gap:<id> to refer
+to a map gap. Compare proposed questions with Recorded product answers by meaning. Omit answered questions.
+If you return a question or gap already answered under another ID, identify the new question ID and the
+exact recorded receipt ID in matched_answers so Seldon can suppress it. Leave design mechanics until material.
 Size by builder effort. Honor the owner's chosen size. The owner can confirm or correct this understanding."""
 
-GROW = """Use the confirmed ambition, surfaces, user walks, tranche and settled decisions. Work like a product
+GROW = """Check Newly answered product choices against the confirmed understanding. If an answer contradicts
+or materially changes who uses the product, its surfaces or scope, put a one-line reason in reopenUnderstanding
+and return no ideas this round. Otherwise use an empty reopenUnderstanding and proceed.
+
+Use the confirmed ambition, surfaces, user walks, tranche and settled decisions. Work like a product
 cofounder. For each named surface, look for an exceptional outcome: a breakthrough in a user's job, a leap in
 quality or confidence, or a research bet with a measurable payoff. Develop the core experience and any tools,
 evaluation or demonstration experiences on their own merits. Look for compound gains across surfaces, such as

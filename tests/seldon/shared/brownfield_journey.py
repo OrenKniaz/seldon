@@ -60,6 +60,7 @@ def journey(tmp_path, monkeypatch):
     assert not gitwork.git(project, "status", "--porcelain")
     reading = "The count command is implemented and test_board.cjs asserts 15."
     wanted = {"Keep the count at 15": ("board.cjs", "15"), "Export count as CSV": ("export.cjs", "count\n15")}
+    development = ["Run the existing count check before changing the board."]
     survey_count = 0
 
     def provider(question):
@@ -84,13 +85,16 @@ def journey(tmp_path, monkeypatch):
                 return expansion()
             if facts.get("Earlier replies"):
                 assert CORRECTION in facts["Earlier replies"]
-                return understanding(dict(reason="Retain count, start export", product_name="Shift board", size="small", size_reason="Two local commands"))
+                return understanding(dict(reason="Retain count, start export", product_name="Shift board",
+                                          size="small", size_reason="Two local commands", build_work=development))
             return understanding(dict(reason="Keep the count and add CSV", product_name="Shift board", size="small", size_reason="Two local commands",
+                        build_work=development,
                         person=[dict(ref="staff", role="Staff")],
                         story=[dict(ref="board", story="Open the board and export its count", title="Shift board")],
                         link=[dict(source=ref, targets=["board"]) for ref in ("brief", "staff")]))
         if kind == "LEAD2-SPEC":
             assert CORRECTION in facts["Earlier replies"]
+            assert facts["Development work"] == development
             return dict(reason="Extend the existing command set", build_order=[
                 dict(outcome="Keep count and add export", stories=["s1"])],
                 promise=[dict(ref=f"command-{i}", action=f"Run {file}", result=label, not_met_if="Wrong CLI output")
@@ -104,6 +108,7 @@ def journey(tmp_path, monkeypatch):
         if kind == "LEAD2-REQUIRED-PROOF":
             return dict(required=list(facts["Promises"]))
         if kind == "WORK":
+            assert facts["Development work"] == development
             workspace = Path(execution["cwd"])
             assert workspace == project and (workspace / "AGENTS.md").read_bytes() == original_rule
             prompt = render_question(question)[0]

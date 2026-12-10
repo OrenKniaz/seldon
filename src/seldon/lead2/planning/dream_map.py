@@ -9,6 +9,7 @@ from .prices import PRICE
 
 PHASES = ("setup", "normal", "failure", "growth")
 PHASE_LABELS = ("First setup", "A normal day", "When something goes wrong", "Later and growth")
+MAP_COLLECTIONS = ("surfaces", "tiles", "links", "gaps", "outOfScope")
 MAP = obj(
     surfaces=array(obj(id=TEXT, label=TEXT, outcome=TEXT)),
     roles=array(obj(id=TEXT, label=TEXT)),
@@ -44,16 +45,34 @@ def normalise(value):
             "outOfScope": list(_by_id(value["outOfScope"]).values())}
 
 
-def bind(value, references, nodes):
-    mapped = normalise(value)
+def bind(value, references, nodes, *, previous, remove):
     people = {ref: node for ref, node in nodes.items() if node["kind"] == "person"}
-    ids = {role["id"]: references.get(role["id"].lstrip("$"), role["id"]) for role in mapped["roles"]}
-    roles = {ids[role["id"]]: {**role, "id": ids[role["id"]]} for role in mapped["roles"]}
+
+    def person(label):
+        ref = label.strip().lstrip("$")
+        ref = references.get(ref, ref)
+        return references.get(ref, ref)
+
+    removed = {(row["collection"], row["id"].strip()) for row in remove}
+    combined = {}
+    for kind in (*MAP_COLLECTIONS, "moments"):
+        prior = {key: row for key, row in _by_id(previous.get(kind, [])).items() if (kind, key) not in removed}
+        revised = {key: row for key, row in _by_id(value[kind]).items() if (kind, key) not in removed}
+        # A complete revision also owns the order. A partial reply keeps prior steps in place.
+        combined[kind] = list((revised if prior.keys() <= revised.keys() else prior | revised).values())
+    roles = {ref: row for ref, row in _by_id(previous.get("roles", [])).items() if ref in people}
+    for role in value["roles"]:
+        label = role["id"].strip().lstrip("$")
+        ref = references.get(label, label)
+        if ref in people:
+            roles[ref] = {**role, "id": ref}
     for ref, node in people.items():
         roles.setdefault(ref, {"id": ref, "label": node.get("name") or node["role"]})
-    mapped["roles"] = list(roles.values())
+    combined["roles"] = list(roles.values())
     for kind in ("tiles", "gaps"):
-        mapped[kind] = [{**row, "role": ids[row["role"]]} for row in mapped[kind]]
+        combined[kind] = [{**row, "role": person(row["role"])} for row in combined[kind]
+                          if ("surfaces", row.get("surface", "").strip()) not in removed]
+    mapped = normalise(combined)
     surfaces = {row["id"] for row in mapped["surfaces"]}
     walked = {row["role"] for row in mapped["tiles"] if row.get("surface", "").strip() in surfaces}
     return mapped, [ref for ref in people if ref not in walked]

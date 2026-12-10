@@ -78,6 +78,7 @@ def _plan(store, spec, provider, cursor):
     size = next((item["size"] for _, _, item in reversed(store.records("approval")) if "size" in item), None)
     facts = {"Earlier replies": quoted_replies, "Owner's chosen size": size}
     align = alignment.state(store)
+    facts["Development work"] = align.get("build_work")
     phase = align.get("phase", "understand")
     if kind == "LEAD2-ALIGN":
         facts.update(alignment.facts(align, refs))

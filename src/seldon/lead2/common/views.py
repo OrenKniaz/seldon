@@ -77,7 +77,8 @@ def b_changes(before, after, prior, current):
     changes.extend(changed_promises(before.graph, after.graph))
     changes.extend(f"- Updated choice · {node['decision']}" for ref, node in after.graph.nodes.items()
                    if node.get("owner_choice") is True and node != before.graph.nodes.get(ref))
-    labels = {"build_order": "Build order", "access": "Access needs", "link_observables": "Role observations"}
+    labels = {"build_order": "Build order", "build_work": "Development work",
+              "access": "Access needs", "link_observables": "Role observations"}
     changes.extend(f"- {label} updated." for field, label in labels.items()
                    if prior.get(field, []) != current.get(field, []))
     return "\n".join(changes) or "No changes to promises, build order or access needs."
@@ -121,6 +122,8 @@ def b_summary(graph, plan, groups, picked, *, changes=""):
                          *(f"- {line}" for line in required)] if required else []),
                       "", "### Build order",
                       *(f"{i}. {delivery_name(item)}" for i, item in enumerate(order, 1)),
+                      *(["", "### Development work", *(f"- {row}" for row in plan["build_work"])]
+                        if plan.get("build_work") else []),
                       "", "### Demonstrations", *(demos or ["None selected."]),
                       "", "### Local proof", *(f"- {_details(n)}" for n in graph.nodes.values() if n["kind"] == "check"),
                       *(["", "### What each role will check", *observations] if observations else []),

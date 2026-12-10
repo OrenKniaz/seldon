@@ -1,6 +1,9 @@
 """C4/C9: read-only feedback on the planner's draft."""
 
 import json
+import os
+import shlex
+import sys
 from collections import Counter
 from pathlib import Path
 
@@ -26,7 +29,13 @@ def validate(answer, snapshot, apply=None):
     """Resolve edits, decisions and delivery IDs through the same planning rules."""
     graph = Graph(snapshot["nodes"], tuple(map(tuple, snapshot["links"])))
     references = snapshot["references"]
-    edits, errors = normalise_edits(graph, answer, references)
+    merges, errors = people_merges(graph, answer, references)
+    edits, edit_errors = normalise_edits(graph, answer, references)
+    errors.extend(edit_errors)
+    if merges:
+        moved = [(merges.get(a, a), merges.get(b, b)) for a, b in graph.links if a in merges or b in merges]
+        edits = [*(dict(op="link", source=a, target=b) for a, b in moved), *edits,
+                 *(dict(op="retire", id=ref) for ref in merges)]
     owner_answer = answer.get("owner_answer")
     if owner_answer and owner_answer != snapshot["owner_answer"]:
         errors.append("Use the ID of the current owner's answer.")
@@ -43,7 +52,7 @@ def validate(answer, snapshot, apply=None):
         raise Mismatch("retire", f"Keep the agreed behavior at {names}. Ask the owner to choose between keeping it and changing it.")
     if edits:
         graph, names = apply(edits, owner_answer) if apply else edited(graph, {"edits": edits})
-        references = references | {name.lstrip("$"): ref for name, ref in names.items()}
+        references = references | {name.lstrip("$"): ref for name, ref in names.items()} | merges
     if owner := answer.get("owner_person", "").strip().lstrip("$"):
         node = graph.nodes.get(references.get(owner), {})
         if node.get("kind") != "person" or not node.get("name"):
@@ -51,6 +60,30 @@ def validate(answer, snapshot, apply=None):
     groups = review_options.offer(graph, answer, references, errors) if "findings" in answer else []
     order, issues = delivery_plan(answer["build_order"], graph, references) if answer.get("build_order") else ([], [])
     return references, groups, order, issues, errors + issues
+
+
+def people_merges(graph, answer, references):
+    rows = answer.get("merge_people", [])
+    if not rows:
+        return {}, []
+
+    def resolve(label):
+        key = label.strip().lstrip("$")
+        return references.get(key, key)
+
+    people = {ref for ref, node in graph.nodes.items() if node["kind"] == "person"}
+    retiring = {resolve(label) for label in answer.get("retire", [])}
+    sources = {resolve(row["source"]) for row in rows}
+    merges, errors = {}, []
+    for row in rows:
+        source, target = resolve(row["source"]), resolve(row["target"])
+        if (source not in people or target not in people
+                or source in retiring or target in sources | retiring or source in merges):
+            errors.append(f"Merge {row['source']!r} into {row['target']!r}: "
+                          "use two distinct existing people, one merge per source and a final surviving target.")
+        else:
+            merges[source] = target
+    return merges, errors
 
 
 def delivery_plan(rows, graph, references):
@@ -73,6 +106,26 @@ def check(draft, question):
     if not (snapshot := question.get("renderContext", {}).get("answerCheck")):
         return ["Use the question.json from the planner call that asked for this draft."]
     return validate(reply["answer"], snapshot)[-1]
+
+
+def local_instruction(folder):
+    """Bind the provider-shell checker to this installation and recorded question."""
+    script = folder.resolve() / "check-answer.py"
+    source = Path(__file__).resolve().parents[3]
+    script.write_text(
+        "import sys\nfrom pathlib import Path\n"
+        f"sys.path.insert(0, {str(source)!r})\n"
+        "from seldon.lead2.planning.planner_check import main\n"
+        "raise SystemExit(main(sys.argv[1], Path(__file__).with_name('question.json')))\n",
+        encoding="utf-8",
+    )
+    argv = [Path(sys.executable).as_posix(), "-I", "-B", script.as_posix()]
+    shell = shlex.join(argv)
+    if os.name == "nt":
+        powershell = "& " + " ".join("'" + part.replace("'", "''") + "'" for part in argv)
+        return (f"To check a draft in PowerShell, run {powershell} DRAFT_FILE. "
+                f"In Bash, run {shell} DRAFT_FILE. Substitute the draft's path.")
+    return f"To check a draft, run {shell} DRAFT_FILE. Substitute the draft's path."
 
 
 def main(file, question_file):

@@ -1,6 +1,10 @@
 """C9/C14/C15: thin acceptance through actual worker processes, Git and final reviews."""
 
 import json
+import os
+import re
+import shutil
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -14,14 +18,14 @@ from seldon.shared.run import Run
 
 from shared.align_fixture import approve_alignment, expanding, expansion, understanding
 
-def card_map():
+def card_map(desk, shift):
     return {
-        "roles": [{"id": "staff", "label": "Staff"}, {"id": "lead", "label": "Shift lead"}],
+        "roles": [{"id": desk, "label": "Volunteer"}, {"id": shift, "label": "Incoming shift"}],
         "moments": [{"id": "normal", "label": "A normal shift"}],
-        "tiles": [{"id": "check", "role": "staff", "moment": "normal", "label": "Check the live count"},
-                  {"id": "handoff", "role": "lead", "moment": "normal", "label": "Hand over the count"}],
+        "tiles": [{"id": "check", "role": desk, "moment": "normal", "label": "Check the live count"},
+                  {"id": "handoff", "role": shift, "moment": "normal", "label": "Hand over the count"}],
         "links": [{"id": "shared", "source": "check", "target": "handoff", "label": "Both see the same count"}],
-        "gaps": [{"id": "offline", "role": "staff", "moment": "failure", "label": "What if Wi-Fi drops?",
+        "gaps": [{"id": "offline", "role": desk, "moment": "failure", "label": "What if Wi-Fi drops?",
                   "options": [{"id": "keep", "label": "Keep the last count",
                                "price": {"text": "Adds a replay check", "estimated": True}}]}],
         "outOfScope": [{"id": "pay", "label": "Payments"}],
@@ -970,8 +974,11 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
                 ]
         fields = q["schema"]["properties"]["answer"]["properties"]
         if "map" in fields:
-            mapped = card_map() if card_case else None
-            if mapped:
+            mapped = None
+            if card_case:
+                prior = facts.get("Product understanding", {}).get("walks", {}).get("roles", [])
+                roles = {row["label"]: row["id"] for row in prior}
+                mapped = card_map(roles.get("Volunteer", "desk"), roles.get("Incoming shift", "shift"))
                 mapped["outOfScope"].append({"id": "private", "label": "C:/private/venue.txt"})
             answer = understanding(answer, mapped=mapped)
         if "delivery_prices" in fields:
@@ -1609,6 +1616,217 @@ def test_fresh_lead_understanding_and_expansion_journey(tmp_path, receipt_on_con
         assert planned["idea"]["agreed"]
         assert {row["id"] for row in planned["stories"][ref]} == {story_id, ready["ideas"][0]["storyId"]}
         assert {row["group"] for row in planned["trace"][ref]} == {story_id, ready["ideas"][0]["storyId"]}
+    finally:
+        run.close()
+
+
+@pytest.mark.fast
+@pytest.mark.parametrize("reopens", [0, 1, 3])
+def test_fresh_lead_understand_corrects_people_without_losing_walks(tmp_path, reopens):
+    """An ordinary owner reply can correct people while keeping the rest of the current offer."""
+    from seldon.lead2.pages.status_read import status
+    from seldon.lead2.store import SpecStore
+    from shared.brownfield_journey import fixture
+
+    product = tmp_path / "fixture"
+    base = fixture(product)
+    direction = (
+        "Dana owns development and Riley signs off the team's changes. Run the baseline checks first. "
+        "One shift lead opens, reconciles and closes the queue. A desk clerk files the shift report, "
+        "a supervisor reads the monitor, and a coordinator receives summaries."
+    )
+    correction = "The clerk and the shift lead are the same person. The coordinator doesn't use the app."
+    users = {"lead": "Shift lead", "clerk": "Desk clerk", "supervisor": "Supervisor", "coordinator": "Coordinator"}
+    jobs = [
+        ("open", "lead", "queue", "Open the active shift"),
+        ("count", "lead", "queue", "Reconcile the queue"),
+        ("close", "lead", "queue", "Close the shift"),
+        ("file", "clerk", "reports", "File the shift report"),
+        ("check", "supervisor", "monitor", "Read the monitor"),
+        ("read", "coordinator", "reports", "Read the shift summary"),
+    ]
+    surfaces = [dict(id=key, label=label, outcome=f"Use the {label.lower()} during a shift")
+                for key, label in (("queue", "Queue"), ("reports", "Reports"), ("monitor", "Monitor"))]
+    mapped = dict(
+        surfaces=surfaces, roles=[dict(id=ref, label=label) for ref, label in users.items()],
+        tiles=[dict(id=ref, role=person, surface=surface, moment="normal", label=step)
+               for ref, person, surface, step in jobs],
+        moments=[], gaps=[], links=[dict(id="handoff", source="close", target="file", label="File on close")],
+        outOfScope=[],
+    )
+    build_work = ["Run the baseline checks before making changes."]
+    policy = dict(id="q-report", question="Which report closes the shift?", recommended="The saved report",
+                  recommended_means="Keep one record.", alternative="A printout",
+                  alternative_means="Use a paper record.")
+    monitor = dict(recommended="The supervisor",
+                   recommended_means="Keep the current view.", alternative="A floor team",
+                   alternative_means="Add the team to the product understanding.")
+    monitor_questions = ("Who uses the monitor?", "Who attaches notes to alerts?", "Who resolves alerts?")
+
+    def monitor_question(index):
+        return {**monitor, "id": f"q-monitor-{index}", "question": monitor_questions[index - 1]}
+
+    signoff = dict(id="signoff", role="lead", moment="normal", label="What records sign-off?",
+                   options=[dict(id="saved", label="Saved entry", price=dict(text="Record it in the queue.",
+                                                                          estimated=False))])
+    mapped["gaps"] = [signoff]
+    reopen_reason = "The floor team needs its own monitor workflow."
+    expands = 0
+
+    def provider(question):
+        nonlocal expands
+        facts = question["facts"]
+        if question["kind"] == "LEAD2-EXISTING-PROJECT":
+            return json.dumps(dict(macro_paths=["CHARTER.md"], working=[], in_progress=[], decisions=[]))
+        assert question["kind"] == "LEAD2-ALIGN"
+        assert facts["Owner's words"] == direction
+        if expanding(question):
+            expands += 1
+            choices = facts.get("Newly answered product choices", {})
+            if expands <= reopens:
+                assert next(iter(choices.values()))["label"] == "A floor team"
+                return json.dumps(dict(answer={**expansion(), "reopenUnderstanding": reopen_reason}))
+            if not reopens:
+                assert next(iter(choices.values()))["label"] == "The supervisor"
+            else:
+                assert not choices
+            return json.dumps(dict(answer=expansion()))
+        body = dict(reason="Run a shift", product_name="Shift board", size="small", size_reason="One queue",
+                    build_work=build_work)
+        if not facts.get("Earlier replies"):
+            answer = understanding(dict(**body, person=[dict(ref=ref, role=label) for ref, label in users.items()],
+                questions=[policy],
+                story=[dict(ref="file", story="File the report"), dict(ref="see", story="See the live monitor")],
+                link=[dict(source=source, targets=[target]) for source, target in
+                      (("clerk", "file"), ("supervisor", "see"), ("brief", "file"), ("brief", "see"))]),
+                mapped=mapped)
+            return json.dumps(dict(answer=answer))
+        assert correction in facts["Earlier replies"]
+        prior = facts["Product understanding"]["walks"]
+        seen = {row["label"]: row["id"] for row in prior["roles"]}
+        receipts = {key.rpartition("/")[2]: key for key in facts["Recorded product answers"]}
+        lead = seen["Shift lead"]
+        repeated_gaps = [{**signoff, "id": key, "role": lead} for key in ("signoff", "renamed-signoff")]
+        matches = [dict(question="q-renamed-report", receipt=receipts["q-report"]),
+                   dict(question="gap:renamed-signoff", receipt=receipts["gap:signoff"])]
+        questions = [policy, {**policy, "id": "q-renamed-report", "question": "What closes out the shift?"}]
+        if expands:
+            assert facts["Why understanding reopened"] == reopen_reason
+            assert list(facts["Newly answered product choices"]) == [receipts[f"q-monitor-{expands}"]]
+            questions.append(monitor_question(expands))
+        if not expands or expands < reopens:
+            legitimate = monitor_question(expands + 1)
+            questions.append(legitimate)
+            matches.append(dict(question=legitimate["id"], receipt="unknown-receipt"))
+        edits = {} if expands else dict(
+            merge_people=[dict(source=seen["Desk clerk"], target=lead)], retire=[seen["Coordinator"]])
+        # Simulate the regression: the correction mentions just the affected people and omits
+        # all unchanged surfaces and steps. The confirmed offer still needs the complete map.
+        answer = understanding(dict(**body, **edits, questions=questions, matched_answers=matches),
+                               mapped=dict(surfaces=[], roles=[], tiles=[], moments=[], gaps=repeated_gaps, links=[],
+                                           outOfScope=[]))
+        return json.dumps(dict(answer=answer))
+
+    def walks(run):
+        return {surface["label"]: {row["label"]: row["steps"] for row in surface["roles"]}
+                for surface in status(run.store)["understanding"]["surfaces"]}
+
+    lead_steps = ["Open the active shift", "Reconcile the queue", "Close the shift"]
+    run = Run(product, tmp_path / "workers", direction, {}, provider, None, existing_candidate=base)
+    try:
+        def offer():
+            request = run.store.cursor().decision
+            return run.store.read(request)
+
+        def reply(*picks, words=None):
+            request = run.store.cursor().decision
+            run.user = lambda _: dict(request=request, replyId=f"reply-{request}", words=words,
+                                      selections=[dict(groupId=key, optionId=value) for key, value in picks])
+
+        def product_questions():
+            return [group["id"] for group in offer()["ask"]["groups"] if group["id"].startswith(("q", "gap:"))]
+
+        assert run.step() == "ALIGN"  # Brownfield survey
+        assert run.step() == "A"
+        initial = walks(run)
+        assert initial == {"Queue": {"Shift lead": lead_steps},
+                           "Reports": {"Desk clerk": ["File the shift report"], "Coordinator": ["Read the shift summary"]},
+                           "Monitor": {"Supervisor": ["Read the monitor"]}}
+        graph = SpecStore(run.store).snapshot().graph
+        people = {node["role"]: ref for ref, node in graph.nodes.items() if node["kind"] == "person"}
+        assert set(people) == set(users.values())
+        assert {node["story"] for node in graph.nodes.values() if node["kind"] == "story"} == {
+            "File the report", "See the live monitor"}
+        assert product_questions() == ["q-report", "gap:signoff"]
+        reply(("q-report", "o1"), ("gap:signoff", "saved"), words=correction)
+        assert run.step() == "ALIGN"
+        assert run.step() == "A"
+        assert walks(run) == {"Queue": initial["Queue"], "Monitor": initial["Monitor"],
+                              "Reports": {"Shift lead": ["File the shift report"]}}
+        revised = SpecStore(run.store).snapshot().graph
+        assert people["Desk clerk"] not in revised.nodes and people["Coordinator"] not in revised.nodes
+        assert (people["Shift lead"], next(ref for ref, node in graph.nodes.items()
+                                         if node.get("story") == "File the report")) in revised.links
+        assert product_questions() == ["q-monitor-1"]
+        for attempt in range(1, max(reopens, 1) + 1):
+            reply((f"q-monitor-{attempt}", "o2" if reopens else "o1"), ("round", "confirm"))
+            assert run.step() == "ALIGN"
+            if 1 <= reopens and attempt <= 2:
+                assert run.step() == "ALIGN"
+                assert run.step() == "A"
+                assert offer()["subject"]["alignStage"] == "understand"
+                assert reopen_reason in offer()["ask"]["delta"]
+                expected = [f"q-monitor-{attempt + 1}"] if attempt < reopens else []
+                assert product_questions() == expected
+            else:
+                assert run.step() == "A"
+                assert offer()["subject"]["alignStage"] == ("reopen" if reopens else "expand")
+                assert not product_questions()
+        if reopens:
+            reply(("round", "more" if reopens == 3 else "confirm"))
+            assert run.step() == "ALIGN"
+            assert run.step() == "A"
+            assert offer()["subject"]["alignStage"] == "expand"
+    finally:
+        run.close()
+
+
+@pytest.mark.fast
+def test_fresh_lead_provider_check_answer_from_call_directory(tmp_path):
+    """The command Copilot receives runs even when its shell has a different Python path."""
+    from seldon.shared.providers import Provider
+
+    transport = Provider(tmp_path / "provider calls", {
+        "copilotCommand": [sys.executable],
+        "providers": {"planner": dict(provider="copilot", model="fusion", timeout=30)},
+    })
+
+    def provider(question):
+        answer = understanding(dict(reason="Keep the counts visible", product_name="Count board",
+                                    size="small", size_reason="One shared view"))
+        folder, invocation = transport.prepare(question)
+        prompt = (folder / "prompt.txt").read_text(encoding="utf-8")
+        command = re.search(r"run (.+?) (?:DRAFT_FILE|<file>)", prompt)[1]
+        shell = [shutil.which("pwsh") or shutil.which("powershell"), "-NoProfile", "-Command"] if (
+            os.name == "nt") else ["/bin/sh", "-c"]
+        env = {key: value for key, value in os.environ.items() if key.upper() != "PYTHONPATH"}
+        env["PATH"] = str(Path(sys._base_executable).parent)
+        draft = folder / "draft.json"
+
+        def check(value):
+            draft.write_text(json.dumps({"answer": value}), encoding="utf-8")
+            return subprocess.run([*shell, command + " draft.json"], cwd=invocation["cwd"], env=env,
+                                  capture_output=True, text=True, timeout=20)
+
+        valid = check(answer)
+        assert valid.returncode == 0 and "passes the schema and plan ID checks" in valid.stdout, valid
+        invalid = check({**answer, "merge_people": [dict(source="unknown-a", target="unknown-b")]})
+        assert invalid.returncode != 0 and "use two distinct existing people" in invalid.stdout, invalid
+        return json.dumps(dict(answer=answer))
+
+    run = Run(tmp_path / "product", tmp_path / "workers", "Share a live count.", {}, provider, None)
+    try:
+        assert run.step() == "A"
     finally:
         run.close()
 

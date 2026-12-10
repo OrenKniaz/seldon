@@ -112,6 +112,8 @@ def step(store, spec, provider, user):
     }
     facts = {"Approved spec": {"outcomes": nodes, "links": [
         (left, right) for left, right in graph.links if left in nodes and right in nodes]}}
+    if cursor.leadPlan and (build_work := store.read(cursor.leadPlan).get("build_work")):
+        facts["Development work"] = build_work
     if repairs:
         facts["Repair records"] = findings
         if earlier := loop.context(store, revision, repair_ids, work=True):

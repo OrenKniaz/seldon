@@ -30,6 +30,7 @@ TASK = {
     "LEAD2-STACK": """For medium and larger dreams, recommend a stack with one plain reason per choice.
 Offer alternatives only when the answer changes the build. Incorporate the latest reply.""",
     "LEAD2-SPEC": """Use the fewest stories covering the owner's words; keep connected jobs and recovery together.
+Use Development work as build constraints and sequencing. Write stories for the resulting product behavior.
 Give a core_job why then boolean for each story. Saving bakery orders is core; icons are nice, search is should.
 For core use nice_why "" and nice false. Give a named delivery with story refs. Split only independently useful
 outcomes, and include every story exactly once, e.g. {"outcome":"Run the bakery order list","stories":["save"]}.
@@ -166,5 +167,7 @@ def render(question):
     if question["renderContext"].get("brownfieldDirection"):
         opening = "Owner direction for this run (context)\n" + opening
     prompt = "\n\n".join((opening, question["prompt"], labelled(facts)))
-    return prompt, ("Plan in the typed answer. Do not write product code or open desktop windows."
-                    " To check a draft saved here, run python -m seldon.shared.frontdoor check-answer <file>.")
+    instructions = "Plan in the typed answer. Do not write product code or open desktop windows."
+    if check := question["renderContext"].get("answerCheckInstruction"):
+        instructions += " " + check
+    return prompt, instructions

@@ -6,7 +6,7 @@ from seldon.lead2.common import chat
 from seldon.shared import decisions, rule_hits
 from seldon.shared.states import advance
 
-from . import dream_map
+from . import align_questions, dream_map
 
 RECORD = "lead2_alignment"
 
@@ -35,12 +35,13 @@ def state(store):
 def facts(current, references):
     handles = {ref: handle for handle, ref in references.items()}
     mapped = current.get("map", {})
-    answered = set(current.get("answered", []))
+    answered = align_questions.answered_ids(current)
     if mapped:
         mapped = {**mapped, "roles": [{**r, "id": handles.get(r["id"], r["id"])} for r in mapped["roles"]]}
         for kind in ("tiles", "gaps"):
             mapped[kind] = [{**r, "role": handles.get(r["role"], r["role"])} for r in mapped[kind]]
         mapped["gaps"] = [row for row in mapped["gaps"] if "gap:" + row["id"] not in answered]
+    choices = current.get("choices", {})
     return {
         "Product understanding": ({"ambition": current["ambition"], "walks": mapped,
                                    "next tranche": current["inScope"]}
@@ -49,6 +50,9 @@ def facts(current, references):
             handles[ref] for ref in current.get("missingWalks", []) if ref in handles
         ],
         "Owner-settled choices": settled(current),
+        "Recorded product answers": choices,
+        "Newly answered product choices": {key: choices[key] for key in current.get("newChoices", [])},
+        "Why understanding reopened": current.get("reopenReason"),
         "Open product questions from the previous offer": [
             row for row in current.get("questions", []) if row["id"] not in answered
         ],
@@ -67,15 +71,29 @@ def settled(current):
 
 def offer(store, snapshot, source, answer, references, chosen_size, current):
     phase = current.get("phase", "understand")
+    summary = answer["reason"]
     if phase == "understand":
-        mapped, missing = dream_map.bind(answer["map"], references, snapshot.graph.nodes)
+        answered = align_questions.suppress(current, answer.get("matched_answers", []))
+        nodes = snapshot.graph.nodes
+        mapped, missing = dream_map.bind(answer["map"], references, nodes,
+                                         previous=current.get("map", {}), remove=answer.get("remove_map", []))
+        mapped["gaps"] = [row for row in mapped["gaps"] if "gap:" + row["id"] not in answered]
+        ideas = [{**row, "people": list(dict.fromkeys(
+            ref for person in row["people"] if (ref := references.get(person, person)) in nodes
+        ))} for row in current.get("ideas", [])]
         current = {**current, "phase": phase, "ambition": answer["idea_headline"], "map": mapped,
-                   "missingWalks": missing,
+                   "missingWalks": missing, "ideas": ideas, "build_work": answer.get("build_work", []),
                    "inScope": answer["in_scope"], "settled": answer["settled"],
-                   "questions": chat.product_groups(answer["questions"]),
-                   "answered": [],
+                   "questions": align_questions.groups(answer["questions"], current, answered),
+                   "answered": sorted(answered), "newChoices": [],
                    "size": chosen_size or answer["size"], "sizeReason": answer["size_reason"]}
+        if reason := current.pop("reopenReason", ""):
+            summary = f"{reason}\n\n{summary}"
+        else:
+            current.update(understandingRevision=snapshot.revision, reopens=0)
     else:
+        if (reason := answer.get("reopenUnderstanding", "").strip()) and current.get("newChoices"):
+            return _reopen(store, snapshot.revision, source, current, reason)
         ideas = {row["id"]: row for row in current.get("ideas", [])}
         for number, incoming in enumerate(answer["ideas"], 1):
             idea = {**incoming}
@@ -85,10 +103,24 @@ def offer(store, snapshot, source, answer, references, chosen_size, current):
                           "people": list(dict.fromkeys(ref for label in idea["people"]
                               if snapshot.graph.nodes.get(ref := references.get(label.strip().lstrip("$")), {})
                               .get("kind") == "person"))}
-        current = {**current, "ideas": list(ideas.values()), "thin": answer["thin"]}
+        current = {**current, "ideas": list(ideas.values()), "thin": answer["thin"], "newChoices": []}
     store.record(RECORD, current)
     advance(store, "aligned", source, **({"vision": source} if phase == "understand" else {}))
-    _request(store, snapshot.revision, current, phase, answer["reason"], ask_size=chosen_size is None)
+    _request(store, snapshot.revision, current, phase, summary, ask_size=chosen_size is None)
+
+
+def _reopen(store, revision, source, current, reason):
+    # Receipts can create graph revisions during a loop. Count against the
+    # understanding revision that was confirmed until the owner intervenes.
+    current = {**current, "understandingRevision": current.get("understandingRevision", revision),
+               "reopens": current.get("reopens", 0) + 1, "reopenReason": reason}
+    if current["reopens"] >= 3:
+        store.record(RECORD, current)
+        advance(store, "aligned", source)
+        _request(store, revision, current, "reopen", reason)
+    else:
+        store.record(RECORD, {**current, "phase": "understand"})
+        advance(store, "reopen-understanding", source)
 
 
 def _request(store, revision, current, stage, summary, *, ask_size=False):
@@ -98,7 +130,10 @@ def _request(store, revision, current, stage, summary, *, ask_size=False):
     mapped = current["map"]
     groups = list(current["questions"]) if stage == "understand" else []
     details = {"map": mapped} if enabled_for(store) and stage == "understand" else {}
-    if stage == "understand":
+    if stage == "reopen":
+        options = ((chat.REVISE, "Revise the understanding", "Update it with the recorded answers."),
+                   ("more", "Keep this understanding", "Use the displayed understanding for expansion."))
+    elif stage == "understand":
         groups += dream_map.groups(mapped) if details else dream_map.groups(mapped, tiles=False)
         if ask_size:
             size = current["size"]
@@ -142,6 +177,7 @@ def _proposal(current):
             sections.append(f"#### {role['label']}\n" + (steps or "Walk still to define."))
     for heading, rows in (
         ("Next tranche", current["inScope"]),
+        ("Development work", current.get("build_work", [])),
         ("Outside this tranche", [row["label"] for row in current["map"]["outOfScope"]]),
         ("Settled choices", settled(current)),
         ("Walks to complete", [row["label"] for row in mapped["roles"]
@@ -211,8 +247,16 @@ def reply(store, spec, cursor, item, envelope, words, picked):
             ideas = [{**row, "storyId": result.names["$" + row["id"]]} if "$" + row["id"] in result.names else row
                      for row in ideas]
         current = {**current, "choices": {**current.get("choices", {}), **keyed}, "ideas": ideas,
-                   "answered": list(dict.fromkeys([*current.get("answered", []), *choices]))}
-        if lock:
+                   "answered": list(dict.fromkeys([*current.get("answered", []), *choices])),
+                   "newChoices": [*current.get("newChoices", []), *keyed]}
+        if stage == "reopen":
+            keep = action == "more" and not notes
+            if keep:
+                current.pop("reopenReason", None)
+                current["newChoices"] = []
+            store.record(RECORD, {**current, "phase": "expand" if keep else "understand", "reopens": 0})
+            advance(store, "revise", approval)
+        elif lock:
             store.record(RECORD, current)
             spec.bind_decision("A", revision, approval)
             event = "approve-small" if size in {"micro", "small"} else "approve"

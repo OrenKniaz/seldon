@@ -223,7 +223,7 @@ def product_groups(questions):
         picks = options(*((f"o{j}", row[role].strip(), row[f"{role}_means"])
                           for j, role in enumerate(("recommended", "alternative"), 1) if row[role].strip()))
         if picks:
-            groups.append(group(f"q{i}", row["question"].strip(), picks))
+            groups.append(group(row.get("id") or f"q{i}", row["question"].strip(), picks))
     return groups
 
 

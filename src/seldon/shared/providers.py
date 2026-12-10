@@ -383,6 +383,11 @@ class Provider:
         for index, source in enumerate(question.get("images", [])):
             images.append(folder / f"image-{index}.png")
             shutil.copyfile(source, images[-1])
+        if question.get("renderContext", {}).get("answerCheck"):
+            from seldon.lead2.planning.planner_check import local_instruction
+
+            question = {**question, "renderContext": {
+                **question["renderContext"], "answerCheckInstruction": local_instruction(folder)}}
         prompt, instructions = render_question(question, name, images)
         if local_plan:
             from seldon.lead2.plan_tool import local_prompt

@@ -73,6 +73,8 @@ def _propose(store, spec, snapshot, answer_ref, answer, size, context, look, ali
         "build_order": previous.get("build_order", []),
         "access": merge_access(previous, answer.get("access", [])),
     }
+    if align.get("build_work") or "build_work" in previous:
+        plan["build_work"] = align.get("build_work", [])
     if order:
         plan.update(build_order=order, delivery_issues=issues)
     plan.update(for_plan(previous, answer, references, updated.graph))

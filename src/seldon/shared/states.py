@@ -8,7 +8,7 @@ LEAD2_BUILT = "L2-BUILT"
 LEAD2_WALK = "L2-WALK"
 LEAD2_RUN = {
     "NEW": {"start": "ALIGN"},
-    "ALIGN": {"aligned": "A"},
+    "ALIGN": {"aligned": "A", "reopen-understanding": "ALIGN"},
     "A": {"revise": "ALIGN", "approve": "L2-STACK", "approve-small": "L2-SPEC"},
     "L2-STACK": {"revise": "L2-STACK", "approve": "L2-SPEC"},
     "L2-SPEC": {"planned": "L2-REVIEW", "revise": "L2-SPEC", "resolved": "B",
