@@ -4,58 +4,8 @@ from dataclasses import replace
 
 from .planner_check import delivery_plan
 from seldon.lead2.common import chat
-from . import brownfield, dream_map, prompts
 from seldon.lead2.store.contracts import PRIORITY
-from seldon.shared.states import advance
-from seldon.lead2.common.views import b_changes, b_summary, delivery_name, planning_view
-
-
-def _offer_a(store, snapshot, source, answer, chosen_size):
-    proposal = planning_view(snapshot.graph) or answer["reason"]
-    if existing := brownfield.latest(store):
-        proposal = f"{brownfield.alignment(existing)}\n\n### Proposed expansion\n{proposal}"
-    size = chosen_size or answer["size"]
-    questions = [{**row, "recommended": row["default"]} for row in answer["questions"]]
-    asked = [
-        row
-        for row in questions
-        if row["wrong_costly"] and not (row["would_bet_she_picks_default"] and row["her_words_quote"].strip())
-    ]
-    previous = next(
-        (offer for _, _, offer in reversed(store.records("decision_request")) if offer["gate"] == "A"), {}
-    )
-    assumed = {g["question"]: g for g in previous.get("subject", {}).get("assumed", [])}
-    for group in chat.product_groups(row for row in questions if row not in asked):
-        assumed[group["question"]] = group
-    groups = chat.product_groups(asked)
-    map_data = dream_map.normalise(answer["map"]) if "map" in answer else None
-    if map_data:
-        groups.extend(dream_map.groups(map_data))
-    for group in groups:
-        assumed.pop(group["question"], None)
-    if chosen_size is None:
-        others = ((key, key.capitalize(), why) for key, why in prompts.SIZES.items() if key != size)
-        groups.append(
-            chat.group(
-                chat.SIZE,
-                "How large is the dream?",
-                chat.options((size, size.capitalize(), answer["size_reason"]), *others),
-            )
-        )
-    groups.append(chat.gate_group("A", recommend=answer["aligned"]))
-    advance(store, "aligned", source, vision=source)
-    chat.request(
-        store,
-        "A",
-        snapshot.revision,
-        groups,
-        proposal=proposal or answer["reason"],
-        summary=answer["reason"],
-        planner_aligned=answer["aligned"],
-        size=size,
-        assumed=list(assumed.values()),
-        details={"map": map_data, "expansion": source} if map_data else None,
-    )
+from seldon.lead2.common.views import b_changes, b_summary, delivery_name
 
 
 def _offer_b(store, spec, cursor, provider):

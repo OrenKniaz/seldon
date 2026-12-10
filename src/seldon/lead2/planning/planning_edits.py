@@ -4,10 +4,10 @@ from dataclasses import replace
 
 from seldon.shared import inference
 from seldon.shared.answers import Mismatch
+from . import alignment
 from .planner_check import validate
 from seldon.lead2.common import chat
 from seldon.lead2.common.field_access import merge_access
-from .planning_gates import _offer_a
 from .planning_look import _mock_options, _picked_mock, resolve_look
 from .planning_review import _finish_review
 from seldon.shared.states import advance
@@ -27,7 +27,7 @@ def _add_words(spec, revision, words, reason):
     )
 
 
-def _propose(store, spec, snapshot, answer_ref, answer, size, context, look):
+def _propose(store, spec, snapshot, answer_ref, answer, size, context, look, align):
     cursor = store.cursor()
     if cursor.state == "L2-STACK":
         proposal = "\n".join(f"- {row['decision']} — {row['reason']}" for row in answer["stack"])
@@ -61,11 +61,11 @@ def _propose(store, spec, snapshot, answer_ref, answer, size, context, look):
     references, groups, order, issues, errors = validate(answer, context, apply)
     updated = spec.snapshot()
     if cursor.state == "ALIGN":
-        owner = references.get(answer["owner_person"].strip().lstrip("$"))
+        owner = references.get(answer.get("owner_person", "").strip().lstrip("$"))
         if updated.graph.nodes.get(owner, {}).get("kind") == "person":
             store.record("lead2_owner_person", {"person": owner, "source": answer_ref})
         inference.correct(store, answer_ref, answer, errors)
-        _offer_a(store, updated, answer_ref, answer, size)
+        alignment.offer(store, updated, answer_ref, answer, references, size, align)
         return
     plan_ref = cursor.leadPlan
     previous = store.read(plan_ref) if plan_ref else {}

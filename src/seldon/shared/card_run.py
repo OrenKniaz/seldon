@@ -61,10 +61,13 @@ def glance(store, run, item, offers):
     end = max(stamps, default=start) if state in DONE else time.time()
     progress = SpecStore(store, readonly=True).build_status() if cursor.B else {}
     features = [{"title": name, "state": status} for name, status in progress.get("features", {}).items()]
-    waiting = {"Mockups": "Choose a look", "A": "Check the expanded dream", "B": "Approve the reviewed plan",
+    align_stage = item.get("subject", {}).get("alignStage")
+    align_label = {"understand": "Check the product understanding", "expand": "Review expansion ideas",
+                   "lock": "Review the vision for lock"}.get(align_stage, "Review the dream")
+    waiting = {"Mockups": "Choose a look", "A": align_label, "B": "Approve the reviewed plan",
                "C": "Review the walked release"}
     activity = {
-               "ALIGN": "Expanding the dream", "A": "Updating the dream map",
+               "ALIGN": "Shaping the dream", "A": "Updating the dream map",
                "L2-STACK": "Shaping the stack", "L2-SPEC": "Writing the plan",
                "L2-REVIEW": "Reviewing the plan", "B": "Preparing the plan for approval",
                "L2-READY": "Building the approved plan", "L2-WALK": "Walking the product",

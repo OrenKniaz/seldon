@@ -13,6 +13,9 @@ from seldon.shared.run import Run
 from seldon.shared.store import Store
 
 
+from shared.align_fixture import expanding, expansion, understanding
+
+
 def lean_journey(tmp_path, monkeypatch, case):
     monkeypatch.delenv("SELDON_ON", raising=False)
     claim_fault = case in {"claim-tagged", "claim-untagged"}
@@ -67,14 +70,15 @@ def lean_journey(tmp_path, monkeypatch, case):
         def invoke(self, question, _started):
             kind, facts, execution = (question[key] for key in ("kind", "facts", "execution"))
             if kind == "LEAD2-ALIGN":
-                answer = dict(reason="The count and export are independent.", aligned=True, product_name="Board",
-                    size="medium" if case == "good" else "small", size_reason="Two outputs", idea_sentence=[1],
+                answer = expansion() if expanding(question) else understanding(dict(
+                    reason="The count and export are independent.", product_name="Board",
+                    size="medium" if case == "good" else "small", size_reason="Two outputs",
                     person=[dict(ref="staff", role="Staff"), dict(ref="manager", role="Manager")],
                     story=[dict(ref="board", story="Read the count", title="Board"),
                            dict(ref="export", story="Read the export status", title="Export")],
                     link=[dict(source="brief", targets=["board", "export"]),
                           dict(source="staff", targets=["board", "export"]),
-                          dict(source="manager", targets=["board"])])
+                          dict(source="manager", targets=["board"])]))
             elif kind == "LEAD2-STACK" and case == "good":
                 answer = dict(reason="Use the existing Node runtime.", stack=[], questions=[])
             elif kind == "LEAD2-SPEC":
@@ -374,7 +378,8 @@ def lean_journey(tmp_path, monkeypatch, case):
         if item["gate"] in {"C", "Related findings", "Repeated work"}:
             raise Waiting()
         return dict(request=item["request"], replyId=item["gate"], selections=[
-            dict(groupId=group["id"], optionId=group["default"]) for group in item["ask"]["groups"]])
+            dict(groupId=group["id"], optionId=group["default"]) for group in item["ask"]["groups"]
+            if item["gate"] != "A" or group["id"] == "round"])
 
     provider = Worker()
     words = "Keep the count and export status visible."

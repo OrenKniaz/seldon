@@ -12,6 +12,8 @@ from seldon.shared.providers import ProviderFailure
 from seldon.shared.run import Run
 
 
+from shared.align_fixture import approve_alignment, expanding, expansion, understanding
+
 def card_map():
     return {
         "roles": [{"id": "staff", "label": "Staff"}, {"id": "lead", "label": "Shift lead"}],
@@ -107,12 +109,13 @@ def test_fresh_lead_day_two_keeps_prior_behavior_on_the_changed_build(tmp_path, 
     def answer(question):
         kind, facts, execution = (question[key] for key in ("kind", "facts", "execution"))
         if kind == "LEAD2-ALIGN":
-            return dict(reason="Keep one count visible", aligned=True, product_name="Count board", size="small",
-                        size_reason="One board", idea_sentence=[1],
+            if expanding(question):
+                return expansion()
+            return understanding(dict(reason="Keep one count visible", product_name="Count board", size="small",
+                        size_reason="One board",
                         person=[dict(ref="staff", role="Staff"), dict(ref="manager", role="Manager")],
                         story=[dict(ref="board", story="See the current count", title="Current board")],
-                        link=[dict(source=ref, targets=["board"]) for ref in ("brief", "staff", "manager")],
-                        **({"map": card_map()} if accepted else {}))
+                        link=[dict(source=ref, targets=["board"]) for ref in ("brief", "staff", "manager")]))
         if kind == "LEAD2-SPEC":
             if "Release change" in facts:
                 assert facts["Release change"] == change
@@ -187,7 +190,7 @@ def test_fresh_lead_day_two_keeps_prior_behavior_on_the_changed_build(tmp_path, 
             raise Waiting()
         return dict(request=item["request"], replyId=item["gate"], selections=[
             dict(groupId=group["id"], optionId=group["default"]) for group in item["ask"]["groups"]
-            if not group["id"].startswith(("tile:", "gap:"))
+            if item["gate"] != "A" or group["id"] == "round"
         ])
 
     def queued(item):
@@ -743,11 +746,8 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
         return fields
 
     def material_question(question, label):
-        return dict(question=question, default=label, recommended_means="Show the same record",
-                    alternative="Use a separate list", alternative_means="Keep a local log",
-                    her_words_quote="", bet_why="The owner has not made this choice.",
-                    would_bet_she_picks_default=False,
-                    wrong_costly_why="A separate list changes what the shift can see.", wrong_costly=True)
+        return dict(question=question, recommended=label, recommended_means="Show the same record",
+                    alternative="Use a separate list", alternative_means="Keep a local log")
 
     def fill(story):
         return [
@@ -785,6 +785,8 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
         story = next((line.split("]")[0][1:] for line in proposal.splitlines()
                       if '"kind":"story"' in line and "Two shifts share" in line), None)
         if kind == "LEAD2-ALIGN":
+            if expanding(q):
+                return json.dumps({"answer": expansion()})
             count = calls.count(kind)
             edits, role_refs, sources = [], ["desk"], ["brief"]
             if count == 1:
@@ -799,10 +801,9 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
                 assert facts["Owner's chosen size"] == ("medium" if loose_answer else "small")
                 assert owner_reply in facts["Earlier replies"]
                 if card_case and count == 2:
-                    assert {"groupId": "gap:offline", "optionId": "other",
-                            "text": "Keep the last count while Wi-Fi is down."} in facts["Owner map selections by ID"]
-                assert any(row["alternative"] == "Use a separate list"
-                           for row in facts["Previous questions and options"])
+                    assert any("Keep the last count while Wi-Fi is down." in row
+                               for row in facts["Owner-settled choices"])
+                assert any("Share a live list" in row for row in facts["Owner-settled choices"])
                 sources += [block.splitlines()[0] for block in facts["Earlier replies"].split("\n\n")]
                 role_refs = []
             questions = [
@@ -810,19 +811,14 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
                 material_question("What if the first shift leaves early?", "Keep the claim open"),
                 material_question("How should an interrupted claim look?", "Show the outstanding claim"),
             ]
-            questions[2].update(wrong_costly=False, wrong_costly_why="Only the display changes.")
             edits.extend(link(ref, story) for ref in role_refs + sources)
             rows = flat(edits)
-            if count == 3 and not loose_answer:
-                stack = material_question("Where should claims be stored?", "Keep claims in a local database")
-                stack.update(wrong_costly=False, wrong_costly_why="Both choices work on the tablet.")
             answer = dict(reason="A volunteer checks in a coat, hands off the claim, then retrieves it.",
                           **{kind: rows[kind] for kind in ("person", "story", "retire", "link", "unlink")},
-                          questions=[questions[count - 1], stack] if count == 3 and not loose_answer
-                          else [questions[count - 1]],
-                          aligned=count != 2, product_name="Coat desk", size="micro", size_reason="One coat desk")
+                          questions=[] if count == 3 else [questions[count - 1]],
+                          product_name="Coat desk", size="micro", size_reason="One coat desk")
             if count == 1 and loose_answer:
-                return json.dumps({**answer, "build_order": draft["build_order"]})
+                return json.dumps({**understanding(answer), "build_order": draft["build_order"]})
         elif kind == "LEAD2-STACK":
             revising = calls.count(kind) == 2
             if revising:
@@ -836,7 +832,6 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
                                           alternative_means="Use the existing shop server")]
                           if loose_answer and not revising else [])
         elif kind == "LEAD2-SPEC":
-            assert '"owner_choice":false' in proposal and "Show the outstanding claim" in proposal
             assert "Use a separate list" not in proposal
             if condition := facts.get("B condition"):
                 assert condition == qualification
@@ -848,12 +843,14 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
                              not_met_if="The CSV omits any correction reason.")
                 return json.dumps({"answer": dict(reason="Preserve the correction reason",
                                                    amendments=[patch], retire=[story], build_order=[])})
+            assert any("Share a live list" in row for row in facts["Owner-settled choices"])
             if resolving := facts.get("Resolve only this review reply"):
                 assert resolving == counter and counter in facts["Earlier replies"]
                 edits = [add("counter", "design", decision=counter,
                              reason="Owner chose paper", words=counter)]
             else:
-                assert ("Use PostgreSQL for claims" if loose_answer else "Keep claims in a local database") in proposal
+                if loose_answer:
+                    assert "Use PostgreSQL for claims" in proposal
                 edits = fill(story) + [link("$receipt", "$handoff")]
                 role = next(line.split("]")[0][1:] for line in proposal.splitlines() if "Volunteer" in line)
                 if loose_answer:
@@ -951,12 +948,6 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
             edits.append(link(ref[1:], walk))
             role = next(line.split("]")[0][1:] for line in proposal.splitlines() if "Incoming shift" in line)
             edits.append(link(role, story))
-            if loose_answer:
-                default = next(line.split("]")[0][1:] for line in proposal.splitlines()
-                               if "Show the outstanding claim" in line and '"kind":"design"' in line)
-                retire_ids = q["schema"]["properties"]["answer"]["properties"]["retire"]["items"].get("enum")
-                if retire_ids is None or default in retire_ids:
-                    edits.append({"op": "retire", "id": default})
             answer = dict(reason="Exercise the original restart constraint", build_order=[], questions=[],
                           findings="The walk misses a tablet restart while the claim is still out.",
                           unresolved_issue="Link the pickup queue to the export." if loose_answer else "",
@@ -978,8 +969,10 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
                 ]
         fields = q["schema"]["properties"]["answer"]["properties"]
         if "map" in fields:
-            answer["map"] = card_map()
-            answer["map"]["outOfScope"].append({"id": "private", "label": "C:/private/venue.txt"})
+            mapped = card_map() if card_case else None
+            if mapped:
+                mapped["outOfScope"].append({"id": "private", "label": "C:/private/venue.txt"})
+            answer = understanding(answer, mapped=mapped)
         if "delivery_prices" in fields:
             answer["delivery_prices"] = [
                 {"story": story, "price": {"text": "One local restart check", "estimated": True}}]
@@ -1065,10 +1058,10 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
                 before = card_tool("state", run=str(product))
                 offer = before["card"]
                 assert offer["kind"] == "map" and offer["map"]["gaps"][0]["id"] == "offline"
-                pane_map = read_pane(run.store)["dreamMap"]
-                assert pane_map["svg"] == offer["map"]["grid"]
-                assert pane_map["outOfScope"] == offer["map"]["outOfScope"] == [
-                    {"id": "pay", "label": "Payments"}, {"id": "private", "label": "[local reference]"}]
+                assert offer["map"]["scopeLabel"] == "Outside this tranche"
+                pane_map = read_pane(run.store)["understanding"]
+                assert pane_map["outOfScope"] == [row["label"] for row in offer["map"]["outOfScope"]]
+                assert pane_map["outOfScope"] == ["Payments", "[local reference]"]
                 before_layout = run.store.records()
                 assert card_tool("card_layout", run=offer["run"], layout="four") == {"layout": "four"}
                 assert card_tool("state", run=offer["run"])["living"]["layout"] == "four"
@@ -1108,8 +1101,9 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
         with pytest.raises(decisions.Waiting):
             run.step()
         assert not spec.pins()
-        a = reply("vision lock", ("round", "approve", {}))
-        assert [g["id"] for g in a["ask"]["groups"] if not g["id"].startswith(("tile:", "gap:"))] == ["round"]
+        approve_alignment(run, lambda option: reply("vision " + option, ("round", option, {})))
+        a = frontdoor.state(product)["waitingFor"]
+        assert [g["id"] for g in a["ask"]["groups"]] == ["round"]
         assert a["subject"]["size"] == ("medium" if loose_answer else "small")
         assert run.step() == ("L2-STACK" if loose_answer else "L2-SPEC")
         run.close()
@@ -1138,9 +1132,7 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
             assert current["waitingFor"] is None
             assert "A replacement tablet can recover an open claim" in current["spec"]
         pinned = spec.snapshot(spec.pins()["A"])
-        assert pinned.parent == a["subject"]["lead2_revision"]
-        assert any(n.get("owner_choice") is False and "Show the outstanding claim" in n["decision"]
-                   for n in pinned.graph.nodes.values())
+        assert pinned.revision == a["subject"]["lead2_revision"]
         assert run.step() == "L2-REVIEW"
         if not loose_answer:
             if review_reply == "button":
@@ -1181,8 +1173,8 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
             assert frontdoor.state(product)["waitingFor"]["ask"]["delta"] == (
                 "The export still needs a pickup queue reference.")
         assert "field-1: Desk tablet — Volunteer lead" in offered
+        assert "None." in offered.split("### Assumptions")[1]
         if not loose_answer:
-            assert "Keep claims in a local database" in offered.split("### Assumptions")[1]
             for result in ("CSV rows", "print rows", "screen rows"):
                 assert f"pickup time and claim ID, {result}" in offered
         assert "### Trace gaps" in offered
@@ -1277,8 +1269,6 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
         assert receipt["scripted"] is True and receipt["request"] == waiting["request"]
         assert spec.pins()["B"] > b["subject"]["lead2_revision"] > spec.pins()["A"]
         assert spec.snapshot(spec.pins()["B"]).graph.nodes[story.removeprefix("priority-")]["priority"] == "should"
-        assert any(n.get("owner_choice") is False and "Show the outstanding claim" in n["decision"]
-                   for n in spec.snapshot(spec.pins()["B"]).graph.nodes.values())
         assert run.store.read(receipt["userWords"])["selections"] == [
             {"groupId": "round", "optionId": "approve"}, {"groupId": story, "optionId": "should"}]
         status = frontdoor.state(product)
@@ -1307,7 +1297,7 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
                        for reason in row["remaining"])
         assert not any("editable design ID" in reason for _, _, row in run.store.records("lead2_correction")
                        for reason in row["remaining"])
-        assert calls == ["LEAD2-ALIGN"] * 3 + ["LEAD2-STACK"] * (2 if loose_answer else 0) + [
+        assert calls == ["LEAD2-ALIGN"] * 4 + ["LEAD2-STACK"] * (2 if loose_answer else 0) + [
             "LEAD2-SPEC", "LEAD2-SPEC", *expected_calls]  # The second picks the look for her.
     finally:
         run.close()
@@ -1359,10 +1349,11 @@ def test_spec_correction_addresses_journey(tmp_path, monkeypatch, unknown):
                 ]
                 answer = dict(changes=changes, correction_note="")
             elif kind == "LEAD2-ALIGN":
-                answer = dict(reason="Share chore turns", aligned=True, product_name="Chore rotation",
-                              size="small", size_reason="One household", idea_sentence=[1],
-                              story=[dict(ref=ref, story=body, title="") for ref, body in agreed.items()],
-                              link=[dict(source="brief", targets=["done", "undo"])])
+                answer = expansion() if expanding(question) else understanding(dict(
+                    reason="Share chore turns", product_name="Chore rotation", size="small",
+                    size_reason="One household",
+                    story=[dict(ref=ref, story=body, title="") for ref, body in agreed.items()],
+                    link=[dict(source="brief", targets=["done", "undo"])]))
             elif kind == "LEAD2-SPEC":
                 if unknown and "Earlier attempts" in question["facts"]:
                     correction_retries.append(question["facts"]["Earlier attempts"])
@@ -1390,8 +1381,8 @@ def test_spec_correction_addresses_journey(tmp_path, monkeypatch, unknown):
     run = Run(product, tmp_path / "workers", "Share a chore rotation and allow undo.", {"scriptedUser": True},
               Planner(), user)
     try:
-        assert run.step() == "A"
-        assert run.step() == "L2-SPEC"
+        for stage in ("A", "ALIGN", "A", "A", "L2-SPEC"):
+            assert run.step() == stage
         spec = SpecStore(run.store)
         approved = spec.snapshot(spec.pins()["A"])
 
@@ -1442,6 +1433,216 @@ def test_spec_correction_addresses_journey(tmp_path, monkeypatch, unknown):
 
 
 @pytest.mark.fast
+def test_fresh_lead_understanding_and_expansion_journey(tmp_path):
+    """Owner confirmation opens expansion, and only an explicit idea choice reaches the plan.
+
+    A plan-only test misses a hidden role, flattened surface walks, a premature lock,
+    and an idea that becomes a commitment before its edited form is accepted.
+    """
+    from seldon.lead2.pages.status_read import status
+    from seldon.lead2.store import SpecStore
+    from seldon.shared.decisions import Waiting
+
+    product = tmp_path / "studio"
+    ambition = "Let shift leads hand off an accurate studio queue."
+    role = dict(id="lead", label="Shift lead")
+    surfaces = [
+        dict(id="operations", label="Studio queue", outcome="Keep live work visible through a shift change."),
+        dict(id="training", label="Handoff rehearsal", outcome="Practise a shift change with a reviewable result."),
+    ]
+    mapped = dict(surfaces=surfaces, roles=[role], moments=[], tiles=[
+        dict(id="setup", role="lead", surface="operations", moment="setup",
+             label="Open the queue at the start of a shift"),
+        dict(id="handoff", role="lead", surface="operations", moment="normal",
+             label="Confirm what the next lead needs to finish"),
+        dict(id="practice", role="lead", surface="training", moment="normal",
+             label="Run a practice handoff using a saved shift"),
+    ], links=[], gaps=[], outOfScope=[dict(id="payments", label="Payments")])
+    proposals = [
+        dict(title="Handoff rehearsal", story="Practise a replay of an uncompleted shift.",
+             why="A lead can spot a handoff mistake before opening.", cost="Estimate · one day.",
+             people=[], surface="training", revises=""),
+        dict(title="Remote witness", story="Invite a remote supervisor to observe.",
+             why="A supervisor can confirm the handoff from another site.", cost="Estimate · several days.",
+             people=[], surface="operations", revises=""),
+    ]
+
+    def provider(question):
+        kind, facts = question["kind"], question["facts"]
+        if kind == "LEAD2-ALIGN" and expanding(question):
+            confirmed = facts["Product understanding"]["walks"]
+            assert confirmed["surfaces"] == surfaces
+            people = {row["label"]: row["id"] for row in confirmed["roles"]}
+            assert "Evidence reviewer" in people
+            assert "People still missing a walk on a product surface" not in facts
+            prior = facts.get("Expansion ideas and dispositions", [])
+            if prior:
+                edit = next(row for row in prior if row["status"] == "editing")
+                assert edit["direction"] == "Use saved handoffs, without copying customer names."
+                ideas = [{**proposals[0], "story": "Replay a saved handoff without customer names.",
+                          "revises": edit["id"]}]
+            else:
+                ideas = proposals
+            ideas = [{**idea, "people": [people["Shift lead"]]} for idea in ideas]
+            answer = dict(reason="Explore stronger handoffs", ideas=ideas, thin=["Try it with a new shift lead."])
+        elif kind == "LEAD2-ALIGN":
+            body = dict(
+                reason="Share an accurate queue", product_name="Studio queue", idea_headline=ambition,
+                size="small", size_reason="One team", in_scope=["Close and reopen a local queue"],
+                settled=["A lead uses the studio laptop."],
+            )
+            if missing := facts.get("People still missing a walk on a product surface"):
+                [reviewer] = missing
+                [lead] = [row["id"] for row in facts["Product understanding"]["walks"]["roles"]
+                          if row["label"] == role["label"]]
+                complete = {**mapped, "roles": [{**role, "id": lead}, dict(id=reviewer, label="Evidence reviewer")],
+                            "tiles": [{**tile, "role": lead} for tile in mapped["tiles"]] + [
+                                dict(id="evaluate", role=reviewer, surface="training", moment="normal",
+                                     label="Judge which handoff details the practice run preserved")]}
+                answer = understanding(body, mapped=complete)
+            else:
+                answer = understanding(dict(**body,
+                    person=[dict(ref="lead", role=role["label"]), dict(ref="reviewer", role="Evidence reviewer")],
+                    story=[dict(ref="queue", story="Read the queue at shift change", title="Shared queue")],
+                    link=[dict(source=ref, targets=["queue"]) for ref in ("brief", "lead")],
+                ), mapped=mapped)
+        elif kind == "LEAD2-SPEC":
+            stories = {line.split("]", 1)[0][1:]: json.loads(line.split("] ", 1)[1])
+                       for line in facts["Current proposal"].splitlines()
+                       if line.startswith("[s")}
+            assert {node["story"] for node in stories.values()} == {
+                "Read the queue at shift change", "Replay a saved handoff without customer names.",
+            }
+            answer = dict(
+                reason="Deliver the queue and rehearsal",
+                promise=[dict(ref=f"promise-{key}", action="Open the queue",
+                              result=story["story"], not_met_if="The saved queue is missing")
+                         for key, story in stories.items()],
+                link=[dict(source=key, targets=[f"promise-{key}"]) for key in stories],
+                build_order=[dict(outcome="Hand off a shift", stories=list(stories))],
+            )
+        elif kind == "REVIEW":
+            answer = dict(reason="Review the planned outcomes", findings="The two stories are traced.")
+        else:
+            assert kind == "LEAD2-REQUIRED-PROOF"
+            return json.dumps(dict(required=list(facts["Promises"])))
+        return json.dumps(dict(answer=answer))
+
+    def reply(run, *selections):
+        request = run.store.cursor().decision
+        run.user = lambda _: dict(request=request, replyId=f"{request}-{selections[0][1]}", selections=[
+            dict(groupId=group, optionId=option, **({"text": text[0]} if text else {}))
+            for group, option, *text in selections
+        ])
+        return run.user(None)
+
+    run = Run(product, tmp_path / "workers", "Plan the studio queue.", {}, provider, None)
+    try:
+        assert run.step() == "A"
+        draft = status(run.store)
+        ref = draft["frames"][-1]["revision"]
+        story_id = draft["stories"][ref][0]["id"]
+        assert draft["idea"]["line"] == ambition and not draft["idea"]["agreed"]
+        assert not draft["trace"][ref]
+        assert draft["understanding"]["missingWalks"] == ["Evidence reviewer"]
+        operation, practice, _ = draft["understanding"]["surfaces"]
+        assert operation["roles"][0]["steps"] == [
+            "Open the queue at the start of a shift", "Confirm what the next lead needs to finish"]
+        assert practice["roles"][0]["steps"] == ["Run a practice handoff using a saved shift"]
+        assert draft["understanding"]["settled"] == ["A lead uses the studio laptop."]
+        reply(run, ("round", "approve"))
+        with pytest.raises(Waiting):
+            run.step()
+        assert not SpecStore(run.store).pins()
+        reply(run, ("round", "complete-walks"))
+        assert run.step() == "ALIGN"
+        assert run.step() == "A"
+        refreshed = status(run.store)["understanding"]
+        assert not refreshed["missingWalks"]
+        assert refreshed["surfaces"][1]["roles"][1]["steps"] == [
+            "Judge which handoff details the practice run preserved"]
+        confirmation = reply(run, ("round", "confirm"))
+        confirmation["replyId"] = "confirm-understanding"
+        run.user = lambda _: confirmation
+        assert run.step() == "ALIGN"
+        run.close()
+
+        run = Run.reopen(product, provider, None)
+        assert run.step() == "A"
+        proposal = status(run.store)["understanding"]
+        rehearsal, witness = [row["id"] for row in proposal["ideas"]]
+        assert [row["surface"] for row in proposal["ideas"]] == ["training", "operations"]
+        assert proposal["stage"] == "expand"
+        assert not SpecStore(run.store).pins()
+        run.user = lambda _: confirmation
+        with pytest.raises(Waiting):
+            run.step()
+        reply(run, (rehearsal, "other", "Use saved handoffs, without copying customer names."),
+              (witness, "reject"), ("round", "review"))
+        assert run.step() == "ALIGN"
+        assert run.step() == "A"
+        assert status(run.store)["understanding"]["ideas"][0]["id"] == rehearsal
+        reply(run, (rehearsal, "accept"), ("round", "review"))
+        assert run.step() == "A"
+        ready = status(run.store)["understanding"]
+        assert [row["status"] for row in ready["ideas"]] == ["accepted", "rejected"]
+        assert ready["stage"] == "lock" and ready["thin"] == ["Try it with a new shift lead."]
+        assert not SpecStore(run.store).pins()
+        reply(run, ("round", "approve"))
+        assert run.step() == "L2-SPEC"
+        assert run.step() == "L2-REVIEW"
+        assert run.step() == run.step() == "B"
+        planned = status(run.store)
+        ref = planned["frames"][-1]["revision"]
+        assert planned["idea"]["agreed"]
+        assert {row["id"] for row in planned["stories"][ref]} == {story_id, ready["ideas"][0]["storyId"]}
+        assert {row["group"] for row in planned["trace"][ref]} == {story_id, ready["ideas"][0]["storyId"]}
+    finally:
+        run.close()
+
+
+@pytest.mark.fast
+def test_fresh_lead_resumes_a_pending_legacy_alignment_offer(tmp_path, monkeypatch):
+    """An old waiting offer can be superseded by ordinary resume without accepting its lock."""
+    from contextlib import closing
+
+    from seldon.lead2.common import chat
+    from seldon.lead2.planning.planning_edits import _add_words
+    from seldon.lead2.store import SpecStore
+    from seldon.shared import frontdoor
+    from seldon.shared.states import advance
+
+    product = tmp_path / "studio"
+    words = "Share the studio queue."
+    with closing(Run(product, tmp_path / "workers", words, {}, None, None)) as run:
+        spec = SpecStore(run.store)
+        _add_words(spec, 0, words, "Record the initial brief")
+        answer = run.store.record("answer", {"answer": {"questions": [], "product_name": "Studio"}})
+        advance(run.store, "aligned", answer, vision=answer)
+        chat.request(run.store, "A", spec.snapshot().revision, [chat.group("round", "How should we continue?",
+                     chat.options(("approve", "Lock this vision", "Accept the old offer.")))],
+                     proposal=words, summary="Old A", size="small")
+        old = run.store.cursor().decision
+
+    def provider(question):
+        assert question["kind"] == "LEAD2-ALIGN" and not expanding(question)
+        return json.dumps({"answer": understanding(dict(reason="Confirm the studio queue",
+                          product_name="Studio", size="small", size_reason="One team"))})
+
+    def drive(_):
+        with closing(Run.reopen(product, provider, None)) as run:
+            assert run.run().state == "A"
+            assert not SpecStore(run.store).pins()
+        return frontdoor.state(product)
+
+    monkeypatch.setattr(frontdoor, "spawn", drive)
+    assert "resume" in frontdoor.state(product)["next"]
+    waiting = frontdoor.resume_run(product)["waitingFor"]
+    assert waiting["request"] != old and waiting["subject"]["alignStage"] == "understand"
+    assert [option["id"] for option in waiting["ask"]["groups"][-1]["options"]] == ["confirm", "revise", "other"]
+
+
+@pytest.mark.fast
 def test_fresh_lead_owner_direction_retries_typed_corrections(tmp_path):
     """A direction retries three times if needed, and a typed retire can repair the draft."""
     from seldon.lead2.planning.engine import UnusableAnswer
@@ -1474,13 +1675,15 @@ def test_fresh_lead_owner_direction_retries_typed_corrections(tmp_path):
                     candidate["value"], = retire["properties"]["value"]["anyOf"][0]["enum"]
                 answer = dict(changes=[dict(field="link", id="link:2", value=None), candidate], correction_note="")
             elif kind == "LEAD2-ALIGN":
+                if expanding(question):
+                    return json.dumps({"answer": expansion()}), "inventory-planner"
                 initial = old_story not in facts["Current proposal"]
-                answer = dict(reason="Plan the daily inventory total", aligned=not initial,
+                answer = understanding(dict(reason="Plan the daily inventory total",
                               product_name="Inventory", size="small", size_reason="One workflow",
                               idea_headline="See the daily inventory total",
                               story=[dict(ref="paper" if initial else "screen",
                                           story=old_story if initial else new_story)],
-                              link=[dict(source="brief", targets=["paper" if initial else "screen"])])
+                              link=[dict(source="brief", targets=["paper" if initial else "screen"])]))
                 if not initial and direction != final_direction:
                     failed_drafts += 1
                     answer["story"][0]["story"] = None
@@ -1539,8 +1742,11 @@ def test_fresh_lead_owner_direction_retries_typed_corrections(tmp_path):
         stories = {node["story"] for node in SpecStore(run.store).snapshot().graph.nodes.values()
                    if node["kind"] == "story"}
         assert stories == {new_story}
-        reply()
-        assert run.step() == "L2-SPEC"
+        for stage in ("ALIGN", "A", "L2-SPEC"):
+            reply()
+            assert run.step() == stage
+            if stage == "ALIGN":
+                assert run.step() == "A"
         assert run.step() == "L2-REVIEW"
         assert run.step() == "B"
     finally:
@@ -1576,18 +1782,18 @@ def test_fresh_lead_attempt_and_pause_journey(tmp_path, monkeypatch):
             if self.calls == 1:
                 raise ProviderFailure(f"Provider timed out; {warning}", True, True)
             if self.calls == 2:
-                return json.dumps({"answer": {"reason": 12, "product_name": "Shelf",
-                                   "questions": [], "aligned": False, "size": "micro",
-                                   "size_reason": "One screen"}}), None
+                return json.dumps({"answer": understanding({"reason": 12, "product_name": "Shelf",
+                                   "idea_headline": "View the shelf", "size": "micro",
+                                   "size_reason": "One screen"})}), None
             if self.calls == 4:
                 raise ProviderFailure(f"Provider timed out; {warning}", False, True)
             assert "Exact corrections" not in question["facts"]
-            answer = {"reason": "Keep the shelf visible", "aligned": False, "product_name": "Shelf", "size": "micro",
+            answer = understanding({"reason": "Keep the shelf visible", "product_name": "Shelf", "size": "micro",
                       "size_reason": "One screen", "questions": [], "retire": [],
                       "person": [{"ref": "keeper", "role": "Librarian"}],
                       "story": [{"ref": "shelf", "story": "View the shelf"}],
                       "link": [{"source": "brief", "targets": ["shelf"]},
-                               {"source": "keeper", "targets": ["shelf"]}]}
+                               {"source": "keeper", "targets": ["shelf"]}]})
             return json.dumps({"answer": answer}), None
 
     def waiting(_):

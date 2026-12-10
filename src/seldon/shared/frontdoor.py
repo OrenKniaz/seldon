@@ -302,11 +302,12 @@ def available(run):
 def resume_run(run: str, cards=False):
     """Continue an idle run; a displayed request needs answer with the user's words."""
     from . import owner_cards
+    from seldon.lead2.planning import alignment
 
     pause(run)
     value = available(run)
     waiting = value["waitingFor"]
-    if waiting:
+    if waiting and not alignment.legacy_offer(waiting):
         response = read_answer(side(run) / "answer.json")
         with opened(run) as store:
             if not (cards and owner_cards.pending(store, waiting["request"])) and (

@@ -7,7 +7,7 @@ from seldon.shared.schema import REFS, TEXT, array, choice, obj
 from seldon.lead2.common.repeated_work import RETURN_FIELDS
 from seldon.lead2.store.contracts import OPTION_FIELDS, SPEC_EDITS, SPEC_STORY, TITLE, YES_NO, bind_edit_references
 from seldon.lead2.store.graph import CONTEXT, LINEAGE
-from .dream_map import MAP
+from . import align_prompts
 from .prices import DELIVERY_PRICES
 
 SIZES = {"micro": "Minutes of agent work.", "small": "An hour or two of agent work.",
@@ -19,13 +19,6 @@ MOCKUPS = array(obj(id=TEXT, label=TEXT, means=TEXT, css=TEXT))
 PICK = obj(id={"type": "string"}, reason={"type": "string"})
 DELIVERY = array(obj(outcome=TEXT, stories=REFS))
 ACCESS = array(obj(id=TITLE, need=TEXT, supplier=TITLE, stand_in=TITLE, deferred=YES_NO))
-ALIGN_CHOICES = array(obj(question=TEXT, default=TEXT, recommended_means=TEXT, alternative=TEXT,
-                          alternative_means=TEXT, her_words_quote={"type": "string"},
-                          bet_why=TEXT, would_bet_she_picks_default=YES_NO,
-                          wrong_costly_why=TEXT, wrong_costly=YES_NO))
-ALIGN = obj(aligned=YES_NO, product_name=TEXT, idea_sentence=array({"type": "integer", "minimum": 1}),
-            idea_headline=TITLE, owner_person=TITLE, size=choice(*SIZES), size_reason=TEXT, questions=ALIGN_CHOICES,
-            **{kind: SPEC_EDITS[kind] for kind in ("person", "story", "retire", "link", "unlink")})
 STACK = obj(stack=SPEC_EDITS["design"], questions=QUESTIONS)
 LINKS = "\n".join(f"{kind} → {', '.join(sorted(b for a, b in LINEAGE | CONTEXT if a == kind))}"
                   for kind in sorted({a for a, _ in LINEAGE | CONTEXT}))
@@ -34,24 +27,6 @@ REVIEW = obj(**RETURN_FIELDS, findings=TEXT, unresolved_issue=TITLE, finding_id=
              questions=array(obj(id=TEXT, recommended_id=TEXT, alternative_id=TEXT, **QUESTION_FIELDS)),
              **OPTION_FIELDS)
 TASK = {
-    "LEAD2-ALIGN": """Give the product a short name. Put the number of the sentence that states what the owner
-wants in idea_sentence and leave idea_headline empty. If one sentence cannot express it, give idea_sentence []
-and a short idea_headline using her words. Do not use the opening scene in place of the idea.
-If the owner gives their name, put it in their person node and return its ref in owner_person. Otherwise use "".
-Walk one real job end to end: functions, roles, hosting,
-logins, backup, offline, permission, cost, and the key screen (device, language, direction, accessibility, style).
-Separate the locally deliverable job from the real setup. For hosting, a domain or HTTPS, third-party
-accounts, off-machine backups, or devices not available here, recommend the closest runnable local
-stand-in and a field check after delivery. Where this is a material choice, include an option to set up
-the real infrastructure now, naming what the owner would need to supply. A desire for eventual hosted
-access does not itself mean the owner has a provider or wants setup now.
-Preserve exact values, handoffs, races and recovery. For micro and small dreams, suggest the simplest stack.
-Offer one skippable look question (calm, playful, pro, or an app she loves) unless her words give a vibe.
-Put choices in questions even when assumed. Ask if a wrong guess matters and her words leave doubt.
-Give a one-line why before each yes/no. Quote her exact words when they settle that default, else use "".
-Bakery list: ask who may cancel paid orders. Assume the order she explicitly named for today's pickups.
-Size by builder effort; a shared bakery queue with retries, restart and CSV is small. Honor her chosen size.
-Link brief/replies and people to short story refs, e.g. {"source":"brief","targets":["save"]}.""",
     "LEAD2-STACK": """For medium and larger dreams, recommend a stack with one plain reason per choice.
 Offer alternatives only when the answer changes the build. Incorporate the latest reply.""",
     "LEAD2-SPEC": """Use the fewest stories covering the owner's words; keep connected jobs and recovery together.
@@ -108,7 +83,8 @@ off-machine restore in their field checks with the actual setup required. Do not
 hosted proof. For setup now, surface any missing prerequisite as a concrete owner choice before B.
 Report changed access rows only, or [] to keep them."""
 
-def question(kind, words, current, *, nodes, references, qualification=None, owner_cards=False, **facts):
+def question(kind, words, current, *, nodes, references, qualification=None, owner_cards=False,
+             align_phase="understand", editable_ideas=(), **facts):
     if qualification:
         fields = dict(amendments=array(obj(ref=TEXT, result=TEXT, not_met_if=TEXT)),
                       assumptions=array(obj(ref=TEXT, decision=TEXT)), retire=REFS, owner_answer=TITLE,
@@ -133,21 +109,14 @@ def question(kind, words, current, *, nodes, references, qualification=None, own
                   "and unrelated nodes and links. Change access only for shown field IDs affected by the reply.\n\n"
                   + EDIT_GUIDE)
     else:
-        prompt = TASK[kind]
-        if kind == "LEAD2-STACK":
-            fields = STACK["properties"]
-        elif kind == "LEAD2-ALIGN":
-            fields = ALIGN["properties"]
-            if owner_cards:
-                fields = {**fields, "map": MAP}
-                prompt += ("\nMap the whole dream by role and the ordered moments setup, normal, failure and "
-                           "growth. Use stable IDs from the prior map for the same people, tiles and gaps. "
-                           "Link tiles for real handoffs and shared data. Put missing or uncertain steps in gaps, "
-                           "with a recommended option first and each option's price. Put deliberate exclusions "
-                           "on the outOfScope shelf. Keep each tile short and each concept in one place.")
-            facts["Size choices by agent effort"] = SIZES
-            facts["Numbered sentences from the brief"] = dict(enumerate(idea_sentences(words), 1))
+        if kind == "LEAD2-ALIGN":
+            fields, prompt = align_prompts.framing(align_phase, SIZES, editable_ideas)
+            if align_phase == "understand":
+                facts["Size choices by agent effort"] = SIZES
+        elif kind == "LEAD2-STACK":
+            fields, prompt = STACK["properties"], TASK[kind]
         else:
+            prompt = TASK[kind]
             extra = REVIEW["properties"] if kind == "REVIEW" else {
                 "mock_content": TITLE, "mockups": MOCKUPS,
                 **({"pick": PICK} if "She asked you to choose the look" in facts else {}),
@@ -193,6 +162,9 @@ def render(question):
                 "Use the disposable checkout. Never modify product source, open a visible window or commit.")
         return prompt + "\n\n" + facts, "Read the supplied facts and return one typed decision."
     facts = {**question["facts"]}
-    prompt = "\n\n".join((facts.pop("Owner's words"), question["prompt"], labelled(facts)))
+    opening = facts.pop("Owner's words")
+    if question["renderContext"].get("brownfieldDirection"):
+        opening = "Owner direction for this run (context)\n" + opening
+    prompt = "\n\n".join((opening, question["prompt"], labelled(facts)))
     return prompt, ("Plan in the typed answer. Do not write product code or open desktop windows."
                     " To check a draft saved here, run python -m seldon.shared.frontdoor check-answer <file>.")

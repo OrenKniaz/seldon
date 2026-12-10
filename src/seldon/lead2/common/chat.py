@@ -105,7 +105,10 @@ def state(store, cursor, run, active, submitted=False, full_spec=False):
         more = (" Use state with full_spec=true for the full spec." if item["gate"] in {"scope", "B"} else "")
         if not active and not manually_paused(store):
             result["status"] = "WAITING"
-        result["next"] = f"{RELAY} Use answer with request {cursor.decision}.{more}"
+        from seldon.lead2.planning.alignment import legacy_offer
+
+        result["next"] = ("Use resume to refresh this earlier alignment offer." if legacy_offer(item) else
+                          f"{RELAY} Use answer with request {cursor.decision}.{more}")
     else:
         if active:
             _show_attempt(store, cursor, result, attempts)

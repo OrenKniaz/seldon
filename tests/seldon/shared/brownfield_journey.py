@@ -28,6 +28,9 @@ assert.equal(execFileSync(process.execPath, ['board.cjs'], { encoding: 'utf8' })
 CORRECTION = "Export is just starting. The board must behave exactly as before."
 
 
+from shared.align_fixture import expanding, expansion, understanding
+
+
 def fixture(project):
     (project / "docs").mkdir(parents=True)
     for name, content in {**DOCS, "board.cjs": BOARD, "test_board.cjs": CHECK}.items():
@@ -77,13 +80,15 @@ def journey(tmp_path, monkeypatch):
                 assert facts["Existing project source documents (macro input)"][name]["content"] == content
             assert reading in prompt
         if kind == "LEAD2-ALIGN":
+            if expanding(question):
+                return expansion()
             if facts.get("Earlier replies"):
                 assert CORRECTION in facts["Earlier replies"]
-                return dict(reason="Retain count, start export", aligned=True, product_name="Shift board", size="small", size_reason="Two local commands")
-            return dict(reason="Keep the count and add CSV", aligned=True, product_name="Shift board", size="small", size_reason="Two local commands",
+                return understanding(dict(reason="Retain count, start export", product_name="Shift board", size="small", size_reason="Two local commands"))
+            return understanding(dict(reason="Keep the count and add CSV", product_name="Shift board", size="small", size_reason="Two local commands",
                         person=[dict(ref="staff", role="Staff")],
                         story=[dict(ref="board", story="Open the board and export its count", title="Shift board")],
-                        link=[dict(source=ref, targets=["board"]) for ref in ("brief", "staff")])
+                        link=[dict(source=ref, targets=["board"]) for ref in ("brief", "staff")]))
         if kind == "LEAD2-SPEC":
             assert CORRECTION in facts["Earlier replies"]
             return dict(reason="Extend the existing command set", build_order=[
@@ -146,14 +151,13 @@ def journey(tmp_path, monkeypatch):
 
     first = drive()
     assert first["gate"] == "A"
-    assert reading in first["ask"]["proposal"]
-    assert "docs/WP-1.md" in first["ask"]["proposal"]
+    assert "Keep the count and add CSV" in first["ask"]["proposal"]
     frontdoor.relay_answer(project, first["request"], words=CORRECTION, replyId="correct")
-    for gate in ("A", "B"):
+    for gate, option in (("A", "confirm"), ("A", "review"), ("A", "approve"), ("B", "approve")):
         offer = drive()
         assert offer["gate"] == gate
-        frontdoor.relay_answer(project, offer["request"], replyId=gate, selections=[
-            {"groupId": group["id"], "optionId": group["default"]} for group in offer["ask"]["groups"]])
+        frontdoor.relay_answer(project, offer["request"], replyId=offer["request"], selections=[
+            {"groupId": "round", "optionId": option}])
     assert drive()["gate"] == "C"
     state = frontdoor.state(project)
     checks = list(state["releaseNotes"]["requiredPromises"].values())

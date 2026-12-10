@@ -10,9 +10,10 @@ from .prices import PRICE
 PHASES = ("setup", "normal", "failure", "growth")
 PHASE_LABELS = ("First setup", "A normal day", "When something goes wrong", "Later and growth")
 MAP = obj(
+    surfaces=array(obj(id=TEXT, label=TEXT, outcome=TEXT)),
     roles=array(obj(id=TEXT, label=TEXT)),
     moments=array(obj(id=choice(*PHASES), label=TEXT)),
-    tiles=array(obj(id=TEXT, role=TEXT, moment=TEXT, label=TEXT)),
+    tiles=array(obj(id=TEXT, role=TEXT, moment=TEXT, label=TEXT, surface=TEXT)),
     links=array(obj(id=TEXT, source=TEXT, target=TEXT, label=TEXT)),
     gaps=array(obj(id=TEXT, role=TEXT, moment=TEXT, label=TEXT,
                    options=array(obj(id=TEXT, label=TEXT, price=PRICE)))),
@@ -34,7 +35,8 @@ def normalise(value):
                         for row in _by_id(value[kind]).values()
                         if row["role"].strip() in roles and row["moment"].strip() in moments]
     tiles = {row["id"] for row in placed["tiles"]}
-    return {"roles": list(roles.values()), "moments": [moments[key] for key in PHASES if key in moments],
+    return {"surfaces": list(_by_id(value.get("surfaces", [])).values()),
+            "roles": list(roles.values()), "moments": [moments[key] for key in PHASES if key in moments],
             **placed,
             "links": [{**row, "source": row["source"].strip(), "target": row["target"].strip()}
                       for row in _by_id(value["links"]).values()
@@ -42,12 +44,43 @@ def normalise(value):
             "outOfScope": list(_by_id(value["outOfScope"]).values())}
 
 
-def groups(value):
+def bind(value, references, nodes):
+    mapped = normalise(value)
+    people = {ref: node for ref, node in nodes.items() if node["kind"] == "person"}
+    ids = {role["id"]: references.get(role["id"].lstrip("$"), role["id"]) for role in mapped["roles"]}
+    roles = {ids[role["id"]]: {**role, "id": ids[role["id"]]} for role in mapped["roles"]}
+    for ref, node in people.items():
+        roles.setdefault(ref, {"id": ref, "label": node.get("name") or node["role"]})
+    mapped["roles"] = list(roles.values())
+    for kind in ("tiles", "gaps"):
+        mapped[kind] = [{**row, "role": ids[row["role"]]} for row in mapped[kind]]
+    surfaces = {row["id"] for row in mapped["surfaces"]}
+    walked = {row["role"] for row in mapped["tiles"] if row.get("surface", "").strip() in surfaces}
+    return mapped, [ref for ref in people if ref not in walked]
+
+
+def journeys(mapped):
+    """Group ordered role walks by surface for the chat and status page."""
+    surfaces = {row["id"]: {**row, "roles": []} for row in mapped.get("surfaces", [])}
+    unassigned = {"label": "", "outcome": "", "roles": []}
+    for role in mapped["roles"]:
+        steps = {}
+        for moment in mapped["moments"]:
+            for tile in mapped["tiles"]:
+                if tile["role"] == role["id"] and tile["moment"] == moment["id"]:
+                    ref = tile.get("surface", "").strip()
+                    steps.setdefault(ref if ref in surfaces else "", []).append(tile["label"])
+        for ref, items in (steps or {"": []}).items():
+            surfaces.get(ref, unassigned)["roles"].append({**role, "steps": items})
+    return [*surfaces.values(), *([unassigned] if unassigned["roles"] else [])]
+
+
+def groups(value, *, tiles=True):
     from seldon.lead2.common.chat import group, options
 
-    tiles = [group("tile:" + row["id"], row["label"], options(
+    tile_groups = [group("tile:" + row["id"], row["label"], options(
         ("right", "Right", "Keep this step."), ("wrong", "Wrong, it’s…", "Correct this step."),
-        ("missing", "Missing a step here", "Add the step you describe."))) for row in value["tiles"]]
+        ("missing", "Missing a step here", "Add the step you describe."))) for row in value["tiles"]] if tiles else []
     gaps = []
     for gap in value["gaps"]:
         choices = [{"id": row["id"], "label": row["label"], "means": row["price"]["text"],
@@ -55,7 +88,7 @@ def groups(value):
                    for row in _by_id(gap["options"]).values() if row["id"] != "other"]
         gaps.append(group("gap:" + gap["id"], gap["label"], choices) if choices else
                     {"id": "gap:" + gap["id"], "question": gap["label"], "options": [], "default": "other"})
-    return tiles + gaps
+    return tile_groups + gaps
 
 
 def latest(store):

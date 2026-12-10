@@ -45,7 +45,7 @@ def _frame(state, revision, rounds, reviews, gate="", detail=""):
         activity = ""
     if gate:
         detail = {
-            "A": f"Align · round {rounds}",
+            "A": detail or f"Align · round {rounds}",
             "B": "Approve the plan at B",
             "C": "Try this build and answer in chat",
         }.get(gate, gate)
@@ -206,8 +206,8 @@ def _rows(spec, revision, commit, checker_states=None):
                 group=next(iter(stories), ""),
                 feature=_cell(nodes[ref], "result", "action", "not_met_if"),
                 stories=[
-                    {**_cell(node, "story"), "priority": node.get("priority", "must")}
-                    for node in stories.values()
+                    {"id": key, **_cell(node, "story"), "priority": node.get("priority", "must")}
+                    for key, node in stories.items()
                 ],
                 checks=[
                     _cell(node, "action", "expected") for node in children.values() if node["kind"] == "check"
@@ -225,3 +225,10 @@ def _rows(spec, revision, commit, checker_states=None):
             )
         )
     return rows
+
+
+def story_cards(graph):
+    return [{"id": ref, **_cell(node, "story"), "priority": node.get("priority", "must"),
+             "people": [source for source, target in graph.links
+                        if target == ref and graph.nodes[source]["kind"] == "person"]}
+            for ref, node in graph.nodes.items() if node["kind"] == "story"]

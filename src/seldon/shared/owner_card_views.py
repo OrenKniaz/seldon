@@ -64,7 +64,8 @@ def offer(store, run, request, item):
                            if ref in prices and ref in graph.nodes]
     if kind == "map":
         mapped = clean(ask["map"], store)
-        value["map"] = {**mapped, "grid": dream_map.svg(mapped),
+        scope_label = "Outside this tranche" if subject.get("alignStage") else "Not in this dream"
+        value["map"] = {**mapped, "scopeLabel": scope_label, "grid": dream_map.svg(mapped),
                         "rows": {row["id"]: dream_map.svg(mapped, row["id"]) for row in mapped["roles"]}}
     if kind == "mockups":
         value["previews"] = {key: (f"{PREVIEW}/{run}/{request}/{quote(key, safe='')}"
@@ -89,7 +90,7 @@ def describe(card):
         for row in [*mapped["tiles"], *mapped["gaps"]]:
             lines.append(f"- {roles[row['role']]} · {moments[row['moment']]} · {row['label']}")
         lines.extend(f"- Handoff · {row['label']}" for row in mapped["links"])
-        lines.extend(f"- Not in this dream · {row['label']}" for row in mapped["outOfScope"])
+        lines.extend(f"- {mapped['scopeLabel']} · {row['label']}" for row in mapped["outOfScope"])
     for price in card.get("prices", []):
         lines.append(f"- {price['title']} · {'Estimate · ' if price['estimated'] else ''}{price['text']}")
     return "\n".join(filter(None, lines))

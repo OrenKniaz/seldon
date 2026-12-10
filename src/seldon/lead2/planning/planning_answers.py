@@ -2,9 +2,9 @@
 
 from dataclasses import replace
 
-from seldon.shared import decisions, desktop, rule_hits
+from seldon.shared import decisions, desktop
 from seldon.lead2.common import chat
-from . import brownfield, prompts, release_change, review_options
+from . import alignment, brownfield, release_change, review_options
 from seldon.lead2.store.contracts import PRIORITY, normalise_edits
 from .planning_edits import _add_words, _finish_plan
 from .planning_look import _approve_look
@@ -22,12 +22,13 @@ def _answer(store, spec, user, cursor):
     picked = {c["group"]: c for c in [*ask["retained"], *choices]}
     if gate == "scope" and "change" in subject:
         return release_change.reply(store, spec, cursor, item, reply, words, picked)
+    if gate == "A":
+        return alignment.reply(store, spec, cursor, item, reply, words, picked)
     explicit = picked.get(chat.ROUND, {}).get("optionId") == chat.APPROVE
     review = gate == "Review choices"
     notes = _reply_notes(gate, ask, reply, choices, picked)
-    size = picked.get(chat.SIZE, {}).get("optionId")
-    changes = bool(notes) or size in prompts.SIZES and size != subject.get("size")
-    approve = explicit and (not changes or gate == "A" and not reply.get("words"))
+    changes = bool(notes)
+    approve = explicit and not changes
     effect = "approve" if approve or review else "direct"
     with store.transaction():
         expected = spec.snapshot(revision).parent if gate == "scope" else revision
@@ -73,10 +74,6 @@ def _answer(store, spec, user, cursor):
             "scripted": store.read(cursor.kickoff)["setup"].get("scriptedUser", False),
             "effect": effect,
         }
-        if gate == "A":
-            receipt["size"] = size if size in prompts.SIZES else subject["size"]
-            receipt["choices"] = {key: row for key, row in picked.items() if key.startswith("q")}
-            receipt["changes"] = notes
         if approve and gate == "B":
             receipt["demonstrations"] = [
                 g["id"] for g in ask["groups"] if picked.get(g["id"], {}).get("optionId") == "show"
@@ -163,11 +160,6 @@ def _answer(store, spec, user, cursor):
                         _finish_review(store, revision, reviewed, groups)
                 else:
                     _finish_plan(store, revision, approval, subject.get("plan_answer"))
-            elif gate == "A":
-                event = "approve-small" if receipt["size"] in ("micro", "small") else "approve"
-                advance(store, event, approval, A=approval, leadPlan=None)
-                if event == "approve-small":
-                    rule_hits.hit(store, "stack-size-route", approval, 1, "plan-without-separate-stack", approval)
             else:
                 advance(store, "approve", approval, B=approval)
         else:
@@ -184,8 +176,6 @@ def _reply_notes(gate, ask, reply, choices, picked):
     written = [reply.get("words")]
     for choice in choices:
         text = choice["text"]
-        if gate == "A" and choice["group"].startswith("q") and text:
-            text = f"{choice['question']} {text}"
         written.append(text)
     notes = list(dict.fromkeys(filter(None, written)))
     if gate == "Review choices":

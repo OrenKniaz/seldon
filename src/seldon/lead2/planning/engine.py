@@ -4,6 +4,7 @@ from functools import partial
 
 from seldon.shared import inference, owner_cards
 from seldon.shared.answers import ConsumptionFailure
+from seldon.shared.decisions import Waiting
 from .planner_check import check_context
 from seldon.shared.processes import reconcile_call
 from seldon.shared.questions import AnswerRejected
@@ -11,7 +12,7 @@ from seldon.shared.schema import obj
 from seldon.shared.states import TERMINAL
 from seldon.lead2.common import chat
 from seldon.lead2.common import repeated_work as loop
-from . import brownfield, correction, dream_map, planning_review, prompts, release_change
+from . import align_prompts, alignment, brownfield, correction, planning_review, prompts, release_change
 from seldon.lead2.store.contracts import typed_reply
 from seldon.lead2.store.graph import review_issues
 from .planning_answers import _answer
@@ -38,7 +39,12 @@ def step(store, provider, user):
             handler = planning_review.reply if "review" in item["subject"] else correction.reply
             handler(store, spec, user, cursor.decision, item)
         else:
-            _answer(store, spec, user, cursor)
+            try:
+                _answer(store, spec, user, cursor)
+            except Waiting:
+                if not alignment.legacy_offer(item):
+                    raise
+                alignment.refresh_legacy_offer(store, cursor)
     elif cursor.state == "B":
         _offer_b(store, spec, cursor, provider)
     else:
@@ -71,14 +77,17 @@ def _plan(store, spec, provider, cursor):
     proposal, quoted_replies, refs = planning_facts(snapshot.graph, kickoff)
     size = next((item["size"] for _, _, item in reversed(store.records("approval")) if "size" in item), None)
     facts = {"Earlier replies": quoted_replies, "Owner's chosen size": size}
-    if kind == "LEAD2-ALIGN" and cursor.vision:
-        facts["Previous questions and options"] = store.read(cursor.vision)["answer"]["questions"]
-        if cards and (prior_map := dream_map.latest(store)):
-            facts["Previous dream map"] = prior_map
-            facts["Owner map selections by ID"] = [
-                pick for _, _, row in store.records("user_words") for pick in row.get("selections", [])
-                if pick["groupId"].startswith(("tile:", "gap:"))]
-    elif cursor.leadPlan and kind != "LEAD2-ALIGN":
+    align = alignment.state(store)
+    phase = align.get("phase", "understand")
+    if kind == "LEAD2-ALIGN":
+        facts.update(alignment.facts(align, refs))
+        if cursor.vision and "ambition" not in align:
+            facts["Previous questions and options"] = store.read(cursor.vision)["answer"].get("questions")
+    else:
+        facts["Vision limits still to address"] = align.get("thin")
+        facts["Owner-settled choices"] = alignment.settled(align)
+        facts["Product surfaces"] = align.get("map", {}).get("surfaces")
+    if cursor.leadPlan and kind != "LEAD2-ALIGN":
         plan = store.read(cursor.leadPlan)
         handles = {ref: label for label, ref in refs.items()}
         facts["Proposed build order"] = [
@@ -107,21 +116,23 @@ def _plan(store, spec, provider, cursor):
     else:
         look = _prompt_facts(store, cursor, kind, facts)
         context = check_context(spec, snapshot, refs, requested)
-        consume = partial(_propose, store, spec, snapshot, size=size, context=context, look=look)
+        consume = partial(_propose, store, spec, snapshot, size=size, context=context, look=look, align=align)
     question = prompts.question(kind, kickoff, proposal, owner_cards=cards,
                                 nodes=snapshot.graph.nodes, references=refs,
+                                align_phase=phase,
+                                editable_ideas=[row["id"] for row in align.get("ideas", []) if row["status"] == "editing"],
                                 **{k: v for k, v in facts.items() if v})
     if existing is not None:
         question["facts"]["Owner's words"] = initial["words"]
         question["facts"].update(brownfield.planning_facts(store, existing))
-        question["prompt"] += (
-            "\nThe verbatim existing project documents are the macro input. Treat the planner's reading "
+        question["prompt"] += "\n" + (align_prompts.BROWNFIELD if kind == "LEAD2-ALIGN" else (
+            "The verbatim existing project documents are the macro input. Treat the planner's reading "
             "as context. Apply the owner's explicit corrections and choices. Propose additions and changes "
             "against the current project, cite paths for the basis of decisions, and keep material existing "
             "behavior in linked promises with regression checks, subject to agreed changes."
-        )
+        ))
         if kind == "LEAD2-ALIGN":
-            question["facts"]["Numbered sentences from the brief"] = {}
+            question["renderContext"]["brownfieldDirection"] = True
     cycle = correction.scope(cursor)
     if correction.prepare(store, snapshot.revision, cycle) is True:
         return

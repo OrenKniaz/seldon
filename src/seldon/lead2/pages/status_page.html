@@ -328,6 +328,12 @@ body[data-view=walk] .panels{display:flex;flex-direction:column}
 #dreamMapPanel text{fill:currentColor;font:14px system-ui,sans-serif}
 #dreamMapPanel .map-label{font-weight:650}
 #dreamMapPanel .map-arrow{fill:none;stroke:#b67b2b}
+#understanding{margin:12px 0}
+#understanding summary{cursor:pointer;font-weight:650}
+#understanding h3{font-size:14px;margin:16px 0 5px}
+#understanding p,#understanding li{margin:5px 0;overflow-wrap:anywhere}
+#understanding ol,#understanding ul{padding-inline-start:21px}
+#understanding .role-walk,#understanding .expansion-idea{border-top:1px solid var(--line);padding-top:4px;margin-top:12px}
 </style></head><body>
 <header>
   <div class="brand"><a class="brand-link" href="../"><span class="mark" aria-hidden="true">S</span>seldon</a><a class="all-plans" href="../">← All plans</a><small id="identity"></small></div>
@@ -362,6 +368,7 @@ body[data-view=walk] .panels{display:flex;flex-direction:column}
   <input type="range" class="runbar" id="t" min="0" max="0" value="0" aria-label="Replay position">
   <details class="panel" id="dreamMapPanel" hidden><summary>Dream map</summary>
     <div class="dream-scroll"></div><p class="dream-shelf"></p></details>
+  <details class="panel" id="understanding" hidden><summary></summary><div></div></details>
   <div id="body"></div>
   <div class="legend"><span><i style="background:var(--wire2)"></i>Planned</span><span><i style="background:var(--blue)"></i>Building · checked</span><span><i style="background:var(--gold);box-shadow:0 0 6px var(--glow)"></i>Proven by the walker</span><span><i style="background:var(--red)"></i>Bug found</span><span id="legendHint">Click a feature to open it</span></div>
 </section>
@@ -444,14 +451,21 @@ function rowsAt(i) {
   return memo[i];
 }
 
-function stemsOf(rows) {
+function stemsOf(rows, stories = []) {
   const groups = new Map();
+  for (const story of stories) groups.set(story.id, {id: story.id, name: story.label,
+    priority: prio(story.priority), rows: [], text: story.text});
   for (const row of rows) {
+    if (stories.length && row.stories.length) {
+      for (const story of row.stories) groups.get(story.id)?.rows.push(row);
+      continue;
+    }
     if (!groups.has(row.group)) groups.set(row.group, {id: row.group || "other", name: row.stories[0]?.label || "Other promises",
       priority: prio(row.stories[0]?.priority), rows: [], text: row.stories[0]?.text || ""});
     groups.get(row.group).rows.push(row);
   }
   return [...groups.values()].map(s => {
+    if (!s.rows.length) return {...s, bug: false, live: false, level: 0, proven: 0, pct: 0, draft: true};
     const bug = s.rows.some(r => r.lvl < 0), live = s.rows.some(r => r.lvl === 1 || r.status === "under review");
     const level = bug ? 1 : Math.min(...s.rows.map(r => r.lvl));
     const proven = s.rows.filter(r => r.lvl >= 3).length;
@@ -459,6 +473,8 @@ function stemsOf(rows) {
       need: s.rows.some(r => r.status === "not-verifiable-here")};
   });
 }
+const storiesAt = i => data.stories?.[data.frames[i].revision] || [];
+const stemsAt = i => stemsOf(rowsAt(i), data.frames[i].stage <= 5 ? storiesAt(i) : []);
 
 function attention(frame, i, stems) {
   const out = [];
@@ -498,7 +514,7 @@ function showJourney(frame, m) {
 }
 
 function say(i, m) {
-  const frame = data.frames[i], before = i ? stemsOf(rowsAt(i - 1)) : [];
+  const frame = data.frames[i], before = i ? stemsAt(i - 1) : [];
   const was = new Map(before.flatMap(s => s.rows).map(r => [r.promise, r]));
   const bugs = [], won = [];
   for (const r of m.rows) {
@@ -521,7 +537,7 @@ function stemBadge(s, live, stage) {
     live && stage === 6 ? `<span class="badge blue"><i></i>Building</span>` :
     s.pct === 100 ? `<span class="badge green">Proven</span>` : s.need ? `<span class="badge gold">Needs you</span>` : "";
 }
-const stateOf = s => s.bug ? ["Bug found · fixing", "red"] : s.pct === 100 ? [s.level >= 4 ? "Approved by you" : "Proven by the walker", "gold"] :
+const stateOf = s => s.draft ? ["Story drafted", "grey"] : s.bug ? ["Bug found · fixing", "red"] : s.pct === 100 ? [s.level >= 4 ? "Approved by you" : "Proven by the walker", "gold"] :
   s.level >= 1 ? ["Building", "blue"] : ["Planned", "grey"];
 
 /* ---- small plans: the living map ---- */
@@ -559,10 +575,10 @@ function renderMap(m, frame) {
       if (j === s.level && (s.level === 1 || s.level === 2)) c += " b"; if (j === s.level && isLive) c += " live"; if (j === s.level && s.bug) c += " bad";
       return `<span class="rung ${c}"><i></i><em>${r}</em></span>`;
     }).join("");
-    el.querySelector(".stemhead").innerHTML = `<div class="sh-top"><span class="sname">${esc(s.name)}</span><span class="pct ${s.pct === 100 ? "full" : ""}">${s.pct}% proven <span class="chev">▾</span></span></div>
-      <div class="ladder">${rungs}</div><div class="sh-meta"><span>${s.rows.length} ${s.rows.length === 1 ? "promise" : "promises"} · ${cap(s.priority)}</span>${stemBadge(s, isLive, frame.stage)}</div>`;
+    el.querySelector(".stemhead").innerHTML = `<div class="sh-top"><span class="sname">${esc(s.name)}</span><span class="pct ${s.pct === 100 ? "full" : ""}">${s.draft ? "Story drafted" : s.pct + "% proven"} <span class="chev">▾</span></span></div>
+      ${s.draft ? "" : `<div class="ladder">${rungs}</div><div class="sh-meta"><span>${s.rows.length} ${s.rows.length === 1 ? "promise" : "promises"} · ${cap(s.priority)}</span>${stemBadge(s, isLive, frame.stage)}</div>`}`;
     el.querySelector(".stemhead").setAttribute("aria-expanded", String(open.has(s.id)));
-    el.querySelector(".sinner > div").innerHTML = s.rows.map(r => {
+    el.querySelector(".sinner > div").innerHTML = s.draft ? `<p>${esc(s.text)}</p>` : s.rows.map(r => {
       const mark = r.tone === "red" ? "✗" : r.lvl >= 2 ? "✓" : r.lvl === 1 ? "…" : "○", cls = r.tone === "red" ? "bad" : r.lvl >= 2 ? "ok" : r.lvl === 1 ? "wait" : "";
       const proof = [...r.checks.map((c, j) => [`c:${r.promise}:${j}`, c.label]), ...r.walks.map((c, j) => [`w:${r.promise}:${j}`, "Walk · " + c.label])];
       return `<div class="story t-${r.tone}"><div class="srow"><button type="button" class="stitle" data-node="p:${esc(r.promise)}">${esc(r.feature.label)}</button></div>
@@ -803,14 +819,14 @@ const deviceShot = (row, title = "Walk screenshot", frame = "") => {
   return `<figure class="device"><figcaption>${esc(label)}${esc(row.candidate.slice(0,8))}</figcaption>
     <a href="${url}" target="_blank" rel="noopener"><img src="${url}?image=1" alt="${esc(title)}" loading="lazy"></a></figure>`;
 };
-function findRow(id) { for (const s of stemsOf(rowsAt(+timeline.value))) for (const r of s.rows) if (r.promise === id) return [s, r]; return []; }
+function findRow(id) { for (const s of stemsAt(+timeline.value)) for (const r of s.rows) if (r.promise === id) return [s, r]; return []; }
 function history(pick) {
   const out = []; let last = "";
   data.frames.forEach((f, i) => { const label = pick(i); if (label && label !== last) out.push([i, label]); if (label) last = label; });
   return out;
 }
 function inspect(id) {
-  SEL = id; const [k, a, b] = id.split(":"), i = +timeline.value, stems = stemsOf(rowsAt(i));
+  SEL = id; const [k, a, b] = id.split(":"), i = +timeline.value, stems = stemsAt(i);
   let kind, title, plain = "", state = ["", "grey"], up = "", down = "", hist = [];
   if (proofNodes.has(id)) {
     ({kind, title, plain, state, up = "", down = ""} = proofNodes.get(id));
@@ -829,14 +845,15 @@ function inspect(id) {
     if (fix) down += `<p>Repair in <code>${esc(fix.candidate?.slice(0,8))}</code><br>Cause · ${esc(fix.cause || "Link missing")}<br>
       Modules · ${esc(fix.modules?.join(", ") || "Link missing")}<br>Tests · ${esc(fix.tests?.join(", ") || "Link missing")}</p>`;
   } else if (k === "idea") {
-    kind = "Your idea"; title = ideaLine() || data.idea.label; plain = data.idea.text; state = ["Agreed with you", "gold"];
+    kind = "Your idea"; title = ideaLine() || data.idea.label; plain = data.idea.text;
+    state = data.idea.agreed && data.frames[i].stage >= 2 ? ["Vision locked", "gold"] : ["Vision in progress", "grey"];
     down = stems.map(s => chip("s:" + s.id, "Feature", s.name)).join("");
     hist = history(j => data.frames[j].activity === "Waiting on you" ? "Waiting on you" : ["Your idea", "Aligning the idea", "Agreeing the stack", "Writing the plan", "Reviewing the plan", "Approving the plan", "Building", "Walking", "Your OK"][data.frames[j].stage]);
   } else if (k === "s") {
     const s = stems.find(x => x.id === a); if (!s) return;
     kind = "Feature · " + cap(s.priority); title = s.name; plain = s.text; state = stateOf(s);
     up = chip("idea", "Idea", ideaLine()); down = s.rows.map(r => chip("p:" + r.promise, "Promise", r.feature.label)).join("");
-    hist = history(j => { const f = stemsOf(rowsAt(j)).find(x => x.id === a); return f ? stateOf(f)[0] : ""; });
+    hist = history(j => { const f = stemsAt(j).find(x => x.id === a); return f ? stateOf(f)[0] : ""; });
   } else {
     const [s, r] = findRow(a); if (!r) return;
     state = [r.label, r.tone];
@@ -1174,9 +1191,43 @@ function showWalk() {
   showRelease(proof.notes);
 }
 let isBigNow = false;
+function showUnderstanding(i) {
+  const panel = $("#understanding"), view = data.understanding;
+  panel.hidden = !view || !following || data.frames[i].stage > 5;
+  if (panel.hidden) return;
+  const stories = storiesAt(i);
+  const title = data.idea.agreed ? "Agreed vision" : view.stage === "lock" ? "Vision for lock" :
+    view.phase === "expand" ? "Expand the dream" : "What Seldon understands";
+  panel.querySelector("summary").textContent = title;
+  const list = (heading, items) => items.length ? `<h3>${heading}</h3><ul>${items.map(item =>
+    `<li>${esc(item)}</li>`).join("")}</ul>` : "";
+  const statuses = {proposed: "Proposed", accepted: "Accepted", rejected: "Rejected", editing: "Editing"};
+  const surfaceLabels = new Map(view.surfaces.map(surface => [surface.id, surface.label]));
+  const walk = role => `<section class="role-walk">
+    <h4>${esc(role.label)}</h4>${role.steps.length ? `<ol>${role.steps.map(step => `<li>${esc(step)}</li>`).join("")}</ol>` : ""}
+    <div class="traces">${stories.filter(story => story.people.includes(role.id))
+      .map(story => chip("s:" + story.id, "Story", story.label)).join("")}</div></section>`;
+  const content = `<p><strong>${esc(ideaLine())}</strong></p>${view.surfaces.map(surface => `<section>
+    ${surface.label ? `<h3>${esc(surface.label)}</h3><p>${esc(surface.outcome)}</p>` : ""}
+    ${surface.roles.map(walk).join("")}</section>`).join("")}
+    ${list("Next tranche", view.inScope)}${list("Outside this tranche", view.outOfScope)}
+    ${list("Settled choices", view.settled)}${list("Open questions", view.questions)}${list("Walks to complete", view.missingWalks)}
+    ${view.ideas.length ? '<h3>Expansion ideas</h3>' : ""}${view.ideas.map(idea => `<section class="expansion-idea">
+      <h3>${esc(idea.title)} · ${statuses[idea.status]}</h3>
+      ${surfaceLabels.has(idea.surface?.trim()) ? `<p>${esc(surfaceLabels.get(idea.surface.trim()))}</p>` : ""}
+      <p>${esc(idea.story)}</p><p>${esc(idea.why)}</p>
+      <p>${esc(idea.cost)}</p>${idea.direction ? `<p>Your edit · ${esc(idea.direction)}</p>` : ""}</section>`).join("")}
+    ${list("Still thin", view.thin)}`;
+  if (panel.dataset.content !== content) {
+    if (!panel.dataset.content) panel.open = !data.idea.agreed;
+    panel.querySelector("div").innerHTML = content;
+    panel.dataset.content = content;
+  }
+}
 function render() {
   if (!data) return;
-  const i = +timeline.value, frame = data.frames[i], rows = rowsAt(i), stems = stemsOf(rows), big = isBig(stems);
+  const i = +timeline.value, frame = data.frames[i], rows = rowsAt(i), stems = stemsAt(i);
+  const big = frame.stage > 1 && isBig(stems);
   const m = {stems, rows, attn: attention(frame, i, stems)};
   if (big !== isBigNow) { $("#body").replaceChildren(); $("#body").dataset.sig = ""; isBigNow = big; }
   const idea = data.idea, owner = ownerShort(), pending = frame.stage < 6;
@@ -1189,6 +1240,7 @@ function render() {
   if (walkView) { showWalk(); showTime(data.timeCost); return; }
   showProof();
   if (proofView) return;
+  showUnderstanding(i);
   const dream = $("#dreamMapPanel");
   dream.hidden = !data.dreamMap;
   if (data.dreamMap) {

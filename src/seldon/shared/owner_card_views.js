@@ -145,7 +145,7 @@ function viewMap(mapped) {
   for (const edge of mapped.links) node("p", "↳ " + edge.label, transfers);
   transfers.hidden = !mapped.links.length;
   const scope = node("div", "", body, "shelf");
-  if (mapped.outOfScope.length) node("strong", "Not in this dream", scope, "micro");
+  if (mapped.outOfScope.length) node("strong", mapped.scopeLabel, scope, "micro");
   for (const item of mapped.outOfScope) node("span", item.label, scope, "pill");
 
   function inspect(id) {

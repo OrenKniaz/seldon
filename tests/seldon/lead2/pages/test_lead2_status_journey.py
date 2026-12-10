@@ -25,6 +25,9 @@ from seldon.shared.store import Store
 pytestmark = pytest.mark.fast
 
 
+from shared.align_fixture import approve_alignment, expanding, expansion, understanding
+
+
 @pytest.fixture
 def status_process(tmp_path, monkeypatch):
     monkeypatch.setenv("SELDON_HOME", str(tmp_path / "home"))
@@ -99,27 +102,30 @@ def test_kickoff_page_follows_the_plan_and_keeps_a_replay(tmp_path, monkeypatch,
         if redraw:
             assert "Like Bold with the count first" in question["facts"]["Owner's look reply"]
         if question["kind"] == "LEAD2-ALIGN":
-            answer.update(aligned=True, product_name="Door count", idea_sentence=[3], size="medium", size_reason="Several doors and handoffs",
-                          questions=[dict(question="Who can close the shift?", default="Either lead",
+            if expanding(question):
+                return json.dumps({"answer": expansion()})
+            revised = "The current lead" in question["facts"].get("Earlier replies", "")
+            answer.update(product_name="Door count", idea_headline="I want either door to take over safely.",
+                          size="medium", size_reason="Several doors and handoffs",
+                          questions=[] if revised else [dict(
+                              question="Who can close the shift?", recommended="Either lead",
                               recommended_means="Either lead can close.", alternative="The current lead",
-                              alternative_means="Only the current lead can close.", her_words_quote=" ",
-                              bet_why="Either lead seems likely.", would_bet_she_picks_default=True,
-                              wrong_costly_why="This changes who can close.",
-                              wrong_costly=True),
-                              dict(question="Where should the count be shown?", default="At the top",
-                              recommended_means="Keep it visible above the controls.", alternative="Below the controls",
-                              alternative_means="Show controls before the count.", her_words_quote="",
-                              bet_why="No location was chosen.", would_bet_she_picks_default=True,
-                              wrong_costly_why="Only presentation changes.",
-                              wrong_costly=False)],
-                          owner_person="lead",
-                          person=[{"ref": "recipient", "name": "Jo", "role": "Receives Mara's reports without signing in"},
-                                  {"ref": "lead", "name": "Mara", "role": "Door lead"}],
-                          story=[{"ref": "handoff", "story": "Take over the live count"},
-                                 {"ref": "export", "story": "Download the count"},
-                                 {"ref": "poster", "story": "Print a wall poster"}],
-                          link=[{"source": "brief", "targets": ["handoff", "export", "poster"]},
-                                {"source": "lead", "targets": ["handoff", "export"]}])
+                              alternative_means="Only the current lead can close.")],
+                          in_scope=["Share the live count"], owner_person="p2" if revised else "lead")
+            if not revised:
+                answer.update(
+                    person=[{"ref": "recipient", "name": "Jo", "role": "Receives Mara's reports without signing in"},
+                            {"ref": "lead", "name": "Mara", "role": "Door lead"}],
+                    story=[{"ref": "handoff", "story": "Take over the live count"},
+                           {"ref": "export", "story": "Download the count"},
+                           {"ref": "poster", "story": "Print a wall poster"}],
+                    link=[{"source": "brief", "targets": ["handoff", "export", "poster"]},
+                          {"source": "lead", "targets": ["handoff", "export"]}])
+            mapped = dict(roles=[dict(id="p2" if revised else "lead", label="Door lead")], moments=[],
+                          tiles=[dict(id="count", role="p2" if revised else "lead", moment="normal",
+                                      label="Take over from the other door and read the shared count")],
+                          links=[], gaps=[], outOfScope=[])
+            answer = understanding(answer, mapped=mapped)
         elif question["kind"] == "LEAD2-STACK":
             answer["stack"] = [{"ref": "local", "decision": "Host on the venue laptop",
                                 "reason": "Keep the handoff available on the private Wi-Fi", "words": idea}]
@@ -127,8 +133,7 @@ def test_kickoff_page_follows_the_plan_and_keeps_a_replay(tmp_path, monkeypatch,
             stories = {text: next(line.split("]")[0][1:] for line in
                                   question["facts"]["Current proposal"].splitlines() if text in line)
                        for text in ("Take over the live count", "Download the count", "Print a wall poster")}
-            locked = next(line.split("]")[0][1:] for line in question["facts"]["Current proposal"].splitlines()
-                          if line.startswith("[locked-") and "Keep it visible above the controls." in line)
+            assert any("The current lead" in row for row in question["facts"]["Owner-settled choices"])
             answer.update(
                 story=[dict(ref=ref, story=text, core_job=must,
                             core_job_why="The live count is needed every shift." if must else "Counting still works.",
@@ -144,8 +149,7 @@ def test_kickoff_page_follows_the_plan_and_keeps_a_replay(tmp_path, monkeypatch,
                 walk=[{"ref": "swap", "scenario": "Swap leads while the door is busy",
                        "interruption": "Lose Wi-Fi just before the swap"},
                       {"ref": "csv", "scenario": "Export the closed night", "interruption": "Reopen the report"}],
-                link=[{"source": locked, "targets": [stories["Take over the live count"]]},
-                      {"source": stories["Take over the live count"], "targets": ["count"]},
+                link=[{"source": stories["Take over the live count"], "targets": ["count"]},
                       {"source": "count", "targets": ["ledger", "verify", "swap"]},
                       {"source": stories["Download the count"], "targets": ["download"]},
                       {"source": "download", "targets": ["csv"]}],
@@ -236,7 +240,7 @@ def test_kickoff_page_follows_the_plan_and_keeps_a_replay(tmp_path, monkeypatch,
 
     def reply(group="round", option="approve", extra=()):
         decision = tool("state", run=str(product))["waitingFor"]
-        tool("answer", run=str(product), request=decision["request"], replyId=decision["gate"],
+        tool("answer", run=str(product), request=decision["request"], replyId=decision["request"],
              selections=[{"groupId": group, "optionId": option}, *extra])
 
     with closing(Run.reopen(product, provider, lambda _: frontdoor.read_answer(
@@ -267,7 +271,24 @@ def test_kickoff_page_follows_the_plan_and_keeps_a_replay(tmp_path, monkeypatch,
         assert sidebar_links(linked)[1] == (*other[:2], "page")
         assert "Where should the count be shown?" not in [
             g["question"] for g in tool("state", run=str(product))["waitingFor"]["ask"]["groups"]]
-        reply(extra=[{"groupId": "q1", "optionId": "o2"}])
+        browser = Path(frontdoor.__file__).with_name("kit") / "browser.cjs"
+        subprocess.run(["node", "-e", """
+require(process.argv[1])(process.argv[2], async ({page}) => {
+  await page.setViewportSize({width: 390, height: 844});
+  const panel = page.locator('#understanding');
+  await panel.getByText('What Seldon understands', {exact:true}).waitFor();
+  await panel.getByRole('heading', {name: 'Door count', exact: true}).waitFor();
+  await panel.getByRole('heading', {name: 'Door lead', exact: true}).waitFor();
+  await panel.getByText('Take over from the other door and read the shared count').waitFor();
+  await panel.getByText('Who can close the shift?').waitFor();
+  await panel.getByRole('button', {name: /Take over the live count/}).click();
+  await page.locator('#insp').getByText('Story drafted', {exact:true}).waitFor();
+}).catch(error => { console.error(error); process.exitCode = 1; });
+""", str(browser), page], check=True)
+        reply("q1", "o2")
+        assert run.step() == "ALIGN"
+        assert run.step() == "A"
+        approve_alignment(run, lambda option: reply(option=option))
         run.step()
         run.step()
         stack = read_status()["frames"][-1]
@@ -276,7 +297,6 @@ def test_kickoff_page_follows_the_plan_and_keeps_a_replay(tmp_path, monkeypatch,
         reply()
         run.step()
         run.step()
-        browser = Path(frontdoor.__file__).with_name("kit") / "browser.cjs"
         subprocess.run(["node", "-e", """
 require(process.argv[1])(process.argv[2], async ({page}) => {
   const assert = require('node:assert/strict');
@@ -322,13 +342,12 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
         story = next(ref for ref, row in graph.nodes.items() if row.get("story") == "Take over the live count")
         section = spec.read_slice(story)[1]
         promises = {b for a, b in section.links if a == story and section.nodes[b]["kind"] == "promise"}
-        assert any(a in promises and "Keep it visible above the controls." in section.nodes[b].get("words", "")
-                   for a, b in section.links)
+        assert promises
         offered = read_status()
         frames = offered["frames"]
         assert {0, 1, 3, 4, 5} <= {frame["stage"] for frame in frames}
         assert frames[-1]["activity"] == "Waiting on you" and frames[-1]["detail"] == "Approve the plan at B"
-        assert "Keep it visible above the controls." in tool("state", run=str(product))["waitingFor"]["ask"]["proposal"]
+        assert any("The current lead" in row for row in offered["understanding"]["settled"])
         assert offered["trace"]["0"] == []
         assert any(frame["stage"] == 3 and offered["trace"][str(frame["revision"])] for frame in frames)
         row = next(r for r in offered["trace"][str(frames[-1]["revision"])]
