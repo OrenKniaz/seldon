@@ -98,6 +98,11 @@ def typed_reply(body, schema):
                     "mock_content", "reopenUnderstanding"):
             if key in fields and answer[key] is None:
                 answer[key] = ""
+        if "topics" in fields and isinstance(answer.get("ideas"), list):
+            answer["ideas"] = [{"id": "", **row} if isinstance(row, dict) else row for row in answer["ideas"]]
+        if isinstance(answer.get("map"), dict) and isinstance(answer["map"].get("gaps"), list):
+            answer["map"] = {**answer["map"], "gaps": [
+                {"sameAs": "", **row} if isinstance(row, dict) else row for row in answer["map"]["gaps"]]}
         if "matched_answers" in fields and isinstance(answer.get("questions"), list):
             answer["questions"] = [{"id": "", **row} if isinstance(row, dict) else row
                                    for row in answer["questions"]]

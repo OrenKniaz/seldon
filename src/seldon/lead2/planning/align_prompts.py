@@ -13,8 +13,9 @@ UNDERSTAND = dict(product_name=TEXT, idea_headline=TEXT, owner_person=TITLE,
                   matched_answers=array(obj(question=TEXT, receipt=TEXT)),
                   story=SPEC_STORY,
                   **{kind: SPEC_EDITS[kind] for kind in ("person", "retire", "link", "unlink")})
-IDEA = obj(title=TEXT, story=TEXT, why=TEXT, cost=TEXT, people=REFS, surface=TITLE, revises=TITLE)
-EXPAND = dict(ideas=array(IDEA), thin=REFS, reopenUnderstanding=TITLE)
+IDEA = obj(id=TITLE, title=TEXT, story=TEXT, why=TEXT, cost=TEXT, people=REFS, surface=TITLE, revises=TITLE)
+EXPAND = dict(ideas=array(IDEA), thin=REFS, reopenUnderstanding=TITLE,
+              topics=array(obj(id=TEXT, topic=TEXT, ideaIds=REFS, reason=TITLE)))
 
 STATE_BACK = """First read the whole brief, source materials and owner replies for the scale of the ambition
 and the quality the owner expects. State that ambition in one concrete line that covers the whole product
@@ -58,16 +59,24 @@ Keep the previously accepted expansion stories unless the owner explicitly chang
 Show explicit decisions from the owner's words in settled and rely on the provided recorded choices.
 Ask about your biggest remaining uncertainties about who, what, why or what counts as success. Prefer
 concrete alternatives about the experience, capability, priorities and evidence. Put a question in either
-questions or a role-specific map gap. Give a recommendation first and a practical consequence for each
+questions or a role-specific map gap. Order questions and gaps by importance. If a map gap
+represents a question in questions, set its sameAs to that question ID so only one group is asked.
+Otherwise leave sameAs empty. Give a recommendation first and a practical consequence for each
 option. Give each question a stable q-prefixed ID and reuse it for the same question. Use gap:<id> to refer
 to a map gap. Compare proposed questions with Recorded product answers by meaning. Omit answered questions.
 If you return a question or gap already answered under another ID, identify the new question ID and the
 exact recorded receipt ID in matched_answers so Seldon can suppress it. Leave design mechanics until material.
 Size by builder effort. Honor the owner's chosen size. The owner can confirm or correct this understanding."""
 
-GROW = """Check Newly answered product choices against the confirmed understanding. If an answer contradicts
+GROW = """Check Latest owner direction and Newly answered product choices against the confirmed understanding. If an answer contradicts
 or materially changes who uses the product, its surfaces or scope, put a one-line reason in reopenUnderstanding
 and return no ideas this round. Otherwise use an empty reopenUnderstanding and proceed.
+
+When Latest owner direction names topics to explore, cover every one before adding other ideas.
+List each in topics with a distinct ID and a short topic description. For each topic give the
+IDs of the ideas that cover it, or a one-line reason if you cannot propose or edit a covering idea.
+When the owner asks for a focused round, stay on those topics. A missing item at Lock gets one
+expansion pass: propose or edit ideas for it and leave the decision to the owner.
 
 Use the confirmed ambition, surfaces, user walks, tranche and settled decisions. Work like a product
 cofounder. For each named surface, look for an exceptional outcome: a breakthrough in a user's job, a leap in
@@ -79,10 +88,12 @@ Consider strong near-term improvements and larger moves where warranted. Respect
 and say when a proposal belongs later. For a deliberately small dream, raise quality without inflating scope.
 Routine hygiene and restating existing stories are not expansion. Name any surface where the opportunity is still thin.
 
-Each idea is opt-in. Give it a short title, one observable user story, why it advances the ambition,
+Each idea is opt-in. Put the most important ideas first. Give each a distinct ID, a short title,
+one observable user story, why it advances the ambition,
 and rough work or cost (including a dependency or trade-off where it matters, labeled as an estimate).
 Use the shown person handles for people. Do not reoffer accepted or rejected ideas. For an owner-edited
-idea, return the revised proposal using its exact ID in revises. For new ideas use an empty revises.
+idea, return the revised proposal using its exact ID in revises. Leave passed ideas alone
+unless Latest owner direction requests reviving one, then put that existing ID in revises. For new ideas use an empty revises.
 Keep thin as an honest list of remaining uncertainties, weak spots, or unproven assumptions, especially
 those that would matter if the owner reviews the vision for lock. Do not decide whether to lock."""
 
@@ -92,8 +103,7 @@ input, and Seldon will build its own plan from the resulting vision. Cite source
 the interpretation. Distinguish observed existing evidence from new product scope and future proof."""
 
 
-def framing(phase, sizes, editable):
+def framing(phase, sizes):
     if phase == "understand":
         return {**UNDERSTAND, "size": choice(*sizes)}, STATE_BACK
-    idea = {**IDEA["properties"], "revises": choice("", *editable)}
-    return {**EXPAND, "ideas": array(obj(**idea))}, GROW
+    return EXPAND, GROW

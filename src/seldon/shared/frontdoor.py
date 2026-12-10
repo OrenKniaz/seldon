@@ -26,8 +26,8 @@ RELAY = ("Show the question and options as written, recommendation first, using 
 ROUND_RELAY = ("Show the proposal, change summary, retained choices and defaults. "
                "Present each group separately with Other, the size override and the round decision. "
                "Use your multi-question tool or numbered chat. "
-               "Relay actual group and option IDs with verbatim Other text, or relay the user's own words. "
-               "A displayed default or untouched preselection is not a reply. "
+               "Relay actual IDs with verbatim Other text or the note for a with-note option. "
+               "After reviewing ideas, recommend Pass on the rest when offered. A displayed default is not a reply. "
                "Use a fresh replyId per user turn and reuse it on transport retry; never pick for the user.")
 OTHER = {"label": "Other", "means": "Your own words"}
 

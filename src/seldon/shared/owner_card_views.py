@@ -34,7 +34,9 @@ def offer(store, run, request, item):
     groups = [{"id": g["id"], "question": clean(g["question"], store), "recommended": g["default"],
                "options": [{"id": o["id"], "label": clean(o["label"], store),
                             "means": clean(o["means"], store),
-                            "estimated": o.get("estimated", False)} for o in g["options"]]
+                            "estimated": o.get("estimated", False),
+                            **{key: o[key] for key in ("note", "recommendAfterReview") if key in o}}
+                           for o in g["options"]]
                + ([] if any(o["id"] == "other" for o in g["options"]) else
                   [{"id": "other", "label": "Other", "means": "Your own words"}])} for g in ask["groups"]]
     fields = ("lead2_revision", "plan", "candidate", "walk", "release")

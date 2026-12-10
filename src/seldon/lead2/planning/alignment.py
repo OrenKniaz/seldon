@@ -4,11 +4,16 @@ from dataclasses import replace
 
 from seldon.lead2.common import chat
 from seldon.shared import decisions, rule_hits
+from seldon.shared.answers import Mismatch
 from seldon.shared.states import advance
 
-from . import align_questions, dream_map
+from . import align_expansion, align_questions, dream_map
 
 RECORD = "lead2_alignment"
+CONFIRM_NOTE = "confirm-note"
+APPROVE_NOTE = "approve-note"
+PASS_REST = "pass-rest"
+NEXT_CHOICES = "next-choices"
 
 
 def legacy_offer(item):
@@ -40,7 +45,8 @@ def facts(current, references):
         mapped = {**mapped, "roles": [{**r, "id": handles.get(r["id"], r["id"])} for r in mapped["roles"]]}
         for kind in ("tiles", "gaps"):
             mapped[kind] = [{**r, "role": handles.get(r["role"], r["role"])} for r in mapped[kind]]
-        mapped["gaps"] = [row for row in mapped["gaps"] if "gap:" + row["id"] not in answered]
+        mapped["gaps"] = [row for row in mapped["gaps"]
+                          if "gap:" + row["id"] not in answered and row.get("sameAs") not in answered]
     choices = current.get("choices", {})
     return {
         "Product understanding": ({"ambition": current["ambition"], "walks": mapped,
@@ -52,6 +58,7 @@ def facts(current, references):
         "Owner-settled choices": settled(current),
         "Recorded product answers": choices,
         "Newly answered product choices": {key: choices[key] for key in current.get("newChoices", [])},
+        "Latest owner direction": current.get("newDirection"),
         "Why understanding reopened": current.get("reopenReason"),
         "Open product questions from the previous offer": [
             row for row in current.get("questions", []) if row["id"] not in answered
@@ -77,14 +84,22 @@ def offer(store, snapshot, source, answer, references, chosen_size, current):
         nodes = snapshot.graph.nodes
         mapped, missing = dream_map.bind(answer["map"], references, nodes,
                                          previous=current.get("map", {}), remove=answer.get("remove_map", []))
-        mapped["gaps"] = [row for row in mapped["gaps"] if "gap:" + row["id"] not in answered]
+        questions = align_questions.groups(answer["questions"], current, answered)
+        carried = [row for row in current.get("questions", [])
+                   if row["id"] in current.get("carry", []) and row["id"] not in answered]
+        questions = list({row["id"]: row for row in carried + questions}.values())
+        aliases = align_questions.duplicate_gaps(mapped["gaps"],
+                                                  answered | {row["id"] for row in questions})
+        mapped["gaps"] = [{**row, "sameAs": aliases.get(row["id"], "")}
+                          for row in mapped["gaps"] if "gap:" + row["id"] not in answered
+                          and aliases.get(row["id"]) not in answered]
         ideas = [{**row, "people": list(dict.fromkeys(
             ref for person in row["people"] if (ref := references.get(person, person)) in nodes
         ))} for row in current.get("ideas", [])]
         current = {**current, "phase": phase, "ambition": answer["idea_headline"], "map": mapped,
                    "missingWalks": missing, "ideas": ideas, "build_work": answer.get("build_work", []),
                    "inScope": answer["in_scope"], "settled": answer["settled"],
-                   "questions": align_questions.groups(answer["questions"], current, answered),
+                   "questions": questions,
                    "answered": sorted(answered), "newChoices": [],
                    "size": chosen_size or answer["size"], "sizeReason": answer["size_reason"]}
         if reason := current.pop("reopenReason", ""):
@@ -92,28 +107,47 @@ def offer(store, snapshot, source, answer, references, chosen_size, current):
         else:
             current.update(understandingRevision=snapshot.revision, reopens=0)
     else:
-        if (reason := answer.get("reopenUnderstanding", "").strip()) and current.get("newChoices"):
+        if (reason := answer.get("reopenUnderstanding", "").strip()) and (
+            current.get("newChoices") or current.get("newDirection")
+        ):
             return _reopen(store, snapshot.revision, source, current, reason)
         ideas = {row["id"]: row for row in current.get("ideas", [])}
-        for number, incoming in enumerate(answer["ideas"], 1):
+        idea_ids = align_expansion.known_ideas(current)
+        for number, incoming in enumerate(align_expansion.proposals(answer, current), 1):
             idea = {**incoming}
             revised = idea.pop("revises")
             key = revised or f"idea:{source}-{number}"
+            if handle := idea.pop("id"):
+                idea_ids[handle] = key
+            idea_ids[key] = key
             ideas[key] = {**idea, "id": key, "status": "proposed",
                           "people": list(dict.fromkeys(ref for label in idea["people"]
                               if snapshot.graph.nodes.get(ref := references.get(label.strip().lstrip("$")), {})
                               .get("kind") == "person"))}
-        current = {**current, "ideas": list(ideas.values()), "thin": answer["thin"], "newChoices": []}
+        topics = align_expansion.coverage(answer.get("topics", []), idea_ids)
+        missing = align_expansion.missing(topics)
+        if missing and "coverageRetry" not in answer:
+            raise Mismatch("topics", "\n".join(align_expansion.feedback(topics)))
+        coverage_notes = [f"{row['topic']} · {row['reason'] or 'No covering idea was supplied. Tell us what to explore next.'}"
+                          for row in topics.values() if not row["ideaIds"]]
+        if coverage_notes:
+            summary += "\n\n" + "\n".join(coverage_notes)
+        phase = "lock" if current.get("returnToLock") else "expand"
+        current = {**current, "ideas": list(ideas.values()), "thin": answer["thin"], "newChoices": [],
+                   "newDirection": [], "returnToLock": False, "topics": list(topics.values())}
     store.record(RECORD, current)
     advance(store, "aligned", source, **({"vision": source} if phase == "understand" else {}))
-    _request(store, snapshot.revision, current, phase, summary, ask_size=chosen_size is None)
+    request = _request(store, snapshot.revision, current, phase, summary, ask_size=chosen_size is None)
+    for key in (missing if phase != "understand" else ()):
+        rule_hits.hit(store, "align-topic-coverage", f"{answer['coverageRetry']}/{key}", 2,
+                      "ask-owner", source, request=request)
 
 
 def _reopen(store, revision, source, current, reason):
     # Receipts can create graph revisions during a loop. Count against the
     # understanding revision that was confirmed until the owner intervenes.
     current = {**current, "understandingRevision": current.get("understandingRevision", revision),
-               "reopens": current.get("reopens", 0) + 1, "reopenReason": reason}
+               "reopens": current.get("reopens", 0) + 1, "reopenReason": reason, "returnToLock": False}
     if current["reopens"] >= 3:
         store.record(RECORD, current)
         advance(store, "aligned", source)
@@ -123,9 +157,9 @@ def _reopen(store, revision, source, current, reason):
         advance(store, "reopen-understanding", source)
 
 
-def _request(store, revision, current, stage, summary, *, ask_size=False):
-    from .prompts import SIZES
+def _request(store, revision, current, stage, summary, *, ask_size=False, remaining=None):
     from seldon.shared.owner_cards import enabled_for
+    from .prompts import SIZES
 
     mapped = current["map"]
     groups = list(current["questions"]) if stage == "understand" else []
@@ -134,13 +168,15 @@ def _request(store, revision, current, stage, summary, *, ask_size=False):
         options = ((chat.REVISE, "Revise the understanding", "Update it with the recorded answers."),
                    ("more", "Keep this understanding", "Use the displayed understanding for expansion."))
     elif stage == "understand":
-        groups += dream_map.groups(mapped) if details else dream_map.groups(mapped, tiles=False)
         if ask_size:
             size = current["size"]
             others = ((key, key.capitalize(), why) for key, why in SIZES.items() if key != size)
             groups.append(chat.group(chat.SIZE, "How large is the dream?",
                                      chat.options((size, size.capitalize(), current["sizeReason"]), *others)))
+        # A merged gap stays on the map as context. It has no separate answer control.
+        groups += dream_map.groups(mapped, tiles=bool(details))
         options = (("confirm", "Confirm this understanding", "Use the displayed understanding to explore expansion."),
+                   (CONFIRM_NOTE, "Confirm with a note", "Send direction forward with this confirmation."),
                    (chat.REVISE, "Correct the understanding", "Say what should change using Other."))
         if current.get("missingWalks"):
             options = (("complete-walks", "Complete the missing walks",
@@ -158,12 +194,31 @@ def _request(store, revision, current, stage, summary, *, ask_size=False):
         more = ("more", "Explore more ideas", "Ask for another expansion round.")
         revise = (chat.REVISE, "Revisit the understanding", "Review the ambition and user jobs again.")
         options = ((chat.APPROVE, "Lock this vision at A", "Accept the understanding and the ideas you added."),
+                   (APPROVE_NOTE, "Approve with a note", "Lock the vision and send your note forward."),
                    more, revise) if stage == "lock" else (
                    ("review", "Review the vision for lock", "Review the agreed scope and what is still thin."),
                    more, revise)
-    groups.append(chat.group(chat.ROUND, "How should we continue?", chat.options(*options)))
-    chat.request(store, "A", revision, groups, proposal=_proposal(current),
-                 summary=summary, size=current["size"], alignStage=stage, details=details)
+    answered = align_questions.answered_ids(current)
+    groups = {group["id"]: group for group in groups if group["id"] not in answered}
+    order = (remaining if remaining is not None else
+             list(dict.fromkeys([*current.get("carry", []), *groups])))
+    ordered = [groups[key] for key in order if key in groups]
+    visible, deferred = ordered[:3], [group["id"] for group in ordered[3:]]
+    if deferred:
+        options = ((NEXT_CHOICES, "See the next choices", "Carry the rest to the next card."), *options)
+    if any(group["id"].startswith("idea:") for group in visible):
+        options = (*options, (PASS_REST, "Pass on the rest",
+                              "Recommended after you review ideas. Pass on unticked ideas shown on this card."))
+    actions = chat.options(*options)
+    for option in actions:
+        if option["id"] in {CONFIRM_NOTE, APPROVE_NOTE}:
+            option["note"] = True
+        if option["id"] == PASS_REST:
+            option["recommendAfterReview"] = True
+    return chat.request(store, "A", revision,
+                        [*visible, chat.group(chat.ROUND, "How should we continue?", actions)],
+                        proposal=_proposal(current), summary=summary, size=current["size"], alignStage=stage,
+                        deferred=deferred, details=details)
 
 
 def _proposal(current):
@@ -211,12 +266,21 @@ def reply(store, spec, cursor, item, envelope, words, picked):
         notes.append(picked[chat.SIZE]["text"])
         size = subject["size"]
     ideas = current.get("ideas", [])
+    visible = {group["id"] for group in item["ask"]["groups"]}
+    deferred = subject.get("deferred", [])
+    passed = visible - picked.keys() if action == PASS_REST else set()
     editing = any(
         (option := picked.get(row["id"], {}).get("optionId")) == "other"
-        or row["status"] == "editing" and option != "reject" for row in ideas
+        or row["status"] == "editing" and row["id"] not in passed and option != "reject" for row in ideas
     )
     reviewed = any(row["id"] in picked for row in ideas)
-    lock = stage == "lock" and action == chat.APPROVE and not notes and not editing and not reviewed
+    page = bool(deferred) and (
+        action == NEXT_CHOICES or not editing
+        and action in {"confirm", CONFIRM_NOTE, "review", PASS_REST, chat.APPROVE, APPROVE_NOTE}
+        and (not notes or action in {CONFIRM_NOTE, APPROVE_NOTE})
+    )
+    lock = (stage == "lock" and not page and not editing and not reviewed
+            and (action == APPROVE_NOTE or action == chat.APPROVE and not notes))
     revision = subject["lead2_revision"]
     with store.transaction():
         if store.cursor().decision != ref or spec.snapshot().revision != revision:
@@ -227,19 +291,21 @@ def reply(store, spec, cursor, item, envelope, words, picked):
             "request": ref, "subject": subject, "words": raw, "userWords": raw, "size": size,
             "scripted": store.read(cursor.kickoff)["setup"].get("scriptedUser", False),
             "effect": "approve" if lock else "direct", "choices": choices, "changes": [*notes, *receipts],
+            **({"visionNote": notes} if lock and notes else {}),
         })
         store.cursor(replace(cursor, decision=None, failure=""))
         if envelope.get("partial") and stage != "legacy" and not action and not notes:
             decisions.request(store, "A", subject, ask={**item["ask"], "retained": list(picked.values())})
             return
         edits = []
-        if notes or receipts:
+        if (notes or receipts) and not lock:
             edits.append({"op": "add", "name": "$direction",
                           "node": {"kind": "dream", "words": "\n".join([*notes, *receipts])}})
         if stage in {"expand", "lock"}:
             graph = spec.snapshot(revision).graph
             surfaces = dream_map.surface_ids(current.get("map", {}))
-            ideas = [_decide(row, picked.get(row["id"], {}), raw, words, edits, graph, surfaces)
+            ideas = [{**row, "status": "passed", "ownerReply": raw} if row["id"] in passed else
+                     _decide(row, picked.get(row["id"], {}), raw, words, edits, graph, surfaces)
                      for row in ideas]
         if edits:
             result = spec.apply({"revision": revision, "reason": f"Record the owner's A reply ({approval})",
@@ -249,12 +315,19 @@ def reply(store, spec, cursor, item, envelope, words, picked):
                      for row in ideas]
         current = {**current, "choices": {**current.get("choices", {}), **keyed}, "ideas": ideas,
                    "answered": list(dict.fromkeys([*current.get("answered", []), *choices])),
-                   "newChoices": [*current.get("newChoices", []), *keyed]}
-        if stage == "reopen":
+                   "newChoices": [*current.get("newChoices", []), *keyed],
+                   "newDirection": list(dict.fromkeys([*current.get("newDirection", []), *notes])),
+                   "carry": deferred, "size": size}
+        if page:
+            store.record(RECORD, current)
+            _request(store, revision, current, stage, item["ask"]["delta"],
+                     ask_size=chat.SIZE in deferred, remaining=deferred)
+        elif stage == "reopen":
             keep = action == "more" and not notes
             if keep:
                 current.pop("reopenReason", None)
                 current["newChoices"] = []
+                current["newDirection"] = []
             store.record(RECORD, {**current, "phase": "expand" if keep else "understand", "reopens": 0})
             advance(store, "revise", approval)
         elif lock:
@@ -264,14 +337,18 @@ def reply(store, spec, cursor, item, envelope, words, picked):
             advance(store, event, approval, A=approval, leadPlan=None)
             if event == "approve-small":
                 rule_hits.hit(store, "stack-size-route", approval, 1, "plan-without-separate-stack", approval)
-        elif stage in {"expand", "lock"} and action in {"review", chat.APPROVE, None} and not notes and not editing:
+        elif stage in {"expand", "lock"} and action in {
+            "review", PASS_REST, chat.APPROVE, APPROVE_NOTE, None
+        } and (not notes or action == APPROVE_NOTE) and not editing:
             store.record(RECORD, current)
             _request(store, revision, current, "lock", "Review the vision and what is still thin")
         else:
-            phase = ("expand" if stage == "understand" and action == "confirm" and not notes
-                     or stage in {"expand", "lock"} and (action == "more" or not notes and action != chat.REVISE)
-                     else "understand")
-            store.record(RECORD, {**current, "phase": phase})
+            expand = (stage == "understand" and (action == CONFIRM_NOTE or action == "confirm" and not notes)
+                      or stage in {"expand", "lock"} and action != chat.REVISE)
+            direction = current["newDirection"] if expand else []
+            store.record(RECORD, {**current, "phase": "expand" if expand else "understand",
+                                  "newDirection": direction,
+                                  "returnToLock": expand and stage == "lock" and (bool(notes) or editing)})
             advance(store, "revise", approval)
 
 

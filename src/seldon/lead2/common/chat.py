@@ -262,7 +262,14 @@ def read_reply(store, user, ref, item):
         if words is not None and (not isinstance(words, str) or not words.strip()):
             raise ValueError("Use the person's nonempty words.")
         if reply.get("selections"):
-            picked = decisions.picked_options(ask["groups"], reply["selections"])
+            picked = decisions.picked_options(ask["groups"], reply["selections"],
+                                              drop_unknown=bool(item["subject"].get("alignStage")))
+            if not picked:
+                if not words:
+                    store.record("user_words", {**reply, "words": "", "origin": item["origin"],
+                                                "effect": "ignored"})
+                    raise decisions.Waiting()
+                picked = {ROUND: {"optionId": "other", "text": words}}
         elif words:
             picked = {ROUND: {"optionId": "other", "text": words}}
         else:

@@ -12,7 +12,7 @@ from seldon.shared.schema import obj
 from seldon.shared.states import TERMINAL
 from seldon.lead2.common import chat
 from seldon.lead2.common import repeated_work as loop
-from . import align_prompts, alignment, brownfield, correction, planning_review, prompts, release_change
+from . import align_expansion, align_prompts, alignment, brownfield, correction, planning_review, prompts, release_change
 from seldon.lead2.store.contracts import typed_reply
 from seldon.lead2.store.graph import review_issues
 from .planning_answers import _answer
@@ -85,6 +85,8 @@ def _plan(store, spec, provider, cursor):
         if cursor.vision and "ambition" not in align:
             facts["Previous questions and options"] = store.read(cursor.vision)["answer"].get("questions")
     else:
+        if cursor.A and (note := store.read(cursor.A).get("visionNote")):
+            facts["Owner direction at Vision Lock"] = note
         facts["Vision limits still to address"] = align.get("thin")
         facts["Owner-settled choices"] = alignment.settled(align)
         facts["Product surfaces"] = align.get("map", {}).get("surfaces")
@@ -116,12 +118,12 @@ def _plan(store, spec, provider, cursor):
         consume = partial(release_change.propose, store, spec, snapshot, context=context)
     else:
         look = _prompt_facts(store, cursor, kind, facts)
-        context = check_context(spec, snapshot, refs, requested, align)
+        context = check_context(spec, snapshot, refs, requested, align if kind == "LEAD2-ALIGN" else
+                                {"map": align.get("map", {})})
         consume = partial(_propose, store, spec, snapshot, size=size, context=context, look=look, align=align)
     question = prompts.question(kind, kickoff, proposal, owner_cards=cards,
                                 nodes=snapshot.graph.nodes, references=refs,
                                 align_phase=phase,
-                                editable_ideas=[row["id"] for row in align.get("ideas", []) if row["status"] == "editing"],
                                 **{k: v for k, v in facts.items() if v})
     if existing is not None:
         question["facts"]["Owner's words"] = initial["words"]
@@ -155,13 +157,23 @@ def _plan(store, spec, provider, cursor):
         consume(source, answer)
         correction.accepted(store, cycle, source, answer, correction.pending(store, cycle))
 
+    def repair(original, reason, draft, attempt, field):
+        request, apply = correction.question(store, snapshot.revision, cycle, original, reason, draft,
+                                             attempt, field, track=field != "topics")
+        if field == "topics":
+            rows = align_expansion.proposals(draft, align)
+            ids = align_expansion.known_ideas(align) | {row["id"]: row["id"] for row in rows if row["id"]}
+            issues = align_expansion.missing(align_expansion.coverage(draft["topics"], ids))
+            apply = align_expansion.retry(store, attempt, draft, issues, apply)
+        return request, apply
+
     try:
         inference.call(
             store,
             provider,
             question,
             normalise=typed_reply,
-            repair=partial(correction.question, store, snapshot.revision, cycle),
+            repair=repair, retry_fields=("topics",),
             consume=accept,
         )
     except (AnswerRejected, ConsumptionFailure) as error:

@@ -79,13 +79,14 @@ def bound(store, item):
 def normalise(store, item, payload):
     ask, gate = item["ask"], item["gate"]
     selections = payload["selections"]
-    picked = decisions.picked_options(ask["groups"], selections)
+    picked = decisions.picked_options(ask["groups"], selections,
+                                      drop_unknown=bool(item["subject"].get("alignStage")))
     words = payload.get("words")
     if gate == "A" and "map" in ask:
         groups = {group["id"]: group for group in ask["groups"]}
         notes = []
         for key, pick in picked.items():
-            if key.startswith(("tile:", "gap:")) and pick["optionId"] != "right":
+            if key.startswith("tile:") and pick["optionId"] != "right":
                 group = groups[key]
                 option = next((option for option in group["options"] if option["id"] == pick["optionId"]), {})
                 label = option.get("label", "Other")
@@ -93,7 +94,7 @@ def normalise(store, item, payload):
                 notes.append(f"{key} · {group['question']} · {label} · {text}")
         if notes:
             return {**payload, "words": "\n".join(filter(None, [words, *notes]))}
-        if not words and all(key.startswith("tile:") and pick["optionId"] == "right"
+        if picked and not words and all(key.startswith("tile:") and pick["optionId"] == "right"
                              for key, pick in picked.items()):
             return {**payload, "partial": True}
     if gate in {"C", "Walk decision"}:

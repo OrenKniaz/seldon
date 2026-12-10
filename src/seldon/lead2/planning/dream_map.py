@@ -19,7 +19,7 @@ MAP = obj(
     moments=array(obj(id=choice(*PHASES), label=TEXT)),
     tiles=array(obj(id=TEXT, role=TEXT, moment=TEXT, label=TEXT, surface=TEXT)),
     links=array(obj(id=TEXT, source=TEXT, target=TEXT, label=TEXT)),
-    gaps=array(obj(id=TEXT, role=TEXT, moment=TEXT, label=TEXT,
+    gaps=array(obj(id=TEXT, role=TEXT, moment=TEXT, label=TEXT, sameAs={"type": "string"},
                    options=array(obj(id=TEXT, label=TEXT, price=PRICE)))),
     outOfScope=array(obj(id=TEXT, label=TEXT)),
 )
@@ -117,12 +117,14 @@ def groups(value, *, tiles=True):
         ("missing", "Missing a step here", "Add the step you describe."))) for row in value["tiles"]] if tiles else []
     gaps = []
     for gap in value["gaps"]:
+        if gap.get("sameAs"):
+            continue
         choices = [{"id": row["id"], "label": row["label"], "means": row["price"]["text"],
                     "estimated": row["price"]["estimated"]}
                    for row in _by_id(gap["options"]).values() if row["id"] != "other"]
         gaps.append(group("gap:" + gap["id"], gap["label"], choices) if choices else
                     {"id": "gap:" + gap["id"], "question": gap["label"], "options": [], "default": "other"})
-    return tile_groups + gaps
+    return gaps + tile_groups
 
 
 def latest(store):

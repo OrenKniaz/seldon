@@ -51,7 +51,7 @@ def completed_call(store, after, kind, candidate):
 
 def call(store, provider, question, check=lambda answer: None, retries=2, binding=None,
          consume=lambda source, answer: None, field="answer", retained=None, normalise=None, completed=None,
-         repair=None):
+         repair=None, retry_fields=()):
     kickoff = store.read(store.cursor().kickoff)
     setup = kickoff["setup"]
     from .model_settings import effective
@@ -234,7 +234,8 @@ def call(store, provider, question, check=lambda answer: None, retries=2, bindin
                 + (str(error) if isinstance(error, ValueError) else
                    f"unexpected {type(error).__name__} while turning this field into records. "
                    "Send this field using the supplied handles and facts; if it repeats, pause for a Seldon fix."))
-            exact = fresh and isinstance(error, Mismatch) and correction is None and session
+            exact = (fresh and isinstance(error, Mismatch) and correction is None
+                     and (session or failed_field in retry_fields))
             disabled = {name.strip() for name in os.getenv("SELDON_OFF", "").split(",")}
             fallback = normalise is None and correction is None and not walk and "answerRepair" not in disabled
             with store.transaction():

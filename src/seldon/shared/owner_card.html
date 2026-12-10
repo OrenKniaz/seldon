@@ -239,6 +239,7 @@ textarea,select { display:block; width:100%; background:var(--sd-inset); color:v
 
   function picks(groups, parent) {
     const selected = new Map();
+    const recommendations = [];
     for (const group of groups) {
       const field = node("fieldset", "", parent);
       node("legend", group.question, field);
@@ -251,17 +252,25 @@ textarea,select { display:block; width:100%; background:var(--sd-inset); color:v
         const radio = node("input", "", label);
         radio.type = "radio";
         radio.name = group.id;
-        label.append(" " + o.label + (o.id === group.recommended ? " · Recommended" : ""));
+        label.append(" " + o.label);
+        const recommendation = node("span", " · Recommended", label);
+        recommendations.push({node: recommendation, group, option: o});
+        recommendation.hidden = o.id !== group.recommended;
         if (price(o)) node("small", " — " + price(o), label, "note");
         radio.addEventListener("change", () => {
-          selected.set(group.id, { groupId: group.id, optionId: o.id, input });
-          other.hidden = o.id !== "other";
+          selected.set(group.id, { groupId: group.id, optionId: o.id, input, note: o.note });
+          other.hidden = o.id !== "other" && !o.note;
+          const reviewed = [...selected.keys()].some(id => id.startsWith("idea:"));
+          for (const {node, group, option} of recommendations) {
+            const preferred = reviewed && group.options.find(item => item.recommendAfterReview);
+            node.hidden = option.id !== (preferred?.id || group.recommended);
+          }
         });
       }
       field.append(other);
     }
-    return () => [...selected.values()].map(({ input, ...pick }) =>
-      pick.optionId === "other" ? { ...pick, text: input.value } : pick);
+    return () => [...selected.values()].map(({ input, note, ...pick }) =>
+      pick.optionId === "other" || note ? { ...pick, text: input.value } : pick);
   }
 
   function explicit(group, option, text) {
@@ -302,7 +311,7 @@ textarea,select { display:block; width:100%; background:var(--sd-inset); color:v
             fix.disabled = !marked.size && !boxes.some(b => b.checked);
           });
           (boxes[0] || fix).focus();
-        } else if (["revise", "change", "other"].includes(option.id)) {
+        } else if (option.note || ["revise", "change", "other"].includes(option.id)) {
           editorFor(editor, option.means || "Describe what should change.", send);
         } else send();
       }, option.id === group.recommended);

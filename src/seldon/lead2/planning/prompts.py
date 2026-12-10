@@ -85,7 +85,7 @@ hosted proof. For setup now, surface any missing prerequisite as a concrete owne
 Report changed access rows only, or [] to keep them."""
 
 def question(kind, words, current, *, nodes, references, qualification=None, owner_cards=False,
-             align_phase="understand", editable_ideas=(), **facts):
+             align_phase="understand", **facts):
     if qualification:
         fields = dict(amendments=array(obj(ref=TEXT, result=TEXT, not_met_if=TEXT)),
                       assumptions=array(obj(ref=TEXT, decision=TEXT)), retire=REFS, owner_answer=TITLE,
@@ -111,7 +111,7 @@ def question(kind, words, current, *, nodes, references, qualification=None, own
                   + EDIT_GUIDE)
     else:
         if kind == "LEAD2-ALIGN":
-            fields, prompt = align_prompts.framing(align_phase, SIZES, editable_ideas)
+            fields, prompt = align_prompts.framing(align_phase, SIZES)
             if align_phase == "understand":
                 facts["Size choices by agent effort"] = SIZES
         elif kind == "LEAD2-STACK":

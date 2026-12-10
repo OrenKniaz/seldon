@@ -112,9 +112,11 @@ def _addresses(draft) -> dict[str, dict[str, int | None]]:
     return addresses
 
 
-def question(store, revision, cycle, original, reason, draft, attempt, field):
-    failed(store, cycle, attempt, field, reason, draft)
-    issues = prepare(store, revision, cycle)
+def question(store, revision, cycle, original, reason, draft, attempt, field, *, track=True):
+    issues = {}
+    if track:
+        failed(store, cycle, attempt, field, reason, draft)
+        issues = prepare(store, revision, cycle)
     addresses = _addresses(draft)
     fields = original["schema"]["properties"]["answer"]["properties"]
     operations = []
