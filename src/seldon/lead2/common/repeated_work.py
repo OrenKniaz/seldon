@@ -35,7 +35,14 @@ def history(store, scope, ids, *, work=None, after=None):
 
 
 def exhausted_counts(store, scope, ids):
-    return {key: count for key, tries in history(store, scope, ids, work=False).items()
+    after = {}
+    for ref, _, row in store.records(rule_hits.RESOLUTION):
+        directed = {key for key, action in row["items"].items() if action == "send-owner-direction"}
+        if not directed or not store.read(row["receipt"])["words"].strip():
+            continue
+        if _same_scope(store.read(row["request"])["subject"]["loop_scope"], scope):
+            after.update(dict.fromkeys(directed, int(ref[1:])))
+    return {key: count for key, tries in history(store, scope, ids, work=False, after=after).items()
             if (count := sum(row["attempted"] for row in tries)) >= ROUTE_AFTER}
 
 
@@ -166,7 +173,7 @@ def reply(store, spec, user, ref, item, apply):
             return None, "", None
         raw = store.record("user_words", {**response, "words": words, "origin": item["origin"]})
         action = ("pause" if choice == "pause" else "carry-unverified"
-                  if choice == "report" or "check_target" in subject else "send-owner-direction")
+                  if choice == "report" else "send-owner-direction")
         rule_hits.resolve(store, ref, raw, dict.fromkeys(subject["loop_issues"], action))
         if choice == "pause":
             chat.set_paused(store, True)

@@ -109,6 +109,7 @@ def _plan(store, spec, provider, cursor):
         context = check_context(spec, snapshot, refs, requested)
         consume = partial(_propose, store, spec, snapshot, size=size, context=context, look=look)
     question = prompts.question(kind, kickoff, proposal, owner_cards=cards,
+                                nodes=snapshot.graph.nodes, references=refs,
                                 **{k: v for k, v in facts.items() if v})
     if existing is not None:
         question["facts"]["Owner's words"] = initial["words"]

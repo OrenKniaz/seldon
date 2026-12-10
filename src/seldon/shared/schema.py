@@ -60,6 +60,8 @@ def validation_errors(value, contract, path="answer"):
     elif kind == "array":
         if len(value) < contract.get("minItems", 0):
             errors.append(f"{path}: too few items")
+        if "maxItems" in contract and len(value) > contract["maxItems"]:
+            errors.append(f"{path}: too many items")
         for index, child in enumerate(value):
             errors += validation_errors(child, contract["items"], f"{path}[{index}]")
     elif kind == "string":

@@ -135,8 +135,10 @@ def question(store, revision, cycle, original, reason, draft, attempt, field):
         "Leave all other records and links alone. If a fix cannot be made, omit the bad record and "
         "explain in correction_note. Otherwise leave correction_note empty."
     )
-    prompt, facts = loop.brief(store, cycle, issues, prompt,
-                               {"Owner's words": "", "Rejected draft addresses": shown})
+    facts = {"Owner's words": "", "Rejected draft addresses": shown}
+    if direction := original["facts"].get("Owner correction direction"):
+        facts["Owner correction direction"] = direction
+    prompt, facts = loop.brief(store, cycle, issues, prompt, facts)
     request = {**original, "prompt": prompt, "schema": schema, "renderContext": {"lead2": True}, "facts": facts}
     return request, lambda patch: _apply(draft, addresses, patch)
 

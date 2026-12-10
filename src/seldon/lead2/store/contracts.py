@@ -54,12 +54,42 @@ BATCH_SCHEMA = obj(
 )
 """References are stable IDs or batch-local $names. Amend supplies the full node of the same kind."""
 
+def bind_edit_references(fields, nodes, references):
+    """Bind fields whose references must already exist when the planner is called."""
+    editable = [label for label, ref in references.items()
+                if nodes[ref]["kind"] != "dream" and "owner_choice" not in nodes[ref]]
+    promises = [label for label, ref in references.items() if nodes[ref]["kind"] == "promise"]
+    fields = dict(fields)
+    for field, key, labels in (("retire", None, editable), ("option_retire", "ref", editable),
+                               ("replaces", "source", promises), ("option_replaces", "source", promises)):
+        if field not in fields:
+            continue
+        if not labels:
+            fields[field] = {**array({"type": "null"}), "maxItems": 0}
+            continue
+        ref = choice(*labels)
+        fields[field] = array(obj(**{**fields[field]["items"]["properties"], key: ref}) if key else ref)
+    return fields
+
+
+def _reference(value):
+    return value.strip().lstrip("$") if isinstance(value, str) else value
+
+
 def typed_reply(body, schema):
     answer = body.get("answer", body) if isinstance(body, dict) else body
     if isinstance(answer, dict):
         fields = schema["properties"]["answer"]["properties"]
         answer = {key: answer.get(key, []) if field.get("type") == "array" else answer.get(key)
                   for key, field in fields.items()}
+        if isinstance(answer.get("retire"), list):
+            refs = [_reference(value) for value in answer["retire"]]
+            if all(isinstance(ref, str) for ref in refs):
+                answer["retire"] = list(dict.fromkeys(refs))
+        for field, key in (("option_retire", "ref"), ("replaces", "source"), ("option_replaces", "source")):
+            if isinstance(answer.get(field), list):
+                answer[field] = [{**row, key: _reference(row[key])} if isinstance(row, dict) and key in row else row
+                                 for row in answer[field]]
         for row in answer.get("story", []) if isinstance(answer.get("story"), list) else ():
             if isinstance(row, dict) and row.get("core_job") is True:
                 row.update(nice=False, nice_why="")
@@ -88,7 +118,7 @@ def normalise_edits(graph, answer, references, *, prefix=""):
     from .graph import CONTEXT, LINEAGE, PROOF
 
     def resolve(label):
-        name = label.strip().lstrip("$")
+        name = _reference(label)
         return references.get(name, "$" + prefix + name) if name else "$"
 
     if "amendments" in answer:

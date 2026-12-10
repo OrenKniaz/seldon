@@ -5,7 +5,7 @@ import re
 from seldon.shared.questions import labelled
 from seldon.shared.schema import REFS, TEXT, array, choice, obj
 from seldon.lead2.common.repeated_work import RETURN_FIELDS
-from seldon.lead2.store.contracts import OPTION_FIELDS, SPEC_EDITS, SPEC_STORY, TITLE, YES_NO
+from seldon.lead2.store.contracts import OPTION_FIELDS, SPEC_EDITS, SPEC_STORY, TITLE, YES_NO, bind_edit_references
 from seldon.lead2.store.graph import CONTEXT, LINEAGE
 from .dream_map import MAP
 from .prices import DELIVERY_PRICES
@@ -108,7 +108,7 @@ off-machine restore in their field checks with the actual setup required. Do not
 hosted proof. For setup now, surface any missing prerequisite as a concrete owner choice before B.
 Report changed access rows only, or [] to keep them."""
 
-def question(kind, words, current, *, qualification=None, owner_cards=False, **facts):
+def question(kind, words, current, *, nodes, references, qualification=None, owner_cards=False, **facts):
     if qualification:
         fields = dict(amendments=array(obj(ref=TEXT, result=TEXT, not_met_if=TEXT)),
                       assumptions=array(obj(ref=TEXT, decision=TEXT)), retire=REFS, owner_answer=TITLE,
@@ -163,6 +163,7 @@ def question(kind, words, current, *, qualification=None, owner_cards=False, **f
         if owner_cards:
             prompt += ("\nGive each owner option a concrete consequence in its means field. "
                        "Explicitly label any forecast in means as an estimate.")
+    fields = bind_edit_references(fields, nodes, references)
     return {"kind": kind, "execution": {}, "schema": obj(answer=obj(reason=TEXT, **fields)),
             "renderContext": {"lead2": True},
             "prompt": prompt,

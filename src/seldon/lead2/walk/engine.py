@@ -66,10 +66,10 @@ def step(store, spec, provider, user):
 
 def _check_reply(store, spec, user, address, item):
     def apply(choice, words, raw, subject):
-        if choice in {"report", "other"}:
-            issues = subject["loop_issues"] if not words else dict.fromkeys(subject["loop_issues"], words)
+        if choice == "report":
+            issues = dict.fromkeys(subject["loop_issues"], words) if words else subject["loop_issues"]
             loop.defer(store, subject["loop_scope"], raw, issues)
-        elif choice in {"retry", "other"} and words:
+        elif words:
             store.record("lead2_check_direction", {"target": subject["check_target"], "words": words})
     return loop.reply(store, spec, user, address, item, apply)
 

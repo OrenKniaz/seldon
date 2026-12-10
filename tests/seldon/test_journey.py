@@ -954,7 +954,9 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
             if loose_answer:
                 default = next(line.split("]")[0][1:] for line in proposal.splitlines()
                                if "Show the outstanding claim" in line and '"kind":"design"' in line)
-                edits.append({"op": "retire", "id": default})
+                retire_ids = q["schema"]["properties"]["answer"]["properties"]["retire"]["items"].get("enum")
+                if retire_ids is None or default in retire_ids:
+                    edits.append({"op": "retire", "id": default})
             answer = dict(reason="Exercise the original restart constraint", build_order=[], questions=[],
                           findings="The walk misses a tablet restart while the claim is still out.",
                           unresolved_issue="Link the pickup queue to the export." if loose_answer else "",
@@ -1435,6 +1437,112 @@ def test_spec_correction_addresses_journey(tmp_path, monkeypatch, unknown):
         assert addresses["story"] == list(draft_stories)
         assert addresses["build_order"] == ["build_order:1"]
         assert all(body not in json.dumps(addresses) for body in (*draft_stories.values(), absent))
+    finally:
+        run.close()
+
+
+@pytest.mark.fast
+def test_fresh_lead_owner_direction_retries_typed_corrections(tmp_path):
+    """A direction retries three times if needed, and a typed retire can repair the draft."""
+    from seldon.lead2.planning.engine import UnusableAnswer
+    from seldon.lead2.store import SpecStore
+    from seldon.shared import frontdoor
+    from seldon.shared.decisions import Waiting
+    from seldon.shared.schema import validation_errors
+
+    old_story = "Write daily totals on paper"
+    new_story = "See today's total on the inventory screen"
+    prose = "Retire the earlier paper-total story because the screen replaces it."
+    first_direction = "Keep trying to make the screen the main workflow."
+    final_direction = "Remove the paper story and link the screen story to my brief."
+    failed_drafts = 0
+
+    class Planner:
+        def invoke(self, question, _):
+            nonlocal failed_drafts
+            facts = question["facts"]
+            direction = facts.get("Owner correction direction")
+            kind = question["kind"]
+            if question["execution"]["session"]:
+                assert direction == final_direction
+                fields = question["schema"]["properties"]["answer"]["properties"]
+                operations = fields["changes"]["items"]["anyOf"]
+                retire = next(op for op in operations if op["properties"]["field"]["enum"] == ["retire"])
+                # Model a provider which can emit only schema-valid values.
+                candidate = dict(field="retire", id="", value=prose)
+                if validation_errors(candidate, retire):
+                    candidate["value"], = retire["properties"]["value"]["anyOf"][0]["enum"]
+                answer = dict(changes=[dict(field="link", id="link:2", value=None), candidate], correction_note="")
+            elif kind == "LEAD2-ALIGN":
+                initial = old_story not in facts["Current proposal"]
+                answer = dict(reason="Plan the daily inventory total", aligned=not initial,
+                              product_name="Inventory", size="small", size_reason="One workflow",
+                              idea_headline="See the daily inventory total",
+                              story=[dict(ref="paper" if initial else "screen",
+                                          story=old_story if initial else new_story)],
+                              link=[dict(source="brief", targets=["paper" if initial else "screen"])])
+                if not initial and direction != final_direction:
+                    failed_drafts += 1
+                    answer["story"][0]["story"] = None
+                elif not initial:
+                    answer["link"].append(dict(source="brief", targets=["missing-story"]))
+            elif kind == "LEAD2-SPEC":
+                answer = dict(reason="Deliver the screen", build_order=[dict(outcome=new_story, stories=["s1"])])
+            elif kind == "LEAD2-REQUIRED-PROOF":
+                return json.dumps(dict(required=list(facts["Promises"]))), "inventory-checker"
+            else:
+                assert kind == "REVIEW"
+                answer = dict(reason="Review the inventory flow", findings="The inventory screen is the plan.")
+            return json.dumps({"answer": answer}), "inventory-planner"
+
+    product = tmp_path / "product"
+    planner = Planner()
+    run = Run(product, tmp_path / "workers", "See the daily inventory total.", {"scriptedUser": True},
+              planner, None)
+
+    def reply(words=None):
+        offer = frontdoor.state(product)["waitingFor"]
+        if words is not None:
+            run.user = lambda _: dict(request=offer["request"], replyId=offer["request"], words=words)
+        else:
+            run.user = lambda _: dict(request=offer["request"], replyId=offer["request"], selections=[
+                dict(groupId=group["id"], optionId=group["default"]) for group in offer["ask"]["groups"]
+            ])
+        return offer
+
+    def repeated():
+        for _ in range(2):
+            with pytest.raises(UnusableAnswer):
+                run.step()
+        with pytest.raises(Waiting):
+            run.step()
+        offer = frontdoor.state(product)["waitingFor"]
+        assert offer["gate"] == "Repeated work"
+        return offer
+
+    try:
+        assert run.step() == "A"
+        reply("Revise the paper workflow into a screen.")
+        assert run.step() == "ALIGN"
+        first = repeated()
+        assert failed_drafts == 3
+        reply(first_direction)
+        assert run.step() == "ALIGN"
+        run.close()
+        run = Run.reopen(product, planner, None)
+        second = repeated()
+        assert failed_drafts == 6 and second["request"] != first["request"]
+        assert "Attempt 6" in second["ask"]["proposal"]
+        reply(final_direction)
+        assert run.step() == "ALIGN"
+        assert run.step() == "A"
+        stories = {node["story"] for node in SpecStore(run.store).snapshot().graph.nodes.values()
+                   if node["kind"] == "story"}
+        assert stories == {new_story}
+        reply()
+        assert run.step() == "L2-SPEC"
+        assert run.step() == "L2-REVIEW"
+        assert run.step() == "B"
     finally:
         run.close()
 
