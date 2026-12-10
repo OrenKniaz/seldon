@@ -10,6 +10,7 @@ import uuid
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, fields
 from functools import lru_cache
+from pathlib import Path
 from typing import get_args, get_origin, get_type_hints
 
 
@@ -90,9 +91,19 @@ def decoded(body, model):
     return result
 
 
+def side(project):
+    return Path(str(Path(project).resolve()) + ".seldon")
+
+
+def state_path(project):
+    external = side(project) / "state.sqlite3"
+    return external if external.is_file() else Path(project) / ".seldon/state.sqlite3"
+
+
 class Store:
-    def __init__(self, project, *, readonly=False):
-        self.root = project / ".seldon"
+    def __init__(self, project, *, readonly=False, external=False):
+        self.project = Path(project)
+        self.root = side(project) if external else state_path(project).parent
         self._local = threading.local()
         if readonly:
             uri = (self.root / "state.sqlite3").resolve().as_uri()

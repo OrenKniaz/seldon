@@ -66,7 +66,7 @@ def _explore(store, provider, work, view, focus, retry_ids, delivery):
     workspace = next((row["workspace"] for _, _, row in reversed(store.records("lead2_hunt_workspace"))
                       if row["target"] == target and Path(row["workspace"]).is_dir()), None)
     if not workspace:
-        workspace = gitwork.admit(store.root.parent, store.cursor().scratch, view())
+        workspace = gitwork.admit(store.project, store.cursor().scratch, view())
         store.record("lead2_hunt_workspace", {**work, "workspace": workspace})
     from .lean_proof import approved_nodes
 
@@ -116,7 +116,7 @@ def attach(store, provider, walk, prior=None):
     evidence.mkdir(parents=True, exist_ok=True)
     work = dict(target=target, candidate=candidate, revision=revision, evidence=str(evidence))
     delivery = store.read(store.read(target)["delivery"])
-    view = cache(lambda: hunt_replay.view_commit(store.root.parent, candidate, delivery))
+    view = cache(lambda: hunt_replay.view_commit(store.project, candidate, delivery))
     prior_hunt = recorded(store, prior) if prior else None
     previous = [(ref, row) for ref, _, row in store.records("lead2_hunt_finding") if row["revision"] == revision]
     limits = loop.limits(store, revision)
@@ -138,7 +138,7 @@ def attach(store, provider, walk, prior=None):
     if prior_hunt and prior_hunt["revision"] == revision:
         before = store.read(prior)["candidate"]
         focus = {"Affected user journeys": delivery.get("shared_journeys", ["unknown"]),
-                 "Product diff": gitwork.git(store.root.parent, "diff", "--no-ext-diff", "--no-textconv",
+                 "Product diff": gitwork.git(store.project, "diff", "--no-ext-diff", "--no-textconv",
                                             before, candidate, "--"),
                  "Earlier findings": {ref: row["reason"] for ref, row in previous
                                       if ref in prior_ids - exhausted},

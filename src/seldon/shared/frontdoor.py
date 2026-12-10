@@ -12,12 +12,12 @@ from functools import wraps
 from pathlib import Path
 from typing import Literal, NotRequired, TypedDict
 
-from . import decisions, providers
+from . import decisions, gitwork, providers
 from .decisions import Waiting
 from seldon.lead2.common import chat
 from .run import Run
 from .states import TERMINAL
-from .store import Store
+from .store import Store, side, state_path
 
 
 RELAY = ("Show the question and options as written, recommendation first, using your own ask-user tool "
@@ -42,14 +42,10 @@ class Refusal(ValueError):
     """A caller can fix this with the named next action."""
 
 
-def side(run):
-    return Path(str(Path(run).resolve()) + ".seldon")
-
-
 @contextmanager
 def opened(run, *, readonly=False):
     project = Path(run).resolve()
-    if not (project / ".seldon/state.sqlite3").is_file():
+    if not state_path(project).is_file():
         raise Refusal("Unknown folder; start a run first")
     store = Store(project, readonly=readonly)
     try:
@@ -200,11 +196,24 @@ def display(run, value=None):
     return value
 
 
-def start_run(dream: str, folder: str, *, setup=None, cards=False, plan_transport=None):
-    """Start a new run from the user's dream in a new product folder."""
+def start_run(dream: str, folder: str, *, existing=False, setup=None, cards=False, plan_transport=None):
+    """Start a dream in a new folder or an explicitly selected Git working tree."""
     project = Path(folder).resolve()
-    if project.exists():
-        raise Refusal("Folder exists; choose a new folder")
+    candidate = None
+    if existing:
+        if state_path(project).is_file():
+            raise Refusal("This folder already has a Seldon run. Use state or resume.")
+        try:
+            if project.is_dir() and Path(gitwork.git(project, "rev-parse", "--show-toplevel")).resolve() == project:
+                candidate = gitwork.git(project, "rev-parse", "--verify", "HEAD^{commit}")
+        except RuntimeError:
+            pass
+        if not candidate:
+            raise Refusal("Choose the root of an existing Git working tree with a commit.")
+    elif project.exists():
+        raise Refusal("Folder exists. Choose a new folder, or explicitly select this Git project as existing.")
+    elif not dream.strip():
+        raise Refusal("Provide the owner's dream for the new folder.")
     root = side(project)
     for name in ("calls", "evidence", "temp"):
         (root / name).mkdir(parents=True, exist_ok=True)
@@ -215,7 +224,7 @@ def start_run(dream: str, folder: str, *, setup=None, cards=False, plan_transpor
         facts["planTransport"] = plan_transport
     if cards:
         facts.update(ownerCards=True, ownerCardsStartedAt=time.time())
-    loop = Run(project, root / "workers", dream, facts, None, None)
+    loop = Run(project, root / "workers", dream, facts, None, None, existing_candidate=candidate)
     configure = setup is None or facts.get("providerCatalog") is not None
     try:
         if configure:
@@ -399,9 +408,11 @@ def server(setup=None):
     tool(pause)
 
     @tool
-    def start(dream: str, folder: str):
-        """Start a new run from the user's dream in a new product folder."""
-        return start_run(dream, folder, setup=setup, cards=bool(views))
+    def start(folder: str, dream: str = "", existing: bool = False):
+        """Start in a new folder. Set existing only when the owner chooses an existing Git project.
+        Build captures the working tree, including any nonignored changes, on the current branch.
+        """
+        return start_run(dream, folder, existing=existing, setup=setup, cards=bool(views))
 
     @tool
     def answer(run: str, request: str, words: str | None = None,

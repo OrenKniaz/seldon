@@ -61,13 +61,16 @@ def mock_cards(scratch, decision, approved):
          "image": image, "approved": True}] if approved else [])
 
 
-def stage_mock(scratch, workspace):
+def stage_mock(scratch, workspace, *, external=False):
     """Copy the approved mock and its phone screenshot beside the build; return the builder's line."""
     scratch, area = Path(scratch), workspace / ".seldon"
     if not (scratch / MOCK).is_file():
         return ""
     if not (scratch / SHOT).is_file():
         capture_mock(scratch / MOCK)
+    if external:
+        return (f"Build the UI to the approved mock at {scratch / MOCK}. Match its layout, colours and type."
+                + (f" Phone screenshot: {scratch / SHOT}." if (scratch / SHOT).is_file() else ""))
     (area / MOCK).parent.mkdir(parents=True, exist_ok=True)
     (area / ".gitignore").write_text("*\n", encoding="utf-8")
     staged = []

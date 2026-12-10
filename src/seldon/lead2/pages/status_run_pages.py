@@ -5,7 +5,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from secrets import token_urlsafe
 
-from seldon.shared.store import Store, encode
+from seldon.shared.store import Store, state_path, encode
 from seldon.lead2.walk import preview
 from .status_home import Home, read_summary, status_template
 from .status_read import status
@@ -79,7 +79,7 @@ class RunPages:
         return run
 
     def projection(self, run, project):
-        info = (project / ".seldon/state.sqlite3").stat()
+        info = state_path(project).stat()
         identity = (info.st_dev, info.st_ino, info.st_ctime_ns if os.name == "nt" else None)
         projection = self.opened.pop(run, None)
         if projection is None or identity != projection.identity:

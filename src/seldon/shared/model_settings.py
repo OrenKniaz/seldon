@@ -3,7 +3,7 @@
 import json
 from dataclasses import replace
 
-from . import card_run, provider_catalog
+from . import card_run, copilot, provider_catalog
 from .decisions import Waiting
 
 GATE = "Model setup"
@@ -26,15 +26,24 @@ def effective(store, setup):
             match = value["planner"] if role == "reviewer" else None
             independent = ("fresh cross-provider call" if match and match["provider"] != choice["provider"] else
                            "fresh same-provider call" if match else "same-provider")
-            value[role] = {**prior, **choice, "independence": independent,
+            default = labels[ROLES[family][0]]
+            # Confirming the configured Fusion family keeps its role-specific tier defaults.
+            configured = (choice["provider"] == prior.get("provider") == default.get("provider") == "copilot"
+                          and choice["model"] == default["model"]
+                          and copilot.fusion(choice["model"]) and copilot.fusion(prior["model"]))
+            effective_choice = {**choice, "model": prior["model"]} if configured else choice
+            value[role] = {**prior, **effective_choice, "independence": independent,
                            "version": rows[-1][2].get("versions", {}).get(choice["provider"])}
     return value
 
 
 def _valid(choice, catalog):
     provider = catalog.get(choice.get("provider"), {})
-    return (provider.get("installed") and provider.get("signedIn") and
-            choice.get("effort") in provider["models"].get(choice.get("model"), ()))
+    model = choice.get("model", "")
+    fusion = (choice.get("provider") == "copilot"
+              and (model == "fusion" or model in {"fusion:efficiency", "fusion:balance", "fusion:intelligence"}))
+    return (provider.get("installed") and provider.get("signedIn")
+            and (fusion or choice.get("effort") in provider["models"].get(model, ())))
 
 
 def _choices(store):

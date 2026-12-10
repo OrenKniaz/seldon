@@ -22,13 +22,31 @@ def executable(node):
     return [binary] if binary else None
 
 
+def fusion(model):
+    return model == "fusion" or model.startswith("fusion:")
+
+
+def tier(model):
+    return model.partition(":")[2] or None
+
+
 def command(setup, config, folder, worker, session, images):
     # The full question arrives on stdin. Windows command lines have a 32K limit.
     line = [*setup["copilotCommand"], "--output-format", "json", "-C", str(config["cwd"]),
             "--yolo", "--no-ask-user",
-            "--no-custom-instructions", "--disable-builtin-mcps", "--disable-mcp-server", "seldon",
-            "--sync-session=off", "--model", config["model"], "--reasoning-effort", config["effort"],
+            "--disable-builtin-mcps", "--disable-mcp-server", "seldon", "--sync-session=off",
             "--deny-tool", "shell(gh:*)", "--deny-tool", "shell(git push)"]
+    if not config.get("projectRules"):
+        line.append("--no-custom-instructions")
+    if config.get("inspectProject"):
+        line += ["--available-tools", "view", "grep", "glob"]
+    model = config["model"]
+    if fusion(model):
+        line += ["--model", "fusion"]
+        if preference := tier(model):
+            line += ["--auto-tier", preference]
+    else:
+        line += ["--model", model, "--reasoning-effort", config["effort"]]
     if session:
         line += ["--resume", session]
     else:
@@ -100,6 +118,16 @@ def pause_reason(status, message):
 
 def billing(output):
     return next((event.get("usage") for event in events(output) if event.get("type") == "result"), None)
+
+
+def routed_model(output):
+    model = None
+    for event in events(output):
+        if event.get("type") == "assistant.usage":
+            data = event.get("data", {})
+            if data.get("model") and not data.get("parentToolCallId"):
+                model = data["model"]
+    return model
 
 
 def usage(output):

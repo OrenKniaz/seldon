@@ -52,8 +52,8 @@ def build(store, candidate):
         if raw["candidate"] != candidate:
             continue
         if suite := raw.get("suite"):
-            return gitwork.git(store.root.parent, "archive", "--format=zip", suite, binary=True)
-        archive = BytesIO(gitwork.git(store.root.parent, "archive", "--format=zip", candidate, binary=True))
+            return gitwork.git(store.project, "archive", "--format=zip", suite, binary=True)
+        archive = BytesIO(gitwork.git(store.project, "archive", "--format=zip", candidate, binary=True))
         if "results" in raw:
             scripts = {value["name"]: value["content"] for row in observations(store, read_walk(store, ref, raw)).values()
                        if isinstance(value := saved_script(store, row), dict)}

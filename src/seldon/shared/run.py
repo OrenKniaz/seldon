@@ -15,16 +15,20 @@ class Run:
             return object.__new__(FreshRun)
         return object.__new__(cls)
 
-    def __init__(self, project, scratch, dream, setup, provider, user):
+    def __init__(self, project, scratch, dream, setup, provider, user, *, existing_candidate=None):
         self.project = Path(project)
-        self.project.mkdir()
+        if existing_candidate is None:
+            self.project.mkdir()
         Path(scratch).mkdir()
-        self.store = Store(self.project)
+        self.store = Store(self.project, external=existing_candidate is not None)
         self._lease = self.store.claim_controller()
         self.provider, self.user = provider, user
-        candidate = gitwork.init(self.project)
+        candidate = existing_candidate or gitwork.init(self.project)
         with self.store.transaction():
-            kickoff = self.store.record("kickoff", {"words": dream, "setup": setup, "mode": LEAD2_MODE})
+            facts = {"words": dream, "setup": setup, "mode": LEAD2_MODE}
+            if existing_candidate:
+                facts["existingBase"] = existing_candidate
+            kickoff = self.store.record("kickoff", facts)
             self.store.cursor(RunRow(kickoff=kickoff, scratch=str(Path(scratch).resolve()), candidate=candidate))
             advance(self.store, "start", kickoff)
 

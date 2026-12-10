@@ -42,8 +42,10 @@ def main():
     commands.add_parser("resume").add_argument("run")
     commands.add_parser("state", help="show run state and its read-only status page").add_argument("run")
     start = commands.add_parser("start")
-    start.add_argument("dream")
+    start.add_argument("dream", nargs="?", default="", help="Dream, or optional direction for an existing project")
     start.add_argument("--folder", required=True)
+    start.add_argument("--existing", action="store_true",
+                       help="Use the existing Git tree. Build captures nonignored changes on its current branch.")
     answer = commands.add_parser("answer")
     answer.add_argument("run")
     answer.add_argument("choice")
@@ -63,7 +65,7 @@ def main():
     elif args.command in {"start", "state", "answer", "models", "resume"}:
         try:
             if args.command == "start":
-                value = start_run(args.dream, args.folder, plan_transport="cli")
+                value = start_run(args.dream, args.folder, existing=args.existing, plan_transport="cli")
             elif args.command == "state":
                 value = display(args.run)
             elif args.command == "resume":

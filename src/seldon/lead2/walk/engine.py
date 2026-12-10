@@ -85,7 +85,7 @@ def _walk(store, snapshot, provider, target, request):
     if prior and (hunt := bug_hunt.recorded(store, request["prior"])):
         prior = {**prior, "notes": [*prior["notes"], *hunt["notes"]]}
     candidate = last["candidate"]
-    if not gitwork.has_commit(store.root.parent, candidate):
+    if not gitwork.has_commit(store.project, candidate):
         chat.pause_run(store, f"Build {candidate} is unavailable. Restore its Git objects, then resume.")
     return lean_proof.walk(store, snapshot, provider, target, request, last, stories, plan, prior)
 
@@ -175,7 +175,7 @@ def release_proposal(store, run, notes):
         lines += ["", "### Dropped from this delivery by the owner"]
         lines.extend(f"- {key} — {check}" for key, check in exclusions.items())
     lines.extend(promise_sections(notes["changes"]))
-    if (run.get("launch") or run.get("guide_text")) and (base := registered_links(store.root.parent).get("statusPage")):
+    if (run.get("launch") or run.get("guide_text")) and (base := registered_links(store.project).get("statusPage")):
         lines += ["", f"[Open the build and walk]({base}walk) · [Follow the proof]({base}proof)"]
     for section, title in RELEASE_SECTIONS.items():
         items = [row for row in notes["items"] if row["section"] == section

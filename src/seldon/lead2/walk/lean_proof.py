@@ -53,7 +53,7 @@ def _call(store, provider, work, schema, brief, facts, tool, consume):
     question = build_brief.question(CORE, schema, brief, Candidate=candidate, **facts)
     question["execution"] = dict(walk=work["workspace"], evidence=work["evidence"],
                                  checkerTarget=target)
-    question["execution"]["planTool"] = dict(project=str(store.root.parent), revision=work["revision"],
+    question["execution"]["planTool"] = dict(project=str(store.project), revision=work["revision"],
                                              candidate=candidate, checker=tool)
     work_marks.attach(store, question, work["revision"], facts["Required promises"])
     return inference.call(store, provider, recovered or question, completed=completed, consume=consume,
@@ -65,7 +65,7 @@ def _core_name(ref):
 
 
 def walk(store, snapshot, provider, target, request, last, stories, plan, prior):
-    project = store.root.parent
+    project = store.project
     candidate = last["candidate"]
     revision = snapshot.revision
     stamp = dict(target=target, candidate=candidate, revision=revision)

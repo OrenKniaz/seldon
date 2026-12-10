@@ -47,6 +47,14 @@ def test_fresh_lead_replay_process_journey(tmp_path, monkeypatch, runner, scenar
 
 
 @pytest.mark.fast
+def test_fresh_lead_brownfield_keeps_project_sources_and_reaches_c(tmp_path, monkeypatch):
+    """A repository's original docs drive planning, and its working behavior survives a delivery."""
+    from shared.brownfield_journey import journey
+
+    journey(tmp_path, monkeypatch)
+
+
+@pytest.mark.fast
 @pytest.mark.parametrize("case", ["good", "fault", "sequence-missing", "sequence-policy", "sequence-error",
                                   "receipt-pass-limit", "receipt-fail-limit",
                                   "unreachable", "related", "repair-other",
@@ -438,7 +446,7 @@ def test_fresh_lead_native_liveness_journey(tmp_path, monkeypatch):
 
 
 @pytest.mark.fast
-@pytest.mark.parametrize("first", ["bad-schema", "normalise", "auth", "quota", "denied"])
+@pytest.mark.parametrize("first", ["bad-schema", "normalise", "auth", "quota", "denied", "fusion", "fusion-default"])
 def test_fresh_lead_copilot_recovers_on_the_same_session(tmp_path, monkeypatch, first):
     """A native-shaped Copilot process resumes the same question without losing the run.
 
@@ -463,6 +471,14 @@ thread = flag("--resume" if resuming else "--session-id")
 stdin = sys.stdin.read()
 assert "x" * 35000 in stdin and "Required JSON schema" in stdin
 assert Path(flag("-C")) == Path.cwd()
+if first in {"fusion", "fusion-default"}:
+    assert flag("--model") == "fusion" and "--reasoning-effort" not in sys.argv
+    if first == "fusion":
+        assert flag("--auto-tier") == "intelligence"
+    else:
+        assert "--auto-tier" not in sys.argv
+else:
+    assert flag("--model") == "gpt-6.1-sol" and flag("--reasoning-effort") == "high"
 record = Path("copilot-session")
 if resuming:
     assert record.read_text() == thread
@@ -488,7 +504,7 @@ if first == "bad-schema":
         send("assistant.message", content='{"outcome": 23}')
         sys.exit(0)
     assert "answer.outcome: expected string" in stdin
-send("assistant.usage", inputTokens=12, outputTokens=4, cacheReadTokens=3)
+send("assistant.usage", model="gpt-6.1-terra", inputTokens=12, outputTokens=4, cacheReadTokens=3)
 final = '{"outcome": "done"}'
 if first == "normalise":
     assert not resuming
@@ -498,6 +514,10 @@ print(json.dumps({"type": "result", "sessionId": thread, "exitCode": 0, "usage":
 """,
         encoding="utf-8",
     )
+    monkeypatch.delenv("SELDON_COPILOT_MODEL", raising=False)
+    monkeypatch.delenv("SELDON_PROVIDER_BUILDER", raising=False)
+    model = {"fusion": "fusion:intelligence", "fusion-default": "fusion"}.get(first, "gpt-6.1-sol")
+    monkeypatch.setenv("SELDON_COPILOT_BUILD_MODEL", model)
     setup = {"providers": providers.roles("copilot"), "copilotCommand": [sys.executable, str(native), first]}
     if first == "normalise":
         command = setup.pop("copilotCommand")
@@ -531,7 +551,11 @@ print(json.dumps({"type": "result", "sessionId": thread, "exitCode": 0, "usage":
         [success] = [row for _, _, row in run.store.records("lead2_call_metric") if row.get("usage")]
         assert success["usage"] == {"fresh_input_tokens": 9, "cached_input_tokens": 3, "output_tokens": 4}
         folder = Path(run.store.records("call_started")[-1][2]["folder"])
-        assert json.loads((folder / "result.json").read_bytes())["nativeUsage"] == {"premiumRequests": 1}
+        receipt = json.loads((folder / "result.json").read_bytes())
+        assert receipt["nativeUsage"] == {"premiumRequests": 1}
+        if first in {"fusion", "fusion-default"}:
+            assert receipt["autoTier"] == ("intelligence" if first == "fusion" else None)
+            assert receipt["routedModel"] == "gpt-6.1-terra"
         replies = [row for _, _, row in run.store.records("provider_reply")]
         if first == "bad-schema":
             first_reply, corrected = replies

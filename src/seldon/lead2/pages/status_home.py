@@ -10,7 +10,7 @@ from pathlib import Path
 from string import Template
 from time import time
 
-from seldon.shared.store import Store, encode
+from seldon.shared.store import Store, state_path, encode
 from .status_common import HOME_STAGES
 from .status_summary import HomeSummary, last_activity, summary
 
@@ -28,7 +28,7 @@ def status_template(name):
 
 
 def read_summary(project):
-    when = last_activity(project / ".seldon/state.sqlite3")
+    when = last_activity(state_path(project))
     with closing(Store(project, readonly=True)) as store, store.db:
         store.db.execute("BEGIN")
         return summary(store, when)
@@ -133,7 +133,7 @@ class Home:
     @staticmethod
     def _saved_summary(folder, body):
         plan = HomeSummary(**json.loads(body))
-        return plan if (Path(folder) / ".seldon/state.sqlite3").is_file() else replace(plan, chip="Missing")
+        return plan if state_path(folder).is_file() else replace(plan, chip="Missing")
 
     def render(self, page):
         active = []

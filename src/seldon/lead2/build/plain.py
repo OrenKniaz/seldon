@@ -7,6 +7,7 @@ from seldon.lead2.common import chat, repeated_work as loop, work_marks
 from seldon.lead2.common.delivery_plan import _deliveries
 from seldon.lead2.common.views import _details
 from seldon.lead2.planning.release_change import approved_change, owner_words
+from seldon.lead2.planning import brownfield
 from seldon.shared import desktop, gitwork, inference, rule_hits
 from seldon.shared.schema import choice, obj
 from . import build_brief, environment, items
@@ -58,7 +59,7 @@ def step(store, spec, provider, user):
     snapshot = spec.snapshot()
     revision = snapshot.revision
     last = store.read(cursor.leadReturn) if cursor.leadReturn else {}
-    if not gitwork.has_commit(store.root.parent, cursor.candidate):
+    if not gitwork.has_commit(store.project, cursor.candidate):
         chat.pause_run(store, f"Build {cursor.candidate} is unavailable. Restore its Git objects and resume.")
     session, recovered = _recover(store, spec, last, _returned, _normalise)
     if recovered:
@@ -84,11 +85,12 @@ def step(store, spec, provider, user):
         if blocker in due:
             return _ask(store, revision, last, len(history[blocker]))
 
-    workspace = Path(last.get("workspace") or Path(cursor.scratch) / "builder")
+    existing = brownfield.latest(store)
+    workspace = store.project if existing else Path(last.get("workspace") or Path(cursor.scratch) / "builder")
     if not workspace.exists():
-        gitwork.git(store.root.parent, "worktree", "add", "--detach", str(workspace), cursor.candidate)
+        gitwork.git(store.project, "worktree", "add", "--detach", str(workspace), cursor.candidate)
         session = None
-    elif gitwork.git(workspace, "rev-parse", "HEAD") != cursor.candidate:
+    elif not existing and gitwork.git(workspace, "rev-parse", "HEAD") != cursor.candidate:
         gitwork.checkout(workspace, cursor.candidate)
     session = None if fresh else session
     continuation = bool(session and same_scope)
@@ -118,7 +120,9 @@ def step(store, spec, provider, user):
              if node["kind"] in ("check", "walk") and ref not in held}
     if tests:
         facts["Test these yourself before you return done"] = tests
-    if store.records("lead2_approved_mock") and (look := desktop.stage_mock(cursor.scratch, workspace)):
+    if store.records("lead2_approved_mock") and (look := desktop.stage_mock(
+        cursor.scratch, workspace, external=bool(existing)
+    )):
         facts["Approved look"] = look
     references = items.catalog(graph) | repair_ids
     facts["Plan references"] = {key: value for key, value in references.items() if key not in held}
@@ -134,8 +138,16 @@ def step(store, spec, provider, user):
         facts["Owner's direction"] = direction["words"]
     kickoff = store.read(cursor.kickoff)["words"]
     accepted_words = [row["words"] for row in graph.nodes.values() if row["kind"] == "dream"]
-    words = list(dict.fromkeys([kickoff, *accepted_words]))
+    words = list(dict.fromkeys(filter(None, [kickoff, *accepted_words])))
     prompt = "\n\n".join([*words, GUIDE + (TESTS if "Test these yourself before you return done" in facts else "")])
+    if existing:
+        facts["Existing project documents"] = brownfield.citations(existing)
+        prompt += (
+            "\nWork in this existing project. Read and follow its AGENTS.md and applicable project rules. "
+            "Use its charter, plan and work packages, keep existing behavior unless the owner agreed to change it, "
+            "and update the project's plan documents with each delivery as its rules require. "
+            "Use the project's tools and tests. Keep secrets and generated files out of Git."
+        )
     if repairs:
         prompt += "\nFix the supplied QA findings. Keep the rest of the product working."
     question = build_brief.question("WORK", WORK, prompt, **facts)
@@ -145,6 +157,8 @@ def step(store, spec, provider, user):
         cwd=str(workspace), lead=cursor.B, session=session, revision=revision, feedback=repairs,
         continued=continuation, repairIds=repair_ids, planIds=sorted(references.keys() | held),
         evidence=str(Path(cursor.scratch) / "build-evidence"))
+    if existing:
+        question["execution"]["projectRules"] = True
     work_marks.attach(store, question, revision, facts["Plan references"])
     inference.call(store, provider, question, normalise=_normalise,
                    consume=lambda ref, answer: _returned(store, spec, ref, answer))

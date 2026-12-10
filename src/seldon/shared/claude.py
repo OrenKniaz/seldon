@@ -29,6 +29,8 @@ def command(setup, config, folder, worker, session, images):
         line += ["--strict-mcp-config", "--setting-sources", "", "--disable-slash-commands",
                  "--mcp-config", encode({"mcpServers": {"plan": server}}),
                  "--allowedTools", "mcp__plan__*"]
+    elif config.get("projectRules"):
+        line += ["--strict-mcp-config", "--setting-sources", "project,local", "--disable-slash-commands"]
     elif not config.get("lead"):
         line += ["--safe-mode", "--strict-mcp-config", "--disable-slash-commands"]
     else:
@@ -36,7 +38,9 @@ def command(setup, config, folder, worker, session, images):
     if session:
         line += ["--resume", session]
     if not worker:
-        line += ["--tools", "Bash,Read" if config.get("walk") else "Read" if images else ""]
+        tools = ("Bash,Read" if config.get("walk") else "Read,Glob,Grep" if config.get("inspectProject")
+                 else "Read" if images else "")
+        line += ["--tools", tools]
         if not (config.get("walk") or config.get("persist")):
             line.append("--no-session-persistence")
     return line

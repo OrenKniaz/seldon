@@ -16,7 +16,7 @@ RECORD = "lead2_work_mark"
 def attach(store, question, revision, ids):
     cursor = store.cursor()
     question["execution"]["markTool"] = dict(
-        project=str(store.root.parent), revision=revision, ids=sorted(ids), turn=uuid4().hex,
+        project=str(store.project), revision=revision, ids=sorted(ids), turn=uuid4().hex,
         candidate=cursor.candidate, state=cursor.state)
 
 

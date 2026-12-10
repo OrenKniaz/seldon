@@ -4,14 +4,16 @@ from dataclasses import replace
 
 from .planner_check import delivery_plan
 from seldon.lead2.common import chat
-from . import dream_map, prompts
+from . import brownfield, dream_map, prompts
 from seldon.lead2.store.contracts import PRIORITY
 from seldon.shared.states import advance
 from seldon.lead2.common.views import b_changes, b_summary, delivery_name, planning_view
 
 
 def _offer_a(store, snapshot, source, answer, chosen_size):
-    proposal = planning_view(snapshot.graph)
+    proposal = planning_view(snapshot.graph) or answer["reason"]
+    if existing := brownfield.latest(store):
+        proposal = f"{brownfield.alignment(existing)}\n\n### Proposed expansion\n{proposal}"
     size = chosen_size or answer["size"]
     questions = [{**row, "recommended": row["default"]} for row in answer["questions"]]
     asked = [

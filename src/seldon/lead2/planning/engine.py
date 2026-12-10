@@ -11,7 +11,7 @@ from seldon.shared.schema import obj
 from seldon.shared.states import TERMINAL
 from seldon.lead2.common import chat
 from seldon.lead2.common import repeated_work as loop
-from . import correction, dream_map, planning_review, prompts, release_change
+from . import brownfield, correction, dream_map, planning_review, prompts, release_change
 from seldon.lead2.store.contracts import typed_reply
 from seldon.lead2.store.graph import review_issues
 from .planning_answers import _answer
@@ -50,7 +50,10 @@ def _plan(store, spec, provider, cursor):
     reconcile_call(store)
     snapshot = spec.snapshot()
     initial = store.read(cursor.kickoff)
-    kickoff = initial["words"]
+    existing = brownfield.latest(store)
+    if initial.get("existingBase") and existing is None:
+        return brownfield.survey(store, provider, initial)
+    kickoff = brownfield.seed(initial)
     cards = owner_cards.enabled_for(store)
     if not snapshot.revision:
         _add_words(spec, snapshot.revision, kickoff, "Record the initial brief")
@@ -107,6 +110,17 @@ def _plan(store, spec, provider, cursor):
         consume = partial(_propose, store, spec, snapshot, size=size, context=context, look=look)
     question = prompts.question(kind, kickoff, proposal, owner_cards=cards,
                                 **{k: v for k, v in facts.items() if v})
+    if existing is not None:
+        question["facts"]["Owner's words"] = initial["words"]
+        question["facts"].update(brownfield.planning_facts(store, existing))
+        question["prompt"] += (
+            "\nThe verbatim existing project documents are the macro input. Treat the planner's reading "
+            "as context. Apply the owner's explicit corrections and choices. Propose additions and changes "
+            "against the current project, cite paths for the basis of decisions, and keep material existing "
+            "behavior in linked promises with regression checks, subject to agreed changes."
+        )
+        if kind == "LEAD2-ALIGN":
+            question["facts"]["Numbered sentences from the brief"] = {}
     cycle = correction.scope(cursor)
     if correction.prepare(store, snapshot.revision, cycle) is True:
         return

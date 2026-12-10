@@ -17,7 +17,7 @@ def replay(store, delivery, last):
         if row["delivery"] == delivery:
             stalls.check_replay_cleanup(ref, row)
             return dict(id=ref, **row)
-    project = store.root.parent
+    project = store.project
     argv = last.get("builder_test", [])
     evidence = Path(store.cursor().scratch) / "builder-proof" / uuid4().hex
     output, workspace = {}, None

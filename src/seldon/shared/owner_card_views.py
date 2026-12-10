@@ -11,6 +11,7 @@ from seldon.lead2.planning import dream_map
 from seldon.lead2.store import SpecStore
 from seldon.lead2.walk.engine import release_proposal
 
+from .store import state_path
 from . import card_run, model_settings
 from .owner_card_text import clean
 from .owner_cards import bound, mock, receipt, release, submission
@@ -122,7 +123,7 @@ class Views:
 
     @staticmethod
     def handle(path):
-        db = Path(path) / ".seldon/state.sqlite3"
+        db = state_path(path)
         try:
             inode = db.stat().st_ino
         except FileNotFoundError:

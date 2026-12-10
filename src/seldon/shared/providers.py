@@ -213,15 +213,18 @@ def native_errors(output):
 def codex_command(setup, config, folder, worker, session, images):
     command = [*setup["codexCommand"], "exec"]
     command += ["resume", session] if session else ["--cd", str(config["cwd"])]
+    sandbox = "read-only" if config.get("inspectProject") else "danger-full-access"
     command += ["--json", "--skip-git-repo-check", "--ignore-user-config",
                "--model", config["model"], "-c", 'model_reasoning_effort=' + encode(config["effort"]),
-               "-c", 'approval_policy="never"', "-c", 'sandbox_mode="danger-full-access"',
+               "-c", 'approval_policy="never"', "-c", 'sandbox_mode=' + encode(sandbox),
                "--output-schema", str(folder / "schema.json")]
     # Full access (Oren 2026-11-14: "We are not a security app"). The Codex Windows sandbox re-minted a
     # worktree's capability SID mid-session and denied writes to existing files (T-136); scope is still
     # enforced by Seldon from the observed diff (R6), proof runs in disposable checkouts.
-    options = ['project_doc_max_bytes=0', 'developer_instructions=""', 'web_search="disabled"',
+    options = ['developer_instructions=""', 'web_search="disabled"',
                'model_instructions_file=' + encode(str(folder / "instructions.txt"))]
+    if not config.get("projectRules"):
+        options.append("project_doc_max_bytes=0")
     if config.get("reasoningSummary") == "detailed":
         options.append(DETAILED_SUMMARY)
     options += [key + '=false' for key in ('skills.include_instructions', 'skills.bundled.enabled',
@@ -232,7 +235,7 @@ def codex_command(setup, config, folder, worker, session, images):
         options += ['agents.enabled=false', 'features.multi_agent_v2=false']
     if not (worker or config.get("walk") or config.get("persist")):
         command.append("--ephemeral")
-    if not (worker or config.get("walk")):
+    if not (worker or config.get("walk") or config.get("inspectProject")):
         options += ['features.shell_tool=false', 'features.code_mode_host=false']
     if server := config.get("planTool"):
         options += [f"mcp_servers.plan.{key}=" + encode(value) for key, value in server.items()]
@@ -358,6 +361,11 @@ class Provider:
         worker = question["kind"] == "WORK"
         if worker:
             cwd = Path(question["execution"]["cwd"])
+            if question["execution"].get("projectRules"):
+                config["projectRules"] = True
+        if project := question["execution"].get("inspectProject"):
+            cwd = Path(project)
+            config["inspectProject"] = True
         scope = question["execution"].get("planTool")
         local_plan = scope and (os.getenv("SELDON_PLAN_TRANSPORT") or self.setup.get("planTransport")) == "cli"
         if scope and not local_plan:
@@ -458,8 +466,12 @@ class Provider:
         used = codex_delta(total, baseline) if name == "codex" else total
         if used:
             receipt["usage"] = used
-        if name == "copilot" and (billing := copilot.billing(output)):
-            receipt["nativeUsage"] = billing
+        if name == "copilot":
+            if billing := copilot.billing(output):
+                receipt["nativeUsage"] = billing
+            model = invocation["provider"]["model"]
+            if copilot.fusion(model):
+                receipt.update(autoTier=copilot.tier(model), routedModel=copilot.routed_model(output))
         if silence is not None:
             if name == "codex" and total is None:
                 used = codex_delta(codex_total(session or previous), baseline)

@@ -45,7 +45,7 @@ def run(store, work, view, finding, command):
             stalls.check_replay_cleanup(ref, row)
             return dict(ref=ref, **row)
     stamp = {key: work[key] for key in ("target", "candidate", "revision")}
-    project = store.root.parent
+    project = store.project
     evidence = Path(work["evidence"]) / uuid4().hex
     command = command or {}
     result, diagnostics, workspace = {}, list(command.get("unavailable", ())), None

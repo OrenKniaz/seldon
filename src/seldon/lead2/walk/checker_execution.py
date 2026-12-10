@@ -38,7 +38,7 @@ def capture(workspace, candidate, name):
 
 def execute(store, attempt, session, suite, base, name, *, earlier=None):
     stamp = {key: session[key] for key in ("candidate", "revision", "target")}
-    project = store.root.parent
+    project = store.project
     candidate = stamp["candidate"]
     file = replay.SUITE + name
     evidence = Path(session["evidence"]) / ("check-" + uuid4().hex)

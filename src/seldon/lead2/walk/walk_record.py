@@ -28,7 +28,7 @@ def current_walk(store, revision):
 def finish_walk(store, target, snapshot, last, stories, prior, request, evidence, stamp,
                 notes, evidence_refs, guide_text, *, lean, replays=()):
     fields = field_checks(last)
-    files = gitwork.paths(store.root.parent, last["candidate"])
+    files = gitwork.paths(store.project, last["candidate"])
     guide_text = guide_text or last.get("launch_recipe") or prior.get("guide_text", "")
     if not guide_text and not any(store.read(ref)["kind"] == "documentation" for ref in notes):
         notes.append(store.record("lead2_release_item", {**stamp, "kind": "documentation",

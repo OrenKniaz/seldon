@@ -83,7 +83,7 @@ def _evidence(store, folder, ref, check, output, files):
     if file and (suite or "content" in check):
         try:
             body = (check["content"].encode("utf-8") if "content" in check else
-                    gitwork.git(store.root.parent, "show", f"{suite}:{file}", binary=True))
+                    gitwork.git(store.project, "show", f"{suite}:{file}", binary=True))
         except (RuntimeError, SubprocessError):
             return links + " · saved test unavailable"
         path = f"{ref}-{Path(file).name}"

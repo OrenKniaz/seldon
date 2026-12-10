@@ -4,7 +4,7 @@ from dataclasses import replace
 
 from seldon.shared import decisions, desktop, rule_hits
 from seldon.lead2.common import chat
-from . import prompts, release_change, review_options
+from . import brownfield, prompts, release_change, review_options
 from seldon.lead2.store.contracts import PRIORITY, normalise_edits
 from .planning_edits import _add_words, _finish_plan
 from .planning_look import _approve_look
@@ -130,7 +130,7 @@ def _answer(store, spec, user, cursor):
                 advance(store, "revise", look)
         elif gate == "Stack" and approve:
             stack = store.read(subject["stack"])["answer"]["stack"]
-            _, _, references = planning_facts(spec.snapshot().graph, store.read(cursor.kickoff)["words"])
+            _, _, references = planning_facts(spec.snapshot().graph, brownfield.seed(store.read(cursor.kickoff)))
             edits, _ = normalise_edits(spec.snapshot().graph, {"design": stack}, references)
             if edits:
                 spec.apply(

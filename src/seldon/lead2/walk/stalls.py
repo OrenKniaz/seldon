@@ -54,7 +54,7 @@ def _record_stall(store, target, candidate, revision, error, clean, suite):
 
 def dispose(store, workspace, ref, receipt=None):
     if workspace and (not receipt or not receipt.get("executionStarted") or receipt["cleanupVerified"]):
-        if not gitwork.remove_worktree(store.root.parent, workspace):
+        if not gitwork.remove_worktree(store.project, workspace):
             store.record("lead2_worktree_cleanup",
                          dict(receipt=ref, workspace=workspace, cleanupVerified=False))
 
