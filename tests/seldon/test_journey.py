@@ -63,7 +63,8 @@ def test_fresh_lead_brownfield_keeps_project_sources_and_reaches_c(tmp_path, mon
                                   "unrelated", "checker-limit", "checker-repeat", "hunt-limit",
                                   "hunt-repeat", "hunt-overlap", "longpath", "fresh-after-stalls", "held-repair",
                                   "repair-reask", "claim-tagged", "claim-untagged", "environment-repeat",
-                                  "plan-id-repeat", "env-mark", "qa-env", "qa-limit"])
+                                  "plan-id-repeat", "design-id-repeat", "environment-across-ids",
+                                  "env-mark", "qa-env", "qa-limit"])
 def test_fresh_lead_lean_qa_reaches_c_with_candidate_evidence(tmp_path, monkeypatch, case):
     """The core build reaches C through independent QA, including repeated blocker fault twins."""
     from shared.lean_journey import lean_journey

@@ -56,10 +56,11 @@ def run(store, work, due, metadata, outputs, schema, prompt, dispatch, capture, 
         verified = {key for key in active if (ref := files.get(replay.SUITE + name(key)))
                     and checks.assertion_result(checks.output_receipt(store, store.read(ref)), "result")
                     .get("outcome") == "passed"}
-        attempts = ((active.keys() - verified) | loop.context(store, scope, active).keys()) - held.keys()
+        retries = {row["id"] for row in answer.get("retry", ())} & active.keys()
+        attempts = ((active.keys() - verified) | loop.context(store, scope, active).keys() | retries) - held.keys()
         with store.transaction():
             tried = {key: row["reason"] for key, row in rows.items()}
-            loop.record(store, scope, source, attempts, answer, tried=tried, failed=failed)
+            loop.record(store, scope, source, attempts, answer, tried=tried, failed=failed, count_withheld=True)
             loop.round_result(store, scope, "core", source, active, verified)
             completed[source] = {"target": target, "answer": source, "metadata": rows, "outputs": files}
             ref = store.record(ROUND, completed[source])

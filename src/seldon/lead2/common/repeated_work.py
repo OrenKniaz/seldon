@@ -73,7 +73,8 @@ def round_result(store, scope, phase, source, ids, verified, *, changed=False):
                          "verified": sorted(set(verified) - prior), "changed": changed})
 
 
-def record(store, scope, source, ids, answer, *, tried, failed, work_attempt=True, changed_work=None):
+def record(store, scope, source, ids, answer, *, tried, failed, work_attempt=True, changed_work=None,
+           count_withheld=False):
     """Consume the agent's decision only for IDs this turn owns."""
     ids = set(ids)
     retry = {row["id"]: row for row in answer.get("retry", ()) if row["id"] in ids}
@@ -81,7 +82,8 @@ def record(store, scope, source, ids, answer, *, tried, failed, work_attempt=Tru
     items = {}
     for key in sorted(ids):
         method = tried if isinstance(tried, str) else tried.get(key, "")
-        attempted = work_attempt and (changed_work is not None or retry.get(key, {}).get("different") is not False)
+        attempted = work_attempt and (count_withheld or changed_work is not None
+                                      or retry.get(key, {}).get("different") is not False)
         row = {"tried": method[:400], "still_open": failed.get(key, "")[:400], "attempted": attempted}
         if changed_work is not None:
             row["changed"] = key in changed_work

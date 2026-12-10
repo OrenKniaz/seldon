@@ -124,7 +124,7 @@ def step(store, spec, provider, user):
         cursor.scratch, workspace, external=bool(existing)
     )):
         facts["Approved look"] = look
-    references = items.catalog(graph) | repair_ids
+    references = items.catalog(graph, nodes.keys() | tests.keys()) | repair_ids
     facts["Plan references"] = {key: value for key, value in references.items() if key not in held}
     if held:
         facts["Checks reserved for the owner at C"] = sorted(held)
@@ -187,7 +187,7 @@ def _returned(store, spec, source, answer, session=None):
             blocker = UNLINKED_ENVIRONMENT
         else:
             blocker = UNIDENTIFIED_WORK
-    already_held = blocker in environment.builder_fields(store, revision)
+    already_held = environment.builder_reserved(store, revision, blocker, need)
     ref = store.record("lead2_return", dict(
         candidate=candidate, workspace=workspace, revision=revision, acknowledged=revision,
         session=returned_session(store, attempt, session or execution.get("session")), demo=None,

@@ -44,6 +44,8 @@ def lean_journey(tmp_path, monkeypatch, case):
     counts = {"Current count": ("board", "15"), "Export readiness": ("export", "ready")}
     earlier_reason = "The initial board displays the wrong count."
     environment_need = "Node 20 is required for the venue display browser check."
+    environment_case = case in {"environment-repeat", "environment-across-ids"}
+    plan_blocker_case = case in {"plan-id-repeat", "design-id-repeat"}
     seed = "app/seed.cjs"
     seed_kit = "checks/kit/seed-helper.cjs"
     seed_observations = []
@@ -57,7 +59,7 @@ def lean_journey(tmp_path, monkeypatch, case):
                 alias, _, body = line.partition("] ")
                 by_title[json.loads(body)["title"]] = alias[1:]
         story = {"board": by_title["Board"], "export": by_title["Export"]}
-        return dict(reason="Use a board and an export.",
+        answer = dict(reason="Use a board and an export.",
             build_order=[dict(outcome=label, stories=[story[file]]) for label, (file, _) in counts.items()],
             promise=[dict(ref=file, action="Open " + label, result=label, not_met_if="The value differs")
                      for label, (file, _) in counts.items()],
@@ -65,6 +67,11 @@ def lean_journey(tmp_path, monkeypatch, case):
                   for label, (file, _) in counts.items()],
             link=[entry for file, _ in counts.values() for entry in
                   (dict(source=story[file], targets=[file]), dict(source=file, targets=[f"walk-{file}"]))])
+        if case == "design-id-repeat":
+            answer["design"] = [dict(ref="bounded-stop", decision="Bound the display stop.",
+                                     reason="Release the display promptly.", words="Stop promptly.")]
+            answer["link"].append(dict(source="board", targets=["bounded-stop"]))
+        return answer
 
     class Worker:
         def invoke(self, question, _started):
@@ -104,12 +111,12 @@ def lean_journey(tmp_path, monkeypatch, case):
                     checker_attempts.append(question)
                     step = len(checker_attempts)
                     answer = {ref: dict(reason=f"Tried fixture {step}.", severity="Major")}
-                    if step > 1:
+                    if step > 1 and (case == "checker-repeat" or step == 3):
                         from seldon.shared.providers import render_question
 
                         prompt, _ = render_question(question)
                         assert "Tried fixture 1." in prompt
-                        if step == 3:
+                        if step == 3 and case == "checker-repeat":
                             assert "Inspect the fixture receipt" in prompt
                         answer["retry"] = [dict(id=ref, different=case == "checker-repeat",
                             reason="Inspect the fixture receipt" if case == "checker-repeat" else "Fixture unavailable.",
@@ -156,26 +163,33 @@ def lean_journey(tmp_path, monkeypatch, case):
                 elif execution["session"] is None:
                     assert facts["Repair records"]
                 answer = dict(outcome="done", launch_recipe=recipe)
-                if case in {"environment-repeat", "plan-id-repeat"}:
+                if (environment_case and turn <= 2) or plan_blocker_case:
                     (workspace / "board.txt").write_text("15", encoding="utf-8")
                     (workspace / "export.txt").write_text("ready", encoding="utf-8")
                     (workspace / "probe.txt").write_text("ready", encoding="utf-8")
                     (workspace / f"feature-{turn}.txt").write_text("Local work", encoding="utf-8")
                     if turn == 1:
-                        primary_blocker.append(count_id)
-                    if case == "environment-repeat":
-                        assert turn <= 2, "The builder was called again for an already reserved prerequisite."
+                        key = count_id
+                        if case == "design-id-repeat":
+                            key = next(ref for ref, row in facts["Approved spec"]["outcomes"].items()
+                                       if row["kind"] == "design")
+                        primary_blocker.append(key)
+                    if environment_case:
+                        key, need = primary_blocker[0], environment_need
                         if turn == 2:
                             assert execution["session"] == "builder"
                             assert "Finish everything else without it" in prompt
                             assert environment_need in prompt
-                        return json.dumps(dict(outcome="blocked", blocker_id=primary_blocker[0],
-                                               environment_need=environment_need, launch_recipe=recipe)), "builder"
+                            if case == "environment-across-ids":
+                                key = next(ref for ref, label in references.items() if label == "Export readiness")
+                                need = "  node   20 is required for the venue display browser check. "
+                        return json.dumps(dict(outcome="blocked", blocker_id=key, environment_need=need,
+                                               launch_recipe=recipe)), "builder"
                     assert turn <= 4, "The owner was not asked after the third return for the same plan ID."
                     key = next(key for key, label in references.items() if label == "Export readiness"
-                               ) if turn == 2 else count_id
+                               ) if turn == 2 else primary_blocker[0]
                     return json.dumps(dict(outcome="blocked", blocker_id=key,
-                                           owner_question=f"Choose how to proceed with {key}.",
+                                           owner_question="" if case == "design-id-repeat" else f"Choose how to proceed with {key}.",
                                            launch_recipe=recipe)), "builder"
                 if case == "env-mark" and turn == 1:
                     mark(question, count_id, workspace)
@@ -368,7 +382,7 @@ def lean_journey(tmp_path, monkeypatch, case):
 
     def user(item):
         if item["gate"] == "Build progress":
-            assert case == "plan-id-repeat"
+            assert plan_blocker_case
             owner_questions.append(item)
             assert len(builds) == 4
             assert primary_blocker[0] in item["ask"]["proposal"]
@@ -397,12 +411,12 @@ def lean_journey(tmp_path, monkeypatch, case):
             assert mismatch["candidate"] == control["candidate"]
         state = frontdoor.state(product)
         offer = state["waitingFor"]
-        if case in {"environment-repeat", "plan-id-repeat", "env-mark", "qa-env", "qa-limit"}:
+        if environment_case or plan_blocker_case or case in {"env-mark", "qa-env", "qa-limit"}:
             assert end.state == offer["gate"] == "C"
             assert recipe in hunts[0]["facts"]["Launch recipe"]
             notes = state["releaseNotes"]
             (key, check), = notes["requiredPromises"].items()
-            if case == "environment-repeat":
+            if environment_case:
                 assert len(builds) == 2
                 assert not owner_questions
                 (field,) = notes["ownerFieldChecks"].values()
@@ -410,7 +424,7 @@ def lean_journey(tmp_path, monkeypatch, case):
                 assert offer["ask"]["proposal"].count(environment_need) == 1
                 assert (check["status"], check["receipt"]) == ("unexercised", None)
                 assert gitwork.git(product, "show", f"{end.candidate}:feature-2.txt") == "Local work"
-            elif case == "plan-id-repeat":
+            elif plan_blocker_case:
                 assert len(owner_questions) == 1 and len(builds) == 4
                 assert all(session == "builder" and prompt.splitlines()[0] == "Continue."
                            for session, prompt in build_prompts[1:])
@@ -579,7 +593,10 @@ def lean_journey(tmp_path, monkeypatch, case):
                 with closing(Run.reopen(product, provider, carry)) as resumed:
                     assert resumed.run().state == "C" and len(checker_attempts) == 3
             else:
-                assert end.state == "C" and len(checker_attempts) == 2
+                from seldon.lead2.common.repeated_work import exhausted_counts
+
+                assert end.state == "C" and len(checker_attempts) == 3
+                assert exhausted_counts(run.store, state["releaseNotes"]["revision"], required) == {required[0]: 3}
             state = frontdoor.state(product)
             (check,) = state["releaseNotes"]["requiredPromises"].values()
             assert check["status"] == "unexercised"
@@ -625,6 +642,15 @@ def lean_journey(tmp_path, monkeypatch, case):
             assert required["status"] == "failed"
             assert "Reopen loses the count." in required["reason"]
             assert len(judgments) == (case != "claim-tagged")
+            if case == "claim-untagged":
+                from seldon.lead2.pages.status_run_pages import Projection
+
+                kinds = {"LEAD2-LEAN-CHECK", "LEAD2-HUNT", "LEAD2-WALK"}
+                calls = [call for call in state["calls"] if call["kind"] in kinds]
+                with closing(Store(product, readonly=True)) as store:
+                    phase = json.loads(Projection((), store, "journey").read(full=True)[1])["timeCost"]["phases"]["walk"]
+                assert phase["rounds"] == len(calls)
+                assert phase["seconds"] == sum(call["elapsedSeconds"] for call in calls)
         elif case == "repair-other":
             assert required["status"] == "failed" and "A stale edit can overwrite" in required["reason"]
         else:

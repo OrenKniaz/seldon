@@ -1,5 +1,7 @@
 """R17: keep owner access requests independent of the controller's blocking decision."""
 
+from collections import defaultdict
+
 from seldon.lead2.common import chat, repeated_work as loop
 from seldon.lead2.common import work_marks
 from seldon.shared import owner_cards, rule_hits
@@ -20,10 +22,30 @@ def pending(store, revision):
     return {ref: item for ref, item, result in _latest(store, revision).values() if not result}
 
 
+def _need_key(need):
+    return " ".join(need.casefold().split())
+
+
+def _builder_reservations(store, revision):
+    reserved = {}
+    for _, _, row in store.records("lead2_return"):
+        if row["revision"] == revision and (need := row.get("environment_need")):
+            reserved.setdefault(_need_key(need), (row["blocker"], need))
+    return reserved
+
+
+def builder_reserved(store, revision, blocker, need):
+    reserved = _builder_reservations(store, revision)
+    if need:
+        return _need_key(need) in reserved
+    return any(key == blocker for key, _ in reserved.values())
+
+
 def builder_fields(store, revision):
-    return {row["blocker"]: {"check": row["environment_need"], "why": "Needs owner access."}
-            for _, _, row in store.records("lead2_return")
-            if row["revision"] == revision and row.get("environment_need")}
+    checks = defaultdict(list)
+    for key, need in _builder_reservations(store, revision).values():
+        checks[key].append(need)
+    return {key: {"check": " ".join(needs), "why": "Needs owner access."} for key, needs in checks.items()}
 
 
 def held(store, revision):
