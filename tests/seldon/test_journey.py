@@ -1832,7 +1832,7 @@ def test_fresh_lead_provider_check_answer_from_call_directory(tmp_path):
 
 
 @pytest.mark.fast
-def test_fresh_lead_big_plan_radiant_journey(tmp_path):
+def test_fresh_lead_big_plan_radiant_journey(tmp_path, caplog):
     """The saved plan keeps each story and its check reachable through a compact Plan."""
     import subprocess
     from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -1874,19 +1874,28 @@ def test_fresh_lead_big_plan_radiant_journey(tmp_path):
                                 alternative="Let each branch choose", alternative_means="Allow a local policy.")
                            for q in questions],
                 person=[dict(ref="volunteer", role="Volunteer")],
-                story=[dict(ref="manual", title="Print a desk guide", story="Print the desk guide.")],
-                link=[dict(source=ref, targets=["manual"]) for ref in ("brief", "volunteer")]),
+                story=[dict(ref="manual", title="Print a desk guide", story="Print the desk guide.", surface="cap-0"),
+                       dict(ref="loan", title="Lend a seed packet", story="Lend a seed packet.", surface="cap-1"),
+                       dict(ref="browse", title="Browse the catalog", story="Browse the catalog.", surface="cap-0")],
+                link=[dict(source=ref, targets=["manual", "loan", "browse"]) for ref in ("brief", "volunteer")]),
                 mapped=mapped)
         elif kind == "LEAD2-SPEC":
             stories = dict(line[1:].split("] ", 1) for line in question["facts"]["Current proposal"].splitlines()
                            if line.startswith("[s"))
             manual = next(ref for ref, node in stories.items() if json.loads(node)["title"] == "Print a desk guide")
-            answer = dict(reason="Make the guide printable.",
+            answer = dict(reason="Make the guide printable and prepare returns.",
+                          story=[dict(ref=manual, title="Print a desk guide", story="Print the desk guide.",
+                                      surface="cap-2", core_job_why="Volunteers need it.", core_job=True),
+                                 dict(ref="find-return", title="Find a returned packet", story="Find a returned packet.",
+                                      surface="cap-2", core_job_why="Volunteers need it.", core_job=True),
+                                 dict(ref="help", title="Ask for help", story="Ask for help.",
+                                      surface="unknown-surface", core_job_why="Volunteers need it.", core_job=True)],
                           promise=[dict(ref="guide", title="Desk guide is printable", action="Print the guide",
                                         result="The guide prints", not_met_if="A blank page prints")],
                           check=[dict(ref="read", action="Open the printed guide", expected="The steps are readable")],
-                          link=[dict(source=manual, targets=["guide"]), dict(source="guide", targets=["read"])],
-                          build_order=[dict(outcome="Run the seed library", stories=list(stories))])
+                          link=[dict(source=manual, targets=["guide"]), dict(source="guide", targets=["read"]),
+                                dict(source="brief", targets=["find-return", "help"])],
+                          build_order=[dict(outcome="Run the seed library", stories=[*stories, "find-return", "help"])])
         elif kind == "REVIEW":
             answer = dict(reason="Check the planned workflows.", findings="The print path has a check.")
         else:
@@ -1919,6 +1928,15 @@ def test_fresh_lead_big_plan_radiant_journey(tmp_path):
         payload = status(run.store)
     finally:
         run.close()
+
+    initial = align_offers["understand"]
+    original_frame = initial["frames"][-1]
+    original_stories = initial["stories"][original_frame["revision"]]
+    original_guide = next(story["id"] for story in original_stories if story["label"] == "Print a desk guide")
+    history_frame = next(frame for frame in payload["frames"]
+                         if frame["revision"] == original_frame["revision"])
+    assert any(story["id"] == original_guide and story["surface"] == "cap-0"
+               for story in payload["stories"][history_frame["revision"]])
 
     web = tmp_path / "web"
     template = status_template("status_page.html")
@@ -1983,20 +2001,21 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
   assert.equal(await groups.getByText('0Proven', {exact:true}).count(), 6);
   await page.setViewportSize({width: 1280, height: 800});
   const found = [];
-  for (const [label, titles, planned] of expected) {
+  for (const [label, titles, planned, drafted = 0] of expected) {
     const expand = page.getByRole('button', {name: new RegExp('(?:story|stories) · ' + label + '$', 'i')});
     const card = groups.locator('li').filter({has: expand});
     await card.getByRole('button', {name: /0% proven/}).waitFor();
-    await card.getByText((titles.length - planned) + 'Agreed', {exact:true}).waitFor();
+    await card.getByText((titles.length - planned - drafted) + 'Agreed', {exact:true}).waitFor();
     await card.getByText(planned + 'Planned', {exact:true}).waitFor();
+    await card.getByText(drafted + 'Drafted', {exact:true}).waitFor();
     await expand.click();
     const stories = map.getByRole('list', {name: 'Stories', exact:true});
     assert.equal(await stories.locator('[data-node]').count(), titles.length);
     for (const title of titles) {
-      const story = stories.getByRole('button', {name: new RegExp('^' + title + ' (Agreed|Planned)$')});
+      const story = stories.getByRole('button', {name: new RegExp('^' + title + ' (Drafted|Agreed|Planned)$')});
       found.push(await story.getAttribute('data-node'));
     }
-    if (label === 'Not yet placed') {
+    if (label === 'Returns') {
       await stories.getByRole('button', {name: 'View checks and work · Print a desk guide'}).click();
       await map.getByRole('button', {name: /Run the seed library/}).waitFor();
       await map.getByRole('button', {name: /Open the printed guide/}).click();
@@ -2006,15 +2025,23 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
     }
     await map.getByRole('button', {name: '← Capabilities'}).click();
   }
-  assert.equal(new Set(found).size, 20);
+  assert.equal(new Set(found).size, 24);
 }).catch(error => { console.error(error); process.exitCode = 1; });
 """, str(browser), f"http://127.0.0.1:{server.server_port}/",
-                json.dumps([[label, [idea["title"] for idea in ideas if idea["surface"] == surface["id"]], 0]
-                            for label, surface in zip(capabilities, surfaces, strict=True)]
-                           + [["Not yet placed", ["Print a desk guide"], 1]])], check=True)
+                json.dumps([
+                    ["Catalog", [idea["title"] for idea in ideas[:4]] + ["Browse the catalog"], 0],
+                    ["Loan desk", [idea["title"] for idea in ideas[4:8]] + ["Lend a seed packet"], 0],
+                    ["Returns", [idea["title"] for idea in ideas[8:12]]
+                     + ["Print a desk guide", "Find a returned packet"], 1, 1],
+                    ["Inventory", [idea["title"] for idea in ideas[12:16]], 0],
+                    ["Reports", [idea["title"] for idea in ideas[16:]], 0],
+                    ["Not yet placed", ["Ask for help"], 0, 1],
+                ])], check=True)
         finally:
             server.shutdown()
             thread.join()
+
+    assert any("unknown-surface" in message and "unplaced" in message for message in caplog.messages)
 
 
 @pytest.mark.fast

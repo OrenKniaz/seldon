@@ -238,7 +238,8 @@ def reply(store, spec, cursor, item, envelope, words, picked):
                           "node": {"kind": "dream", "words": "\n".join([*notes, *receipts])}})
         if stage in {"expand", "lock"}:
             graph = spec.snapshot(revision).graph
-            ideas = [_decide(row, picked.get(row["id"], {}), raw, words, edits, graph)
+            surfaces = dream_map.surface_ids(current.get("map", {}))
+            ideas = [_decide(row, picked.get(row["id"], {}), raw, words, edits, graph, surfaces)
                      for row in ideas]
         if edits:
             result = spec.apply({"revision": revision, "reason": f"Record the owner's A reply ({approval})",
@@ -274,7 +275,7 @@ def reply(store, spec, cursor, item, envelope, words, picked):
             advance(store, "revise", approval)
 
 
-def _decide(idea, selection, raw, words, edits, graph):
+def _decide(idea, selection, raw, words, edits, graph, surfaces):
     option = selection.get("optionId")
     if option == "other":
         return {**idea, "status": "editing", "direction": selection["text"], "ownerReply": raw}
@@ -284,12 +285,14 @@ def _decide(idea, selection, raw, words, edits, graph):
         return idea
     ref = idea["id"]
     source = "$" + ref
+    surface = dream_map.story_surface(idea.get("surface", ""), surfaces, ref)
     edits.extend([
         {"op": "add", "name": source, "node": {"kind": "story", "title": idea["title"],
-                                              "story": idea["story"], "priority": "should"}},
+                                              "story": idea["story"], "priority": "should", "surface": surface}},
         {"op": "add", "name": source + "-reply", "node": {"kind": "dream", "words": words}},
         {"op": "link", "source": source + "-reply", "target": source},
         *({"op": "link", "source": person, "target": source}
           for person in idea["people"] if graph.nodes.get(person, {}).get("kind") == "person"),
     ])
-    return {**idea, "status": "accepted", "ownerReply": raw}
+    return {**{key: value for key, value in idea.items() if key != "surface"},
+            "status": "accepted", "ownerReply": raw}

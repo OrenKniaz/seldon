@@ -248,6 +248,7 @@ def _rows(spec, revision, commit, checker_states=None):
 
 def story_cards(graph):
     return [{"id": ref, **_cell(node, "story"), "priority": node.get("priority", "must"),
+             **({"surface": node["surface"]} if "surface" in node else {}),
              "people": [source for source, target in graph.links
                         if target == ref and graph.nodes[source]["kind"] == "person"]}
             for ref, node in graph.nodes.items() if node["kind"] == "story"]

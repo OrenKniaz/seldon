@@ -112,11 +112,11 @@ def _plan(store, spec, provider, cursor):
     if change:
         facts.update(release_change.facts(store, change, refs, requested))
         refs |= {ref: ref for ref in refs.values()}
-        context = check_context(spec, snapshot, refs, requested) | {"agreed": sorted(snapshot.graph.nodes)}
+        context = check_context(spec, snapshot, refs, requested, align) | {"agreed": sorted(snapshot.graph.nodes)}
         consume = partial(release_change.propose, store, spec, snapshot, context=context)
     else:
         look = _prompt_facts(store, cursor, kind, facts)
-        context = check_context(spec, snapshot, refs, requested)
+        context = check_context(spec, snapshot, refs, requested, align)
         consume = partial(_propose, store, spec, snapshot, size=size, context=context, look=look, align=align)
     question = prompts.question(kind, kickoff, proposal, owner_cards=cards,
                                 nodes=snapshot.graph.nodes, references=refs,

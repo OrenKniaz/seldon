@@ -49,7 +49,8 @@ the product map without a successor, or an obsolete unagreed story. Merge and re
 Return the current build_work and next tranche in full.
 
 Add or update linked base stories for the user's brief and choices. Give new stories only when supported
-by that input. Distinguish the core
+by that input. For each story, put its one primary map.surfaces ID in surface. Use "" if no surface applies.
+Distinguish the core
 job from useful supporting work and niceties. Edit shown refs, give new items distinct refs, and return
 only changed graph records and links. For example {"source":"brief","targets":["observe-result"]}.
 Keep the previously accepted expansion stories unless the owner explicitly changes them.

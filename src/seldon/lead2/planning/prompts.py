@@ -133,6 +133,9 @@ def question(kind, words, current, *, nodes, references, qualification=None, own
         if owner_cards:
             prompt += ("\nGive each owner option a concrete consequence in its means field. "
                        "Explicitly label any forecast in means as an estimate.")
+    if kind != "LEAD2-ALIGN" and ("story" in fields or "option_story" in fields):
+        prompt += ("\nFor each story you add or edit, set surface to its one primary ID from Product surfaces. "
+                   "Keep the current ID if it still applies, or use an empty string if no surface applies.")
     fields = bind_edit_references(fields, nodes, references)
     return {"kind": kind, "execution": {}, "schema": obj(answer=obj(reason=TEXT, **fields)),
             "renderContext": {"lead2": True},

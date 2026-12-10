@@ -1,11 +1,14 @@
 """C6/C29: the planner supplies the dream map. The offer and both views use its IDs."""
 
 from html import escape
+import logging
 from textwrap import wrap
 
 from seldon.shared.schema import TEXT, array, choice, obj
 
 from .prices import PRICE
+
+LOG = logging.getLogger(__name__)
 
 PHASES = ("setup", "normal", "failure", "growth")
 PHASE_LABELS = ("First setup", "A normal day", "When something goes wrong", "Later and growth")
@@ -43,6 +46,18 @@ def normalise(value):
                       for row in _by_id(value["links"]).values()
                       if row["source"].strip() in tiles and row["target"].strip() in tiles],
             "outOfScope": list(_by_id(value["outOfScope"]).values())}
+
+
+def surface_ids(mapped):
+    return set(_by_id(mapped.get("surfaces", [])))
+
+
+def story_surface(value, surfaces, ref):
+    surface = value.strip()
+    if surface and surface not in surfaces:
+        LOG.warning("Normalised unknown story surface %r for %r to unplaced", surface, ref)
+        return ""
+    return surface
 
 
 def bind(value, references, nodes, *, previous, remove):

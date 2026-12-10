@@ -18,12 +18,11 @@ from seldon.lead2.walk.walk_record import current_walk
 
 
 def _capability_map(current, store):
-    # Expansion records the chosen surface and the exact ID allocated by SpecStore.
-    # A person can walk several surfaces. A person → story link alone supplies no placement.
+    # Retained expansion records supply placement for stories saved before the spec stored it.
     return {
         "surfaces": clean(current.get("map", {}).get("surfaces", []), store),
         "placements": {row["storyId"]: row.get("surface", "").strip()
-                       for row in current.get("ideas", []) if row.get("storyId")},
+                       for row in current.get("ideas", []) if row.get("storyId") and "surface" in row},
     }
 
 

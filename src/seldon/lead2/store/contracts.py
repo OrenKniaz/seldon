@@ -22,6 +22,7 @@ SPEC_EDITS = {
        for kind, body in NODE_BODIES.items() if kind != "dream"},
     "retire": REFS, "link": LINK_ROWS, "unlink": LINK_ROWS, "replaces": LINK_ROWS,
 }
+SPEC_EDITS["story"] = array(obj(**SPEC_EDITS["story"]["items"]["properties"], surface=TITLE))
 SPEC_STORY = array(obj(**SPEC_EDITS["story"]["items"]["properties"],
                        core_job_why=TEXT, core_job=YES_NO, nice_why=TITLE, nice=YES_NO))
 OPTION_FIELDS = {
@@ -37,7 +38,7 @@ for kind, contract in zip(NODE_BODIES, NODE["anyOf"], strict=True):
     if kind in TITLED:
         contract["properties"][TITLED[kind]] = TITLE
     if kind == "story":
-        contract["properties"]["priority"] = PRIORITY
+        contract["properties"].update(priority=PRIORITY, surface=TITLE)
     if kind == "design":
         contract["properties"]["owner_choice"] = YES_NO
 
@@ -107,6 +108,10 @@ def typed_reply(body, schema):
                 {"id": "", "stand_in": "", **row} if isinstance(row, dict) else row
                 for row in answer["access"]
             ]
+        for key in ("story", "option_story"):
+            if (isinstance(answer.get(key), list)
+                    and "surface" in fields.get(key, {}).get("items", {}).get("properties", {})):
+                answer[key] = [{"surface": "", **row} if isinstance(row, dict) else row for row in answer[key]]
         for kind, key in (TITLED | {f"option_{k}": v for k, v in TITLED.items()}).items():
             if (isinstance(answer.get(kind), list)
                     and key in fields.get(kind, {}).get("items", {}).get("properties", {})):
@@ -154,6 +159,10 @@ def normalise_edits(graph, answer, references, *, prefix=""):
             node = {"kind": kind, **{key: row[key] for key in fields["properties"]}}
             if kind == "story":
                 node["priority"] = graph.nodes.get(ref, {}).get("priority", "must")
+                if "surface" in row:
+                    node["surface"] = row["surface"]
+                elif "surface" in graph.nodes.get(ref, {}):
+                    node["surface"] = graph.nodes[ref]["surface"]
                 if "core_job" in row:
                     node["priority"] = "must" if row["core_job"] else "nice" if row["nice"] else "should"
             if (key := TITLED.get(kind)) and (value := row.get(key, "").strip() or graph.nodes.get(ref, {}).get(key)):

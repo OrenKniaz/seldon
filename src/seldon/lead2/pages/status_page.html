@@ -420,7 +420,7 @@ function mapAt(i) {
   }
   const unplaced = {id: "unplaced", title: "Not yet placed", text: "These stories have no recorded link to a capability.", stories: []};
   for (const story of storiesAt(i)) {
-    const group = groups.get("a:" + saved?.placements[story.id]) || unplaced;
+    const group = groups.get("a:" + (story.surface ?? saved?.placements[story.id])) || unplaced;
     const node = {...story, group, rows: [], work: []};
     stories.set(story.id, node);
     group.stories.push(node);

@@ -8,7 +8,7 @@ from collections import Counter
 from pathlib import Path
 
 from seldon.shared.answers import Mismatch
-from . import review_options
+from . import dream_map, review_options
 from seldon.lead2.store.contracts import normalise_edits, typed_reply
 from seldon.lead2.store.graph import Graph, edited
 from seldon.shared.schema import validation_errors
@@ -19,16 +19,23 @@ def agreed_ids(spec):
     return sorted(spec.snapshot(pins.get("B", pins.get("A", 0))).graph.nodes)
 
 
-def check_context(spec, snapshot, references, owner_answer):
+def check_context(spec, snapshot, references, owner_answer, align):
     graph = snapshot.graph
     return dict(nodes=graph.nodes, links=graph.links, references=references, agreed=agreed_ids(spec),
-                owner_answer=owner_answer)
+                owner_answer=owner_answer, surfaces=sorted(dream_map.surface_ids(align.get("map", {}))))
 
 
 def validate(answer, snapshot, apply=None):
     """Resolve edits, decisions and delivery IDs through the same planning rules."""
     graph = Graph(snapshot["nodes"], tuple(map(tuple, snapshot["links"])))
     references = snapshot["references"]
+    removed = {row["id"].strip() for row in answer.get("remove_map", []) if row["collection"] == "surfaces"}
+    surfaces = (set(snapshot.get("surfaces", [])) | dream_map.surface_ids(answer.get("map", {}))) - removed
+    answer = {**answer, **{
+        key: [{**row, "surface": dream_map.story_surface(row["surface"], surfaces, row["ref"])}
+              if "surface" in row else row for row in answer[key]]
+        for key in ("story", "option_story") if key in answer
+    }}
     merges, errors = people_merges(graph, answer, references)
     edits, edit_errors = normalise_edits(graph, answer, references)
     errors.extend(edit_errors)
