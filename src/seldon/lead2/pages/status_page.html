@@ -43,8 +43,8 @@ main{flex:1;min-width:0;padding:20px 26px 48px;max-width:1440px;margin:0 auto}
 button.att{cursor:pointer}.att.bug{border-color:#d9a39d;background:var(--redbg)}.att.bug b{color:var(--red)}
 .att b{display:block;font-size:10px;letter-spacing:1.4px;text-transform:uppercase;color:var(--amber)}.att span{font-size:13px;display:block;overflow-wrap:anywhere}
 /* journey */
-.journey{display:flex;align-items:center;gap:16px;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 14px;margin-bottom:18px}
-.jsteps{display:flex;align-items:center;flex:1;min-width:0}
+.journey{display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 14px;margin-bottom:18px}
+.jsteps{display:flex;align-items:center;flex:1 1 640px;min-width:0}
 .jstep{flex:1;display:flex;align-items:center;gap:10px;padding:8px 12px;border-radius:10px;min-width:0;transition:background .5s,box-shadow .5s}
 .jdot{width:26px;height:26px;border-radius:50%;flex-shrink:0;display:grid;place-items:center;font-size:12px;font-weight:700;border:1.5px solid var(--line);color:var(--muted);background:var(--card);transition:.5s}
 .jtxt{min-width:0}.jtxt b{display:block;font-family:Georgia,serif;font-weight:400;font-size:16px;line-height:1.15}.jtxt small{display:block;font-size:11px;line-height:1.3;color:var(--muted)}
@@ -469,7 +469,8 @@ const ideaLine = () => data.idea.line;
 const ideaCard = () => `<button type="button" class="idea" id="idea" data-node="idea"><small>Your idea</small><q${ideaLine() ? "" : " hidden"}>${esc(ideaLine())}</q><span class="who">${esc(ownerName())}</span></button>`;
 const ownerName = () => data.idea.owner;
 const ownerShort = ownerName;
-const questionNodes = i => i === data.frames.length - 1 ? data.understanding?.questionNodes || [] : [];
+// Open questions count only while the run is actually waiting on the owner, never while Seldon is still writing.
+const questionNodes = i => i === data.frames.length - 1 && data.waiting ? data.understanding?.questionNodes || [] : [];
 function showJourney(frame, m) {
   const cur = JSTEP[frame.stage] ?? 0;
   const active = cur === 0 ? ALIGN_STEPS.find(([id]) => id === frame.alignStep) || ALIGN_STEPS[0] : null;
