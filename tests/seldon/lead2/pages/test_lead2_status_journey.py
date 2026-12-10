@@ -277,12 +277,13 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
   await page.setViewportSize({width: 390, height: 844});
   const panel = page.locator('#understanding');
   await panel.getByText('What Seldon understands', {exact:true}).waitFor();
+  await panel.getByText('Read the full understanding').click();
   await panel.getByRole('heading', {name: 'Door count', exact: true}).waitFor();
   await panel.getByRole('heading', {name: 'Door lead', exact: true}).waitFor();
-  await panel.getByText('Take over from the other door and read the shared count').waitFor();
+  await panel.getByText('Take over from the other door and read the shared count', {exact:true}).waitFor();
   await panel.getByText('Who can close the shift?').waitFor();
   await panel.getByRole('button', {name: /Take over the live count/}).click();
-  await page.locator('#insp').getByText('Story drafted', {exact:true}).waitFor();
+  await page.locator('#insp').getByText('Drafted', {exact:true}).waitFor();
 }).catch(error => { console.error(error); process.exitCode = 1; });
 """, str(browser), page], check=True)
         reply("q1", "o2")
@@ -313,8 +314,7 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
   await page.keyboard.press('Escape');
   assert.equal(await dialog.isVisible(), false);
   await page.waitForFunction(() => document.querySelector('#title').textContent === 'Door count');
-  await page.goto(new URL('?layout=tiles', page.url()).href);  // The one-glance shape for big plans.
-  await page.locator('.att', {hasText: 'Waiting on you'}).waitFor();
+  await page.locator('#waitpill').getByText(/Waiting on you \\([1-9]/).waitFor();
 }).catch(error => { console.error(error); process.exitCode = 1; });
 """, str(browser), page], check=True)
         request = tool("state", run=str(product))["waitingFor"]["request"]

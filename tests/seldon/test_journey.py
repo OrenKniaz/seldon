@@ -1832,6 +1832,192 @@ def test_fresh_lead_provider_check_answer_from_call_directory(tmp_path):
 
 
 @pytest.mark.fast
+def test_fresh_lead_big_plan_radiant_journey(tmp_path):
+    """The saved plan keeps each story and its check reachable through a compact Plan."""
+    import subprocess
+    from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+
+    from seldon.lead2.pages.status_home import status_template
+    from seldon.lead2.pages.status_read import status
+    from seldon.shared import frontdoor
+
+    product = tmp_path / "seed-library"
+    capabilities = ["Catalog", "Loan desk", "Returns", "Inventory", "Reports"]
+    counts = [4, 4, 4, 4, 3]
+    surfaces = [dict(id=f"cap-{i}", label=label, outcome=f"Run the {label.lower()} workflow.")
+                for i, label in enumerate(capabilities)]
+    ideas = [dict(title=f"{label} task {n}", story=f"Complete task {n} for {label.lower()}.",
+                  why="Keep the seed library usable by volunteers.", cost="One small change.",
+                  people=[], surface=f"cap-{i}", revises="")
+             for i, (label, count) in enumerate(zip(capabilities, counts, strict=True))
+             for n in range(1, count + 1)]
+    questions = ["Who can lend rare seeds?", "How long can seeds stay checked out?"]
+    mapped = dict(surfaces=surfaces, roles=[dict(id="volunteer", label="Volunteer")], moments=[],
+                  tiles=[dict(id=f"step-{i}-{n}", role="volunteer", surface=surface["id"],
+                              moment="setup" if i == n == 0 else "normal",
+                              label="Open the branch catalog" if i == n == 0 else
+                              f"Record step {n + 1} for {surface['label'].lower()} in the branch log.")
+                         for i, surface in enumerate(surfaces) for n in range(8)],
+                  links=[], gaps=[], outOfScope=[dict(id="shipping", label="Postal delivery")])
+
+    def provider(question):
+        kind = question["kind"]
+        if kind == "LEAD2-ALIGN" and expanding(question):
+            answer = dict(reason="Expand the library workflows.", ideas=ideas, thin=[])
+        elif kind == "LEAD2-ALIGN":
+            answer = understanding(dict(
+                reason="Make the library easy to run.", product_name="Seed library",
+                idea_headline="Volunteers can lend and track seeds across a shift.",
+                size="small", size_reason="One branch", in_scope=["Run the local branch desk"],
+                questions=[dict(question=q, recommended="Use the branch policy", recommended_means="Keep one rule.",
+                                alternative="Let each branch choose", alternative_means="Allow a local policy.")
+                           for q in questions],
+                person=[dict(ref="volunteer", role="Volunteer")],
+                story=[dict(ref="manual", title="Print a desk guide", story="Print the desk guide.")],
+                link=[dict(source=ref, targets=["manual"]) for ref in ("brief", "volunteer")]),
+                mapped=mapped)
+        elif kind == "LEAD2-SPEC":
+            stories = dict(line[1:].split("] ", 1) for line in question["facts"]["Current proposal"].splitlines()
+                           if line.startswith("[s"))
+            manual = next(ref for ref, node in stories.items() if json.loads(node)["title"] == "Print a desk guide")
+            answer = dict(reason="Make the guide printable.",
+                          promise=[dict(ref="guide", title="Desk guide is printable", action="Print the guide",
+                                        result="The guide prints", not_met_if="A blank page prints")],
+                          check=[dict(ref="read", action="Open the printed guide", expected="The steps are readable")],
+                          link=[dict(source=manual, targets=["guide"]), dict(source="guide", targets=["read"])],
+                          build_order=[dict(outcome="Run the seed library", stories=list(stories))])
+        elif kind == "REVIEW":
+            answer = dict(reason="Check the planned workflows.", findings="The print path has a check.")
+        else:
+            assert kind == "LEAD2-REQUIRED-PROOF"
+            return json.dumps(dict(required=list(question["facts"]["Promises"])))
+        return json.dumps(dict(answer=answer))
+
+    def reply(run, option, *choices):
+        ref = run.store.cursor().decision
+        run.user = lambda _: dict(request=ref, replyId=ref, selections=[
+            dict(groupId=group, optionId=pick) for group, pick in [("round", option), *choices]])
+
+    run = Run(product, tmp_path / "workers", "Help volunteers run a local seed library.", {}, provider, None)
+    align_offers = {}
+    try:
+        assert run.step() == "A"
+        align_offers["understand"] = status(run.store)
+        reply(run, "confirm")
+        assert run.step() == "ALIGN"
+        assert run.step() == "A"
+        align_offers["expand"] = status(run.store)
+        proposal = align_offers["expand"]["understanding"]
+        reply(run, "review", *((row["id"], "accept") for row in proposal["ideas"]))
+        assert run.step() == "A"
+        align_offers["lock"] = status(run.store)
+        reply(run, "approve")
+        assert run.step() == "L2-SPEC"
+        assert run.step() == "L2-REVIEW"
+        assert run.step() == run.step() == "B"
+        payload = status(run.store)
+    finally:
+        run.close()
+
+    web = tmp_path / "web"
+    template = status_template("status_page.html")
+    for name, snapshot in {"": payload, **align_offers}.items():
+        folder = web / name
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "index.html").write_text(template, encoding="utf-8")
+        (folder / "state.json").write_text(json.dumps(snapshot), encoding="utf-8")
+        (folder / "revision").write_text("fixture", encoding="utf-8")
+
+    from functools import partial
+    with ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=web)) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        browser = Path(frontdoor.__file__).with_name("kit") / "browser.cjs"
+        try:
+            subprocess.run(["node", "-e", """
+const assert = require('node:assert/strict');
+require(process.argv[1])(process.argv[2], async ({page}) => {
+  page.setDefaultTimeout(5000);
+  const expected = JSON.parse(process.argv[3]);
+  const journey = page.getByRole('region', {name: 'Journey'});
+  await page.setViewportSize({width: 375, height: 812});
+  for (const [path, current, subtitle] of [
+    ['understand', 'Understand', 'what you want'],
+    ['expand', 'Expand', 'ideas to add'],
+    ['lock', 'Lock', 'agree the dream'],
+  ]) {
+    await page.goto(process.argv[2] + path + '/');
+    const steps = journey.getByRole('group', {name: 'Understand sub-steps'});
+    const lit = steps.locator('[aria-current="step"]');
+    await lit.filter({hasText: new RegExp('^' + current + '$')}).waitFor();
+    assert.equal(await lit.count(), 1);
+    assert.ok(await lit.evaluate(node => Number(getComputedStyle(node).fontWeight) >= 700));
+    await journey.getByText(subtitle, {exact:true}).waitFor();
+    for (const later of ['Shape', 'Build', 'Prove']) await journey.getByText(later, {exact:true}).waitFor();
+  }
+  await page.goto(process.argv[2]);
+  await page.setViewportSize({width: 1280, height: 800});
+  const map = page.locator('#body');
+  const groups = map.getByRole('list', {name: 'Capabilities and open questions'});
+  await groups.waitFor();
+  const visibleNodes = await map.locator('[data-node]:visible').count();
+  assert.ok(visibleNodes >= 9 && visibleNodes <= 40);
+  const questions = groups.getByRole('button', {name: /Waiting on you/});
+  assert.equal(await questions.count(), 2);
+  assert.equal(await questions.first().evaluate(node => getComputedStyle(node).borderStyle), 'dashed');
+  await questions.first().click();
+  await page.locator('#insp').getByText('Answer in chat.', {exact:true}).waitFor();
+  await page.keyboard.press('Escape');
+  const panel = page.locator('#understanding');
+  await panel.getByText('Outside this tranche · Postal delivery', {exact:true}).waitFor();
+  const full = panel.getByText('Record step 8 for returns in the branch log.', {exact:true});
+  assert.equal(await full.isVisible(), false);
+  await panel.getByText('Read the full understanding').click();
+  await full.waitFor();
+  await panel.getByText('Read the full understanding').click();
+  await page.setViewportSize({width: 375, height: 812});
+  const boxes = await groups.locator('li').evaluateAll(items => items.map(item => item.getBoundingClientRect().x));
+  assert.equal(new Set(boxes).size, 1);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375);
+  assert.equal(await groups.getByText('0Proven', {exact:true}).count(), 6);
+  await page.setViewportSize({width: 1280, height: 800});
+  const found = [];
+  for (const [label, titles, planned] of expected) {
+    const expand = page.getByRole('button', {name: new RegExp('(?:story|stories) · ' + label + '$', 'i')});
+    const card = groups.locator('li').filter({has: expand});
+    await card.getByRole('button', {name: /0% proven/}).waitFor();
+    await card.getByText((titles.length - planned) + 'Agreed', {exact:true}).waitFor();
+    await card.getByText(planned + 'Planned', {exact:true}).waitFor();
+    await expand.click();
+    const stories = map.getByRole('list', {name: 'Stories', exact:true});
+    assert.equal(await stories.locator('[data-node]').count(), titles.length);
+    for (const title of titles) {
+      const story = stories.getByRole('button', {name: new RegExp('^' + title + ' (Agreed|Planned)$')});
+      found.push(await story.getAttribute('data-node'));
+    }
+    if (label === 'Not yet placed') {
+      await stories.getByRole('button', {name: 'View checks and work · Print a desk guide'}).click();
+      await map.getByRole('button', {name: /Run the seed library/}).waitFor();
+      await map.getByRole('button', {name: /Open the printed guide/}).click();
+      await page.locator('#insp').getByText('The steps are readable', {exact:false}).waitFor();
+      await page.locator('#insp').getByRole('button', {name: /Desk guide is printable/}).waitFor();
+      await page.keyboard.press('Escape');
+    }
+    await map.getByRole('button', {name: '← Capabilities'}).click();
+  }
+  assert.equal(new Set(found).size, 20);
+}).catch(error => { console.error(error); process.exitCode = 1; });
+""", str(browser), f"http://127.0.0.1:{server.server_port}/",
+                json.dumps([[label, [idea["title"] for idea in ideas if idea["surface"] == surface["id"]], 0]
+                            for label, surface in zip(capabilities, surfaces, strict=True)]
+                           + [["Not yet placed", ["Print a desk guide"], 1]])], check=True)
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+@pytest.mark.fast
 def test_fresh_lead_resumes_a_pending_legacy_alignment_offer(tmp_path, monkeypatch):
     """An old waiting offer can be superseded by ordinary resume without accepting its lock."""
     from contextlib import closing

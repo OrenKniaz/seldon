@@ -2,6 +2,7 @@
 
 from seldon.lead2.planning.prompts import idea_sentences
 from seldon.lead2.planning import alignment, dream_map
+from seldon.lead2.common.delivery_plan import delivery_name
 from seldon.shared.owner_card_text import clean
 from .status_common import BUILD_STATES, _idea, _name
 from .status_common import HOME_STAGES as HOME_STAGES
@@ -14,6 +15,16 @@ from .status_summary import summary as summary
 from seldon.lead2.store import SpecStore
 from .timing import time_and_cost
 from seldon.lead2.walk.walk_record import current_walk
+
+
+def _capability_map(current, store):
+    # Expansion records the chosen surface and the exact ID allocated by SpecStore.
+    # A person can walk several surfaces. A person → story link alone supplies no placement.
+    return {
+        "surfaces": clean(current.get("map", {}).get("surfaces", []), store),
+        "placements": {row["storyId"]: row.get("surface", "").strip()
+                       for row in current.get("ideas", []) if row.get("storyId")},
+    }
 
 
 def status(store):
@@ -34,6 +45,9 @@ def status(store):
         detail = {"understand": "Confirm the understanding", "expand": "Review expansion ideas",
                   "lock": "Review the vision for lock"}.get(stage, "")
         live = _frame(phase, revision, latest["rounds"], latest["reviews"], decision.get("gate", ""), detail)
+        live.update({key: latest[key] for key in ("alignment", "plan") if key in latest})
+        if live["stage"] <= 1:
+            live["alignStep"] = stage or latest.get("alignStep", "understand")
     if (
         cursor.state == "STOPPED"
         or not decision
@@ -64,22 +78,32 @@ def status(store):
     expanded = clean(dream_map.latest(store), store) if "map" not in current else None
     understanding = None
     if mapped := current.get("map"):
+        answered = set(current.get("answered", []))
+        questions = [{"id": row["id"], "label": row["question"]} for row in current["questions"]
+                     if row["id"] not in answered]
+        questions += [{"id": "gap:" + row["id"], "label": row["label"]} for row in mapped["gaps"]
+                      if "gap:" + row["id"] not in answered]
+        first_use = next((tile["label"] for moment in ("setup", "normal") for tile in mapped["tiles"]
+                          if tile["moment"] == moment), "")
         understanding = clean({
             "phase": current["phase"], "stage": decision.get("subject", {}).get("alignStage"),
+            "ambition": current.get("ambition", ""),
+            "firstUse": first_use,
             "surfaces": dream_map.journeys(mapped),
             "missingWalks": [role["label"] for role in mapped["roles"]
                              if role["id"] in current.get("missingWalks", [])],
             "inScope": current["inScope"],
             "outOfScope": [row["label"] for row in mapped["outOfScope"]],
             "settled": alignment.settled(current),
-            "questions": [row["question"] for row in current["questions"]
-                          if row["id"] not in current.get("answered", [])]
-                         + [row["label"] for row in mapped["gaps"]
-                            if "gap:" + row["id"] not in current.get("answered", [])],
+            "questions": [row["label"] for row in questions],
+            "questionNodes": questions,
             "ideas": current.get("ideas", []),
             "thin": current.get("thin", []),
         }, store)
     frame_revisions = {f["revision"] for f in frames}
+    alignment_refs = {f["alignment"] for f in frames if "alignment" in f}
+    plan_refs = {f["plan"] for f in frames if "plan" in f}
+    agreed = spec.snapshot(spec.pins().get("A", 0)).graph.nodes if revisions else {}
     return {
         "idea": idea,
         "frames": frames,
@@ -89,7 +113,11 @@ def status(store):
         "releaseNotes": proof["notes"] if proof and run else None,
         "proof": proof,
         "understanding": understanding,
-        "stories": {ref: story_cards(spec.snapshot(ref).graph) for ref in frame_revisions},
+        "capabilityMaps": {ref: _capability_map(store.read(ref), store) for ref in alignment_refs},
+        "planWork": {ref: [{"id": f"delivery-{i}", "label": delivery_name(row), "stories": row["stories"]}
+                           for i, row in enumerate(store.read(ref)["build_order"], 1)] for ref in plan_refs},
+        "stories": {ref: [{**story, "agreed": story["id"] in agreed}
+                          for story in story_cards(spec.snapshot(ref).graph)] for ref in frame_revisions},
         **({"dreamMap": {"svg": dream_map.svg(expanded), "outOfScope": expanded["outOfScope"]}}
            if expanded else {}),
         "trace": {ref: _rows(spec, ref, cursor.candidate, {key: row["status"] for key, row in proof["notes"].get("requiredPromises", {}).items()}

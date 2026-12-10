@@ -31,6 +31,7 @@ EVENTS = (
     "lead2_return",
     "lead2_walk",
     "lead2_walk_repair",
+    "lead2_alignment",
     rule_hits.RECORD,
 )
 
@@ -86,6 +87,8 @@ def _delivery_stems(order, plan, graph):
 
 def _timeline(store, spec, revisions):
     state, gate, revision, rounds, reviews = "NEW", "", 0, 1, 0
+    alignment = plan_ref = None
+    align_phase, align_offer = "understand", None
     history = deque((ref, datetime.fromisoformat(when).timestamp()) for ref, when in revisions)
     records = sorted(
         (record_number(ref), kind, body) for kind in EVENTS for ref, _, body in store.records(kind)
@@ -100,6 +103,12 @@ def _timeline(store, spec, revisions):
 
     def frame(detail=""):
         projected = _frame(state, revision, rounds, reviews, gate, detail)
+        if alignment:
+            projected["alignment"] = alignment
+        if projected["stage"] <= 1:
+            projected["alignStep"] = align_offer or align_phase
+        if plan_ref:
+            projected["plan"] = plan_ref
         if state in BUILD_STATES:
             progress = delivery_progress(order, last, shown, state, started)
             complete = state == LEAD2_BUILT
@@ -107,6 +116,7 @@ def _timeline(store, spec, revisions):
                 chunk=_chunk(order, progress),
                 built=complete,
                 features=[(order[ref], value) for ref, value in progress.items()],
+                deliveryStates=progress,
                 deliveryTrace={
                     ref: value for delivery, value in progress.items() for ref in stems.get(delivery, ())
                 },
@@ -134,6 +144,8 @@ def _timeline(store, spec, revisions):
             if state == "B" and event["next"] == "L2-SPEC":
                 reviews = 0
             gate = ""
+            if event["next"] not in (state, "STOPPED"):
+                align_offer = None
             state = state if event["next"] == "STOPPED" else event["next"]
             if state == LEAD2_WALK and event["input"] == LEAD2_READY:
                 repair = False
@@ -153,6 +165,13 @@ def _timeline(store, spec, revisions):
                 )
         elif kind == "decision_request":
             gate = event["gate"]
+            if gate == "A":
+                align_offer = event["subject"].get("alignStage")
+            elif gate == "B":
+                plan_ref = event["subject"].get("plan")
+        elif kind == "lead2_alignment":
+            alignment = f"r{number}"
+            align_phase = event.get("phase", align_phase)
         elif kind == "user_words" and not event.get("rejected"):
             gate = ""
         elif kind == "attempt" and event["operation"] == "REVIEW" and not event.get("retryOf"):

@@ -38,10 +38,7 @@ main{flex:1;min-width:0;padding:20px 26px 48px;max-width:1440px;margin:0 auto}
 .tabs{display:flex;gap:22px;border-bottom:1px solid var(--line);margin-bottom:18px}.tabs a{padding:9px 0;text-decoration:none;color:var(--muted);font-size:13px}.tabs a[aria-current]{color:var(--green);border-bottom:2px solid var(--green);font-weight:600}
 /* headline + attention (big plans) */
 .glance{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px 16px 12px;margin-bottom:14px}
-.glance .sentence{font:400 22px/1.25 Georgia,serif;margin:0}.glance .sentence em{font-style:normal;color:var(--amber)}
-.glance .sentence small{font:400 12px 'DM Sans',sans-serif;color:var(--muted);float:right;margin-left:12px}
-.pbar{display:flex;height:8px;border-radius:4px;overflow:hidden;background:var(--line);margin:10px 0 2px}.pbar span{height:100%;transition:flex-grow .5s}
-.attn{display:flex;flex-wrap:wrap;gap:10px;margin-top:12px}
+.attn{display:flex;flex-wrap:wrap;gap:10px}
 .att{display:flex;align-items:center;gap:10px;text-align:left;border:1px solid var(--goldline);border-left-width:4px;border-radius:10px;background:var(--glowbg);padding:7px 12px;cursor:default;min-width:0;max-width:100%}
 button.att{cursor:pointer}.att.bug{border-color:#d9a39d;background:var(--redbg)}.att.bug b{color:var(--red)}
 .att b{display:block;font-size:10px;letter-spacing:1.4px;text-transform:uppercase;color:var(--amber)}.att span{font-size:13px;display:block;overflow-wrap:anywhere}
@@ -51,6 +48,11 @@ button.att{cursor:pointer}.att.bug{border-color:#d9a39d;background:var(--redbg)}
 .jstep{flex:1;display:flex;align-items:center;gap:10px;padding:8px 12px;border-radius:10px;min-width:0;transition:background .5s,box-shadow .5s}
 .jdot{width:26px;height:26px;border-radius:50%;flex-shrink:0;display:grid;place-items:center;font-size:12px;font-weight:700;border:1.5px solid var(--line);color:var(--muted);background:var(--card);transition:.5s}
 .jtxt{min-width:0}.jtxt b{display:block;font-family:Georgia,serif;font-weight:400;font-size:16px;line-height:1.15}.jtxt small{display:block;font-size:11px;line-height:1.3;color:var(--muted)}
+.jsteps .align-stage{flex:1.65}
+.align-steps{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 5px;font-size:12px;line-height:1.25;color:var(--muted)}
+.align-steps [aria-current=step]{color:var(--amber);font-weight:700;text-decoration:underline;text-underline-offset:3px}
+.align-step + .align-step:before{content:"·";margin-right:5px;color:var(--muted);font-weight:400}
+.jtxt .align-hint{margin-top:4px}
 .jline{width:28px;height:2px;background:var(--line);flex-shrink:0;border-radius:2px;transition:background .5s}
 .jstep.done .jdot{background:var(--green);border-color:var(--green);color:#fff}:root[data-theme=dark] .jstep.done .jdot{background:#2f6e4f;border-color:#2f6e4f}
 .jline.done{background:var(--green)}
@@ -81,93 +83,41 @@ h1{font:400 34px/1.1 Georgia,serif;margin:4px 0 2px;letter-spacing:-.3px;overflo
 .runbar::-webkit-slider-thumb{-webkit-appearance:none;width:12px;height:12px;border-radius:50%;background:var(--glow);border:2px solid var(--card);margin-top:-4.5px}
 .runbar::-moz-range-thumb{width:10px;height:10px;border-radius:50%;background:var(--glow);border:2px solid var(--card)}
 #live{border:1px solid var(--goldline);background:var(--glowbg);color:var(--amber);border-radius:16px;padding:2px 12px;font-size:12px;font-weight:600;cursor:pointer}
-/* small plans: living map */
-.map{position:relative;display:grid;grid-template-columns:168px minmax(0,1fr);column-gap:58px;padding:16px 0 6px}
-svg.wires{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible;z-index:0}
-.idea,.stems{position:relative;z-index:1}
-.idea{align-self:center;border:1px solid var(--goldline);border-radius:14px;padding:16px 14px;background:var(--card);cursor:pointer;text-align:left;width:100%;transition:box-shadow .4s,border-color .4s,transform .3s;box-shadow:0 0 0 3px #e8b23a1f,0 0 26px #e8b23a30}
-.idea:hover{transform:translateY(-1px)}
-.idea small{font-size:10px;letter-spacing:1.5px;text-transform:uppercase;color:var(--muted);font-weight:600}
-.idea q{display:block;font:400 19px/1.2 Georgia,serif;margin:6px 0 8px;quotes:"“" "”";overflow-wrap:anywhere}
-.idea .who{font-size:11.5px;color:var(--muted)}
-.idea.hit{animation:hit .7s ease}.idea.hitbad{animation:hitbad .8s ease}
-@keyframes hit{40%{box-shadow:0 0 0 6px #e8b23a55,0 0 42px #e8b23a88}}@keyframes hitbad{40%{box-shadow:0 0 0 6px #d0574d44,0 0 36px #d0574d66}}
-.stems{display:flex;flex-direction:column;gap:12px}.empty{color:var(--muted);align-self:center;margin:0}
-.stem{border:1px solid var(--line);border-radius:14px;background:var(--card);transition:opacity .5s,transform .5s,box-shadow .5s,border-color .5s}
-.stem.ghost{opacity:0;transform:translateX(14px) scale(.97);pointer-events:none}
-.stem.lv-1,.stem.lv-2{border-color:#b9c9e6}:root[data-theme=dark] .stem.lv-1,:root[data-theme=dark] .stem.lv-2{border-color:#2d405e}
-.stem.lv-3,.stem.lv-4{border-color:var(--goldline);box-shadow:0 0 0 2px #e8b23a30,0 0 20px #e8b23a40}
-.stem.bug{border-color:var(--red)}
-.stem.live{animation:breathe 3.2s ease-in-out infinite}
-@keyframes breathe{0%,100%{box-shadow:0 0 0 1px #285db022,0 0 10px #285db014}50%{box-shadow:0 0 0 3px #285db033,0 0 22px #285db030}}
-.stem.flashbad{animation:fbad 1.1s ease}.stem.flashok{animation:fok 1s ease}
-@keyframes fbad{25%,60%{border-color:var(--red);box-shadow:0 0 0 3px #d0574d33,0 0 26px #d0574d55}}@keyframes fok{40%{box-shadow:0 0 0 4px #e8b23a55,0 0 34px #e8b23a88}}
-.sel{outline:2px solid var(--glow);outline-offset:2px}
-.stemhead{display:block;width:100%;background:none;border:0;text-align:left;padding:13px 15px 12px;cursor:pointer;border-radius:14px}
-.sh-top{display:flex;justify-content:space-between;align-items:baseline;gap:10px}
-.sname{font:400 19px/1.2 Georgia,serif;hyphens:none;overflow-wrap:break-word;min-width:0}
-.pct{font-size:12px;font-weight:700;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}.pct.full{color:var(--amber)}
-.ladder{display:grid;grid-template-columns:repeat(5,1fr);gap:4px;margin:10px 0 7px}
-.rung i{display:block;height:6px;border-radius:3px;background:var(--line);transition:background .5s,box-shadow .5s}
-.rung em{display:block;font-style:normal;font-size:10px;color:var(--muted);margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.rung.on i{background:var(--green)}:root[data-theme=dark] .rung.on i{background:#3f8f66}
-.rung.cur i{background:var(--glow);box-shadow:0 0 8px var(--glow)}.rung.cur em{color:var(--ink);font-weight:600}
-.rung.cur.b i{background:var(--blue);box-shadow:0 0 8px #285db066}.rung.cur.live i{animation:rp 1.6s ease-in-out infinite}.rung.cur.bad i{background:var(--red);box-shadow:0 0 8px var(--red)}
-@keyframes rp{50%{opacity:.45}}
-.sh-meta{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:11.5px;color:var(--muted)}
+/* Prime Radiant */
+.idea,.radiant-node{display:block;width:100%;min-width:0;text-align:left;cursor:pointer;background:var(--card);border:1px solid var(--line);border-radius:12px;overflow-wrap:anywhere}
+.idea{border-color:var(--goldline);padding:11px 14px;box-shadow:0 0 18px #e8b23a20}
+.idea small,.idea .who,.radiant-kicker{color:var(--muted);font-size:12px}
+.idea q{display:block;font:400 18px/1.3 Georgia,serif;quotes:"“" "”"}
+.radiant-list{display:grid;gap:8px;list-style:none;margin:0;padding:0}
+.stage{container-type:inline-size}
+@container (min-width:520px){.radiant-branch{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.radiant-branch{margin:10px 0 0 9px;padding-left:14px;border-left:2px solid var(--goldline)}
+.radiant-node{padding:9px 12px}
+.radiant-list li{min-width:0;display:flex;flex-direction:column}
+.radiant-list li:has(.radiant-expand){border:1px solid var(--line);border-radius:12px;background:var(--card)}
+.radiant-list li:has(.radiant-expand) .radiant-node{border-color:transparent;flex:1}
+.radiant-expand{align-self:flex-start;border:0;background:transparent;color:var(--green);font-size:12px;font-weight:650;padding:4px 12px 9px;cursor:pointer;text-align:left}
+.radiant-expand:hover{text-decoration:underline}
+.radiant-node:hover,.radiant-node.sel,.idea.sel{border-color:var(--amber);background:var(--glowbg)}
+.radiant-node.waiting{border:1px dashed var(--amber)}
+.radiant-title{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
+.radiant-title strong{font:400 18px/1.2 Georgia,serif}
+.radiant-title small{flex:none;font-size:12px;font-weight:650;color:var(--amber)}
+.radiant-ladder{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;margin-top:8px}
+.radiant-rung{border-top:3px solid var(--line);padding-top:3px;color:var(--muted);font-size:10px;line-height:1.2}
+.radiant-rung b{display:block;font-size:13px;color:var(--ink);font-variant-numeric:tabular-nums}
+.radiant-rung.active{border-color:var(--wire2)}
+.radiant-rung.active:nth-child(4){border-color:var(--blue)}
+.radiant-rung.active:last-child{border-color:var(--gold);box-shadow:0 -3px 7px -5px var(--glow)}
+.radiant-detail{margin-top:10px}
+.radiant-detail h2{font:400 23px/1.2 Georgia,serif;margin:10px 0 6px;overflow-wrap:anywhere}
+.radiant-nav{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:10px 0;color:var(--muted)}
+.radiant-nav button{border:1px solid var(--line);background:var(--card);border-radius:9px;padding:5px 10px;cursor:pointer}
+.radiant-status{margin-top:4px}
+.radiant-empty{color:var(--muted);margin:8px 0 0}
+.lbl{display:block;font-size:10px;letter-spacing:1.4px;text-transform:uppercase;color:var(--muted);font-weight:600;margin:12px 0 6px}
 .badge{display:inline-flex;align-items:center;gap:6px;font-weight:600;border-radius:20px;padding:1px 9px}
 .badge.gold{color:var(--amber);background:var(--ambbg)}.badge.blue{color:var(--blue);background:var(--bluebg)}.badge.red{color:var(--red);background:var(--redbg)}.badge.green{color:var(--green);background:var(--soft)}
-.badge i{width:6px;height:6px;border-radius:50%;background:var(--blue);animation:rp 1.2s infinite}
-.chev{display:inline-block;margin-left:6px;transition:transform .35s;font-size:11px;color:var(--muted)}.open>.stemhead .chev{transform:rotate(180deg)}
-.sbody{display:grid;grid-template-rows:0fr;transition:grid-template-rows .45s cubic-bezier(.3,.7,.2,1)}.open>.sbody{grid-template-rows:1fr}
-.sinner{overflow:hidden;min-height:0}
-.sinner>div{padding:2px 15px 14px;border-top:1px dashed var(--line);opacity:0;transform:translateY(-6px);transition:opacity .35s .08s,transform .35s .08s}.open .sinner>div{opacity:1;transform:none}
-.lbl{display:block;font-size:10px;letter-spacing:1.4px;text-transform:uppercase;color:var(--muted);font-weight:600;margin:12px 0 6px}
-.story{position:relative;padding:7px 0 7px 16px;margin-left:4px}
-.story:before{content:"";position:absolute;left:0;top:4px;bottom:4px;width:2.5px;border-radius:2px;background:var(--wire);transition:.5s}
-.story.t-blue:before{background:var(--blue)}.story.t-gold:before{background:var(--gold);box-shadow:0 0 8px var(--glow)}.story.t-red:before{background:var(--red);box-shadow:0 0 8px var(--red)}
-.srow{display:flex;align-items:flex-start;gap:8px}
-.stitle{background:none;border:0;padding:0;text-align:left;cursor:pointer;font-size:13.5px;font-weight:500;line-height:1.35;flex:1;min-width:0;overflow-wrap:anywhere}.stitle:hover{color:var(--green)}
-.tag{flex-shrink:0;font-size:10px;font-weight:700;letter-spacing:.3px;padding:2px 8px;border-radius:20px;margin-top:1px}
-.tag.must{background:var(--green);color:#fff}:root[data-theme=dark] .tag.must{background:#2f6e4f;color:#eaf5ee}
-.tag.should{background:var(--soft);color:var(--green);box-shadow:inset 0 0 0 1px #b9cdb0}.tag.nice,.tag.could{background:transparent;color:var(--muted);box-shadow:inset 0 0 0 1px var(--line)}
-.checks{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px}
-.chk{border:1px solid var(--line);background:var(--paper);border-radius:7px;padding:2px 8px;font-size:11.5px;cursor:pointer;text-align:left;color:var(--muted);display:inline-flex;gap:5px;align-items:baseline;max-width:100%;overflow-wrap:anywhere}
-.chk b{font-weight:700}.chk.ok{color:var(--ink)}.chk.ok b{color:var(--green)}.chk.wait b{color:var(--blue)}.chk.bad{border-color:#d9a39d;background:var(--redbg);color:var(--red)}
-.chunks{display:flex;flex-wrap:wrap;gap:6px}
-.chunk{border:1px solid var(--line);background:var(--stagebg);border-radius:7px;padding:3px 9px;font:500 11.5px/1.3 ui-monospace,Menlo,Consolas,monospace;cursor:pointer;overflow-wrap:anywhere;text-align:left}.chunk.done{border-color:#b9cdb0}:root[data-theme=dark] .chunk.done{border-color:#2f5a44}
-.wire{fill:none;stroke:var(--wire2);stroke-width:1.6;transition:stroke .6s,opacity .5s,stroke-width .4s}
-.wire.hid{opacity:0}.wire.warm{stroke:var(--blue);opacity:.65}.wire.lit{stroke:var(--gold);stroke-width:2.4;filter:drop-shadow(0 0 4px #e8b23a)}
-.wire.appr{stroke:var(--gold);stroke-width:3;filter:drop-shadow(0 0 6px #e8b23a)}.wire.bad{stroke:var(--red);stroke-width:2.2}
-.wire.live{stroke:var(--blue);stroke-dasharray:5 7;animation:flow 1.1s linear infinite;opacity:.9}@keyframes flow{to{stroke-dashoffset:-24}}
-.pdot-ok{fill:#f6c64f;filter:drop-shadow(0 0 6px #f0bf4c) drop-shadow(0 0 12px #e8b23a)}.pdot-bad{fill:#e0574d;filter:drop-shadow(0 0 6px #e0574d)}
-/* big plans: tiles */
-.filters{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0 8px;align-items:center}
-.fchip{border:1px solid var(--line);background:var(--card);border-radius:20px;padding:5px 12px;font-size:12.5px;cursor:pointer;display:inline-flex;align-items:center;gap:7px}
-.fchip i{width:8px;height:8px;border-radius:50%;background:var(--wire2)}.fchip.t i{background:var(--red)}.fchip.w i{background:var(--glow)}.fchip.m i{background:var(--green)}
-.fchip[aria-pressed=true]{border-color:var(--green);background:var(--soft);font-weight:600}
-.search{flex:1;min-width:180px;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:20px;padding:5px 14px;font:inherit;font-size:12.5px}
-.follow{display:flex;justify-content:flex-end;align-items:center;gap:8px;font-size:12.5px;margin-bottom:10px}
-.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(172px,1fr));grid-auto-rows:minmax(104px,auto);grid-auto-flow:dense;gap:12px;position:relative}
-.tile{display:flex;flex-direction:column;text-align:left;border:1.5px solid var(--wire2);border-radius:14px;background:var(--soft);padding:13px 14px 12px;cursor:pointer;min-width:0;transition:border-color .5s,box-shadow .5s,background .5s,opacity .4s}
-.tile.w2{grid-column:span 2}.tile.h2{grid-row:span 2}.tile:hover{transform:translateY(-1px)}
-.tile.lv-1,.tile.lv-2{border-color:var(--blue);background:var(--bluebg)}
-.tile.lv-3,.tile.lv-4{border-color:var(--goldline);background:var(--card);box-shadow:0 0 0 2px #e8b23a30,0 0 16px #e8b23a40}
-.tile.bug{border-color:var(--red);background:var(--redbg)}.tile.here{box-shadow:0 0 0 3px #285db033,0 0 22px #285db040}.tile.need{border-color:var(--glow)}
-.tile .th{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
-.tname{font:400 18px/1.2 Georgia,serif;hyphens:none;-webkit-hyphens:none;word-break:normal;overflow-wrap:normal;min-width:0}
-.tile .pct{font-size:11.5px}.tile .meta{font-size:11.5px;color:var(--muted);margin:6px 0 8px;display:flex;gap:7px;flex-wrap:wrap;align-items:center}
-.dots{margin-top:auto;display:flex;flex-wrap:wrap;gap:3px}.dots i{width:8px;height:8px;border-radius:50%;background:var(--wire2);opacity:.55}
-.dots i.l1,.dots i.l2{background:var(--blue);opacity:1}.dots i.l3,.dots i.l4{background:var(--gold);opacity:1;box-shadow:0 0 5px var(--glow)}.dots i.bug{background:var(--red);opacity:1}
-.shelf{margin-top:14px;border:1px solid var(--line);border-radius:12px;background:var(--stagebg)}
-.shelf summary{cursor:pointer;padding:11px 14px;font-weight:600;list-style:none;display:flex;gap:10px;align-items:center;flex-wrap:wrap}.shelf summary span{font-weight:400;color:var(--muted);font-size:12.5px}
-.shelf .chunks{padding:0 14px 14px}
-.zoom{border:1px solid var(--goldline);border-radius:14px;background:var(--card);padding:14px 16px 16px;box-shadow:0 0 0 3px #e8b23a14}
-.crumbs{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:6px}
-.back{border:1px solid var(--line);border-radius:18px;background:var(--paper);padding:3px 12px;cursor:pointer;font-size:12.5px}
-.zoom h2{font:400 26px/1.15 Georgia,serif;margin:6px 0;hyphens:none;overflow-wrap:break-word}
-.legend{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:11px;color:var(--muted);margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}
-.legend i{display:inline-block;width:14px;height:4px;border-radius:2px;margin-right:6px;vertical-align:2px}
 /* look choice */
 #mockOptions{margin-bottom:18px}#mockOptions h2{font:400 18px/1.2 Georgia,serif;margin:0 0 8px}
 #mockups{display:flex;gap:16px;overflow:auto}#mockups figure{margin:0;flex:0 0 390px}
@@ -227,13 +177,11 @@ svg.wires{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;o
  aside.side{display:none}main{padding:14px 16px 40px}
  .journey{flex-direction:column;align-items:stretch;gap:10px;padding:10px}
  .jstep{flex-direction:column;gap:5px;padding:7px 2px;text-align:center}.jtxt b{font-size:13px}.jtxt small{display:none}.jline{width:10px;margin-top:-18px}.waitpill{justify-content:center}
+ .jsteps .align-stage{flex:2.55}.align-steps{justify-content:center;font-size:10px;gap:2px 3px}
+ .align-step + .align-step:before{margin-right:3px}.jtxt .align-hint{display:block;font-size:10px}
  .stage{padding:16px 14px 14px;border-radius:14px}h1{font-size:28px}.replay{width:100%;justify-content:center}
- .map{grid-template-columns:1fr;row-gap:14px;padding-top:12px}svg.wires{display:none}
- .stems{border-left:2px solid var(--goldline);padding-left:12px;margin-left:6px;gap:10px}.stem{position:relative}.stem:before{content:"";position:absolute;left:-13px;top:26px;width:12px;height:2px;background:var(--goldline)}
- .stemhead{padding:12px 12px 11px}.sinner>div{padding:2px 12px 12px}.rung em{font-size:9px}
  .rcol .panels{grid-template-columns:1fr}.rows{grid-template-columns:10px minmax(0,1fr) auto}.rows .tok{display:none}
- .runline{align-items:flex-start}.glance .sentence{font-size:19px}.glance .sentence small{float:none;display:block;margin-top:4px}
- .tiles{grid-template-columns:repeat(2,minmax(0,1fr))}.tile.w2{grid-column:span 2}.tname{font-size:16px}
+ .runline{align-items:flex-start}
  #mockups figure{flex-basis:300px}#mockups iframe{width:300px;height:480px}
 }
 @media (prefers-reduced-motion:reduce){*,*:before,*:after{animation:none!important;transition:none!important}}
@@ -329,7 +277,8 @@ body[data-view=walk] .panels{display:flex;flex-direction:column}
 #dreamMapPanel .map-label{font-weight:650}
 #dreamMapPanel .map-arrow{fill:none;stroke:#b67b2b}
 #understanding{margin:12px 0}
-#understanding summary{cursor:pointer;font-weight:650}
+#understanding summary{cursor:pointer;font-weight:650;color:var(--green);margin-top:8px}
+.understanding-summary p{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
 #understanding h3{font-size:14px;margin:16px 0 5px}
 #understanding p,#understanding li{margin:5px 0;overflow-wrap:anywhere}
 #understanding ol,#understanding ul{padding-inline-start:21px}
@@ -350,7 +299,7 @@ body[data-view=walk] .panels{display:flex;flex-direction:column}
 <section class="proof-head" id="proofHead" hidden><div class="eyebrow">Proof trace</div><h1>The Proof</h1><p id="proofBuild"></p><div class="proof-coverage" id="proofCoverage"></div></section>
 <section class="panel walk-hero" id="walkHero" hidden aria-label="The Walk"></section>
 <section class="glance" id="glance" hidden aria-label="At a glance">
-  <p class="sentence" id="sentence"></p><div class="pbar" id="pbar"></div><div class="attn" id="attn"></div>
+  <div class="attn" id="attn"></div>
 </section>
 <section class="journey" aria-label="Journey"><div class="jsteps" id="jsteps"></div>
   <span class="waitpill" id="waitpill"><i></i><span id="waitText">Waiting on you (0)</span> <em id="waitNote"></em></span></section>
@@ -360,7 +309,7 @@ body[data-view=walk] .panels{display:flex;flex-direction:column}
 <div id="walkView" class="walk-view" hidden></div>
 <section class="stage" aria-label="The map of your product">
   <div class="stagehead">
-    <div><div class="eyebrow">The map of your product</div><h1 id="title">Loading…</h1><div class="sub" id="sub"></div></div>
+    <div><div class="eyebrow">Prime Radiant</div><div class="radiant-kicker">The living map of your product</div><h1 id="title">Loading…</h1><div class="sub" id="sub"></div></div>
     <button type="button" class="replay" id="play"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 8a5.5 5.5 0 1 0 1.7-4"/><path d="M2.5 2v3.2h3.2"/></svg><span id="playText">Replay this run</span></button>
     <button type="button" class="live" id="playBuild" hidden>Jump to build</button>
   </div>
@@ -368,9 +317,9 @@ body[data-view=walk] .panels{display:flex;flex-direction:column}
   <input type="range" class="runbar" id="t" min="0" max="0" value="0" aria-label="Replay position">
   <details class="panel" id="dreamMapPanel" hidden><summary>Dream map</summary>
     <div class="dream-scroll"></div><p class="dream-shelf"></p></details>
-  <details class="panel" id="understanding" hidden><summary></summary><div></div></details>
+  <section class="panel" id="understanding" hidden><h2></h2><div class="understanding-summary"></div>
+    <details><summary>Read the full understanding</summary><div class="understanding-full"></div></details></section>
   <div id="body"></div>
-  <div class="legend"><span><i style="background:var(--wire2)"></i>Planned</span><span><i style="background:var(--blue)"></i>Building · checked</span><span><i style="background:var(--gold);box-shadow:0 0 6px var(--glow)"></i>Proven by the walker</span><span><i style="background:var(--red)"></i>Bug found</span><span id="legendHint">Click a feature to open it</span></div>
 </section>
 <div class="rcol" id="rcol">
  <div class="panels">
@@ -393,7 +342,7 @@ body[data-view=walk] .panels{display:flex;flex-direction:column}
 <dialog id="mockZoom" aria-labelledby="mockZoomTitle"><header><strong id="mockZoomTitle"></strong>
   <form method="dialog"><button>Close preview</button></form></header><div id="mockZoomBody"></div></dialog>
 <script>
-const $ = s => document.querySelector(s), NS = "http://www.w3.org/2000/svg";
+const $ = s => document.querySelector(s);
 const RM = matchMedia("(prefers-reduced-motion: reduce)");
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
 const timeline = $("#t"), side = $("#side"), collapse = $("#collapse"), phone = matchMedia("(max-width:700px)");
@@ -420,30 +369,35 @@ collapse.onclick = () => setSidebar(!side.classList.contains("collapsed"));
 /* status of a promise -> level 0-4 (planned, building, checked, proven, approved), tone, label */
 const ST = {
   planned: [0, "grey", "Planned"], built: [1, "blue", "Built"], building: [1, "blue", "Building"],
-  "under review": [2, "blue", "Under review"], passed: [3, "gold", "Proven by the walker"],
-  "proven-current": [3, "gold", "Proven by the walker"], walked: [3, "gold", "Proven by the walker"],
-  accepted: [4, "gold", "Approved by you"], failed: [-1, "red", "Bug found"], fixing: [-1, "red", "Bug found · fixing"],
+  "under review": [2, "blue", "Under review"], passed: [3, "gold", "Proven"],
+  "proven-current": [3, "gold", "Proven"], walked: [3, "gold", "Proven"],
+  accepted: [4, "gold", "Accepted by you"], failed: [-1, "red", "Failing"], fixing: [-1, "red", "Failing · fixing"],
   stale: [0, "grey", "Needs a new check"], "not-verifiable-here": [2, "gold", "Can’t verify here"],
   "changed-by-person": [0, "grey", "Changed by you"]
 };
 const st = s => ST[s] || ST.planned;
-const RUNGS = ["planned", "building", "checked", "proven", "approved by you"];
-const JOURNEY = [["Understand", "what you want"], ["Shape", "the plan"], ["Build", "one plain builder"], ["Prove", "stories walked"]];
+const RUNGS = ["Drafted", "Agreed", "Planned", "Built", "Proven"];
+const JOURNEY = [["Understand", ""], ["Shape", "the plan"], ["Build", "one plain builder"], ["Prove", "stories walked"]];
+const ALIGN_STEPS = [
+  ["understand", "Understand", "what you want"],
+  ["expand", "Expand", "ideas to add"],
+  ["lock", "Lock", "agree the dream"],
+];
 const JSTEP = [0, 0, 0, 1, 1, 1, 2, 3, 3];
 const prio = p => (p || "must").toLowerCase();
 const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
 
-let data, revision, following = true, timer, reachable = true, SEL = null, ZOOM = null, FOLLOW = true;
-let filters = new Set(), query = "", memo = [], lastHere = null;
-const LAYOUT = new URLSearchParams(location.search).get("layout");
-const open = new Set(), stemEls = new Map(), wires = new Map();
+let data, revision, following = true, timer, reachable = true, SEL = null;
+let capabilityId = null, storyId = null, mapPage = 0, memo = [], mapMemo = [];
 
 /* the rows of frame i, with the judge's verdicts laid over the plan's own state */
 function rowsAt(i) {
   if (!memo[i]) {
     const frame = data.frames[i], judge = frame.judgment || {};
     memo[i] = (data.trace[frame.revision] || []).map(row => {
-      const status = judge[row.promise] || judge["*"] || frame.deliveryTrace?.[row.promise] || row.status;
+      const delivery = frame.deliveryTrace?.[row.promise];
+      const observed = i === data.frames.length - 1 && frame.stage >= 6 && row.status !== "planned" ? row.status : null;
+      const status = judge[row.promise] || observed || judge["*"] || deliveryState(delivery);
       const [lvl, tone, label] = st(status);
       return {...row, status, lvl, tone, label};
     });
@@ -451,32 +405,49 @@ function rowsAt(i) {
   return memo[i];
 }
 
-function stemsOf(rows, stories = []) {
-  const groups = new Map();
-  for (const story of stories) groups.set(story.id, {id: story.id, name: story.label,
-    priority: prio(story.priority), rows: [], text: story.text});
-  for (const row of rows) {
-    if (stories.length && row.stories.length) {
-      for (const story of row.stories) groups.get(story.id)?.rows.push(row);
-      continue;
-    }
-    if (!groups.has(row.group)) groups.set(row.group, {id: row.group || "other", name: row.stories[0]?.label || "Other promises",
-      priority: prio(row.stories[0]?.priority), rows: [], text: row.stories[0]?.text || ""});
-    groups.get(row.group).rows.push(row);
-  }
-  return [...groups.values()].map(s => {
-    if (!s.rows.length) return {...s, bug: false, live: false, level: 0, proven: 0, pct: 0, draft: true};
-    const bug = s.rows.some(r => r.lvl < 0), live = s.rows.some(r => r.lvl === 1 || r.status === "under review");
-    const level = bug ? 1 : Math.min(...s.rows.map(r => r.lvl));
-    const proven = s.rows.filter(r => r.lvl >= 3).length;
-    return {...s, bug, live, level, proven, pct: Math.round(100 * proven / s.rows.length),
-      need: s.rows.some(r => r.status === "not-verifiable-here")};
-  });
-}
 const storiesAt = i => data.stories?.[data.frames[i].revision] || [];
-const stemsAt = i => stemsOf(rowsAt(i), data.frames[i].stage <= 5 ? storiesAt(i) : []);
+const deliveryState = status => status === "passed" ? "built" : status || "planned";
+const stateOf = s => s.bug ? ["Failing", "red"] : s.need ? ["Waiting on you", "gold"] :
+  s.bucket === 4 && s.rows.every(row => row.status === "accepted") ? ["Accepted by you", "gold"] :
+  s.bucket === 2 && s.rows.some(row => row.status === "building") ? ["Building", "blue"] :
+  [RUNGS[s.bucket], ["grey", "grey", "grey", "blue", "gold"][s.bucket]];
+function mapAt(i) {
+  if (mapMemo[i]) return mapMemo[i];
+  const frame = data.frames[i], rows = rowsAt(i), stories = new Map(), groups = new Map();
+  const saved = data.capabilityMaps?.[frame.alignment];
+  for (const surface of saved?.surfaces || []) {
+    groups.set("a:" + surface.id, {id: "a:" + surface.id, title: surface.label, text: surface.outcome, stories: []});
+  }
+  const unplaced = {id: "unplaced", title: "Not yet placed", text: "These stories have no recorded link to a capability.", stories: []};
+  for (const story of storiesAt(i)) {
+    const group = groups.get("a:" + saved?.placements[story.id]) || unplaced;
+    const node = {...story, group, rows: [], work: []};
+    stories.set(story.id, node);
+    group.stories.push(node);
+  }
+  for (const row of rows) for (const story of row.stories) stories.get(story.id)?.rows.push(row);
+  const work = (data.planWork?.[frame.plan] || []).map(item => {
+    const [, tone, label] = st(deliveryState(frame.deliveryStates?.[item.id]));
+    return {...item, state: [label, tone]};
+  });
+  for (const item of work) for (const id of item.stories) stories.get(id)?.work.push(item);
+  for (const story of stories.values()) {
+    story.bug = story.rows.some(row => row.lvl < 0);
+    story.need = story.rows.some(row => row.status === "not-verifiable-here");
+    story.bucket = story.rows.length ? story.rows.reduce((bucket, row) => Math.min(bucket,
+      row.lvl >= 3 ? 4 : ["built", "under review", "not-verifiable-here"].includes(row.status) ? 3 : 2), 4)
+      : story.agreed && frame.stage >= 2 ? 1 : 0;
+  }
+  if (unplaced.stories.length) groups.set(unplaced.id, unplaced);
+  for (const group of groups.values()) {
+    group.counts = RUNGS.map(() => 0);
+    for (const story of group.stories) group.counts[story.bucket]++;
+    group.pct = group.stories.length ? Math.round(100 * group.counts[4] / group.stories.length) : 0;
+  }
+  return mapMemo[i] = {groups, stories, rows, work};
+}
 
-function attention(frame, i, stems) {
+function attention(frame, i, rows) {
   const out = [];
   if (frame.ruleHit) {
     out.push({kind: "wait", tag: "Limits Seldon hit", text: frame.detail});
@@ -487,9 +458,9 @@ function attention(frame, i, stems) {
   } else if (["Paused", "Stopped"].includes(frame.activity)) {
     out.push({kind: "stop", tag: frame.activity, text: frame.detail || "Ask in chat to continue"});
   }
-  for (const s of stems) for (const r of s.rows) {
-    if (r.lvl < 0) out.push({kind: "bug", tag: "Bug found", text: `${s.name}: ${r.feature.label}`, target: "p:" + r.promise});
-    else if (r.status === "not-verifiable-here") out.push({kind: "wait", tag: "Needs you to try", text: `${s.name}: ${r.feature.label}`, target: "p:" + r.promise});
+  for (const row of rows) {
+    if (row.lvl < 0) out.push({kind: "bug", tag: "Failing", text: row.feature.label, target: "p:" + row.promise});
+    else if (row.status === "not-verifiable-here") out.push({kind: "wait", tag: "Waiting on you", text: row.feature.label, target: "p:" + row.promise});
   }
   return out;
 }
@@ -498,24 +469,25 @@ const ideaLine = () => data.idea.line;
 const ideaCard = () => `<button type="button" class="idea" id="idea" data-node="idea"><small>Your idea</small><q${ideaLine() ? "" : " hidden"}>${esc(ideaLine())}</q><span class="who">${esc(ownerName())}</span></button>`;
 const ownerName = () => data.idea.owner;
 const ownerShort = ownerName;
-
-/* one page, two shapes: the living map for small plans, the tile map for big ones */
-const isBig = stems => LAYOUT === "tiles" || (LAYOUT !== "map" && stems.length > 8);
-
+const questionNodes = i => i === data.frames.length - 1 ? data.understanding?.questionNodes || [] : [];
 function showJourney(frame, m) {
   const cur = JSTEP[frame.stage] ?? 0;
+  const active = cur === 0 ? ALIGN_STEPS.find(([id]) => id === frame.alignStep) || ALIGN_STEPS[0] : null;
+  const align = `<span class="align-steps" role="group" aria-label="Understand sub-steps">${ALIGN_STEPS.map(step =>
+    `<span class="align-step"><span${step === active ? ' aria-current="step"' : ""}>${step[1]}</span></span>`).join("")}</span>` +
+    (active ? `<small class="align-hint">${active[2]}</small>` : "");
   $("#jsteps").innerHTML = JOURNEY.map(([name, hint], k) => (k ? `<span class="jline ${k <= cur ? "done" : ""}"></span>` : "") +
-    `<div class="jstep ${k < cur ? "done" : k === cur ? "cur" : ""}"><span class="jdot">${k < cur ? "✓" : k + 1}</span>` +
-    `<span class="jtxt"><b>${name}</b><small>${hint}</small></span></div>`).join("");
-  const waits = m.attn.filter(a => a.kind === "wait").length;
+    `<div class="jstep ${k === 0 ? "align-stage " : ""}${k < cur ? "done" : k === cur ? "cur" : ""}"><span class="jdot">${k < cur ? "✓" : k + 1}</span>` +
+    `<span class="jtxt">${k === 0 ? align : `<b>${name}</b><small>${hint}</small>`}</span></div>`).join("");
+  const waits = Math.max(questionNodes(+timeline.value).length, m.attn.filter(a => a.kind === "wait").length);
   $("#waitpill").classList.toggle("on", waits > 0);
   $("#waitText").textContent = `Waiting on you (${waits})`;
   $("#waitNote").textContent = waits ? "· answer in chat" : "· nothing needs you";
 }
 
 function say(i, m) {
-  const frame = data.frames[i], before = i ? stemsAt(i - 1) : [];
-  const was = new Map(before.flatMap(s => s.rows).map(r => [r.promise, r]));
+  const frame = data.frames[i], before = i ? mapAt(i - 1) : null;
+  const was = new Map((before?.rows || []).map(r => [r.promise, r]));
   const bugs = [], won = [];
   for (const r of m.rows) {
     const old = was.get(r.promise);
@@ -526,177 +498,69 @@ function say(i, m) {
   if (frame.chunk && frame.stage === 6) line += " · " + frame.chunk;
   if (bugs.length) line = `Bug found: “${bugs[0].feature.label}”. It goes back to the builder.`;
   else if (won.length) line = `Walker: “${won[0].feature.label}” works${won.length > 1 ? ` and ${won.length - 1} more` : ""}.`;
-  else if (m.stems.length > before.length && before.length >= 0 && frame.stage <= 5) line += ` · ${m.stems.length} features in the plan`;
+  else if (m.stories.size > (before?.stories.size || 0) && frame.stage <= 5) line += ` · ${m.stories.size} stories in the plan`;
   return line;
 }
 
-function stemBadge(s, live, stage) {
-  return s.bug ? `<span class="badge red">Bug found · fixing</span>` :
-    s.level >= 4 ? `<span class="badge gold">✓ Approved by ${esc(ownerShort())}</span>` :
-    live && stage === 7 ? `<span class="badge blue"><i></i>Walking now</span>` :
-    live && stage === 6 ? `<span class="badge blue"><i></i>Building</span>` :
-    s.pct === 100 ? `<span class="badge green">Proven</span>` : s.need ? `<span class="badge gold">Needs you</span>` : "";
+function node(id, title, state, content = "", badge = "", expand = "") {
+  return `<li><button type="button" class="radiant-node${state?.[0] === "Waiting on you" ? " waiting" : ""}" data-node="${esc(id)}">
+    <span class="radiant-title"><strong>${esc(title)}</strong>${badge ? `<small>${esc(badge)}</small>` : ""}</span>
+    ${state ? `<span class="state radiant-status ${state[1]}">${esc(state[0])}</span>` : ""}${content}</button>
+    ${expand ? `<button type="button" class="radiant-expand" data-expand="${esc(id)}" aria-label="${esc(expand + " · " + title)}">${esc(expand)} →</button>` : ""}</li>`;
 }
-const stateOf = s => s.draft ? ["Story drafted", "grey"] : s.bug ? ["Bug found · fixing", "red"] : s.pct === 100 ? [s.level >= 4 ? "Approved by you" : "Proven by the walker", "gold"] :
-  s.level >= 1 ? ["Building", "blue"] : ["Planned", "grey"];
 
-/* ---- small plans: the living map ---- */
-function renderMap(m, frame) {
+const ladder = group => `<span class="radiant-ladder">${RUNGS.map((label, index) =>
+  `<span class="radiant-rung ${group.counts[index] ? "active" : ""}"><b>${group.counts[index]}</b>${label}</span>`).join("")}</span>`;
+const witnesses = row => [[row.checks, "c", "Check"], [row.walks, "w", "Walk"], [row.modules, "m", "Design"]]
+  .flatMap(([cells, code, kind]) => cells.map((cell, index) =>
+    ({id: `${code}:${row.promise}:${index}`, kind, label: cell.label})));
+
+function renderRadiant(m, i) {
+  const group = m.groups.get(capabilityId), story = group && m.stories.get(storyId);
+  if (!group) capabilityId = storyId = null;
+  else if (!story) storyId = null;
+  const entries = story ? [...story.rows.flatMap(row => [
+    node("p:" + row.promise, row.feature.label, [row.label, row.tone]),
+    ...witnesses(row).map(item => node(item.id, item.label, null, `<span class="radiant-kicker">${item.kind}</span>`)),
+  ]), ...story.work.map(item => node("work:" + item.id, item.label, item.state,
+    '<span class="radiant-kicker">Delivery</span>'))]
+    : group ? group.stories.map(s => node("s:" + s.id, s.label, stateOf(s), "", "", "View checks and work"))
+    : [...m.groups.values()].map(g => node(g.id, g.title, null, ladder(g), `${g.pct}% proven`,
+      `${g.stories.length} ${g.stories.length === 1 ? "story" : "stories"}`))
+      .concat(questionNodes(i).map(q => node("q:" + q.id, q.label, ["Waiting on you", "gold"])));
+  // Paging changes only the view. The graph and Inspector retain the full trace.
+  const perPage = 32;
+  mapPage = Math.min(mapPage, Math.max(0, Math.ceil(entries.length / perPage) - 1));
+  const start = mapPage * perPage;
+  const range = entries.length > perPage ? `<nav class="radiant-nav" aria-label="Map pages">
+    <button type="button" data-page="-1" ${mapPage ? "" : "disabled"}>Previous</button>
+    <span>${start + 1}–${Math.min(entries.length, start + perPage)} of ${entries.length}</span>
+    <button type="button" data-page="1" ${start + perPage < entries.length ? "" : "disabled"}>Next</button></nav>` : "";
+  const heading = group ? `<div class="radiant-detail"><nav class="radiant-nav" aria-label="Map levels">
+    <button type="button" data-back="all">← Capabilities</button>${story ? '<button type="button" data-back="stories">← Stories</button>' : ""}
+    </nav><h2>${esc(story?.label || group.title)}</h2><span class="radiant-kicker">${story ? "Promises, checks and design" :
+      `${group.stories.length} ${group.stories.length === 1 ? "story" : "stories"}`}</span></div>` : "";
+  const empty = story ? "Checks and work will appear as this story is planned."
+    : group ? "No stories have been linked to this capability yet." : "Capabilities will appear as the plan takes shape.";
+  const html = ideaCard() + heading + (entries.length
+    ? `<ul class="radiant-list${group ? " radiant-detail" : " radiant-branch"}" aria-label="${story ? "Story trace" : group ? "Stories" : "Capabilities and open questions"}">${entries.slice(start, start + perPage).join("")}</ul>` + range
+    : `<p class="radiant-empty">${empty}</p>`);
   const body = $("#body");
-  if (!body.firstChild || !body.querySelector(".map")) {
-    body.innerHTML = `<div class="map" id="map"><svg class="wires" id="wires" aria-hidden="true"></svg>
-      ${ideaCard()}
-      <div class="stems" id="stems"></div></div>`;
-    stemEls.clear(); wires.clear();
+  if (html !== body.dataset.sig) {
+    body.innerHTML = html;
+    body.dataset.sig = html;
   }
-  const idea = $("#idea");
-  idea.querySelector("q").textContent = ideaLine();
-  idea.querySelector("q").hidden = !ideaLine();
-  idea.querySelector(".who").textContent = ownerName();
-  const holder = $("#stems"), live = m.stems.find(s => s.live);
-  holder.querySelector(".empty")?.remove();
-  if (!m.stems.length && !holder.querySelector(".empty")) holder.append(Object.assign(document.createElement("p"), {className: "empty", textContent: "Features will appear as the plan takes shape."}));
-  for (const [id, el] of stemEls) if (!m.stems.some(s => s.id === id)) { el.remove(); stemEls.delete(id); wires.get(id)?.remove(); wires.delete(id); }
-  m.stems.forEach((s, k) => {
-    let el = stemEls.get(s.id);
-    if (!el) {
-      el = document.createElement("div"); el.className = "stem ghost"; el.dataset.sid = s.id;
-      el.innerHTML = `<button type="button" class="stemhead" data-node="s:${esc(s.id)}" aria-expanded="false"></button><div class="sbody"><div class="sinner"><div></div></div></div>`;
-      holder.append(el); stemEls.set(s.id, el);
-      const p = document.createElementNS(NS, "path"); p.setAttribute("class", "wire hid"); $("#wires").append(p); wires.set(s.id, p);
-      requestAnimationFrame(() => requestAnimationFrame(() => { el.classList.remove("ghost"); geom(); drawIn(s.id); }));
-    }
-    if (holder.children[k + (holder.querySelector(".empty") ? 1 : 0)] !== el) holder.insertBefore(el, holder.children[k] || null);
-    const isLive = live === s && !["Paused", "Stopped"].includes(frame.activity);
-    el.className = el.className.replace(/\blv-\S+|\bbug\b|\blive\b/g, "").trim() + ` lv-${Math.max(s.level, 0)}` + (s.bug ? " bug" : "") + (isLive && !s.bug ? " live" : "");
-    el.classList.toggle("open", open.has(s.id));
-    const rungs = RUNGS.map((r, j) => {
-      let c = j < s.level ? "on" : j === s.level ? "cur" : "";
-      if (j === s.level && (s.level === 1 || s.level === 2)) c += " b"; if (j === s.level && isLive) c += " live"; if (j === s.level && s.bug) c += " bad";
-      return `<span class="rung ${c}"><i></i><em>${r}</em></span>`;
-    }).join("");
-    el.querySelector(".stemhead").innerHTML = `<div class="sh-top"><span class="sname">${esc(s.name)}</span><span class="pct ${s.pct === 100 ? "full" : ""}">${s.draft ? "Story drafted" : s.pct + "% proven"} <span class="chev">▾</span></span></div>
-      ${s.draft ? "" : `<div class="ladder">${rungs}</div><div class="sh-meta"><span>${s.rows.length} ${s.rows.length === 1 ? "promise" : "promises"} · ${cap(s.priority)}</span>${stemBadge(s, isLive, frame.stage)}</div>`}`;
-    el.querySelector(".stemhead").setAttribute("aria-expanded", String(open.has(s.id)));
-    el.querySelector(".sinner > div").innerHTML = s.draft ? `<p>${esc(s.text)}</p>` : s.rows.map(r => {
-      const mark = r.tone === "red" ? "✗" : r.lvl >= 2 ? "✓" : r.lvl === 1 ? "…" : "○", cls = r.tone === "red" ? "bad" : r.lvl >= 2 ? "ok" : r.lvl === 1 ? "wait" : "";
-      const proof = [...r.checks.map((c, j) => [`c:${r.promise}:${j}`, c.label]), ...r.walks.map((c, j) => [`w:${r.promise}:${j}`, "Walk · " + c.label])];
-      return `<div class="story t-${r.tone}"><div class="srow"><button type="button" class="stitle" data-node="p:${esc(r.promise)}">${esc(r.feature.label)}</button></div>
-        <div class="checks">${proof.map(([id, t]) => `<button type="button" class="chk ${cls}" data-node="${esc(id)}"><b>${mark}</b>${esc(t)}</button>`).join("")}</div></div>`;
-    }).join("") + (s.rows.some(r => r.modules.length) ? `<span class="lbl">Code chunks</span><div class="chunks">${
-      s.rows.flatMap(r => r.modules.map((c, j) => `<button type="button" class="chunk ${r.lvl >= 2 ? "done" : ""}" data-node="m:${esc(r.promise)}:${j}">${esc(c.label)}</button>`)).join("")}</div>` : "");
-  });
-  idea.classList.toggle("quiet", false);
-  paintWires(m);
   markSel();
 }
-const wireSvg = () => $("#wires");
-function geom() {
-  const map = $("#map"), idea = $("#idea"); if (!map || !idea || !getComputedStyle(wireSvg()).display || getComputedStyle(wireSvg()).display === "none") return;
-  const B = map.getBoundingClientRect(), a = idea.getBoundingClientRect(), x1 = a.right - B.left, y1 = a.top - B.top + a.height / 2;
-  for (const [id, p] of wires) {
-    const h = stemEls.get(id).getBoundingClientRect(), x2 = h.left - B.left, y2 = h.top - B.top + 32, c = (x1 + x2) / 2;
-    p.setAttribute("d", `M${x1},${y1} C${c},${y1} ${c},${y2} ${x2},${y2}`);
-  }
-}
-function paintWires(m) {
-  for (const s of m.stems) {
-    const p = wires.get(s.id); if (!p) continue;
-    p.setAttribute("class", "wire" + (s.bug ? " bad" : s.live ? " live" : s.level >= 4 ? " appr" : s.level === 3 ? " lit" : s.level >= 1 ? " warm" : ""));
-  }
-  geom();
-}
-function drawIn(id) {
-  const p = wires.get(id); if (!p || RM.matches || !$("#wires") || getComputedStyle($("#wires")).display === "none" || !p.getTotalLength) return;
-  const L = p.getTotalLength(); p.style.transition = "none"; p.style.strokeDasharray = L; p.style.strokeDashoffset = L; p.getBoundingClientRect();
-  p.style.transition = "stroke-dashoffset .8s ease"; p.style.strokeDashoffset = 0;
-  setTimeout(() => { p.style.strokeDasharray = ""; p.style.strokeDashoffset = ""; p.style.transition = ""; }, 850);
-}
-function pulse(id, kind) {
-  const p = wires.get(id), svg = $("#wires"); if (!p || RM.matches || !svg || getComputedStyle(svg).display === "none") return;
-  const L = p.getTotalLength(), c = document.createElementNS(NS, "circle"); c.setAttribute("r", kind === "bad" ? 6 : 5); c.setAttribute("class", "pdot-" + kind); svg.append(c);
-  const t0 = performance.now(), D = 800, idea = $("#idea");
-  (function f(now) {
-    const k = Math.min(1, (now - t0) / D), e = k < .5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2, pt = p.getPointAtLength(L * (1 - e));
-    c.setAttribute("cx", pt.x); c.setAttribute("cy", pt.y); c.style.opacity = k > .85 ? (1 - k) / .15 : 1;
-    if (k < 1) requestAnimationFrame(f); else { c.remove(); idea.classList.remove("hit", "hitbad"); void idea.offsetWidth; idea.classList.add(kind === "bad" ? "hitbad" : "hit"); }
-  })(t0);
-}
-function flash(id, cls) {
-  const el = stemEls.get(id); if (!el || RM.matches) return;
-  el.classList.remove("flashbad", "flashok"); void el.offsetWidth; el.classList.add(cls); setTimeout(() => el.classList.remove(cls), 1200);
-}
 
-/* ---- big plans: one glance, attention, tile map, done shelf, zoom ---- */
-function tileSize(n) { return n >= 7 ? "w2 h2" : n >= 4 ? "h2" : n >= 3 ? "w2" : ""; }
-function renderTiles(m) {
-  const body = $("#body"), zoom = ZOOM && m.stems.find(s => s.id === ZOOM);
-  if (ZOOM && !zoom) ZOOM = null;
-  const live = m.stems.find(s => s.live);
-  const show = s => (!filters.has("t") || s.bug) && (!filters.has("w") || s.need) && (!filters.has("m") || s.priority === "must") &&
-    (!query || (s.name + " " + s.rows.map(r => r.feature.label + " " + r.stories.map(x => x.label).join(" ")).join(" ")).toLowerCase().includes(query));
-  const shown = m.stems.filter(s => s.pct < 100 && show(s)), done = m.stems.filter(s => s.pct === 100 && show(s));
-  const allDone = !shown.length && done.length && !filters.size && !query;
-  const trouble = m.stems.some(s => s.bug), need = m.stems.some(s => s.need);
-  let html = "";
-  if (zoom) {
-    const [text, tone] = stateOf(zoom);
-    html = `<div class="zoom"><div class="crumbs"><button type="button" class="back" id="back">← All features</button><span class="state ${tone}">${text}</span>${zoom === live ? '<span class="badge blue"><i></i>Seldon is here</span>' : ""}</div>
-      <h2>${esc(zoom.name)}</h2><p class="ipl" style="margin-top:0">${esc(zoom.text)}</p>
-      <div class="sh-meta"><b>${zoom.pct}% proven</b><span>${zoom.proven} proven · ${zoom.rows.length - zoom.proven} to go · ${cap(zoom.priority)}</span></div>
-      <div class="ladder" style="max-width:420px">${RUNGS.map((r, j) => `<span class="rung ${j < zoom.level ? "on" : j === zoom.level ? "cur b" : ""}"><i></i><em>${r}</em></span>`).join("")}</div>
-      ${zoom.rows.map(r => `<div class="story t-${r.tone}"><div class="srow"><button type="button" class="stitle" data-node="p:${esc(r.promise)}">${esc(r.feature.label)}</button><span class="state ${r.tone}">${r.label}</span></div>
-        <div class="checks">${[...r.checks.map((c, j) => [`c:${r.promise}:${j}`, c.label]), ...r.walks.map((c, j) => [`w:${r.promise}:${j}`, "Walk · " + c.label])]
-          .map(([id, t]) => `<button type="button" class="chk ${r.tone === "red" ? "bad" : r.lvl >= 2 ? "ok" : r.lvl === 1 ? "wait" : ""}" data-node="${esc(id)}"><b>${r.tone === "red" ? "✗" : r.lvl >= 2 ? "✓" : r.lvl === 1 ? "…" : "○"}</b>${esc(t)}</button>`).join("")}</div></div>`).join("")}
-      ${zoom.rows.some(r => r.modules.length) ? `<span class="lbl">Code chunks</span><div class="chunks">${zoom.rows.flatMap(r => r.modules.map((c, j) => `<button type="button" class="chunk ${r.lvl >= 2 ? "done" : ""}" data-node="m:${esc(r.promise)}:${j}">${esc(c.label)}</button>`)).join("")}</div>` : ""}</div>`;
-  } else {
-    html = `${ideaCard()}<div class="filters" role="group" aria-label="Filters">
-      ${trouble ? `<button type="button" class="fchip t" data-f="t" aria-pressed="${filters.has("t")}"><i></i>Only trouble</button>` : ""}
-      ${need ? `<button type="button" class="fchip w" data-f="w" aria-pressed="${filters.has("w")}"><i></i>Only waiting on me</button>` : ""}
-      <button type="button" class="fchip m" data-f="m" aria-pressed="${filters.has("m")}"><i></i>Only Must</button>
-      <input type="search" class="search" id="search" placeholder="Search features and promises" aria-label="Search features and promises" value="${esc(query)}"></div>
-      <label class="follow"><input type="checkbox" id="follow" ${FOLLOW ? "checked" : ""}> Follow Seldon</label>
-      <div class="tiles">${shown.map(s => {
-        const [text, tone] = stateOf(s);
-        return `<button type="button" class="tile lv-${Math.max(s.level, 0)} ${s.bug ? "bug" : ""} ${s.live ? "here" : ""} ${s.need ? "need" : ""} ${tileSize(s.rows.length)}" data-node="s:${esc(s.id)}" data-sid="${esc(s.id)}">
-          <span class="th"><span class="tname">${esc(s.name)}</span><span class="pct ${s.pct === 100 ? "full" : ""}">${s.pct}%</span></span>
-          <span class="meta">${s.rows.length} ${s.rows.length === 1 ? "promise" : "promises"} · ${cap(s.priority)} <span class="badge ${tone}">${text}</span>${s.live ? '<span class="badge blue"><i></i>Seldon is here</span>' : ""}</span>
-          <span class="dots">${s.rows.map(r => `<i class="${r.lvl < 0 ? "bug" : "l" + r.lvl}"></i>`).join("")}</span></button>`;
-      }).join("") || (!done.length ? '<p class="empty">Nothing matches. Clear a filter to see every feature.</p>'
-        : allDone ? `<p class="empty">All ${done.length} ${done.length === 1 ? "feature" : "features"} proven.</p>` : "")}</div>
-      ${done.length ? `<details class="shelf" ${allDone ? "open" : ""}><summary>Done shelf · ${done.length} ${done.length === 1 ? "feature" : "features"} proven <span>${done.reduce((n, s) => n + s.rows.length, 0)} promises, all walked</span></summary>
-        <div class="chunks">${done.map(s => `<button type="button" class="chunk done" data-node="s:${esc(s.id)}">${esc(s.name)}</button>`).join("")}</div></details>` : ""}`;
-  }
-  if (body.dataset.sig !== html) {
-    const keep = document.activeElement?.id;
-    body.innerHTML = html; body.dataset.sig = html; stemEls.clear(); wires.clear();
-    if (keep === "search") { const input = $("#search"); input.focus(); input.setSelectionRange(query.length, query.length); }
-    const d = $(".shelf"); if (d && shelfOpen) d.open = true;
-  }
-  $("#legendHint").textContent = "Tile size = number of promises · click to zoom in";
-  if (FOLLOW && live && live.id !== lastHere && !ZOOM && following) {
-    const tile = body.querySelector(`[data-sid="${CSS.escape(live.id)}"]`);
-    if (tile && lastHere !== null) tile.scrollIntoView({block: "nearest", behavior: RM.matches ? "auto" : "smooth"});
-  }
-  lastHere = live?.id ?? null;
-  markSel();
+function renderAttention(items) {
+  items = items.filter(item => item.target || item.tag !== "Waiting on you");
+  $("#glance").hidden = !items.length;
+  $("#attn").innerHTML = items.map(a => {
+    const tag = a.target ? "button" : "div";
+    return `<${tag} class="att ${a.kind === "bug" ? "bug" : ""}" ${a.target ? `type="button" data-node="${esc(a.target)}"` : ""}><span><b>${esc(a.tag)}</b>${esc(a.text)}</span></${tag}>`;
+  }).join("");
 }
-let shelfOpen = false;
-
-/* ---- glance ---- */
-function renderGlance(m, frame, big) {
-  $("#glance").hidden = !big;
-  if (!big) return;
-  const total = m.stems.length, proven = m.stems.filter(s => s.pct === 100).length, live = m.stems.find(s => s.live);
-  const verb = frame.stage < 3 ? "Understanding" : frame.stage < 6 ? "Shaping" : frame.stage === 6 ? "Building" : frame.stage === 7 ? "Walking" : "Waiting for your OK on";
-  const needs = m.attn.filter(a => a.kind !== "stop").length, promises = m.rows.length, ok = m.rows.filter(r => r.lvl >= 3).length;
-  $("#sentence").innerHTML = `<small>${ok} of ${promises} promises proven</small>${verb} <b>${esc(live?.name || data.idea.label)}</b> · ${proven} of ${total} features proven${needs ? ` · <em>${needs} ${needs === 1 ? "needs" : "need"} you</em>` : ""}`;
-  const n = f => m.rows.filter(f).length;
-  $("#pbar").innerHTML = [[n(r => r.lvl >= 3), "var(--gold)"], [n(r => r.lvl === 2), "var(--blue)"], [n(r => r.lvl === 1), "var(--blue)"], [n(r => r.lvl < 0), "var(--red)"], [n(r => r.lvl === 0), "var(--line)"]]
-    .map(([v, c]) => `<span style="flex-grow:${v};background:${c};${c === "var(--blue)" ? "opacity:.6" : ""}"></span>`).join("");
-  $("#attn").innerHTML = m.attn.map((a, k) => `<${a.target ? "button type=\"button\"" : "div"} class="att ${a.kind === "bug" ? "bug" : ""}" ${a.target ? `data-node="${esc(a.target)}"` : ""}><span><b>${a.kind === "bug" ? "Returning bug" : esc(a.tag)}</b>${esc(a.text)}</span>${a.target ? "<span aria-hidden=\"true\">→</span>" : ""}</${a.target ? "button" : "div"}>`).join("");
-}
-
 /* ---- right column ---- */
 const phases = [
   ["planning_pre_spec", "Planning with you", "var(--muted)"], ["planning_spec", "Writing the plan", "#6f86a0", 1],
@@ -819,14 +683,14 @@ const deviceShot = (row, title = "Walk screenshot", frame = "") => {
   return `<figure class="device"><figcaption>${esc(label)}${esc(row.candidate.slice(0,8))}</figcaption>
     <a href="${url}" target="_blank" rel="noopener"><img src="${url}?image=1" alt="${esc(title)}" loading="lazy"></a></figure>`;
 };
-function findRow(id) { for (const s of stemsAt(+timeline.value)) for (const r of s.rows) if (r.promise === id) return [s, r]; return []; }
+const findRow = id => rowsAt(+timeline.value).find(row => row.promise === id);
 function history(pick) {
   const out = []; let last = "";
   data.frames.forEach((f, i) => { const label = pick(i); if (label && label !== last) out.push([i, label]); if (label) last = label; });
   return out;
 }
 function inspect(id) {
-  SEL = id; const [k, a, b] = id.split(":"), i = +timeline.value, stems = stemsAt(i);
+  const [k, a, b] = id.split(":"), i = +timeline.value, map = mapAt(i);
   let kind, title, plain = "", state = ["", "grey"], up = "", down = "", hist = [];
   if (proofNodes.has(id)) {
     ({kind, title, plain, state, up = "", down = ""} = proofNodes.get(id));
@@ -837,7 +701,7 @@ function inspect(id) {
     const first = records[0], latest = records.at(-1), fix = proof.fixes[key];
     kind = k === "d" ? "Finding · " + key : "Observation · " + first.ref;
     title = first.reason; state = [latest.outcome || "Recorded", latest.outcome === "broken" ? "red" : "gold"];
-    up = (first.promises || []).map(p => chip("p:" + p, "Promise", findRow(p)[1]?.feature.label || p)).join("");
+    up = (first.promises || []).map(p => chip("p:" + p, "Promise", findRow(p)?.feature.label || p)).join("");
     down = records.map(row => `<p><code>${esc(row.ref)}</code> · ${esc(row.candidate?.slice(0,8))} · ${esc(row.outcome || "recorded")}<br>${esc(row.reason)}
       ${row.test ? `<br><code>checks/walk/${esc(row.test)}</code>` : ""}
       </p>${deviceShot(row)}`).join("");
@@ -847,32 +711,48 @@ function inspect(id) {
   } else if (k === "idea") {
     kind = "Your idea"; title = ideaLine() || data.idea.label; plain = data.idea.text;
     state = data.idea.agreed && data.frames[i].stage >= 2 ? ["Vision locked", "gold"] : ["Vision in progress", "grey"];
-    down = stems.map(s => chip("s:" + s.id, "Feature", s.name)).join("");
-    hist = history(j => data.frames[j].activity === "Waiting on you" ? "Waiting on you" : ["Your idea", "Aligning the idea", "Agreeing the stack", "Writing the plan", "Reviewing the plan", "Approving the plan", "Building", "Walking", "Your OK"][data.frames[j].stage]);
+    down = [...map.groups.values()].map(group => chip(group.id, "Capability", group.title)).join("") +
+      map.rows.filter(row => !row.stories.length).map(row => chip("p:" + row.promise, "Promise", row.feature.label)).join("");
+    hist = history(j => data.frames[j].activity);
+  } else if (map.groups.has(id)) {
+    const group = map.groups.get(id);
+    kind = "Capability"; title = group.title; plain = group.text; state = [group.pct + "% proven", "gold"];
+    up = chip("idea", "Idea", data.idea.label);
+    down = group.stories.map(story => chip("s:" + story.id, "Story", story.label)).join("");
+  } else if (k === "q") {
+    const question = questionNodes(i).find(q => q.id === id.slice(2)); if (!question) return;
+    kind = "Open question"; title = question.label; plain = "Answer in chat."; state = ["Waiting on you", "gold"];
+    up = chip("idea", "Idea", data.idea.label);
   } else if (k === "s") {
-    const s = stems.find(x => x.id === a); if (!s) return;
-    kind = "Feature · " + cap(s.priority); title = s.name; plain = s.text; state = stateOf(s);
-    up = chip("idea", "Idea", ideaLine()); down = s.rows.map(r => chip("p:" + r.promise, "Promise", r.feature.label)).join("");
-    hist = history(j => { const f = stemsAt(j).find(x => x.id === a); return f ? stateOf(f)[0] : ""; });
+    const story = map.stories.get(a); if (!story) return;
+    kind = "Story · " + cap(prio(story.priority)); title = story.label; plain = story.text; state = stateOf(story);
+    up = chip(story.group.id, "Capability", story.group.title);
+    down = story.rows.map(row => chip("p:" + row.promise, "Promise", row.feature.label)).join("");
+    down += story.work.map(item => chip("work:" + item.id, "Delivery", item.label)).join("");
+    hist = history(j => { const previous = mapAt(j).stories.get(a); return previous ? stateOf(previous)[0] : ""; });
+  } else if (k === "work") {
+    const item = map.work.find(work => work.id === a); if (!item) return;
+    kind = "Delivery"; title = item.label; state = item.state;
+    up = item.stories.filter(ref => map.stories.has(ref)).map(ref => chip("s:" + ref, "Story", map.stories.get(ref).label)).join("");
+    hist = history(j => mapAt(j).work.find(work => work.id === a)?.state[0] || "");
   } else {
-    const [s, r] = findRow(a); if (!r) return;
+    const r = findRow(a); if (!r) return;
     state = [r.label, r.tone];
     if (k === "p") {
-      kind = "Promise"; title = r.feature.label; plain = r.feature.text; up = chip("s:" + s.id, "Feature", s.name) + chip("idea", "Idea", ideaLine());
-      down = r.checks.map((c, j) => chip(`c:${a}:${j}`, "Check", c.label)).join("") +
-        r.walks.map((c, j) => chip(`w:${a}:${j}`, "Walk", c.label)).join("") +
-        r.modules.map((c, j) => chip(proofView ? "design:" + c.id : `m:${a}:${j}`, "Design", c.label)).join("");
-      if (proofView && data.proof) down += data.proof.rows.filter(row => row.promises?.includes(a)).map(row =>
+      kind = "Promise"; title = r.feature.label; plain = r.feature.text;
+      up = r.stories.map(story => chip("s:" + story.id, "Story", story.label)).join("") || chip("idea", "Idea", data.idea.label);
+      down = witnesses(r).map(item => chip(item.id, item.kind, item.label)).join("");
+      if (data.proof) down += data.proof.rows.filter(row => row.promises?.includes(a)).map(row =>
         chip("o:" + row.ref, row.outcome || "Walk", row.test || row.ref)).join("");
-      hist = history(j => rowsAt(j).find(x => x.promise === a)?.label || "");
     } else {
       const cell = (k === "c" ? r.checks : k === "w" ? r.walks : r.modules)[b]; if (!cell) return;
       kind = k === "c" ? "Check" : k === "w" ? "Walk" : "Design"; title = cell.label; plain = cell.text;
-      up = chip("p:" + a, "Promise", r.feature.label) + chip("s:" + s.id, "Feature", s.name);
-      hist = history(j => rowsAt(j).find(x => x.promise === a)?.label || "");
+      up = chip("p:" + a, "Promise", r.feature.label);
     }
+    hist = history(j => rowsAt(j).find(x => x.promise === a)?.label || "");
   }
   const tone = t => /Bug|Failed/.test(t) ? "red" : /Proven|Approved|works/.test(t) ? "gold" : /Build|Check|review/i.test(t) ? "blue" : "";
+  SEL = id;
   $("#insp").innerHTML = `<div class="ihead"><div><div class="ikind">${esc(kind)}</div><h2>${esc(title)}</h2></div><button type="button" class="close" id="iclose" aria-label="Close inspector">×</button></div>
     <span class="state ${state[1]}">${esc(state[0])}</span><p class="ipl">${esc(plain)}</p>
     ${up ? `<div class="isec"><span class="lbl">Traces up</span><div class="traces">${up}</div></div>` : ""}
@@ -884,31 +764,31 @@ function inspect(id) {
 }
 function closeInsp() { SEL = null; $("#rcol").classList.remove("insp"); document.body.classList.remove("insp"); markSel(); }
 function markSel() {
-  document.querySelectorAll(".sel").forEach(e => e.classList.remove("sel"));
-  if (!SEL) return;
-  const [k, a] = SEL.split(":");
-  (k === "idea" ? $("#idea") : k === "s" ? (stemEls.get(a) || document.querySelector(`[data-sid="${CSS.escape(a)}"]`)) : document.querySelector(`[data-node="${CSS.escape(SEL)}"]`))?.classList.add("sel");
+  $("#body").querySelectorAll(".sel").forEach(e => e.classList.remove("sel"));
+  if (SEL) $("#body").querySelector(`[data-node="${CSS.escape(SEL)}"]`)?.classList.add("sel");
 }
 $("#scrim").onclick = closeInsp;
 addEventListener("keydown", e => { if (e.key === "Escape") closeInsp(); });
-function onNode(e) {
-  const t = e.target.closest("[data-node]"); if (!t) return;
-  const id = t.dataset.node, [k, a] = id.split(":");
-  if (k === "s" && t.classList.contains("stemhead")) { const was = open.has(a); was ? open.delete(a) : open.add(a); stemEls.get(a)?.classList.toggle("open", !was); t.setAttribute("aria-expanded", String(!was)); inspect(id); return; }
-  if (k === "s" && t.classList.contains("tile") || (k === "s" && t.classList.contains("chunk"))) { ZOOM = a; render(); inspect(id); return; }
-  if (["p", "c", "w", "m"].includes(k)) { const [s] = findRow(a.split(":")[0]); if (s) { if (ZOOM !== null || isBigNow) { if (ZOOM !== s.id) { ZOOM = s.id; render(); } } else { open.add(s.id); stemEls.get(s.id)?.classList.add("open"); } } }
-  inspect(id);
-}
 document.addEventListener("click", e => {
-  if (e.target.closest("#insp")) { if (e.target.closest(".tchip")) onNode(e); return; }
-  const f = e.target.closest("[data-f]");
-  if (f) { filters.has(f.dataset.f) ? filters.delete(f.dataset.f) : filters.add(f.dataset.f); render(); return; }
-  if (e.target.closest("#back")) { ZOOM = null; closeInsp(); render(); return; }
-  if (e.target.closest(".shelf summary")) { shelfOpen = !shelfOpen; return; }
-  onNode(e);
+  const expand = e.target.closest("[data-expand]"), back = e.target.closest("[data-back]"), page = e.target.closest("[data-page]");
+  if (expand || back || page) {
+    if (expand) {
+      const id = expand.dataset.expand;
+      if (id.startsWith("s:")) storyId = id.slice(2);
+      else capabilityId = id;
+    } else if (back) {
+      if (back.dataset.back === "all") capabilityId = null;
+      storyId = null;
+    }
+    mapPage = page ? mapPage + Number(page.dataset.page) : 0;
+    closeInsp();
+    render();
+    $("#body").querySelector("[data-back], [data-expand], [data-page]:enabled")?.focus();
+    return;
+  }
+  const target = e.target.closest("[data-node]");
+  if (target) inspect(target.dataset.node);
 });
-document.addEventListener("input", e => { if (e.target.id === "search") { query = e.target.value.trim().toLowerCase(); render(); } });
-document.addEventListener("change", e => { if (e.target.id === "follow") FOLLOW = e.target.checked; });
 
 /* ---- one render for live and replay ---- */
 const proofNodes = new Map();
@@ -1190,7 +1070,8 @@ function showWalk() {
   pane.dataset.walk = signature;
   showRelease(proof.notes);
 }
-let isBigNow = false;
+let fullUnderstanding, fullRevision;
+$("#understanding details").ontoggle = () => data && showUnderstanding(+timeline.value);
 function showUnderstanding(i) {
   const panel = $("#understanding"), view = data.understanding;
   panel.hidden = !view || !following || data.frames[i].stage > 5;
@@ -1198,7 +1079,17 @@ function showUnderstanding(i) {
   const stories = storiesAt(i);
   const title = data.idea.agreed ? "Agreed vision" : view.stage === "lock" ? "Vision for lock" :
     view.phase === "expand" ? "Expand the dream" : "What Seldon understands";
-  panel.querySelector("summary").textContent = title;
+  panel.querySelector("h2").textContent = title;
+  const scope = (label, items) => items.length ? `<p><b>${label}</b> · ${esc(items[0])}${
+    items.length > 1 ? ` · +${items.length - 1} more` : ""}</p>` : "";
+  panel.querySelector(".understanding-summary").innerHTML =
+    `<p><b>What I heard</b> · ${esc(view.ambition || ideaLine())}</p>` +
+    scope("In scope", view.inScope) + scope("Outside this tranche", view.outOfScope) +
+    scope("First use", view.firstUse ? [view.firstUse] : []);
+  const revision = data.frames[i].revision;
+  if (!panel.querySelector("details").open || (fullUnderstanding === view && fullRevision === revision)) return;
+  fullUnderstanding = view;
+  fullRevision = revision;
   const list = (heading, items) => items.length ? `<h3>${heading}</h3><ul>${items.map(item =>
     `<li>${esc(item)}</li>`).join("")}</ul>` : "";
   const statuses = {proposed: "Proposed", accepted: "Accepted", rejected: "Rejected", editing: "Editing"};
@@ -1207,7 +1098,7 @@ function showUnderstanding(i) {
     <h4>${esc(role.label)}</h4>${role.steps.length ? `<ol>${role.steps.map(step => `<li>${esc(step)}</li>`).join("")}</ol>` : ""}
     <div class="traces">${stories.filter(story => story.people.includes(role.id))
       .map(story => chip("s:" + story.id, "Story", story.label)).join("")}</div></section>`;
-  const content = `<p><strong>${esc(ideaLine())}</strong></p>${view.surfaces.map(surface => `<section>
+  const content = `<p><strong>${esc(view.ambition || ideaLine())}</strong></p>${view.surfaces.map(surface => `<section>
     ${surface.label ? `<h3>${esc(surface.label)}</h3><p>${esc(surface.outcome)}</p>` : ""}
     ${surface.roles.map(walk).join("")}</section>`).join("")}
     ${list("Next tranche", view.inScope)}${list("Outside this tranche", view.outOfScope)}
@@ -1218,23 +1109,17 @@ function showUnderstanding(i) {
       <p>${esc(idea.story)}</p><p>${esc(idea.why)}</p>
       <p>${esc(idea.cost)}</p>${idea.direction ? `<p>Your edit · ${esc(idea.direction)}</p>` : ""}</section>`).join("")}
     ${list("Still thin", view.thin)}`;
-  if (panel.dataset.content !== content) {
-    if (!panel.dataset.content) panel.open = !data.idea.agreed;
-    panel.querySelector("div").innerHTML = content;
-    panel.dataset.content = content;
-  }
+  panel.querySelector(".understanding-full").innerHTML = content;
 }
 function render() {
   if (!data) return;
-  const i = +timeline.value, frame = data.frames[i], rows = rowsAt(i), stems = stemsAt(i);
-  const big = frame.stage > 1 && isBig(stems);
-  const m = {stems, rows, attn: attention(frame, i, stems)};
-  if (big !== isBigNow) { $("#body").replaceChildren(); $("#body").dataset.sig = ""; isBigNow = big; }
-  const idea = data.idea, owner = ownerShort(), pending = frame.stage < 6;
+  const i = +timeline.value, frame = data.frames[i], map = mapAt(i);
+  const m = {...map, attn: attention(frame, i, map.rows)};
+  const idea = data.idea, owner = ownerShort();
   $("#nowText").textContent = reachable ? (frame.chunk && frame.stage === 6 ? `${frame.activity} “${frame.chunk}”` : frame.activity) : "Live status unavailable";
   $("#title").textContent = idea.label;
   const person = `For ${ownerName()} · `;
-  $("#sub").textContent = rows.length ? `${person}${stems.length} ${stems.length === 1 ? "feature" : "features"} · ${rows.length} ${rows.length === 1 ? "promise" : "promises"}` : person + "The plan is still being shaped";
+  $("#sub").textContent = m.stories.size ? `${person}${m.stories.size} ${m.stories.size === 1 ? "story" : "stories"}` : person + "The plan is still being shaped";
   $("#identity").textContent = $("#identity").title = `${idea.label} · ${owner}`;
   showMocks(data.mockups);
   if (walkView) { showWalk(); showTime(data.timeCost); return; }
@@ -1253,17 +1138,15 @@ function render() {
   $("#say").textContent = reachable ? say(i, m) : "Live status unavailable";
   $("#live").hidden = following;
   $("#t").style.setProperty("--p", timeline.max ? i / timeline.max : 1);
-  showJourney(frame, m); renderGlance(m, frame, big);
-  big ? renderTiles(m) : renderMap(m, frame);
+  showJourney(frame, m);
+  renderAttention(m.attn);
+  renderRadiant(m, i);
   showTime(data.timeCost); showRelease(i === +timeline.max ? data.releaseNotes : null);
-  if (animate) animate(i, m);
-  prevStems = new Map(stems.map(s => [s.id, s]));
 }
 
 /* ---- replay: the recorded frames, one by one ---- */
-let prevStems = new Map(), animate = null;
 function stopReplay() {
-  clearInterval(timer); timer = undefined; animate = null;
+  clearInterval(timer); timer = undefined;
   $("#playText").textContent = "Replay this run";
 }
 timeline.oninput = () => { stopReplay(); following = +timeline.value === +timeline.max; render(); };
@@ -1271,16 +1154,8 @@ $("#live").onclick = () => { stopReplay(); following = true; timeline.value = ti
 function playFrom(start) {
   if (!data) return;
   if (timer) { stopReplay(); following = true; timeline.value = timeline.max; render(); return; }
-  following = false; closeInsp(); open.clear(); ZOOM = null; prevStems = new Map();
+  following = false; closeInsp(); capabilityId = storyId = null; mapPage = 0;
   timeline.value = start; $("#playText").textContent = "Stop replay";
-  animate = (i, m) => {
-    if (RM.matches) return;
-    for (const s of m.stems) {
-      const old = prevStems.get(s.id);
-      if (s.bug && !old?.bug) { requestAnimationFrame(() => { pulse(s.id, "bad"); flash(s.id, "flashbad"); }); }
-      else if ((s.level > (old?.level ?? -1) && s.level >= 2) || (s.pct > (old?.pct ?? 0))) requestAnimationFrame(() => { pulse(s.id, "ok"); flash(s.id, "flashok"); });
-    }
-  };
   timer = setInterval(() => {
     if (+timeline.value >= +timeline.max) { stopReplay(); following = true; render(); return; }
     timeline.value = +timeline.value + 1; render();
@@ -1301,7 +1176,7 @@ async function poll() {
     }
     const response = await fetch("state.json");
     if (!response.ok) throw new Error(response.status);
-    data = await response.json(); memo = [];
+    data = await response.json(); memo = []; mapMemo = [];
     revision = response.headers.get("X-Seldon-Revision"); reachable = true;
     timeline.max = data.frames.length - 1;
     if (following) timeline.value = timeline.max;
@@ -1310,7 +1185,5 @@ async function poll() {
     reachable = false; $("#nowText").textContent = "Live status unavailable";
   } finally { setTimeout(poll, 2000); }
 }
-new ResizeObserver(() => geom()).observe($("#body"));
-addEventListener("resize", geom);
 poll();
 </script></body></html>
