@@ -54,6 +54,10 @@ class Handler(BaseHTTPRequestHandler):
                     store = pages.projection(int(run), Path(row[0])).store
                     if artifact := walk_page.digest(store, name.removeprefix("walk-digest/")):
                         return self.send_body(*artifact)
+                if name.startswith("walk-check/"):
+                    store = pages.projection(int(run), Path(row[0])).store
+                    if artifact := walk_page.check(store, unquote(name.removeprefix("walk-check/"))):
+                        return self.send_body(*artifact)
                 if name.startswith(("walk-shot/", "walk-build/", "walk-preview/")):
                     return self.send_walk(pages, int(run), Path(row[0]), name, url.query)
             except (OSError, sqlite3.Error):

@@ -77,8 +77,8 @@ def test_status_page_before_any_walk(tmp_path, monkeypatch, status_process):
 def test_kickoff_page_follows_the_plan_and_keeps_a_replay(tmp_path, monkeypatch, status_process):
     """The same URL shows the revisions through B without exposing a chat mutation route.
 
-    The chat journey alone misses a severed kickoff URL, trace rows on the wrong revision,
-    and a waiting label that lingers after the bound B reply.
+    The chat journey alone misses stale evidence in the browser: a repaired check
+    can show an old failure or disappear from the story and result links.
     """
     product = tmp_path / "door"
     mock = "<h1>15 places</h1><p>Safe handoff</p>"
@@ -287,6 +287,11 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
     await heading.waitFor();
     assert.equal(await heading.evaluate(node => getComputedStyle(node).color), color);
   }
+  await page.getByRole('button', {name: 'Expand Bold'}).click();
+  const dialog = page.getByRole('dialog', {name: 'Bold'});
+  await dialog.frameLocator('iframe').getByText('Safe handoff', {exact:true}).waitFor();
+  await page.keyboard.press('Escape');
+  assert.equal(await dialog.isVisible(), false);
   await page.waitForFunction(() => document.querySelector('#title').textContent === 'Door count');
   await page.goto(new URL('?layout=tiles', page.url()).href);  // The one-glance shape for big plans.
   await page.locator('.att', {hasText: 'Waiting on you'}).waitFor();
@@ -368,19 +373,49 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
             from seldon.shared.providers import render_question
 
             assert "Lose Wi-Fi just before the swap" in render_question(question)[0]
-            (workspace / "index.html").write_text("<h1>15 places</h1>", encoding="utf-8")
+            count = 15 if "Repair records" in question["facts"] else 14
+            (workspace / "index.html").write_text(f"<h1>{count} places</h1>", encoding="utf-8")
+            (workspace / "TRY.md").write_text("Open index.html and read the live count.", encoding="utf-8")
             return json.dumps(dict(outcome="done", acknowledged=True, note="Live count is ready."))
         if kind == "LEAD2-LEAN-CHECK":
             folder = Path(execution["walk"]) / "checks/walk"
             folder.mkdir(parents=True, exist_ok=True)
             answer = {}
             for ref, promise in question["facts"]["Required promises"].items():
-                (folder / promise["file"]).write_text(
-                    "const fs = require('node:fs'); const check = require('../kit/checker-assert.cjs');\n"
-                    "module.exports = async () => {\n"
-                    "  await check('setup', () => fs.accessSync('index.html'));\n"
-                    "  await check('result', () => require('node:assert/strict').match("
-                    "fs.readFileSync('index.html','utf8'), /15 places/));\n};", encoding="utf-8")
+                if promise["result"] == "The CSV contains the count":
+                    script = """
+const check = require('../kit/checker-assert.cjs');
+module.exports = () => check('setup', () => require('node:fs').accessSync('venue-export-fixture.csv'));
+"""
+                else:
+                    script = """
+const fs = require('node:fs'), http = require('node:http'), path = require('node:path');
+const {once} = require('node:events');
+const assert = require('node:assert/strict');
+const check = require('../kit/checker-assert.cjs'), browser = require('../kit/browser.cjs');
+module.exports = async () => {
+  const server = http.createServer((request, response) => {
+    const ok = request.url === '/index.html';
+    response.writeHead(ok ? 200 : 404, {'Content-Type': 'text/html'});
+    console.error(`"${request.method} ${request.url} HTTP/${request.httpVersion}" ${response.statusCode}`);
+    response.end(ok ? fs.readFileSync('index.html') : '');
+  });
+  server.listen(0, '127.0.0.1');
+  try {
+    await once(server, 'listening');
+    await browser(`http://127.0.0.1:${server.address().port}/index.html`, async ({page}) => {
+      await check('setup', () => page.getByRole('heading').waitFor());
+      await page.screenshot({path: path.join(process.env.SELDON_EVIDENCE_DIR, 'handoff.png')});
+      await check('result', async () => assert.equal(await page.getByRole('heading').textContent(),
+        '15 places', 'Handoff changed the count'));
+    });
+  } finally {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  }
+};
+"""
+                (folder / promise["file"]).write_text(script, encoding="utf-8")
                 answer[ref] = dict(reason="Read the count fixture.", severity="Major")
             return json.dumps(answer)
         assert kind == "LEAD2-HUNT"
@@ -390,7 +425,43 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
         assert run.run().state == "C", run.store.records("lead2_fault")
         state = tool("state", run=str(product))
         assert read_status()["releaseNotes"] == state["releaseNotes"]
-        assert "Required promises" in state["waitingFor"]["ask"]["proposal"]
+        offer = state["waitingFor"]["ask"]
+        assert "Seldon recommends resolving" in offer["proposal"]
+        expected = next(line for line in offer["proposal"].splitlines() if "See the same count" in line)
+        assert "passed" in expected and "Handoff changed the count" not in expected
+        assert {option["label"] for option in offer["groups"][0]["options"]} == {
+            "Accept anyway", "Change the app", "Stop here", "Other"}
+        subprocess.run(["node", "-e", """
+const base = process.argv[2];
+require(process.argv[1])(base + 'walk', async ({page}) => {
+  const assert = require('node:assert/strict');
+  page.setDefaultTimeout(5000);
+  const handoff = page.locator('#walkView .story').filter({hasText: 'Take over the live count'});
+  await handoff.getByText('Re-walk passed', {exact:false}).first().waitFor();
+  await handoff.getByText('Handoff changed the count', {exact:false}).first().waitFor();
+  const shot = handoff.getByRole('img', {name: /Take over the live count/}).first();
+  assert.equal((await page.request.get(new URL(await shot.getAttribute('src'), page.url()).href)).status(), 200);
+  await page.locator('#walkView .story').filter({hasText: 'Download the count'})
+    .getByText('Unexercised', {exact:true}).first().waitFor();
+  await page.locator('#walkHero').getByText('Qualified release offer', {exact:true}).waitFor();
+  await page.goto(base + 'proof');
+  const results = page.locator('#proofView section').filter({has: page.getByRole('heading', {name: 'Required check results'})});
+  await results.getByText('Passed', {exact:true}).first().waitFor();
+  await results.getByText('Unexercised', {exact:true}).first().waitFor();
+  const stories = page.locator('#proof-v .proof-pair').filter({
+    has: page.getByRole('heading', {name: 'User stories', exact:true})});
+  await stories.locator('details summary').first().click();
+  await stories.getByRole('button', {name: 'Take over the live count', exact:true}).click();
+  const inspector = page.locator('#insp');
+  await inspector.getByRole('button', {name: 'Keep the door count', exact:true}).first().click();
+  await inspector.getByRole('button', {name: /Result r/}).click();
+  const module = inspector.getByRole('link', {name: 'index.html'});
+  const source = await page.request.get(new URL(await module.getAttribute('href'), page.url()).href);
+  assert.equal(await source.text(), '<h1>15 places</h1>');
+  await inspector.getByRole('link', {name: /Saved check r/}).click();
+  await page.getByText('Result assertion · passed', {exact:true}).waitFor();
+}).catch(error => { console.error(error); process.exitCode = 1; });
+""", str(browser), page], check=True)
         digest = read_status()["proof"]["digest"]
         with urlopen(urljoin(page, digest), timeout=5) as response:
             assert "Walk digest" in response.read().decode()

@@ -10,7 +10,8 @@ from seldon.lead2.common import repeated_work as loop
 from seldon.lead2.store import SpecStore
 from seldon.lead2.store.graph import Delta
 from . import bug_hunt, hunt_sequences
-from .observations import observation, observations, read_walk
+from .check_results import required_checks
+from .observations import observation, observations, observed_reason, read_walk
 from .owner_guide import owner_text
 from .preview import launch_recipe
 
@@ -96,7 +97,7 @@ def release_notes(store, run, provider=None):
         applies = current or (revision == run["revision"] and untested and key in fields)
         section = "questions" if row.get("ownerQuestion") else "untested" if untested else "weaker"
         label = "Owner question" if row.get("ownerQuestion") else CATEGORIES["untested" if untested else kind]
-        items.append(dict(id=key, text=owner_text(row["reason"], store.cursor().scratch),
+        items.append(dict(id=key, text=owner_text(observed_reason(row), store.cursor().scratch),
                           artifact=row.get("artifact"), label=label, section=section if applies else "history",
                           candidate=candidate, revision=revision, blocked=blocked,
                           repair=blocked and not held and key not in deferred, fixable=not held and not untested,
@@ -136,8 +137,7 @@ def release_notes(store, run, provider=None):
         failures = {key: row for key, row in rows.items() if row.get("outcome") == "broken"
                     and (row["candidate"], row["revision"]) == (run["candidate"], run["revision"])
                     and row.get("reproduction", {}).get("receipt")}
-        required = {key: dict(row, status="passed") if row["status"] == "proven" else row
-                    for key, row in required.items()}
+        required = required_checks(store, run)
         unlinked = {key: row for key, row in failures.items() if not row["promises"]}
         if provider is not None and required and unlinked and "linkSource" not in record:
             graph = SpecStore(store, readonly=True).snapshot(run["revision"]).graph
@@ -157,9 +157,10 @@ def release_notes(store, run, provider=None):
         for key, row in failures.items():
             for promise in set(row["promises"] or links.get(key, ())) & required.keys():
                 check = required[promise]
-                prior = f"passed: {check['reason']}" if check["status"] == "passed" else check["reason"]
                 reason = owner_text(row["reason"], store.cursor().scratch)
-                required[promise] = dict(check, status="failed", reason=f"{prior} · [{key}] {reason}")
+                required[promise] = dict(check, status="failed", reason=reason,
+                                         resultReceipt=row["reproduction"]["receipt"],
+                                         check=check.get("check", check))
         result.update(requiredPromises=required, builderTest=lean["builder"],
                       recommendAccept=not (limits or env_fields or env_passed)
                       and not any(row.get("cannot_complete") for row in rows.values())

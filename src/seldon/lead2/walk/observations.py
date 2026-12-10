@@ -18,6 +18,14 @@ def observations(store, run):
     return {row["id"]: row for row in (*run["results"].values(), *(observation(store, r) for r in run["notes"]))}
 
 
+def observed_reason(row):
+    reproduction = row.get("reproduction", {})
+    assertion = reproduction.get("assertionOutput", {})
+    if reproduction.get("candidate") == row.get("candidate") and assertion.get("outcome") == "failed":
+        return assertion.get("diagnostic") or row["reason"]
+    return row["reason"]
+
+
 def evidence_rows(store, run):
     refs = [*(row["ref"] for row in run["results"].values()), *run["notes"], *run.get("evidence", ())]
     return [row for ref in dict.fromkeys(refs)

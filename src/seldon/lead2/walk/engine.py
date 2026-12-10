@@ -121,6 +121,8 @@ def _offer(store, run, notes, gate="C", options=None, question="How should we co
         (chat.CHANGE, "Change the app", "Describe what should change."),
         (chat.REVISE, "Fix these findings", "Enter the item IDs you want fixed, separated by spaces."),
         ("stop", "Stop here", "End with the current build."))
+    if gate == "C" and not any(item["fixable"] for item in notes["items"]):
+        choices = [option for option in choices if option["id"] != chat.REVISE]
     qualified = gate == "C" and notes.get("recommendAccept") is False
     if qualified:
         choices = [option for option in choices if option["id"] != chat.APPROVE] + [
@@ -160,7 +162,12 @@ def release_proposal(store, run, notes):
         lines += ["", f"**{recommendation}**", "", "### Required promises"]
         for row in notes["requiredPromises"].values():
             status = "passed:" if row["status"] == "passed" else f"**{row['status']}** ·"
-            lines.append(f"- {row['label']} · {status} {row['reason']}")
+            result_ref = row.get("resultReceipt", row["receipt"])
+            receipt = f" [{result_ref}]" if result_ref else ""
+            lines.append(f"- {row['label']} · {status} {row['reason']}{receipt}")
+            if (checker := row.get("check")) and checker["receipt"]:
+                lines.append(f"  - Independent check · {checker['status']} · "
+                             f"{checker['reason']} [{checker['receipt']}]")
         builder = notes["builderTest"]
         lines += ["", f"**{builder['label']}** · {builder['status']} {builder.get('reason', '')}".rstrip()]
     if sequences := notes.get("hunterSequences"):
@@ -193,7 +200,7 @@ def release_proposal(store, run, notes):
             address = f"{row['id']} · " if row["observation"] else ""
             lines.append(f"- {address}{label}{row['text']}{provenance}")
     if notes["gaps"]:
-        lines += ["", "### Missing proof links", *(f"- {gap}" for gap in notes["gaps"])]
+        lines += ["", "### Missing links in the builder map", *(f"- {gap}" for gap in notes["gaps"])]
     return "\n".join(lines + rule_hits.section(store))
 
 def _reply(store, spec, provider, user, ref):

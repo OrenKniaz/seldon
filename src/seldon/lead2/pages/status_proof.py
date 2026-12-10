@@ -1,8 +1,8 @@
 """C15/C20: read candidate proof, acceptance and defect history for the status page."""
 
-from seldon.lead2.walk.checker_execution import output_receipt
 from seldon.lead2.walk.owner_guide import owner_steps, owner_text
 from .status_common import _cell, record_number
+from . import status_checks
 from .status_walk import observed_row, walk_history, walk_sequence
 from seldon.lead2.walk.observations import observations
 from seldon.lead2.walk.walk_digest import RECORD as DIGEST_RECORD
@@ -18,12 +18,10 @@ def read_proof(store, spec, revision, run):
     target = store.read(shown["target"])
     delivery = store.read(target["delivery"])
     steps, defects = walk_sequence(store, history, shown, rows)
+    notes = release_notes(store, shown)
+    checks = status_checks.project(store, shown, history, notes, delivery)
     approval, offer = _acceptance(store, shown["ref"])
     recheck = _later_replay(store, revision, shown["ref"])
-    replay = "\n".join(
-        f"{name} · {outcome}" for ref in shown.get("replays", ())
-        for name, outcome in _replay_outcomes(output_receipt(store, store.read(ref))).items()
-    )
     graph = spec.snapshot(revision).graph
     people = {}
     for node in graph.nodes.values():
@@ -38,6 +36,12 @@ def read_proof(store, spec, revision, run):
         }
         for ref, story in shown["stories"].items()
     }
+    rows = [observed_row(store, row) for row in rows.values()]
+    for ref, story in stories.items():
+        story["status"], story["walked"] = status_checks.story_status(story, checks, [
+            row for row in rows if row["candidate"] == shown["candidate"] and row["revision"] == revision
+            and (row["story"] == ref or ref in (row["stories"] or ()))
+        ])
     design = {}
     for ref, node in graph.nodes.items():
         if node["kind"] != "design":
@@ -63,7 +67,8 @@ def read_proof(store, spec, revision, run):
         launch=bool(shown["launch"]),
         guide=owner_steps(shown["guide_text"], store.cursor().scratch),
         stories=stories,
-        notes=release_notes(store, shown),
+        notes=notes,
+        checks=checks,
         design=design,
         steps=steps,
         offer=offer,
@@ -71,16 +76,10 @@ def read_proof(store, spec, revision, run):
         fixes=delivery.get("fixes", {}),
         changed=target.get("changed", []),
         gaps=list(trace_gaps(store, shown)),
-        rows=[observed_row(store, row) for row in rows.values()],
-        replay=replay or owner_text(recheck.get("reason", ""), store.cursor().scratch),
+        rows=rows,
+        replay=owner_text(recheck.get("reason", ""), store.cursor().scratch),
         defects=defects,
     )
-
-
-def _replay_outcomes(output):
-    if "assertions" in output and output["assertions"]:
-        return {name: row["outcome"] for name, row in output["assertions"].items()}
-    return output.get("outcomes", {})
 
 
 def _acceptance(store, walk_ref):

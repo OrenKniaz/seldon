@@ -4,7 +4,7 @@ from seldon.shared.states import LEAD2_WALK
 from seldon.lead2.walk.owner_guide import owner_text
 from seldon.lead2.walk.replay import script
 from .status_common import record_number
-from seldon.lead2.walk.observations import observations, read_walk
+from seldon.lead2.walk.observations import observations, observed_reason, read_walk
 
 
 def judgment_rows(run, state, repair, candidate, revision):
@@ -49,6 +49,7 @@ def observed_row(store, row):
             "id",
             "ref",
             "candidate",
+            "revision",
             "promises",
             "artifact",
             "outcome",
@@ -57,7 +58,7 @@ def observed_row(store, row):
             "source",
             "wrong_or_lost_result",
         )
-    } | {"reason": owner_text(row["reason"], store.cursor().scratch), "test": script(store, row) or ""}
+    } | {"reason": owner_text(observed_reason(row), store.cursor().scratch), "test": script(store, row) or ""}
 
 
 def walk_sequence(store, history, shown, rows):

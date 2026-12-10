@@ -626,9 +626,14 @@ def lean_journey(tmp_path, monkeypatch, case):
             assert required["status"] == ("unexercised" if case == "unreachable" else "passed")
         if case == "good" or claim_fault:
             proposal = state["waitingFor"]["ask"]["proposal"]
-            assert "passed: Read 15 on the initially opened board." in proposal
             if claim_fault:
-                assert "**failed**" in proposal and "Reopen loses the count." in proposal
+                assert required["resultReceipt"] != required["receipt"]
+                failure = next(line for line in proposal.splitlines() if "**failed**" in line)
+                assert "Reopen loses the count." in failure and f"[{required['resultReceipt']}]" in failure
+                checker = next(line for line in proposal.splitlines() if "Independent check · passed" in line)
+                assert f"[{required['receipt']}]" in checker
+            else:
+                assert "passed: Read 15 on the initially opened board." in proposal
         assert required["setupVerified"] == (case != "unreachable")
         assert notes["builderTest"]["status"] == "unexercised"
         assert notes["recommendAccept"] == (case in {

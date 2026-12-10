@@ -4,12 +4,49 @@ import re
 from html import escape
 from io import BytesIO
 from pathlib import Path
+from subprocess import SubprocessError
 from zipfile import ZipFile
 
 from seldon.shared import gitwork
 from seldon.lead2.walk.replay import saved_script
 from seldon.lead2.walk.observations import evidence_rows, observations, read_walk
 from seldon.lead2.walk import walk_digest
+from seldon.lead2.walk.check_results import same_walk
+from seldon.lead2.walk.checker_execution import EXECUTION, assertion_result, output_receipt
+from .status_checks import candidate_paths, requests, served_files
+
+
+def check(store, route):
+    ref, _, name = route.partition("/")
+    execution = next((row for key, _, row in store.records(EXECUTION) if key == ref), None)
+    if not execution or not any(same_walk(execution, row) for _, _, row in store.records("lead2_walk")):
+        return None
+    output = output_receipt(store, execution)
+    candidate = execution["candidate"]
+    file = execution["file"]
+    try:
+        if name.startswith("file/"):
+            path = name.removeprefix("file/")
+            if path not in served_files(candidate_paths(store, candidate), requests(output)):
+                return None
+            return "text/plain", gitwork.git(store.project, "show", f"{candidate}:{path}", binary=True)
+        if name:
+            return None
+        suite = execution.get("suite")
+        source = gitwork.git(store.project, "show", f"{suite}:{file}") if suite else ""
+    except (OSError, RuntimeError, SubprocessError, UnicodeError):
+        source = ""
+        if name:
+            return None
+    result = assertion_result(output, "result")
+    setup = assertion_result(output, "setup")
+    body = (f'<meta charset="utf-8"><title>{escape(ref)} · Saved check</title>'
+            f'<h1>{escape(file)}</h1><p>{escape(ref)} · build {escape(candidate)}</p>'
+            f'<p>Setup assertion · {escape(setup.get("outcome", "unverified"))}</p>'
+            f'<p>Result assertion · {escape(result.get("outcome", "unverified"))}</p>'
+            f'<pre>{escape(result.get("diagnostic", ""))}</pre><h2>Saved check source</h2>'
+            f'<pre>{escape(source or "Source unavailable.")}</pre>')
+    return "text/html", body.encode()
 
 
 def digest(store, route):
