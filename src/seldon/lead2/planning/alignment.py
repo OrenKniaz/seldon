@@ -164,10 +164,12 @@ def reply(store, spec, cursor, item, envelope, words, picked):
     choices = {key: row for key, row in picked.items() if key.startswith(("q", "gap:"))}
     keyed = {f"{ref}/{key}": row for key, row in choices.items()}
     # Preserve selections as exact receipts. Only the planner interprets free-text corrections.
-    notes.extend(f"{row['question']} · {row['text'] or row['label']} — {row['meaning']}" for row in choices.values())
+    # A picked option is a receipt, not a correction: only free text or a rejected tile changes the dream.
+    notes.extend(row["text"] for row in choices.values())
     notes.extend(row["text"] or f"{row['question']} · {row['label']}" for key, row in picked.items()
                  if key.startswith("tile:") and row["optionId"] != "right")
     notes = list(dict.fromkeys(filter(None, notes)))
+    receipts = [f"{row['question']} · {row['label']} — {row['meaning']}" for row in choices.values() if not row["text"]]
     size = picked.get(chat.SIZE, {}).get("optionId", subject["size"])
     if size == "other":
         notes.append(picked[chat.SIZE]["text"])
@@ -188,16 +190,16 @@ def reply(store, spec, cursor, item, envelope, words, picked):
         approval = store.record("approval", {
             "request": ref, "subject": subject, "words": raw, "userWords": raw, "size": size,
             "scripted": store.read(cursor.kickoff)["setup"].get("scriptedUser", False),
-            "effect": "approve" if lock else "direct", "choices": choices, "changes": notes,
+            "effect": "approve" if lock else "direct", "choices": choices, "changes": [*notes, *receipts],
         })
         store.cursor(replace(cursor, decision=None, failure=""))
         if envelope.get("partial") and stage != "legacy" and not action and not notes:
             decisions.request(store, "A", subject, ask={**item["ask"], "retained": list(picked.values())})
             return
         edits = []
-        if notes:
+        if notes or receipts:
             edits.append({"op": "add", "name": "$direction",
-                          "node": {"kind": "dream", "words": "\n".join(notes)}})
+                          "node": {"kind": "dream", "words": "\n".join([*notes, *receipts])}})
         if stage in {"expand", "lock"}:
             graph = spec.snapshot(revision).graph
             ideas = [_decide(row, picked.get(row["id"], {}), raw, words, edits, graph)

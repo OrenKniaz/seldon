@@ -1434,7 +1434,8 @@ def test_spec_correction_addresses_journey(tmp_path, monkeypatch, unknown):
 
 
 @pytest.mark.fast
-def test_fresh_lead_understanding_and_expansion_journey(tmp_path):
+@pytest.mark.parametrize("receipt_on_confirm", [False, True])
+def test_fresh_lead_understanding_and_expansion_journey(tmp_path, receipt_on_confirm):
     """Owner confirmation opens expansion, and only an explicit idea choice reaches the plan.
 
     A plan-only test misses a hidden role, flattened surface walks, a premature lock,
@@ -1458,7 +1459,9 @@ def test_fresh_lead_understanding_and_expansion_journey(tmp_path):
              label="Confirm what the next lead needs to finish"),
         dict(id="practice", role="lead", surface="training", moment="normal",
              label="Run a practice handoff using a saved shift"),
-    ], links=[], gaps=[], outOfScope=[dict(id="payments", label="Payments")])
+    ], links=[], gaps=[dict(id="saved", role="lead", moment="normal", label="Which shift does practice use?", options=[
+        dict(id="last", label="Yesterday's shift", price=dict(text="Uses real handoff notes.", estimated=False))])],
+        outOfScope=[dict(id="payments", label="Payments")])
     proposals = [
         dict(title="Handoff rehearsal", story="Practise a replay of an uncompleted shift.",
              why="A lead can spot a handoff mistake before opening.", cost="Estimate · one day.",
@@ -1475,7 +1478,7 @@ def test_fresh_lead_understanding_and_expansion_journey(tmp_path):
             assert confirmed["surfaces"] == surfaces
             people = {row["label"]: row["id"] for row in confirmed["roles"]}
             assert "Evidence reviewer" in people
-            assert "People still missing a walk on a product surface" not in facts
+            assert receipt_on_confirm or "People still missing a walk on a product surface" not in facts
             prior = facts.get("Expansion ideas and dispositions", [])
             if prior:
                 edit = next(row for row in prior if row["status"] == "editing")
@@ -1551,6 +1554,13 @@ def test_fresh_lead_understanding_and_expansion_journey(tmp_path):
             "Open the queue at the start of a shift", "Confirm what the next lead needs to finish"]
         assert practice["roles"][0]["steps"] == ["Run a practice handoff using a saved shift"]
         assert draft["understanding"]["settled"] == ["A lead uses the studio laptop."]
+        if receipt_on_confirm:
+            # An answered gap beside Confirm is a receipt, not a correction: the round still reaches Expand.
+            reply(run, ("round", "confirm"), ("gap:saved", "last"))
+            assert run.step() == "ALIGN"
+            assert run.step() == "A"
+            assert status(run.store)["understanding"]["stage"] == "expand"
+            return
         reply(run, ("round", "approve"))
         with pytest.raises(Waiting):
             run.step()
@@ -1562,6 +1572,7 @@ def test_fresh_lead_understanding_and_expansion_journey(tmp_path):
         assert not refreshed["missingWalks"]
         assert refreshed["surfaces"][1]["roles"][1]["steps"] == [
             "Judge which handoff details the practice run preserved"]
+        # An answered gap on Confirm is a receipt, not a correction: the round still reaches Expand.
         confirmation = reply(run, ("round", "confirm"))
         confirmation["replyId"] = "confirm-understanding"
         run.user = lambda _: confirmation
