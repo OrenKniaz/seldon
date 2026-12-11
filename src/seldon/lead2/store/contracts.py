@@ -95,7 +95,7 @@ def typed_reply(body, schema):
             if isinstance(row, dict) and row.get("core_job") is True:
                 row.update(nice=False, nice_why="")
         for key in ("unresolved_issue", "finding_id", "idea_headline", "owner_person", "owner_answer",
-                    "mock_content", "reopenUnderstanding"):
+                    "screen_css", "reopenUnderstanding"):
             if key in fields and answer[key] is None:
                 answer[key] = ""
         if "topics" in fields and isinstance(answer.get("ideas"), list):

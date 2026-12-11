@@ -18,7 +18,7 @@ from seldon.lead2.store.graph import review_issues
 from .planning_answers import _answer
 from .planning_edits import _add_words, _propose
 from .planning_gates import _offer_b
-from .planning_look import _look_reply
+from .planning_look import _look_reply, repair_screens
 from .planning_review import focused_findings
 from seldon.lead2.store import SpecStore
 from seldon.lead2.common.views import planning_facts
@@ -158,6 +158,8 @@ def _plan(store, spec, provider, cursor):
         correction.accepted(store, cycle, source, answer, correction.pending(store, cycle))
 
     def repair(original, reason, draft, attempt, field):
+        if field == "screens":
+            return repair_screens(original, reason, draft)
         request, apply = correction.question(store, snapshot.revision, cycle, original, reason, draft,
                                              attempt, field, track=field != "topics")
         if field == "topics":
@@ -173,7 +175,7 @@ def _plan(store, spec, provider, cursor):
             provider,
             question,
             normalise=typed_reply,
-            repair=repair, retry_fields=("topics",),
+            repair=repair, retry_fields=("topics", "screens"),
             consume=accept,
         )
     except (AnswerRejected, ConsumptionFailure) as error:

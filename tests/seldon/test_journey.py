@@ -873,13 +873,15 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
             if loose_answer:
                 order[0]["stories"].append("unknown-story")
             answer = dict(reason="Specify the complete handoff", **flat(edits), build_order=order,
-                          mock_content="<h1>Pickup queue</h1><p>3 coats waiting</p>",
+                          screens=[dict(id="main", stories=[story],
+                                        html="<main><h1>Pickup queue</h1><p>3 coats waiting</p></main>")],
+                          screen_css="h1{color:var(--ink)}",
                           mockups=[dict(id="queue", label="Queue first", means="Show handoffs at the top",
-                                        css="h1 { color: black; }"),
+                                        css="--ink:black;"),
                                    dict(id="lookup", label="Lookup first", means="Lead with receipt lookup",
-                                        css="h1 { color: navy; }"),
+                                        css="--ink:navy;"),
                                    dict(id="board", label="Board", means="Use a board",
-                                        css="h1 { color: maroon; }")],
+                                        css="--ink:maroon;")],
                           access=access if calls.count(kind) == 1 else [])
             if not resolving:
                 for line in proposal.splitlines():
@@ -2610,5 +2612,189 @@ def test_fresh_lead_align3_merges_and_carries_overflow_questions(tmp_path):
         assert {"q1", "q2", "q3", "q4", "q5"} <= ids
         assert "gap:copy" not in ids
         assert all(g["id"] != "q1" for g in second) and len(second) <= 4
+    finally:
+        run.close()
+
+
+def _check_look_gallery_browser(tmp_path, payload, case, state, previews, card_html, approved_html):
+    from seldon.lead2.pages.status_home import status_template
+    from seldon.shared import frontdoor
+
+    fixture = tmp_path / "gallery.json"
+    fixture.write_text(json.dumps(dict(status=payload, card=state, previews=previews,
+                                       page=status_template("status_page.html"), app=card_html, approved=approved_html)), encoding="utf-8")
+    browser = Path(frontdoor.__file__).with_name("kit") / "browser.cjs"
+    subprocess.run(["node", "-e", """
+const fs = require('node:fs'), assert = require('node:assert/strict');
+const data = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const missing = process.argv[3] === 'missing';
+const host = 'http://127.0.0.1:48123';
+require(process.argv[1])('about:blank', async ({page}) => {
+  await page.route(host + '/**', route => {
+    const name = new URL(route.request().url()).pathname;
+    if (name === '/state.json') return route.fulfill({json: data.status});
+    if (name === '/revision') return route.fulfill({body: 'fixture'});
+    return route.fulfill({contentType: 'text/html', body: ({'/card': data.app, '/approved': data.approved})[name] || data.page});
+  });
+  await page.goto(host);
+  const gallery = page.locator('#mockOptions');
+  for (const [width, height] of [[1280, 900], [390, 844]]) {
+    await page.setViewportSize({width, height});
+    await gallery.getByRole('heading', {name: 'Clear', exact: true}).waitFor();
+    for (const theme of ['Clear', 'Warm']) {
+      const dispatch = gallery.frameLocator(`iframe[title="${theme} · Dispatch board"]`);
+      await dispatch.getByRole('button', {name: 'Assign van'}).waitFor();
+      const stock = gallery.frameLocator(`iframe[title="${theme} · Stock room"]`);
+      await stock.getByText('Reserve stock').waitFor();
+      if (!missing) await gallery.frameLocator(`iframe[title="${theme} · Returns desk"]`)
+        .getByRole('button', {name: 'Refund deposit'}).waitFor();
+    }
+    assert.equal(await gallery.getByText('Screen not drawn').count(), missing ? 2 : 0);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+  }
+
+  await page.evaluate(({card, previews}) => {
+    const frame = document.createElement('iframe');
+    frame.width = '100%'; frame.height = '800';
+    window.addEventListener('message', ({source, data}) => {
+      if (source !== frame.contentWindow) return;
+      const send = message => source.postMessage({jsonrpc: '2.0', ...message}, '*');
+      if (data.method === 'ui/initialize') send({id: data.id, result: {hostContext: {}}});
+      if (data.method === 'ui/notifications/initialized') {
+        send({method: 'ui/notifications/tool-result', params: {structuredContent: card}});
+      }
+      if (data.method === 'tools/call') send({id: data.id, result: {structuredContent: card}});
+      if (data.method === 'resources/read') {
+        send({id: data.id, result: {contents: [{text: previews[data.params.uri]}]}});
+      }
+    });
+    frame.src = '/card'; frame.id = 'owner'; document.body.replaceChildren(frame);
+  }, {card: data.card, previews: data.previews});
+  const card = page.frameLocator('#owner');
+  await card.getByRole('heading', {name: 'Choose a look'}).waitFor();
+  for (const theme of ['Clear', 'Warm']) {
+    await card.frameLocator(`iframe[title="${theme} · Dispatch board"]`).getByText('Assign van').waitFor();
+    await card.frameLocator(`iframe[title="${theme} · Stock room"]`).getByText('Reserve stock').waitFor();
+    if (missing) await card.getByText('Screen not drawn').filter({visible: true}).waitFor();
+    else await card.frameLocator(`iframe[title="${theme} · Returns desk"]`).getByText('Refund deposit').waitFor();
+    assert.equal(await card.getByRole('button', {name: 'Use this look'}).isEnabled(), true);
+    if (theme === 'Clear') await card.getByRole('button', {name: 'Next look'}).click();
+  }
+  await page.goto(host + '/approved');
+  const stock = page.frameLocator('iframe[title="Stock room"]');
+  await stock.getByText('Reserve stock').waitFor();
+  assert.equal(await stock.getByRole('heading').evaluate(node => getComputedStyle(node).color), 'rgb(123, 48, 38)');
+}).catch(error => { console.error(error); process.exitCode = 1; });
+""", str(browser), str(fixture), case], check=True)
+
+
+@pytest.mark.fast
+@pytest.mark.parametrize("case", ["three", "repair", "missing", "one"])
+def test_fresh_lead_gallery_follows_confirmed_surfaces(tmp_path, case):
+    """An owner can compare the same story screens, even after an incomplete redraw."""
+    import asyncio
+
+    from mcp.server import MCPServer
+    from seldon.lead2.pages.status_read import status
+    from seldon.lead2.store import SpecStore
+    from seldon.shared import frontdoor
+    from seldon.shared.desktop import MOCK
+    from seldon.shared.owner_card_views import URI, Views
+
+    jobs = [
+        ("dispatch", "Dispatch board", "Assign today's deliveries",
+         "<p><strong>08:30 · North route</strong><br>5 stops · Van 02 ready</p><button>Assign van</button>"),
+        ("stock", "Stock room", "Count crates ready for dispatch",
+         "<label>Reserve stock</label><meter value='9' max='12'>9 crates</meter><p>9 of 12 crates ready</p>"),
+        ("returns", "Returns desk", "Resolve a damaged crate",
+         "<p><strong>Return #204</strong><br>Cracked lid · Deposit $12</p><button>Refund deposit</button>"),
+    ][:1 if case == "one" else 3]
+    omitted = case in {"repair", "missing"}
+    roles = [dict(id="lead", label="Shift lead")]
+    mapped = dict(surfaces=[dict(id=key, label=label, outcome=story) for key, label, story, _ in jobs],
+                  roles=roles, moments=[], links=[], gaps=[], outOfScope=[],
+                  tiles=[dict(id=key, role="lead", moment="normal", label=story, surface=key)
+                         for key, _, story, _ in jobs])
+    initial = _align3_understanding(
+        story=[dict(ref=key, story=story, surface=key) for key, _, story, _ in jobs],
+        link=[dict(source=source, targets=[key for key, _, _, _ in jobs]) for source in ("brief", "lead")])
+    initial["map"] = mapped
+    calls = []
+    missing_screen = None
+
+    def plan(question):
+        nonlocal missing_screen
+        calls.append(question)
+        if len(calls) > 1:
+            assert case in {"repair", "missing"} and len(calls) == 2
+            assert "returns" in question["prompt"]
+            return dict(screens=[missing_screen] if case == "repair" else [], correction_note="")
+        handles = {text: next(line[1:].split("] ", 1)[0] for line in question["facts"]["Current proposal"].splitlines()
+                              if text in line and '"kind":"story"' in line)
+                   for _, _, text, _ in jobs}
+        screens = [dict(id=key, stories=[handles[story]],
+                        html=f"<main><header>Crate exchange / Shift A</header><h1>{label}</h1>"
+                             f"<p>{story}</p><section>{control}</section></main>")
+                   for key, label, story, control in jobs]
+        if omitted:
+            missing_screen = screens.pop()
+        return dict(reason="Compare directions on the daily jobs", screens=screens,
+                    screen_css=("body{margin:0;font:15px system-ui;color:var(--ink);background:var(--paper)}"
+                                "main{max-width:670px;margin:auto;padding:18px}"
+                                "header{font-size:12px;font-weight:650}"
+                                "h1{font:700 24px var(--title);margin:12px 0 2px}"
+                                "p{margin:.45em 0}section{background:var(--card);border-radius:var(--round);"
+                                "margin-top:14px;padding:12px 14px}meter{display:block;width:min(100%,250px)}"
+                                "button{font:inherit;background:var(--ink);color:white;border:0;"
+                                "border-radius:var(--round);min-height:44px;padding:0 12px}"),
+                    mockups=[dict(id="clear", label="Clear", means="Scan jobs in daylight.",
+                                  css="--ink:#123454;--paper:#edf5fb;--card:white;--round:5px;--title:system-ui;"),
+                             dict(id="warm", label="Warm", means="Read jobs in a low-lit room.",
+                                  css="--ink:#7b3026;--paper:#fbf1e4;--card:#fffaf3;--round:10px;--title:Georgia;")],
+                    build_order=[dict(outcome="Run the shift", stories=list(handles.values()))])
+
+    run = _align3_run(tmp_path, initial, lambda _: expansion(), plan=plan)
+    try:
+        _align3_enter_expand(run)
+        assert _align3_reply(run, ("round", "review")) == "A"
+        assert _align3_reply(run, ("round", "approve")) == "L2-SPEC"
+        run.step()
+        payload = status(run.store)
+        looks = payload["mockups"]
+        assert [look["id"] for look in looks] == ["clear", "warm"]
+        assert len(calls) == (2 if omitted else 1)
+        graph = SpecStore(run.store).snapshot().graph
+        for look in looks:
+            assert [screen["id"] for screen in look["screens"]] == [key for key, *_ in jobs]
+            assert [screen["label"] for screen in look["screens"]] == [label for _, label, *_ in jobs]
+            for screen, (key, label, story, control) in zip(look["screens"], jobs, strict=True):
+                if key == "returns" and case == "missing":
+                    assert screen["html"] == "" and screen["screen_missing"]
+                else:
+                    assert label in screen["html"] and control in screen["html"]
+                    [story_id] = screen["stories"]
+                    assert graph.nodes[story_id]["surface"] == key
+        for clear, warm in zip(looks[0]["screens"], looks[1]["screens"], strict=True):
+            assert clear["html"].partition("}")[2] == warm["html"].partition("}")[2]
+            if clear["html"]:
+                assert "--ink:#123454" in clear["html"] and "--ink:#7b3026" in warm["html"]
+        if case in {"three", "missing"}:
+            app = MCPServer("Gallery fixture")
+            views = Views(app, frontdoor.opened, frontdoor.Refusal)
+            state = views.state(str(tmp_path / "queue"), None, None)
+
+            def resource(uri):
+                [content] = asyncio.run(app.read_resource(uri))
+                return content.content
+
+            previews = {screen["uri"]: resource(screen["uri"])
+                        for look in state["card"]["previews"].values() for screen in look if screen["uri"]}
+            card_html = resource(URI)
+        assert _align3_reply(run, ("mockup", "warm")) == "L2-REVIEW"
+        [approved] = status(run.store)["mockups"]
+        assert approved["approved"] and [row["id"] for row in approved["screens"]] == [key for key, *_ in jobs]
+        if case in {"three", "missing"}:
+            approved_html = (Path(run.store.cursor().scratch) / MOCK).read_text(encoding="utf-8")
+            _check_look_gallery_browser(tmp_path, payload, case, state, previews, card_html, approved_html)
     finally:
         run.close()

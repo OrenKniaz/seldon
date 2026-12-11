@@ -290,7 +290,7 @@ function looks(group) {
   button("Previous look", nav, () => choose(selected - 1));
   nav.append(labels);
   button("Next look", nav, () => choose(selected + 1));
-  const previews = options.map((option, index) => preview(group, option, list, () => choose(index)));
+  const previews = options.map((option, index) => preview(option, list, () => choose(index)));
   const use = button("Use this look", row, () => {
     if (options[selected]) submit([explicit(group, options[selected])]);
   }, true);

@@ -8,7 +8,7 @@ from . import alignment
 from .planner_check import validate
 from seldon.lead2.common import chat
 from seldon.lead2.common.field_access import merge_access
-from .planning_look import _mock_options, _picked_mock, resolve_look
+from .planning_look import prepare_screens, resolve_look
 from .planning_review import _finish_review
 from seldon.shared.states import advance
 from .prices import for_plan
@@ -78,14 +78,8 @@ def _propose(store, spec, snapshot, answer_ref, answer, size, context, look, ali
     if order:
         plan.update(build_order=order, delivery_issues=issues)
     plan.update(for_plan(previous, answer, references, updated.graph))
-    if answer.get("mockups") and len(_mock_options(answer)) != 3:
-        errors.append("Use one populated mock_content block and all three looks with different IDs and CSS.")
-    if look and not (
-        answer.get("mockups") or look["choice"] == "choose" and _picked_mock(answer, look["mocks"])
-    ):
-        errors.append(
-            "Redraw the looks, or give a shown choice with a screen and a reason if she asked you to pick."
-        )
+    screens = (prepare_screens(store, answer_ref, answer, align, updated.graph, references)
+               if cursor.state == "L2-SPEC" and not cursor.requestedChange else [])
     inference.correct(store, answer_ref, answer, errors)
     if plan["build_order"] and any(value != previous.get(key) for key, value in plan.items()):
         plan_ref = store.record("lead2_plan", {**plan, "source": answer_ref})
@@ -94,7 +88,7 @@ def _propose(store, spec, snapshot, answer_ref, answer, size, context, look, ali
     store.cursor(replace(cursor, leadPlan=plan_ref, failure=""))
     if not updated.accepted:
         pending = (
-            {"review": answer_ref, "review_groups": groups} if reviewing else {"plan_answer": answer_ref}
+            {"review": answer_ref, "review_groups": groups} if reviewing else {"plan_answer": answer_ref, "mock_screens": screens}
         )
         chat.request(
             store,
@@ -108,10 +102,10 @@ def _propose(store, spec, snapshot, answer_ref, answer, size, context, look, ali
     elif reviewing:
         _finish_review(store, updated.revision, answer_ref, groups)
     else:
-        _finish_plan(store, updated.revision, answer_ref)
+        _finish_plan(store, updated.revision, answer_ref, screens=screens)
 
 
-def _finish_plan(store, revision, source, answer_ref=None):
+def _finish_plan(store, revision, source, answer_ref=None, screens=()):
     cursor = store.cursor()
     if cursor.state == "L2-REVIEW":
         _finish_review(store, revision, cursor.review, source=source)
@@ -120,5 +114,5 @@ def _finish_plan(store, revision, source, answer_ref=None):
         advance(store, "resolved", source, requestedChange=None)
         return
     answer = store.read(answer_ref or source).get("answer", {})
-    if not resolve_look(store, cursor, revision, source, answer):
+    if not resolve_look(store, cursor, revision, source, answer, screens, answer_ref):
         advance(store, "planned", source, review=None)

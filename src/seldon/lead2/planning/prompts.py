@@ -16,6 +16,7 @@ QUESTION_FIELDS = dict(question=TEXT, recommended=TEXT, recommended_means=TEXT,
                        alternative=TEXT, alternative_means=TEXT)
 QUESTIONS = array(obj(**QUESTION_FIELDS))
 MOCKUPS = array(obj(id=TEXT, label=TEXT, means=TEXT, css=TEXT))
+SCREENS = array(obj(id=TEXT, stories=REFS, html=TITLE))
 PICK = obj(id={"type": "string"}, reason={"type": "string"})
 DELIVERY = array(obj(outcome=TEXT, stories=REFS))
 ACCESS = array(obj(id=TITLE, need=TEXT, supplier=TITLE, stand_in=TITLE, deferred=YES_NO))
@@ -34,15 +35,17 @@ Use Development work as build constraints and sequencing. Write stories for the 
 Give a core_job why then boolean for each story. Saving bakery orders is core; icons are nice, search is should.
 For core use nice_why "" and nice false. Give a named delivery with story refs. Split only independently useful
 outcomes, and include every story exactly once, e.g. {"outcome":"Run the bakery order list","stories":["save"]}.
-For a visual product, write one populated phone-first HTML fragment in mock_content with real sample data.
-Return three mockups with plain CSS for that same markup: clean and simple, refined, and bold.
-Use the same named state classes in each treatment. Show opposing outcomes
-together on a populated screen and use the same treatment wherever that state appears.
-Keep each core action or waiting item called out by the design visible in the first populated 390px-wide
-viewport. Show representative records and readable local dates and times in the mock.
-In means, say what each adds and C's extra build time. Redraw all three after a mix or a missing screen.
-Leave mockups [] and mock_content "" for a product without a screen, or when asked to choose:
-return a shown id and why in pick.
+For a visual product, draw one key screen for every confirmed Product surface ID (main if no map).
+Choose what each screen shows from its placed stories. Return screens with the surface id, the story refs
+it serves, and a populated HTML fragment. Use representative records, controls, charts or other views the
+stories need, with realistic actions and relevant waiting, error or recovery states. Keep the key work readable
+on a 390px phone, including dates, times and controls where relevant. Use static HTML and CSS.
+Return shared screen_css once and two or three contrasting mockups. Each mockup's css is only CSS custom
+property declarations used by screen_css for colour, typography, spacing and other aspects of the direction.
+The same screens and content appear in every look. In means, describe the visual direction and any estimated
+extra work. For a product without a screen, leave screens and mockups empty.
+Redraw affected screens and revise directions after an owner's revision. When asked to choose,
+return a shown id and why in pick, leaving screens and mockups empty.
 Only the owner's reply approves a look.""",
     "REVIEW": """Fix behavior and proof gaps. Agree executable local checks before Build, with fixtures and results.
 Keep agreed field checks out of local proof and build blockers. If a finding concerns an existing field
@@ -119,7 +122,7 @@ def question(kind, words, current, *, nodes, references, qualification=None, own
         else:
             prompt = TASK[kind]
             extra = REVIEW["properties"] if kind == "REVIEW" else {
-                "mock_content": TITLE, "mockups": MOCKUPS,
+                "screens": SCREENS, "screen_css": TITLE, "mockups": MOCKUPS,
                 **({"pick": PICK} if "She asked you to choose the look" in facts else {}),
             }
             fields = {**extra, **SPEC_EDITS, "access": ACCESS}

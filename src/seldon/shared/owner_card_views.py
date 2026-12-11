@@ -73,6 +73,13 @@ def offer(store, run, request, item):
         value["previews"] = {key: (f"{PREVIEW}/{run}/{request}/{quote(key, safe='')}"
                                    if mock(store, item, key) else None)
                              for key in subject["mock_files"]}
+        for key, screens in subject.get("mock_screens", {}).items():
+            base = f"{PREVIEW}/{run}/{request}/{quote(key, safe='')}"
+            value["previews"][key] = [
+                {"id": row["id"], "label": clean(row["label"], store),
+                 "uri": f"{base}/{quote(row['id'], safe='')}" if row["file"] else None}
+                for row in screens
+            ]
     if kind == "models":
         setup = store.read(store.cursor().kickoff)["setup"]
         value["modelSetup"] = model_settings.view(store, setup.get("providerCatalog"), refresh=True)
@@ -106,6 +113,8 @@ class Views:
         self.opened, self.refusal = opened, refusal
         app.resource(URI, mime_type=MIME)(self.html)
         app.resource(f"{PREVIEW}/{{run}}/{{request}}/{{option}}", mime_type="text/html")(self.preview)
+        app.resource(f"{PREVIEW}/{{run}}/{{request}}/{{option}}/{{surface}}",
+                     mime_type="text/html")(self.screen)
         app.resource(f"{FRAME}/{{run}}/{{request}}/{{frame}}", mime_type="image/png")(self.frame)
 
     @staticmethod
@@ -168,6 +177,12 @@ class Views:
         with self.opened(self.path(run), readonly=True) as store:
             if store.cursor().decision == request:
                 return clean(mock(store, store.read(request), unquote(option)), store)
+        return ""
+
+    def screen(self, run: str, request: str, option: str, surface: str) -> str:
+        with self.opened(self.path(run), readonly=True) as store:
+            if store.cursor().decision == request:
+                return clean(mock(store, store.read(request), unquote(option), unquote(surface)), store)
         return ""
 
     def frame(self, run: str, request: str, frame: str) -> bytes:

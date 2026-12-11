@@ -66,7 +66,8 @@ h2{font:var(--sd-heading)/1.12 var(--sd-serif);letter-spacing:-.035em}
 textarea{width:100%;resize:vertical;min-height:64px}
 .editor-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:12px}
 input[type=radio],input[type=checkbox]{accent-color:var(--sd-accent);width:16px;height:16px;flex:none;margin:3px 0}
-.look-grid,.metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.look-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:12px;align-items:start}
+.metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
 .look{position:relative;text-align:left;background:var(--sd-inset);padding:8px;border:1px solid var(--sd-line);border-radius:var(--sd-radius)}
 .look[aria-pressed=true]{border-color:var(--sd-accent);box-shadow:0 0 0 1px var(--sd-accent)}
 .look-foot{display:flex;align-items:center;justify-content:space-between;padding:8px 3px 2px;font-size:var(--sd-small)}
@@ -103,6 +104,8 @@ textarea,select { display:block; width:100%; background:var(--sd-inset); color:v
   border:1px solid var(--sd-control-line); border-radius:var(--sd-radius-sm); padding:8px; }
 .mock-frame { display:block; width:100%; height:180px; border:1px solid var(--sd-line);
   border-radius:var(--sd-radius-sm); background:white; pointer-events:none; }
+.look-screen { margin:10px 0 0; padding:0; }
+.look-screen figcaption { font-size:var(--sd-small); font-weight:650; margin-bottom:5px; }
 .dream-svg { width:100%; display:block; }
 .map-tile { cursor:pointer; }
 .map-tile rect { fill:var(--sd-raised); stroke:var(--sd-line); }
@@ -329,42 +332,55 @@ textarea,select { display:block; width:100%; background:var(--sd-inset); color:v
     input.focus();
   }
 
-  function preview(group, option, parent, select) {
-    const box = node("div", "", parent, "look");
-    const message = node("p", "Loading preview…", box, "note");
-    button(option.label, box, select).className = "look-inspect";
-    if (price(option)) node("p", price(option), box, "note");
-    box.ready = false;
-    box.loaded = (async () => {
-      try {
-      const uri = card.previews[option.id];
-      if (!uri) throw new Error("Missing preview");
-      const result = await call("resources/read", { uri });
+  async function previewScreen(option, screen, parent) {
+    const panel = node("figure", "", parent, "look-screen");
+    if (screen.label) node("figcaption", screen.label, panel);
+    if (!screen.uri) {
+      node("p", screen.label ? "Screen not drawn" : "Preview unavailable.", panel, "note");
+      return Boolean(screen.label);
+    }
+    const message = node("p", "Loading preview…", panel, "note");
+    try {
+      const result = await call("resources/read", { uri: screen.uri });
       if (!result.contents[0]?.text) throw new Error("Missing preview");
       const template = document.createElement("template");
       template.innerHTML = result.contents[0].text;
-      const blocked = "script,link,meta,base,iframe,frame,object,embed,form,svg,math";
+      const blocked = "script,link,meta,base,iframe,frame,object,embed,form,foreignObject,math";
       template.content.querySelectorAll(blocked).forEach(element => element.remove());
+      const allowed = new Set(["class", "id", "style", "alt", "title", "width", "height", "value", "max",
+        "viewBox", "d", "points", "fill", "stroke", "stroke-width", "x", "y", "x1", "x2", "y1", "y2",
+        "cx", "cy", "r", "transform", "preserveAspectRatio"]);
       for (const element of template.content.querySelectorAll("*")) {
         for (const attr of [...element.attributes]) {
-          if (!["class", "id", "style", "alt", "title", "width", "height"].includes(attr.name) &&
+          if (!allowed.has(attr.name) &&
               !(attr.name === "src" && element.tagName === "IMG" && attr.value.startsWith("data:image/"))) {
             element.removeAttribute(attr.name);
           }
         }
       }
       const frame = node("iframe", "", undefined, "mock-frame");
-      frame.title = option.label + " preview";
+      frame.title = screen.label ? option.label + " · " + screen.label : option.label + " preview";
       frame.tabIndex = -1;
       frame.setAttribute("sandbox", "");
-      frame.srcdoc = '<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" ' +
-        'content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data:; font-src data:">' + template.innerHTML;
+      frame.srcdoc = '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">' +
+        '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data:; font-src data:; form-action \'none\'">' +
+        template.innerHTML;
       message.replaceWith(frame);
-      box.ready = true;
-      } catch {
-        message.textContent = "Preview unavailable.";
-      }
-    })();
+      return true;
+    } catch {
+      message.textContent = "Preview unavailable.";
+      return Boolean(screen.label);
+    }
+  }
+
+  function preview(option, parent, select) {
+    const box = node("div", "", parent, "look");
+    button(option.label, box, select).className = "look-inspect";
+    if (price(option)) node("p", price(option), box, "note");
+    const previews = card.previews[option.id];
+    const screens = Array.isArray(previews) ? previews : [{uri: previews}];
+    box.loaded = Promise.all(screens.map(screen => previewScreen(option, screen, box)))
+      .then(loaded => { box.ready = loaded.every(Boolean); });
     return box;
   }
 

@@ -1,20 +1,83 @@
 """C6/C8: offer, revise and bind the owner's choice of product look."""
 
+import re
+
 from seldon.shared import desktop, rule_hits
+from seldon.shared.answers import Mismatch
+from seldon.shared.schema import obj
 from seldon.lead2.common import chat
 from seldon.shared.states import advance
 from seldon.lead2.store import SpecStore
+from .prompts import SCREENS
 
 
-def _mock_options(answer):
-    content = answer.get("mock_content", "").strip()
-    if not content:
+def _mock_options(answer, screens):
+    shared = answer.get("screen_css", "")
+    legacy = answer.get("mock_content", "").strip()
+    if not screens and not legacy:
         return {}
-    return {
-        row["id"].strip(): {**row, "html": f"<style>{row['css']}</style>{content}"}
-        for row in answer.get("mockups", [])
-        if row["css"].strip() and row["id"].strip() not in {"", "choose", "other", "unclear"}
-    }
+    options = {}
+    for row in answer.get("mockups", []):
+        ref, css = row["id"].strip(), row["css"].strip()
+        if not css or ref in {"", "choose", "other", "unclear"}:
+            continue
+        if screens:
+            # Variable values cannot open a new rule or alter the shared HTML.
+            declarations = re.sub(r"[{}<>]", "", css)
+            style = f"<style>:root{{{declarations}}}{shared}</style>"
+            options[ref] = {**row, "screens": [
+                {**screen, "html": style + screen["html"] if screen["html"] else ""}
+                for screen in screens
+            ]}
+        else:
+            options[ref] = {**row, "html": f"<style>{css}</style>{legacy}"}
+    return options
+
+
+def prepare_screens(store, source, answer, align, graph, references):
+    draft = answer.get("screens", [])
+    if not draft and not answer.get("mockups"):
+        return []
+    surfaces = align.get("map", {}).get("surfaces") or [{"id": "main", "label": "Main screen"}]
+    by_surface = {row["id"]: {} for row in surfaces}
+    single_surface = surfaces[0]["id"] if len(surfaces) == 1 else ""
+    handles = {ref: handle for handle, ref in references.items()}
+    for ref, node in graph.nodes.items():
+        if node["kind"] == "story":
+            target = node.get("surface") or single_surface
+            if target in by_surface:
+                by_surface[target][ref] = node["story"]
+    drawn = {}
+    for row in draft:
+        ref, html = row["id"].strip(), row["html"].strip()
+        if ref not in by_surface or len(html) < 48 or not re.search(r"<[a-zA-Z][^>]*>", html):
+            continue
+        valid = by_surface[ref]
+        stories = list(dict.fromkeys(
+            references.get(key.strip().lstrip("$"), key.strip().lstrip("$")) for key in row["stories"]))
+        if set(stories) <= valid.keys() and (stories or not valid):
+            drawn.setdefault(ref, {"html": html, "stories": stories})
+    missing = [row for row in surfaces if row["id"] not in drawn]
+    if missing:
+        if "correction_note" not in answer:
+            lines = ["Draw only these missing or unusable key screens, using their exact surface IDs:"]
+            for row in missing:
+                lines.append(f"- {row['id']} · {row['label']} · {row.get('outcome', '')}")
+                lines.extend(f"  - {handles.get(ref, ref)} · {story}"
+                             for ref, story in by_surface[row["id"]].items())
+            raise Mismatch("screens", "\n".join(lines))
+        store.record("lead2_missing_screens", {"source": source, "surfaces": [row["id"] for row in missing]})
+    return [{**row, **drawn.get(row["id"], {"html": "", "stories": []})} for row in surfaces]
+
+
+def repair_screens(original, reason, draft):
+    question = {**original,
+                "prompt": reason + "\nReturn only those screens. If you cannot draw one, omit it.",
+                "facts": {"Owner's words": "", "Shared CSS": draft["screen_css"]},
+                "schema": obj(answer=obj(screens=SCREENS, correction_note={"type": "string"})),
+                "renderContext": {"lead2": True}}
+    return question, lambda patch: {**draft, "screens": draft["screens"] + patch["screens"],
+                                    "correction_note": patch.get("correction_note") or ""}
 
 
 def _look_reply(store):
@@ -37,10 +100,10 @@ def _picked_mock(answer, rows):
     )
 
 
-def _approve_look(store, revision, approval, name, label, reason=""):
+def _approve_look(store, revision, approval, name, label, reason="", screens=()):
     if not desktop.approve_mock(store.cursor().scratch, name):
         return False
-    store.record("lead2_approved_mock", {"source": approval, "label": label, "reason": reason})
+    store.record("lead2_approved_mock", {"source": approval, "label": label, "reason": reason, "screens": screens})
     SpecStore(store).apply(
         dict(
             revision=revision,
@@ -62,10 +125,10 @@ def _approve_look(store, revision, approval, name, label, reason=""):
     return True
 
 
-def resolve_look(store, cursor, revision, source, answer):
-    mocks = _mock_options(answer)
+def resolve_look(store, cursor, revision, source, answer, screens, answer_ref=None):
+    mocks = _mock_options(answer, screens)
     if mocks:
-        names = desktop.save_mocks(cursor.scratch, source, mocks)
+        names, galleries = desktop.save_mocks(cursor.scratch, source, mocks)
         options = chat.options(
             *((ref, row["label"], row["means"]) for ref, row in mocks.items()),
             ("choose", "You choose", "Seldon picks the look as your decision."),
@@ -78,7 +141,8 @@ def resolve_look(store, cursor, revision, source, answer):
             proposal="Compare the screens on the status page. Pick one or use Other to mix them.",
             summary=answer["reason"],
             mock_files=names,
-            mock_answer=source,
+            mock_answer=answer_ref or source,
+            mock_screens=galleries,
         )
         return True
     if look := _look_reply(store):
@@ -87,7 +151,7 @@ def resolve_look(store, cursor, revision, source, answer):
             look["choice"] == "choose"
             and row
             and _approve_look(
-                store, revision, look["approval"], row["file"], row["label"], answer["pick"]["reason"].strip()
+                store, revision, look["approval"], row["file"], row["label"], answer["pick"]["reason"].strip(), row.get("screen_files", ())
             )
         ):
             advance(store, "revise", look["ref"])

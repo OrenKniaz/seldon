@@ -120,8 +120,15 @@ h1{font:400 34px/1.1 Georgia,serif;margin:4px 0 2px;letter-spacing:-.3px;overflo
 .badge.gold{color:var(--amber);background:var(--ambbg)}.badge.blue{color:var(--blue);background:var(--bluebg)}.badge.red{color:var(--red);background:var(--redbg)}.badge.green{color:var(--green);background:var(--soft)}
 /* look choice */
 #mockOptions{margin-bottom:18px}#mockOptions h2{font:400 18px/1.2 Georgia,serif;margin:0 0 8px}
-#mockups{display:flex;gap:16px;overflow:auto}#mockups figure{margin:0;flex:0 0 390px}
-#mockups iframe,#mockups img{width:390px;height:560px;border:0;border-radius:10px;background:#fff}
+#mockups{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:16px;align-items:start}
+.mock-gallery figure{margin:0}
+.mock-gallery{min-width:0}
+.mock-gallery h3{margin:0 0 8px}
+.mock-gallery figure + figure{margin-top:12px}
+.mock-gallery figcaption{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.mock-gallery iframe,.mock-gallery img{display:block;width:100%;height:290px;border:0;border-radius:9px;background:#fff}
+.mock-gallery .mock-missing{margin:0;padding:24px 8px;color:var(--muted)}
+#look:has(.mock-gallery){display:block}
 #mockZoom{width:min(900px,94vw);max-width:94vw;padding:12px;border-radius:12px}
 #mockZoom::backdrop{background:#0009}
 #mockZoom header{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px}
@@ -182,7 +189,6 @@ h1{font:400 34px/1.1 Georgia,serif;margin:4px 0 2px;letter-spacing:-.3px;overflo
  .stage{padding:16px 14px 14px;border-radius:14px}h1{font-size:28px}.replay{width:100%;justify-content:center}
  .rcol .panels{grid-template-columns:1fr}.rows{grid-template-columns:10px minmax(0,1fr) auto}.rows .tok{display:none}
  .runline{align-items:flex-start}
- #mockups figure{flex-basis:300px}#mockups iframe{width:300px;height:480px}
 }
 @media (prefers-reduced-motion:reduce){*,*:before,*:after{animation:none!important;transition:none!important}}
 .proof-head h1{font:400 36px/1.1 Georgia,serif;margin:0}.proof-head p{color:var(--muted);margin:6px 0 16px}
@@ -625,6 +631,40 @@ function showRelease(notes) {
     list("n", "Earlier evidence", rows("history").map(item)) +
     list("k", "Missing links in the builder map", notes.gaps.map(gap => `<li>${esc(gap)}</li>`));
 }
+function mockGallery(look) {
+  const gallery = document.createElement("section"), title = document.createElement("h3");
+  gallery.className = "mock-gallery"; title.textContent = look.label; gallery.append(title);
+  for (const screen of look.screens?.length ? look.screens : [look]) {
+    const card = document.createElement("figure"), cap = document.createElement("figcaption");
+    card.className = "device mock";
+    const label = document.createElement("strong"); label.textContent = screen.label; cap.append(label);
+    const name = screen === look ? look.label : `${look.label} · ${screen.label}`;
+    card.dataset.surface = screen.id || "";
+    card.append(cap);
+    if (screen.html || screen.image) {
+      const preview = screen.image ? new Image() : document.createElement("iframe");
+      if (screen.image) { preview.src = screen.image; preview.alt = name; }
+      else {
+        preview.title = name; preview.setAttribute("sandbox", ""); preview.srcdoc = screen.html;
+      }
+      const expand = document.createElement("button");
+      expand.type = "button"; expand.textContent = "Expand";
+      expand.setAttribute("aria-label", "Expand " + name);
+      expand.onclick = () => {
+        $("#mockZoomTitle").textContent = name;
+        $("#mockZoomBody").replaceChildren(preview.cloneNode());
+        $("#mockZoom").showModal();
+      };
+      cap.append(expand); card.append(preview);
+    } else {
+      const note = document.createElement("p");
+      note.className = "mock-missing"; note.textContent = "Screen not drawn"; card.append(note);
+    }
+    gallery.append(card);
+  }
+  return gallery;
+}
+
 let shownMocks;
 function showMocks(mocks) {
   const key = JSON.stringify([ownerName(), mocks]);
@@ -635,27 +675,12 @@ function showMocks(mocks) {
   $("#lookPanel").hidden = !approved;
   if (choosing) {
     $("#mockNote").textContent = "Compare the screens and answer in chat.";
-    $("#mockups").replaceChildren(...mocks.map(({label, html, image}) => {
-      const card = document.createElement("figure"), preview = document.createElement("iframe"), cap = document.createElement("figcaption");
-      card.className = "device mock"; cap.textContent = `Mock · ${label}`;
-      preview.title = label; preview.setAttribute("sandbox", ""); preview.srcdoc = html;
-      const screen = image ? new Image() : preview;
-      if (image) { screen.src = image; screen.alt = label; }
-      card.append(cap);
-      if (html || image) {
-        const expand = document.createElement("button");
-        expand.type = "button"; expand.textContent = "Expand preview";
-        expand.setAttribute("aria-label", "Expand " + label);
-        expand.onclick = () => {
-          $("#mockZoomTitle").textContent = label;
-          $("#mockZoomBody").replaceChildren(screen.cloneNode());
-          $("#mockZoom").showModal();
-        };
-        card.append(expand, screen);
-      }
-      return card;
-    }));
+    $("#mockups").replaceChildren(...mocks.map(mockGallery));
   } else if (approved) {
+    if (mocks[0].screens?.length) {
+      $("#look").replaceChildren(mockGallery(mocks[0]));
+      return;
+    }
     const {label: title, html, image} = mocks[0];
     const box = document.createElement("div"); box.className = "phoneframe";
     if (image) {

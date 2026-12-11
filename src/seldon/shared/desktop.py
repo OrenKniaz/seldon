@@ -5,6 +5,7 @@ import shutil
 import subprocess
 from base64 import b64encode
 from contextlib import suppress
+from html import escape
 from pathlib import Path
 
 
@@ -38,18 +39,35 @@ def approve_mock(scratch, name):
     return bool(html)
 
 
+def read_screens(scratch, screens):
+    result = []
+    for row in screens:
+        html = read_mock(Path(scratch) / "design" / row["file"]) if row["file"] else ""
+        result.append({**row, "html": html, "screen_missing": not html})
+    return result
+
+
 def shown_mocks(scratch, decision):
-    files = decision.get("subject", {}).get("mock_files", {})
+    subject = decision.get("subject", {})
+    files = subject.get("mock_files", {})
+    galleries = subject.get("mock_screens", {})
     cards = []
     for group in decision.get("ask", {}).get("groups", []):
         for option in group["options"]:
             if name := files.get(option["id"]):
                 html = read_mock(Path(scratch) / "design" / name)
-                cards.append({**option, "file": name, "html": html, "screen_missing": not html.strip()})
+                card = {**option, "file": name, "html": html, "screen_missing": not html.strip()}
+                if screens := galleries.get(option["id"]):
+                    card.pop("html")
+                    card.update(screen_files=screens, screens=read_screens(scratch, screens))
+                cards.append(card)
     return cards
 
 
 def mock_cards(scratch, decision, approved):
+    if approved and (screens := approved[-1][2].get("screens")):
+        return shown_mocks(scratch, decision) or [
+            {"label": approved[-1][2]["label"], "approved": True, "screens": read_screens(scratch, screens)}]
     image = ""
     if approved:
         with suppress(OSError):
@@ -82,20 +100,46 @@ def stage_mock(scratch, workspace, *, external=False):
             + (f" Phone screenshot: {staged[1]}." if len(staged) > 1 else "")) if staged else ""
 
 
+MOCK_HEAD = """<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy"
+content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; form-action 'none'">"""
+
+
 def write_mock(path, html):
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        """<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy"
-content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; form-action 'none'">"""
-        + html, encoding="utf-8")
+    path.write_text(MOCK_HEAD + html, encoding="utf-8")
 
 
 def save_mocks(scratch, source, mocks):
-    files = {}
+    root = Path(scratch) / "design"
+    files, galleries = {}, {}
     for number, (ref, row) in enumerate(mocks.items(), 1):
-        files[ref] = name = f"{source}-{number}.html"
-        write_mock(Path(scratch) / "design" / name, row["html"])
-    return files
+        stem = f"{source}-{number}"
+        files[ref] = f"{stem}.html"
+        if "screens" not in row:
+            write_mock(root / files[ref], row["html"])
+            continue
+        screens = row["screens"]
+        gallery, sections = [], []
+        for index, screen in enumerate(screens, 1):
+            label, html = escape(screen["label"]), screen["html"]
+            name = None
+            if html:
+                name = files[ref] if len(screens) == 1 else f"{stem}-screen-{index}.html"
+                write_mock(root / name, html)
+            gallery.append({"id": screen["id"], "label": screen["label"], "stories": screen["stories"], "file": name})
+            if name == files[ref]:
+                continue  # The single screen is the builder's document.
+            preview = (f'<iframe title="{label}" sandbox srcdoc="{escape(MOCK_HEAD + html)}"></iframe>'
+                       if html else "<p>Screen not drawn</p>")
+            sections.append(f"<section><h2>{label}</h2>{preview}</section>")
+        galleries[ref] = gallery
+        if not sections:
+            continue
+        write_mock(root / files[ref], """<style>body{font:16px system-ui;margin:12px}
+section{margin-block:16px}h2{font-size:1.1rem}iframe{width:100%;height:560px;border:0}</style>"""
+                   + "".join(sections))
+    return files, galleries
 
 
 def capture_mock(html):

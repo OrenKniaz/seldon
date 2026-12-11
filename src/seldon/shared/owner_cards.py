@@ -187,8 +187,10 @@ def deliver(store, request):
     return None
 
 
-def mock(store, item, option):
-    name = item["subject"].get("mock_files", {}).get(option)
+def mock(store, item, option, surface=None):
+    subject = item["subject"]
+    name = (subject.get("mock_files", {}).get(option) if surface is None else next(
+        (row["file"] for row in subject.get("mock_screens", {}).get(option, []) if row["id"] == surface), None))
     root = (Path(store.cursor().scratch) / "design").resolve()
     if name and Path(name).name == name:
         path = (root / name).resolve()

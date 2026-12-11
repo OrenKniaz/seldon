@@ -84,7 +84,7 @@ def test_kickoff_page_follows_the_plan_and_keeps_a_replay(tmp_path, monkeypatch,
     can show an old failure or disappear from the story and result links.
     """
     product = tmp_path / "door"
-    mock = "<h1>15 places</h1><p>Safe handoff</p>"
+    mock = "<main><h1>15 places</h1><p>Safe handoff</p></main>"
     idea = "# Keep one shared door count while the door\n\nMara here. Keep one shared door count. I want either door to take over safely."
     monkeypatch.setattr(frontdoor, "spawn", frontdoor.state)  # Drive the controller in-process.
     app = frontdoor.server(lambda: {})
@@ -156,11 +156,13 @@ def test_kickoff_page_follows_the_plan_and_keeps_a_replay(tmp_path, monkeypatch,
                 build_order=[dict(outcome="Safe handoff", stories=[stories["Take over the live count"]]),
                              dict(outcome="CSV export", stories=[stories["Download the count"],
                                                                  stories["Print a wall poster"]])],
-                mock_content=mock if redraw else "<h1>Safe handoff</h1>",
-                mockups=[dict(id="quiet", label="Quiet", means="Count first", css="h1{color:black}"),
-                         dict(id="refined", label="Refined", means="Room to read", css="h1{color:navy}"),
+                screens=[dict(id="main", stories=[stories["Take over the live count"]],
+                              html=mock if redraw else "<main><h1>Safe handoff</h1><p>15 places</p></main>")],
+                screen_css="h1{color:var(--ink)}",
+                mockups=[dict(id="quiet", label="Quiet", means="Count first", css="--ink:black;"),
+                         dict(id="refined", label="Refined", means="Room to read", css="--ink:navy;"),
                          dict(id="bold", label="Bold", means="Handoff first",
-                              css="h1{color:maroon}")],
+                              css="--ink:maroon;")],
             )
             if not redraw:
                 draft, asked = tmp_path / "draft.json", tmp_path / "question.json"
@@ -304,12 +306,12 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
   for (const [label, color] of [
     ['Quiet', 'rgb(0, 0, 0)'], ['Refined', 'rgb(0, 0, 128)'], ['Bold', 'rgb(128, 0, 0)']
   ]) {
-    const heading = page.frameLocator(`iframe[title="${label}"]`).getByText('Safe handoff', {exact:true});
+    const heading = page.frameLocator(`iframe[title="${label} · Door count"]`).getByText('Safe handoff', {exact:true});
     await heading.waitFor();
     assert.equal(await heading.evaluate(node => getComputedStyle(node).color), color);
   }
-  await page.getByRole('button', {name: 'Expand Bold'}).click();
-  const dialog = page.getByRole('dialog', {name: 'Bold'});
+  await page.getByRole('button', {name: 'Expand Bold · Door count'}).click();
+  const dialog = page.getByRole('dialog', {name: 'Bold · Door count'});
   await dialog.frameLocator('iframe').getByText('Safe handoff', {exact:true}).waitFor();
   await page.keyboard.press('Escape');
   assert.equal(await dialog.isVisible(), false);
