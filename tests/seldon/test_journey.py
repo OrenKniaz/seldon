@@ -33,17 +33,9 @@ def card_map(desk, shift):
 
 
 @pytest.mark.fast
-def test_fresh_lead_foreground_stall_journey(tmp_path, monkeypatch):
-    """Polls, child logs and provider events cannot keep one check alive through repeated stalls."""
-    from shared.walk_stall_journey import stall_journey
-
-    stall_journey(tmp_path, monkeypatch)
-
-
-@pytest.mark.fast
 @pytest.mark.parametrize(("runner", "scenario"), [
     ("builder", "healthy"), ("builder", "silent"), ("builder", "chatty"), ("builder", "failed"),
-    ("hunt", "healthy"), ("walk", "healthy"),
+    ("walk", "healthy"),
 ])
 def test_fresh_lead_replay_process_journey(tmp_path, monkeypatch, runner, scenario):
     """Saved commands return their observed exit or a durable reason why proof stopped."""
@@ -61,28 +53,33 @@ def test_fresh_lead_brownfield_keeps_project_sources_and_reaches_c(tmp_path, mon
 
 
 @pytest.mark.fast
-@pytest.mark.parametrize("case", ["good", "fault", "sequence-missing", "sequence-policy", "sequence-error",
-                                  "receipt-pass-limit", "receipt-fail-limit",
-                                  "unreachable", "related", "repair-other",
-                                  "unrelated", "checker-limit", "checker-repeat", "hunt-limit",
-                                  "hunt-repeat", "hunt-overlap", "longpath", "fresh-after-stalls", "held-repair",
-                                  "repair-reask", "claim-tagged", "claim-untagged", "environment-repeat",
-                                  "plan-id-repeat", "design-id-repeat", "environment-across-ids",
-                                  "env-mark", "qa-env", "qa-limit"])
-def test_fresh_lead_lean_qa_reaches_c_with_candidate_evidence(tmp_path, monkeypatch, case):
-    """The core build reaches C through independent QA, including repeated blocker fault twins."""
+@pytest.mark.parametrize("case", ["good", "must-fix", "repeat", "step-log-retry", "unchecked",
+                                  "scenario-partial", "scenario-complete", "scenario-unnamed", "scenario-outside",
+                                  "environment-repeat", "plan-id-repeat", "design-id-repeat",
+                                  "environment-across-ids", "env-mark"])
+def test_fresh_lead_w3_reaches_c_with_candidate_evidence(tmp_path, monkeypatch, case):
+    """W3 findings and witness scope drive repair and the owner's release offer."""
     from shared.lean_journey import lean_journey
 
     lean_journey(tmp_path, monkeypatch, case)
 
 
 @pytest.mark.fast
-@pytest.mark.parametrize("case", ["scenario-partial", "scenario-complete", "scenario-unnamed"])
-def test_fresh_lead_required_scenarios_at_c(tmp_path, monkeypatch, case):
-    """C preserves the exact coverage of a green checker receipt."""
+@pytest.mark.parametrize("mode", ["silent", "chatty", "no-result"])
+def test_fresh_lead_foreground_stall_journey(tmp_path, monkeypatch, mode):
+    """An owned walker process produces an honest, durable C outcome after a fault."""
     from shared.lean_journey import lean_journey
 
-    lean_journey(tmp_path, monkeypatch, case)
+    lean_journey(tmp_path, monkeypatch, f"walker-{mode}")
+
+
+@pytest.mark.fast
+@pytest.mark.parametrize("phase", ["check", "qa", "repair"])
+def test_fresh_lead_reopens_legacy_q_journey(tmp_path, monkeypatch, phase):
+    """A reopened Q checkpoint is superseded by current W3 evidence and decisions."""
+    from shared.lean_journey import lean_journey
+
+    lean_journey(tmp_path, monkeypatch, f"legacy-{phase}")
 
 
 @pytest.mark.fast
@@ -151,23 +148,18 @@ def test_fresh_lead_day_two_keeps_prior_behavior_on_the_changed_build(tmp_path, 
             return dict(reason="Count board review", findings="One visible board.")
         if kind == "LEAD2-REQUIRED-PROOF":
             return dict(required=list(facts["Promises"]))
-        if kind == "LEAD2-LEAN-CHECK":
-            workspace = Path(execution["walk"])
-            suite = workspace / "checks/walk"
-            suite.mkdir(parents=True, exist_ok=True)
-            answer = {}
-            for ref, row in facts["Required promises"].items():
+        if kind == "LEAD2-W3":
+            from shared.w3_fixture import Walker
+
+            walker = Walker(question)
+            board = (walker.product / "board.html").read_text(encoding="utf-8")
+            for ref, row in facts["Approved plan"]["nodes"].items():
+                if row["kind"] != "promise":
+                    continue
                 expected = "<h1>15</h1>" if row["result"] == retained_result else "<button>Export</button>"
-                (suite / row["file"]).write_text(
-                    "const fs = require('node:fs'); const check = require('../kit/checker-assert.cjs');\n"
-                    "module.exports = async () => {\n"
-                    "  await check('setup', () => { if (!fs.existsSync('board.html')) throw Error('Missing board'); });\n"
-                    f"  await check('result', () => require('node:assert/strict').ok("
-                    f"fs.readFileSync('board.html','utf8').includes({json.dumps(expected)})));\n}};", encoding="utf-8")
-                answer[ref] = dict(reason="Check the visible board.", severity="Major", scenario_ids=list(row["scenarios"]))
-            return answer
-        if kind == "LEAD2-HUNT":
-            return dict(note="Visited the board.", probes=[], questions=[])
+                walker.record(ref, walker.scenarios(ref), observed=expected if expected in board else board,
+                              expected=expected, failure="The board shows 14 in place of 15.")
+            return walker.save()
         if kind == "WORK":
             workspace = Path(execution["cwd"])
             builds.append(gitwork.git(workspace, "rev-parse", "HEAD"))
@@ -181,7 +173,7 @@ def test_fresh_lead_day_two_keeps_prior_behavior_on_the_changed_build(tmp_path, 
             if len(builds) == 3:
                 batch, = facts["Repair records"].values()
                 finding, = batch["findings"].values()
-                assert finding["reproduction"]["assertionOutput"]["outcome"] == "failed"
+                assert finding["reproduction"]["observed"].startswith("The board shows 14")
                 assert finding["candidate"] == builds[-1] and finding["promises"]
             (workspace / "board.html").write_text(
                 ("<h1>14</h1>" if len(builds) == 2 else "<h1>15</h1>")

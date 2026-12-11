@@ -1,6 +1,7 @@
 """C15/C20: read walk history, observed results and their display status."""
 
 from seldon.shared.states import LEAD2_WALK
+from seldon.lead2.walk.check_results import uses_current_qa
 from seldon.lead2.walk.owner_guide import owner_text
 from seldon.lead2.walk.replay import script
 from .status_common import record_number
@@ -8,7 +9,7 @@ from seldon.lead2.walk.observations import observations, observed_reason, read_w
 
 
 def judgment_rows(run, state, repair, candidate, revision):
-    if not run:
+    if not run or not uses_current_qa(run):
         return {"*": "under review"} if state == LEAD2_WALK else {}
     statuses = {
         "works": "walked",

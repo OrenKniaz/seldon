@@ -60,6 +60,8 @@ def state(store, cursor, run, active, submitted=False, full_spec=False):
     result["calls"] = [metrics.get(ref, {"attempt": ref, "kind": row["operation"],
                                        "elapsedSeconds": None, "freshPlusOutputTokens": None})
                        for ref, _, row in attempts]
+    from seldon.lead2.walk.walk_record import current_walk, release_notes, superseded_qa_offer
+
     if cursor.B:
         approval = store.read(cursor.B)
         subject = approval["subject"]
@@ -72,8 +74,6 @@ def state(store, cursor, run, active, submitted=False, full_spec=False):
         spec = SpecStore(store)
         result["build"] = spec.build_status()
         result["approvedSpec"]["revision"] = spec.pins()["B"]
-        from seldon.lead2.walk.walk_record import current_walk, release_notes
-
         walk = current_walk(store, spec.snapshot().revision)
         result["releaseNotes"] = release_notes(store, walk) if walk else None
     if discovered := store.records("lead2_plan_work"):
@@ -89,7 +89,9 @@ def state(store, cursor, run, active, submitted=False, full_spec=False):
         outcomes = store.records("outcome")
         result.update(status="STOPPED", next="Use start with a new folder for your next dream.",
                       outcome=outcomes[-1][2] if outcomes else None)
-    elif cursor.decision and not submitted:
+    elif cursor.decision and not submitted and not (
+        cursor.state in {WALK, "C"} and superseded_qa_offer(store, cursor.decision)
+    ):
         item = store.read(cursor.decision)
         result["waitingFor"] = _visible_request(cursor.decision, item)
         ask, subject = item["ask"], result["waitingFor"]["subject"]

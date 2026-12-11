@@ -10,7 +10,7 @@ from zipfile import ZipFile
 from seldon.shared import gitwork
 from seldon.lead2.walk.replay import saved_script
 from seldon.lead2.walk.observations import evidence_rows, observations, read_walk
-from seldon.lead2.walk import walk_digest
+from seldon.lead2.walk import w3, walk_digest
 from seldon.lead2.walk.check_results import same_walk
 from seldon.lead2.walk.checker_execution import EXECUTION, assertion_result, output_receipt
 from .status_checks import candidate_paths, requests, served_files
@@ -18,6 +18,19 @@ from .status_checks import candidate_paths, requests, served_files
 
 def check(store, route):
     ref, _, name = route.partition("/")
+    if not name and (row := next((row for key, _, row in store.records("lead2_w3_witness") if key == ref), None)):
+        if not any(same_walk(row, walk) for _, _, walk in store.records("lead2_walk")):
+            return None
+        folder = (Path(store.cursor().scratch) / "walk" / f"w3-{row['target']}").resolve()
+        if file := w3.artifact(folder, row["file"]):
+            path = folder / file
+            if path.suffix.lower() == ".png" and (content := path.read_bytes()).startswith(b"\x89PNG\r\n\x1a\n"):
+                return "image/png", content
+            content = path.read_text(encoding="utf-8", errors="replace")
+            body = (f'<meta charset="utf-8"><title>Walk witness {escape(ref)}</title>'
+                    f'<h1>{escape(row["reason"])}</h1><p>{escape(file)}</p><pre>{escape(content)}</pre>')
+            return "text/html", body.encode()
+        return None
     execution = next((row for key, _, row in store.records(EXECUTION) if key == ref), None)
     if not execution or not any(same_walk(execution, row) for _, _, row in store.records("lead2_walk")):
         return None

@@ -10,8 +10,7 @@ GATE = "Model setup"
 SETTING = "providerRoles"
 ROLES = {"planner": ("planner", "reviewer", "decider"), "builder": ("build",), "checker": ("judge", "demo")}
 FIELDS = ("provider", "model", "effort")
-HUNTER_GUIDANCE = ("Use your strongest available model for the checker role’s hunt. "
-                   "It is more likely to catch defects that span everyday journeys.")
+CHECKER_GUIDANCE = "The checker walks the built app and reports findings with evidence."
 
 
 def effective(store, setup):
@@ -84,7 +83,7 @@ def offer(store, catalog=None, *, revision=0, reason="", waiting=False, refresh=
     defaults = [f"{role}: {row['provider']} · {row['model']} · {row['effort']}"
                 for role, row in setup["recommended"].items()]
     chat.request(store, GATE, revision, [chat.group(chat.ROUND, "Which models should Seldon use?",
-                 chat.options(*choices))], proposal="\n".join(defaults + [HUNTER_GUIDANCE] + hints),
+                 chat.options(*choices))], proposal="\n".join(defaults + [CHECKER_GUIDANCE] + hints),
                  summary=reason or "Confirm your provider setup before planning.",
                  details={"modelSetup": setup})
 

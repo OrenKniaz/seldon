@@ -3,56 +3,13 @@
 import json
 import re
 from pathlib import Path
-from shutil import copyfile
 from uuid import uuid4
 
-from seldon.shared import desktop, gitwork, rule_hits
+from seldon.shared import desktop, rule_hits
 from seldon.shared.processes import execute
 from seldon.shared.walk_activity import WalkActivity
 
-SUITE = "checks/walk/"
 RUNNER = Path(desktop.__file__).with_name("kit") / "walk.cjs"
-
-
-def stage_kit(workspace):
-    """Use the current check transport even with an older product checkout."""
-    directory = Path(workspace) / "checks" / "kit"
-    if not directory.resolve().is_relative_to(Path(workspace).resolve()):
-        raise ValueError("The walk kit must be inside its disposable checkout.")
-    directory.mkdir(parents=True, exist_ok=True)
-    for source in RUNNER.parent.glob("*.cjs"):
-        target = directory / source.name
-        if target.is_symlink() or not target.is_file() or target.read_bytes() != source.read_bytes():
-            target.unlink(missing_ok=True)
-            copyfile(source, target)
-
-
-def checkout(project, candidate, prior, *, extra=()):
-    """Use the prior suite with the new product tree, keeping the build ID separate."""
-    suite = prior.get("suite")
-    if not suite or not gitwork.has_commit(project, suite):
-        return None
-    if candidate == prior["candidate"]:
-        return suite
-    scripts = [(path.decode(), mode.decode(), oid.decode())
-               for entry in gitwork.tree_entries(project, suite)
-               for header, path in [entry.split(b"\t", 1)] for mode, _, oid in [header.split()]
-               if path.startswith(SUITE.encode()) or path.decode() in extra]
-    written = {path for path, _, _ in scripts}
-    scripts += [(path, "000000", "") for path in gitwork.paths(project, candidate)
-                if path.startswith(SUITE) and path not in written]
-    return gitwork.import_commits(project, candidate, [scripts])[0] if scripts else candidate
-
-
-def capture(workspace, candidate):
-    """Capture only changes in the walker's suite from its disposable checkout."""
-    head = gitwork.git(workspace, "rev-parse", "HEAD")
-    if not (Path(workspace) / SUITE).is_dir() and not gitwork.git(workspace, "ls-tree", head, SUITE.rstrip("/")):
-        return head
-    gitwork.git(workspace, "read-tree", head)
-    gitwork.git(workspace, "add", "-A", "--", SUITE)
-    tree = gitwork.git(workspace, "write-tree")
-    return head if tree == gitwork.git(workspace, "rev-parse", f"{head}^{{tree}}") else gitwork.commit(workspace, tree, candidate)
 
 
 def saved_script(store, row):
@@ -65,11 +22,7 @@ def script(store, row):
     return value["name"] if isinstance(value, dict) else value
 
 
-def assertion_id(name):
-    return name.strip().casefold()
-
-
-def _observations(stderr, frame, names, assertions=None):
+def _observations(stderr, frame, names):
     """Separate runner frames from the diagnostic log without interpreting its prose."""
     outcomes, diagnostics = {}, {}
 
@@ -80,14 +33,6 @@ def _observations(stderr, frame, names, assertions=None):
             return match[0]
         if not isinstance(row, dict) or not isinstance(row.get("diagnostic"), str):
             return match[0]
-        if assertions is not None and isinstance(label := row.get("assertion"), str):
-            key = assertion_id(label)
-            if key and row.get("outcome") in ("passed", "failed"):
-                previous = assertions.setdefault(key, {**row, "assertion": key})
-                if previous["outcome"] != row["outcome"]:
-                    assertions[key] = dict(assertion=key, outcome="ambiguous",
-                                           diagnostic="This assertion recorded conflicting outcomes.")
-            return b""
         if "script" not in row:
             return match[0]
         name, outcome, diagnostic = row.get("script"), row.get("outcome"), row["diagnostic"]
@@ -104,7 +49,7 @@ def _observations(stderr, frame, names, assertions=None):
     return error_log, outcomes, diagnostics, "\n".join(failed) or diagnostics.get(None, "")
 
 
-def run(store, workspace, evidence, rows, last, *, target=None, unavailable="", checker=False):
+def run(store, workspace, evidence, rows, last, *, target=None, unavailable=""):
     scripts = [(row, script(store, row)) for row in rows]
     names = list(dict.fromkeys(name for _, name in scripts if name))
     reason = unavailable
@@ -120,9 +65,7 @@ def run(store, workspace, evidence, rows, last, *, target=None, unavailable="", 
                          env=desktop.environment(env), output_dir=output_dir)
     passed = result.get("exitCode") == 0 and result.get("cleanupVerified")
     output = result.get("stdout", b"").decode(errors="replace")
-    assertions = {} if checker else None
-    stderr, outcomes, diagnostics, diagnostic = _observations(result.get("stderr", b""), frame, names,
-                                                               assertions)
+    stderr, outcomes, diagnostics, diagnostic = _observations(result.get("stderr", b""), frame, names)
     if unavailable:
         outcomes = dict.fromkeys(names, "unavailable")
     error = stderr.decode(errors="replace")
@@ -143,10 +86,8 @@ def run(store, workspace, evidence, rows, last, *, target=None, unavailable="", 
         "artifacts": sorted(path.relative_to(evidence).as_posix() for path in evidence.glob("*.png")),
         "outcomes": outcomes, "diagnostics": {name: value for name, value in diagnostics.items() if name},
         "checks": {row["ref"]: name for row, name in scripts if "ref" in row},
-        **({"assertions": assertions, "assertionOrder": list(assertions)} if checker else {}),
         "evidenceDir": str(evidence), **({"walkStall": stall} if stall else {}),
         **({"processControl": result["processControl"]}
            if result.get("executionStarted") and not result["cleanupVerified"] else {})}
-    kind = "lead2_checker_execution" if checker else "lead2_replay"
-    ref = rule_hits.replay_result(store, kind, row, result, (stall or {}).get("check") or target)
+    ref = rule_hits.replay_result(store, "lead2_replay", row, result, (stall or {}).get("check") or target)
     return ref, reason

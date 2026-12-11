@@ -61,3 +61,50 @@ class WalkActivity:
     def quiet(self, now):
         self.stalled = next((row for end, row in self.active.values() if now >= end), None)
         return self.stalled is not None
+
+
+class LedgerActivity:
+    """Use the existing foreground silence window for incremental walker evidence."""
+
+    active = True
+
+    def __init__(self, ledger):
+        self.ledger = ledger
+        self.version = None
+        self.high_water = 0
+        self.deadline = None
+        self.stalled = None
+        self._progressed()
+
+    def _progressed(self):
+        try:
+            if self.ledger.resolve() != self.ledger:
+                return False
+            info = self.ledger.stat()
+            version = info.st_mtime_ns, info.st_size
+            if version == self.version:
+                return False
+            self.version = version
+            body = json.loads(self.ledger.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError, RuntimeError):
+            return False
+        if not isinstance(body, dict):
+            return False
+        count = sum(len(rows) for name in ("findings", "positiveProofClaims", "ownerQuestions", "notTried")
+                    if isinstance((rows := body.get(name)), list))
+        if count <= self.high_water:
+            return False
+        self.high_water = count
+        return True
+
+    def poll(self, now, silence):
+        progressed = self._progressed()
+        if self.deadline is None or progressed:
+            self.deadline = now + silence
+            return True
+        return False
+
+    def quiet(self, now):
+        if self.deadline is not None and now >= self.deadline:
+            self.stalled = {"check": "w3", "expected": "A completed walk with an evidence ledger."}
+        return self.stalled is not None

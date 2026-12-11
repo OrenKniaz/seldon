@@ -10,21 +10,23 @@ from seldon.lead2.common.delivery_plan import _deliveries, delivery_index
 from seldon.lead2.common import repeated_work as loop
 from seldon.lead2.common.views import promise_sections
 from seldon.lead2.store import SpecStore
-from . import bug_hunt, coverage, filmstrip, lean_proof, stalls, walk_digest
-from .walk_record import RELEASE_SECTIONS, current_walk, matches_offer, release_notes
+from . import coverage, filmstrip, w3, walk_digest
+from .observations import historical_hunt
+from .walk_record import (
+    RELEASE_SECTIONS, candidate_walk, current_walk, matches_offer, release_notes, superseded_qa_offer,
+)
 
 REPAIR_DECISION = "Related findings"
 
 
 def step(store, spec, provider, user):
     cursor = store.cursor()
+    if cursor.decision and superseded_qa_offer(store, cursor.decision):
+        with store.transaction():
+            store.record("lead2_qa_superseded", {"request": cursor.decision, "reason": "W3 replaced Q."})
+            store.cursor(replace(cursor, decision=None, failure=""))
+        return
     if address := cursor.decision or chat.accepted_release(store):
-        if cursor.decision:
-            item = store.read(address)
-            if item["gate"] == stalls.GATE:
-                return stalls.reply(store, user, address, item)
-            if item["gate"] == loop.GATE:
-                return _check_reply(store, spec, user, address, item)
         return _reply(store, spec, provider, user, address)
     if cursor.state in ACCEPTED_RELEASE:
         return
@@ -38,12 +40,6 @@ def step(store, spec, provider, user):
             return _walk(store, snapshot, provider, target, request)
         except UncertainCleanup as error:
             chat.pause_run(store, str(error))
-    if run["final"] and not bug_hunt.recorded(store, run["ref"]):
-        try:
-            bug_hunt.attach(store, provider, run, request.get("prior"))
-        except UncertainCleanup as error:
-            chat.pause_run(store, str(error))
-        return
     notes = release_notes(store, run)
     items = [row for row in notes["items"] if row["repair"]]
     history, capped, answered_ids = loop.work_guard(store, run["revision"], (row["id"] for row in items))
@@ -60,18 +56,9 @@ def step(store, spec, provider, user):
                       repair_ids=sorted(escalated), threshold=sorted(escalated),
                       counts={key: len(history[key]) for key in escalated})
     if cursor.state == "C":
-        return _offer(store, run, release_notes(store, run, provider))
+        return _offer(store, run, release_notes(store, run))
     advance(store, "proved" if run["final"] else "continue", target)
 
-
-def _check_reply(store, spec, user, address, item):
-    def apply(choice, words, raw, subject):
-        if choice == "report":
-            issues = dict.fromkeys(subject["loop_issues"], words) if words else subject["loop_issues"]
-            loop.defer(store, subject["loop_scope"], raw, issues)
-        elif words:
-            store.record("lead2_check_direction", {"target": subject["check_target"], "words": words})
-    return loop.reply(store, spec, user, address, item, apply)
 
 def _walk(store, snapshot, provider, target, request):
     last = store.read(request["delivery"])
@@ -81,13 +68,18 @@ def _walk(store, snapshot, provider, target, request):
         through = delivery_index(order, store.read(point))
         shown = {ref for row in plan["build_order"][:through] for ref in row.get("stories", ())}
         stories = {ref: row for ref, row in stories.items() if ref in shown}
-    prior = store.read(request["prior"]) if request.get("prior") else {}
-    if prior and (hunt := bug_hunt.recorded(store, request["prior"])):
-        prior = {**prior, "notes": [*prior["notes"], *hunt["notes"]]}
+    prior_ref = request.get("prior")
+    if not current_walk(store, snapshot.revision):
+        previous_ref, previous = candidate_walk(store, snapshot.revision)
+        if previous.get("target") == target:
+            prior_ref = previous_ref
+    prior = store.read(prior_ref) if prior_ref else {}
+    if prior:
+        prior = {**prior, "notes": [*prior["notes"], *historical_hunt(store, prior_ref).get("notes", ())]}
     candidate = last["candidate"]
     if not gitwork.has_commit(store.project, candidate):
         chat.pause_run(store, f"Build {candidate} is unavailable. Restore its Git objects, then resume.")
-    return lean_proof.walk(store, snapshot, provider, target, request, last, stories, plan, prior)
+    return w3.walk(store, snapshot, provider, target, request, last, stories, plan, prior)
 
 
 def _repair(store, run, targets, ids, direction="", *, threshold=None, withheld=None):
@@ -156,6 +148,8 @@ def release_proposal(store, run, notes):
     from seldon.lead2.pages.status_page import registered_links
 
     lines = [f"Build `{notes['candidate']}` · spec revision {notes['revision']}"]
+    if notes.get("tier") == "unchecked":
+        lines += ["", "**Post-build QA · unchecked**"]
     if "requiredPromises" in notes:
         recommendation = ("Seldon recommends accepting this build." if notes["recommendAccept"] else
                           "Seldon recommends resolving the outstanding release evidence before accepting.")
@@ -173,11 +167,6 @@ def release_proposal(store, run, notes):
                              f"{checker['reason']} [{checker['receipt']}]")
         builder = notes["builderTest"]
         lines += ["", f"**{builder['label']}** · {builder['status']} {builder.get('reason', '')}".rstrip()]
-    if sequences := notes.get("hunterSequences"):
-        lines += ["", "### Hunter checks"]
-        lines.extend(f"- {row['label']} · {row['status']}"
-                     + (f" · {row['reason']}" if row["status"] == "not applicable" else "")
-                     for row in sequences.values())
     if fields := notes.get("ownerFieldChecks"):
         lines += ["", "### Owner field checks · unverified locally"]
         lines.extend(f"- {row['label']} — {row['observable']} {row['procedure']}" for row in fields.values())

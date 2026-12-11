@@ -133,9 +133,7 @@ def call(store, provider, question, check=lambda answer: None, retries=2, bindin
                 with store.transaction():
                     failure = store.record("provider_failure", {"attempt": attempt, "reason": str(error),
                         "transient": error.transient, "cleanupVerified": error.cleanup_verified,
-                        "receipt": error.receipt, **({"session": error.session} if walk or copilot else {}),
-                        **({"resumeUnavailable": True}
-                           if execution.get("checkerTarget") and isinstance(error, ResumeUnavailable) else {})})
+                        "receipt": error.receipt, **({"session": error.session} if walk or copilot else {})})
                     same_session = copilot and current["facts"].get("Exact corrections")
                     if fresh and isinstance(error, Frozen):
                         if error.cleanup_verified:
@@ -149,9 +147,6 @@ def call(store, provider, question, check=lambda answer: None, retries=2, bindin
                     elif session and not same_session and fresh and isinstance(error, ResumeUnavailable):
                         if error.cleanup_verified:
                             session, action, rule = None, "open-replacement-thread", "provider-session-unavailable"
-                            if execution.get("checkerTarget"):
-                                current = {**current, "facts": {**current["facts"],
-                                    "Checker session": "Replacement provider thread. Resume from the recorded scopes."}}
                     elif walk:
                         session = session or error.session
                         if session and recovery < 2 and isinstance(error, Deadline) and error.cleanup_verified:

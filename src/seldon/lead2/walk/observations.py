@@ -6,10 +6,12 @@ def observation(store, ref):
     return {"coverage": [], **row, "ref": ref, "id": row.get("finding") or ref}
 
 
-def read_walk(store, ref, run):
-    from .bug_hunt import recorded
+def historical_hunt(store, ref):
+    return next((row for _, _, row in reversed(store.records("lead2_hunt")) if row["walk"] == ref), {})
 
-    if hunt := recorded(store, ref):
+
+def read_walk(store, ref, run):
+    if hunt := historical_hunt(store, ref):
         run = {**run, "notes": [*run["notes"], *hunt["notes"]]}
     return {**run, "ref": ref, "results": {key: observation(store, value) for key, value in run["results"].items()}}
 

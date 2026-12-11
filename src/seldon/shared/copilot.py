@@ -51,8 +51,6 @@ def command(setup, config, folder, worker, session, images):
         line += ["--resume", session]
     else:
         line += ["--session-id", str(uuid.uuid4())]
-    if server := config.get("planTool"):
-        line += ["--additional-mcp-config", encode({"mcpServers": {"plan": {"type": "local", **server}}})]
     return line + [arg for path in images for arg in ("--attachment", str(path))]
 
 

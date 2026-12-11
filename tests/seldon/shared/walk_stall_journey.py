@@ -1,100 +1,68 @@
-"""A foreground hunt that keeps emitting provider events still escalates a stalled app check."""
+"""Retain process outcomes from a disposable product replay."""
 
+import os
 import sys
 from contextlib import closing
-from dataclasses import replace
+from pathlib import Path
 
 from seldon.lead2.store import SpecStore
 from seldon.shared import providers
 from seldon.shared.run import Run
 
+
 NATIVE = """
-import json, os, sys, time
+import json, sys, time
 from pathlib import Path
 
-prompt = sys.stdin.read()
-if 'Use a different method' not in prompt:
-    progress = Path(os.environ['SELDON_WALK_ACTIVITY'] + '.jsonl')
-    with progress.open('a') as stream:
-        for event in (
-            {'kind': 'start', 'check': 'reopen', 'expected': 'The count is restored.'},
-            {'kind': 'step', 'check': 'reopen', 'id': 'opened'},
-        ):
-            print(json.dumps(dict(event, pid=os.getpid())), file=stream)
+mode = sys.argv[1]
+sys.stdin.read()
+if mode == "no-result":
+    print(json.dumps({"type": "item.completed", "item": {
+        "type": "agent_message", "text": json.dumps({"note": "Walk returned."})}}), flush=True)
+    print(json.dumps({"type": "turn.completed"}), flush=True)
+else:
     while True:
-        print(json.dumps({'type': 'item.completed', 'item': {'type': 'reasoning'}}), flush=True)
+        if mode == "chatty":
+            Path("findings/findings.json").write_text('{"findings": []}', encoding="utf-8")
+            print(json.dumps({"type": "item.completed", "item": {"type": "reasoning"}}), flush=True)
         time.sleep(.08)
-answer = dict(note='Reopened using a shorter path.', probes=[], questions=[])
-print(json.dumps({'type': 'item.completed', 'item': {'type': 'agent_message', 'text': json.dumps(answer)}}))
-print(json.dumps({'type': 'turn.completed'}))
 """
 
 
-def stall_journey(tmp_path, monkeypatch):
+def walker_fault(tmp_path, mode):
     source = tmp_path / "native.py"
     source.write_text(NATIVE, encoding="utf-8")
-    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
-    setup = {"providers": providers.roles(), "codexCommand": [sys.executable, str(source)],
-             "lead2SilenceSeconds": {"judge": 4}}
-    native = providers.Provider(tmp_path / "calls", setup)
+    setup = {"providers": providers.roles("codex"), "codexCommand": [sys.executable, str(source), mode],
+             "lead2SilenceSeconds": {"judge": 1.5}}
+    return providers.Provider(tmp_path / "calls", setup)
 
-    class Provider:
-        def invoke(self, question, started):
-            assert question["kind"] == "LEAD2-HUNT"
-            return native.invoke(question, started)
 
-    project = tmp_path / "app"
-    provider = Provider()
-    with closing(Run(project, tmp_path / "scratch", "Track edits.", setup, provider, None)) as run:
-        store = run.store
-        cursor = store.cursor()
-        revision = SpecStore(store).snapshot().revision
-        plan = store.record("lead2_plan", {"build_order": [{"outcome": "Track edits"}]})
-        approval = store.record("approval", {"subject": {"plan": plan, "lead2_revision": revision},
-                                            "demonstrations": [], "scripted": True})
-        delivery = store.record("lead2_return", dict(candidate=cursor.candidate, revision=revision,
-                                                    outcome="done", code_map=[]))
-        target = store.record("lead2_walk_target", {"delivery": delivery, "demo": None})
-        store.cursor(replace(cursor, state="L2-WALK", B=approval, leadReturn=delivery))
-        pause = run.run()
-        assert pause.state == "L2-WALK"
-    with closing(Run.reopen(project, provider, None)) as run:
-        run.run()
-    with closing(Run.reopen(project, provider, None)) as run:
-        run.run()
-    with closing(Run.reopen(project, provider, None)) as run:
-        run.run()
-        store = run.store
-        offers = store.records("decision_request")
-        assert offers[-1][2]["gate"] == "Walk stall", store.records("lead2_fault")
-        stalls = [row for _, _, row in store.records("lead2_walk_stall")]
-        assert len(stalls) == 3
-        assert all(row["target"] == target and row["lastStep"] == "opened" and row["cleanupVerified"]
-                   and row["verdict"] is None for row in stalls)
+def assert_walker_fault(store, mode, notes, offer, walks):
+    from seldon.lead2.common import repeated_work as loop
 
-    def answer(request):
-        if request["gate"] == "Walk stall":
-            return dict(request=request["request"], replyId="carry-stall",
-                        selections=[dict(groupId="round", optionId="report")])
-        from seldon.shared.decisions import Waiting
-
-        raise Waiting()
-
-    with closing(Run.reopen(project, provider, answer)) as run:
-        end = run.run()
-        assert end.state == "C", run.store.records("lead2_fault")
-        assert len(run.store.records("lead2_hunt")) == 1
-        from seldon.shared import rule_hits
-
-        hits = rule_hits.rows(run.store)
-        clocks = [row for row in hits if row["ruleId"] == "walk-foreground-silence"]
-        assert [run.store.read(row["cause"])["lastStep"] for row in clocks] == ["opened"] * 3
-        (limit,) = [row for row in hits if row["ruleId"] == "walk-stall-attempts"]
-        assert (limit["itemId"], limit["count"], limit["disposition"]) == ("reopen", 3, "carry-unverified")
+    assert notes["tier"] == "unchecked" and not notes.get("requiredPromises")
+    reason = "did not return an evidence ledger" if mode == "no-result" else "walker stalled"
+    assert reason in offer["ask"]["proposal"] and "unchecked" in offer["ask"]["proposal"]
+    assert not store.records("lead2_w3_witness")
+    if mode == "no-result":
+        assert len(walks) == 1
+        return
+    stalls = store.records("lead2_w3_stall")
+    assert len(stalls) == len(walks) == loop.ROUTE_AFTER
+    assert all(row["cleanupVerified"] for _, _, row in stalls)
+    item = "w3:" + stalls[-1][2]["target"]
+    attempts = loop.history(store, stalls[-1][2]["revision"], [item], work=False)
+    assert len(attempts[item]) == len(stalls)
+    for _, _, row in stalls:
+        stream = Path(row["diagnostics"]).with_name("stdout.bin").read_text(encoding="utf-8")
+        if mode == "chatty":
+            assert "reasoning" in stream and (Path(row["evidence"]) / "findings.json").is_file()
+        else:
+            assert not stream.strip()
 
 
 def replay_journey(tmp_path, monkeypatch, runner, scenario):
-    from seldon.lead2.walk import builder_proof, hunt_replay, replay
+    from seldon.lead2.walk import builder_proof, replay
     from seldon.shared import gitwork, processes
 
     project = tmp_path / "app"
@@ -103,7 +71,7 @@ def replay_journey(tmp_path, monkeypatch, runner, scenario):
         revision = SpecStore(store).snapshot().revision
         evidence = tmp_path / "proof"
         evidence.mkdir()
-        module = {"builder": builder_proof, "hunt": hunt_replay, "walk": replay}[runner]
+        module = {"builder": builder_proof, "walk": replay}[runner]
 
         def short_attempt(*args, **kwargs):
             return processes.execute(*args, **dict(kwargs, silence_window=.9, timeout=2.8))
@@ -134,11 +102,6 @@ def replay_journey(tmp_path, monkeypatch, runner, scenario):
             assert proof == builder_proof.replay(store, "delivery", last)
             assert len(store.records(builder_proof.RECORD)) == 1
             status = proof["status"]
-        elif runner == "hunt":
-            work = dict(**last, target="walk", evidence=str(evidence))
-            proof = hunt_replay.run(store, work, lambda: candidate, "finding",
-                                    dict(executable=sys.executable, arguments=["suite.py"]))
-            status = proof["outcome"]
         else:
             ref, _ = replay.run(store, project, evidence, [dict(script="edit.cjs")], last)
             proof = store.read(ref)

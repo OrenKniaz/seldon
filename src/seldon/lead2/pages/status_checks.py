@@ -39,8 +39,10 @@ def project(store, run, history, notes, delivery):
     target = store.read(run["target"])
     while target.get("prior") in chain:
         walked = chain[target["prior"]]
+        items = target.get("items", {})
+        repaired = items.keys() | {promise for ref in items.values() for promise in store.read(ref).get("promises", ())}
         for promise, row in required_checks(store, walked).items():
-            if row["status"] == "failed" and promise in target.get("items", {}):
+            if row["status"] == "failed" and promise in repaired:
                 repairs.setdefault(promise, (walked, row))
         target = store.read(walked["target"])
 
@@ -75,7 +77,7 @@ def project(store, run, history, notes, delivery):
 
 def story_status(story, checks, rows):
     outcomes = [checks.get(promise, {}).get("status") for promise in story["promises"]]
-    walked = any(status in ("passed", "failed") for status in outcomes) or any(
+    walked = any(status in ("passed", "failed", "partly evidenced") for status in outcomes) or any(
         row.get("story") and row.get("outcome") in ("works", "broken") for row in rows
     )
     if "failed" in outcomes or any(row.get("wrong_or_lost_result") or row.get("outcome") == "broken"

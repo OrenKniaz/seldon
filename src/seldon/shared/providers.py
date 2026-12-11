@@ -12,7 +12,7 @@ from pathlib import Path
 from . import claude, copilot, desktop
 from .processes import execute
 from .store import encode
-from .walk_activity import WalkActivity, WalkStalled
+from .walk_activity import LedgerActivity, WalkActivity, WalkStalled
 
 
 def roles(provider="codex"):
@@ -58,7 +58,7 @@ class ProviderFailure(RuntimeError):
 
 def role_for(kind, context):
     return {"REVIEW": "reviewer", "LEAD2-CHUNK": "reviewer", "WORK": "build", "JUDGE": "judge",
-            "LEAD2-WALK": "judge", "LEAD2-HUNT": "judge", "LEAD2-LEAN-CHECK": "judge",
+            "LEAD2-W3": "judge",
             "RECEIPT": "judge", "FLOW": "demo", "PRODUCT": "demo",
             "DECIDE": "decider"}.get(kind, "planner")
 
@@ -237,8 +237,6 @@ def codex_command(setup, config, folder, worker, session, images):
         command.append("--ephemeral")
     if not (worker or config.get("walk") or config.get("inspectProject")):
         options += ['features.shell_tool=false', 'features.code_mode_host=false']
-    if server := config.get("planTool"):
-        options += [f"mcp_servers.plan.{key}=" + encode(value) for key, value in server.items()]
     command += [arg for option in options for arg in ("-c", option)]
     return command + [f"--image={path}" for path in images] + ["-"]
 
@@ -288,7 +286,7 @@ def read_answer(native, output, question, exit_code):
 def render_question(question, provider="codex", images=()):
     prompt, instructions = _render_question(question, provider, images)
     execution = question["execution"]
-    if question["kind"] == "WORK" or execution.get("walk"):
+    if question["kind"] == "WORK" or execution.get("walk") and question["kind"] != "LEAD2-W3":
         prompt += "\n\n" + desktop.WRITE_RULE
     if provider == "copilot":
         if question["facts"].get("Exact corrections"):
@@ -366,15 +364,6 @@ class Provider:
         if project := question["execution"].get("inspectProject"):
             cwd = Path(project)
             config["inspectProject"] = True
-        scope = question["execution"].get("planTool")
-        local_plan = scope and (os.getenv("SELDON_PLAN_TRANSPORT") or self.setup.get("planTransport")) == "cli"
-        if scope and not local_plan:
-            config["planTool"] = {
-                "command": sys.executable,
-                "args": ["-B", "-c", "import sys; sys.path.insert(0, sys.argv.pop(1)); "
-                         "from seldon.lead2.plan_tool import main; main()",
-                         str(Path(__file__).resolve().parents[2]), encode(scope)],
-            }
         # The control arm uses producer order within each group of facts; keep it in the replay record.
         (folder / "question.json").write_text(
             json.dumps(question, separators=(",", ":"), ensure_ascii=False), encoding="utf-8")
@@ -389,10 +378,6 @@ class Provider:
             question = {**question, "renderContext": {
                 **question["renderContext"], "answerCheckInstruction": local_instruction(folder)}}
         prompt, instructions = render_question(question, name, images)
-        if local_plan:
-            from seldon.lead2.plan_tool import local_prompt
-
-            prompt += local_prompt(folder, scope)
         if mark := question["execution"].get("markTool"):
             from seldon.lead2.common.work_marks import prompt as mark_prompt
 
@@ -424,7 +409,10 @@ class Provider:
             temp["SELDON_EVIDENCE_DIR"] = str(Path(walk).parent / "evidence")
         silence = invocation.get("silenceWindow")
         watch = {}
-        if walk and (evidence := question["execution"].get("evidence")):
+        if question["kind"] == "LEAD2-W3":
+            temp.update(question["execution"]["runtimeEnvironment"])
+            watch["watch"] = LedgerActivity(Path(walk) / "findings" / "findings.json")
+        elif walk and (evidence := question["execution"].get("evidence")):
             temp.update(SELDON_EVIDENCE_DIR=evidence, SELDON_WALK_ACTIVITY=str(Path(evidence) / "activity"),
                         SELDON_PREVIEW_RECIPE=str(Path(evidence) / "preview-launch.json"))
             temp.update({key: evidence for key in ("TMP", "TEMP", "TMPDIR")})

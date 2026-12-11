@@ -159,14 +159,8 @@ def render(question):
             rule = "" if resumed else WRITE_RULE
             return "\n\n".join(filter(None, (prompt, facts, rule))), (
                 "Work here. Keep checks headless and generated files out of Git. Do not commit.")
-        if question["kind"] in {"LEAD2-LEAN-CHECK", "LEAD2-HUNT"}:
-            if question["kind"] != "LEAD2-HUNT":
-                return prompt + "\n\n" + facts, (
-                    "You are the independent checker. Use the disposable checkout. "
-                    "Save tests and fixtures under checks/walk. Leave product files and Git history alone.")
-            return prompt + "\n\n" + facts, (
-                "Walk the real product headlessly and return the typed verdict. "
-                "Use the disposable checkout. Never modify product source, open a visible window or commit.")
+        if question["kind"] == "LEAD2-W3":
+            return prompt + "\n\n" + facts, prompt
         return prompt + "\n\n" + facts, "Read the supplied facts and return one typed decision."
     facts = {**question["facts"]}
     opening = facts.pop("Owner's words")

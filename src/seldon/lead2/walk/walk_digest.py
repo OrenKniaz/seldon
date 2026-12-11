@@ -7,7 +7,7 @@ from subprocess import SubprocessError
 from seldon.lead2.pages.timing import USAGE, time_and_cost
 from seldon.shared import gitwork, rule_hits
 from seldon.shared.store import encode
-from . import checker_execution, hunt_replay
+from . import checker_execution
 
 DIRECTORY = "walk-digests"
 DIGEST = "DIGEST.md"
@@ -22,14 +22,18 @@ def write(store, walk_ref):
         executions = {ref: (row, checker_execution.output_receipt(store, row))
                       for ref, _, row in store.records(checker_execution.EXECUTION) if row["target"] == walk["target"]}
         statuses, failures = _findings(store, walk)
-        for ref, _, row in store.records(hunt_replay.RECORD):
+        findings = [store.read(ref) for ref in walk["notes"]]
+        failures += [(row["finding"], row["reason"], row["reproduction"]["receipt"])
+                     for row in findings if row.get("reproduction", {}).get("receipt")]
+        for ref, _, row in store.records("lead2_w3_witness"):
             if row["target"] == walk["target"]:
-                executions[ref] = ({"file": f"Hunt replay {row['finding']}"}, row)
-                statuses[row["outcome"]] += 1
-                if row["outcome"] != "passed":
-                    failures.append((row["finding"], store.read(row["finding"])["reason"], ref))
+                executions[ref] = ({"file": Path(row["file"]).name}, row)
         files = []
         lines = [f"# Walk digest · {walk_ref}", "", f"Build `{walk['candidate']}` · revision {walk['revision']}", ""]
+        if tier := walk.get("tier"):
+            lines += [f"Post-build QA · {tier}", ""]
+        if (proof := walk.get("leanQA")) and (digest := store.read(proof).get("digest")):
+            lines += [digest, ""]
         lines += ["## Check status", "", *(f"- {name}: {count}" for name, count in sorted(statuses.items())), ""]
         lines += _timing(store, executions)
         lines += ["## Failures and gaps", ""]
@@ -48,8 +52,7 @@ def write(store, walk_ref):
 
 
 def _findings(store, walk):
-    proof = store.read(walk["leanQA"])
-    rows = proof["required"]
+    rows = store.read(ref)["required"] if (ref := walk.get("leanQA")) else {}
     return (Counter(row["status"] for row in rows.values()),
             [(key, row["diagnostic"] or row["reason"], row["receipt"])
              for key, row in rows.items() if row["status"] != "proven"])

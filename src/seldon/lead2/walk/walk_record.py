@@ -1,16 +1,15 @@
 """C9/C15/C26: candidate-bound observations and release notes."""
 
-from seldon.shared import gitwork, inference
-from seldon.shared.schema import REFS, obj
-from seldon.lead2.build import build_brief, environment
+from seldon.shared import gitwork
+from seldon.shared.states import ACCEPTED_RELEASE
+from seldon.lead2.build import environment
 from seldon.lead2.build.build_fields import field_checks
 from seldon.lead2.build.build_exit import owner_items
 from seldon.lead2.common.field_access import access_fields
 from seldon.lead2.common import repeated_work as loop
 from seldon.lead2.store import SpecStore
 from seldon.lead2.store.graph import Delta
-from . import bug_hunt, hunt_sequences
-from .check_results import required_checks
+from .check_results import required_checks, uses_current_qa
 from .observations import observation, observations, observed_reason, read_walk
 from .owner_guide import owner_text
 from .preview import launch_recipe
@@ -20,14 +19,30 @@ CATEGORIES = {"quality": "Not high quality", "documentation": "Not documented pr
 RELEASE_SECTIONS = {"weaker": "What's weaker",
                     "untested": "Not tested here", "questions": "Owner questions", "history": "Earlier evidence"}
 
-def current_walk(store, revision):
+def candidate_walk(store, revision):
     walks = store.records("lead2_walk")
     if (walks and "results" in (run := walks[-1][2]) and run["revision"] == revision
             and run["candidate"] == store.cursor().candidate):
-        return read_walk(store, walks[-1][0], run)
+        return walks[-1][0], run
+    return None, {}
+
+
+def current_walk(store, revision):
+    ref, run = candidate_walk(store, revision)
+    if ref and (uses_current_qa(run) or store.cursor().state in ACCEPTED_RELEASE):
+        return read_walk(store, ref, run)
+
+
+def superseded_qa_offer(store, address):
+    item = store.read(address)
+    subject = item["subject"]
+    if item["gate"] in {"Walk stall", loop.GATE}:
+        return "stall" in subject or "check_target" in subject
+    return bool(subject.get("walk") and not uses_current_qa(store.read(subject["walk"])))
+
 
 def finish_walk(store, target, snapshot, last, stories, prior, request, evidence, stamp,
-                notes, evidence_refs, guide_text, *, lean, replays=()):
+                notes, evidence_refs, guide_text, *, lean, tier):
     fields = field_checks(last)
     files = gitwork.paths(store.project, last["candidate"])
     guide_text = guide_text or last.get("launch_recipe") or prior.get("guide_text", "")
@@ -53,29 +68,31 @@ def finish_walk(store, target, snapshot, last, stories, prior, request, evidence
     walk = store.record("lead2_walk", {**stamp, "target": target,
         "final": last["outcome"] == "done" or bool(request.get("fieldOnly") or request.get("qaNow")),
         "stories": stories, "results": {}, "notes": notes, "evidence": evidence_refs,
-        "history": list(dict.fromkeys(history)), "replays": replays, "changes": changed,
+        "history": list(dict.fromkeys(history)), "replays": [], "changes": changed,
         "guide_text": guide_text, "launch": launch_recipe(evidence, files) or prior.get("launch"),
-        "leanQA": lean})
+        "leanQA": lean, "tier": tier})
     store.record("lead2_release_notes", {"walk": walk, "source": stamp["source"]})
     from . import walk_digest
 
     walk_digest.write(store, walk)
 
 
-def release_notes(store, run, provider=None):
-    release, _, record = next((entry for entry in reversed(store.records("lead2_release_notes"))
+def release_notes(store, run):
+    release, _, _ = next((entry for entry in reversed(store.records("lead2_release_notes"))
                                if entry[2]["walk"] == run["ref"]), (None, None, None))
-    if record is None:
+    if release is None:
         return None
     deferred = {finding for _, _, row in store.records("lead2_repair_disposition")
                 if row["revision"] == run["revision"] for finding in row["findings"]}
     fields = access_fields(store.read(store.read(store.cursor().B)["subject"]["plan"]))
-    lean = store.read(run["leanQA"]) if run.get("leanQA") else None
+    lean = store.read(run["leanQA"]) if uses_current_qa(run) and run.get("leanQA") else None
     items = []
     rows = observations(store, run)
     limits = loop.limits(store, run["revision"])
     owner_replies = {ref for ref, _, _ in store.records("user_words")} if limits else set()
-    required = lean["required"] if lean else {}
+    required = required_checks(store, run)
+    proven = {ref for check in required.values() for ref, row in check["scenarios"].items()
+              if row["status"] == "proven"}
     env_fields, env_passed = environment.release(store, run["revision"])
     history = [observation(store, ref) for ref in run.get("history", ())]
     delivery = store.read(store.read(run["target"])["delivery"])
@@ -94,13 +111,14 @@ def release_notes(store, run, provider=None):
         if limit and (not blocked or key not in required or limit["source"] in owner_replies):
             continue
         untested = kind == "untested" or outcome == "can't-test-here"
-        applies = current or (revision == run["revision"] and untested and key in fields)
+        applies = uses_current_qa(run) and (current or (revision == run["revision"] and untested and key in fields))
         section = "questions" if row.get("ownerQuestion") else "untested" if untested else "weaker"
         label = "Owner question" if row.get("ownerQuestion") else CATEGORIES["untested" if untested else kind]
         items.append(dict(id=key, text=owner_text(observed_reason(row), store.cursor().scratch),
                           artifact=row.get("artifact"), label=label, section=section if applies else "history",
-                          candidate=candidate, revision=revision, blocked=blocked,
-                          repair=blocked and not held and key not in deferred, fixable=not held and not untested,
+                          candidate=candidate, revision=revision, blocked=applies and blocked,
+                          repair=applies and blocked and not held and key not in deferred,
+                          fixable=applies and not held and not untested,
                           stories=row["stories"], observation=row["ref"]))
     for key, row in limits.items():
         text = " ".join(filter(None, (row["reason"], row["owner_need"])))
@@ -118,8 +136,9 @@ def release_notes(store, run, provider=None):
     current_ids = {row["id"] for row in items}
     items.extend(dict(id=row["id"], text=row["reason"], artifact=row.get("artifact"), label="Earlier observation",
                       section="history", candidate=row["candidate"], revision=row["revision"], blocked=False,
-                      repair=False, fixable=row.get("outcome") == "broken" and row["id"] not in checks
-                      and bool(set(row["stories"]) & run["stories"].keys()),
+                      repair=False, fixable="scenarioIds" in row and row.get("outcome") == "broken" and row["id"] not in checks
+                      and bool(set(row["stories"]) & run["stories"].keys())
+                      and not (row.get("scenarioIds") and set(row["scenarioIds"]) <= proven),
                       stories=row["stories"], observation=row["ref"])
                  for row in history if row.get("outcome") != "works" and (
                      row["id"] not in current_ids
@@ -130,37 +149,9 @@ def release_notes(store, run, provider=None):
                                   for key, row in checks.items()},
                 deliveryExclusions={key: row["check"] for key, row in exclusions.items()},
                 works=[], items=items, changes=run.get("changes", {}), gaps=list(trace_gaps(store, run)))
-    if run["final"]:
-        hunt = bug_hunt.recorded(store, run["ref"]) or {}
-        result["hunterSequences"] = hunt_sequences.project(hunt.get("sequences", {}))
+    if tier := run.get("tier"):
+        result["tier"] = tier
     if lean:
-        failures = {key: row for key, row in rows.items() if row.get("outcome") == "broken"
-                    and (row["candidate"], row["revision"]) == (run["candidate"], run["revision"])
-                    and row.get("reproduction", {}).get("receipt")}
-        required = required_checks(store, run)
-        unlinked = {key: row for key, row in failures.items() if not row["promises"]}
-        if provider is not None and required and unlinked and "linkSource" not in record:
-            graph = SpecStore(store, readonly=True).snapshot(run["revision"]).graph
-            question = build_brief.question("LEAD2-WALK", obj(**dict.fromkeys(unlinked, REFS)),
-                "For each replayed finding, link the required promise IDs it contradicts by meaning. "
-                "Use an empty list if none apply.", Candidate=run["candidate"],
-                **{"Required promises": {key: graph.nodes[key] for key in required},
-                   "Findings": {key: {field: row["reproduction"][field]
-                                      for field in ("expected", "observed", "actions")}
-                                for key, row in unlinked.items()}})
-            recovered, completed = inference.completed_call(store, release, "LEAD2-WALK", run["candidate"]) or (None, None)
-            inference.call(store, provider, recovered or question, completed=completed,
-                normalise=build_brief.normalise, consume=lambda source, _: store.record(
-                    "lead2_release_notes", dict(record, linkSource=source)))
-            return release_notes(store, run)
-        links = store.read(record["linkSource"])["answer"] if "linkSource" in record else {}
-        for key, row in failures.items():
-            for promise in set(row["promises"] or links.get(key, ())) & required.keys():
-                check = required[promise]
-                reason = owner_text(row["reason"], store.cursor().scratch)
-                required[promise] = dict(check, status="failed", reason=reason,
-                                         resultReceipt=row["reproduction"]["receipt"],
-                                         check=check.get("check", check))
         result.update(requiredPromises=required, builderTest=lean["builder"],
                       recommendAccept=not (limits or env_fields or env_passed)
                       and not any(row.get("cannot_complete") for row in rows.values())

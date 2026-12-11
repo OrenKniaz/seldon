@@ -398,57 +398,50 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
             (workspace / "index.html").write_text(f"<h1>{count} places</h1>", encoding="utf-8")
             (workspace / "TRY.md").write_text("Open index.html and read the live count.", encoding="utf-8")
             return json.dumps(dict(outcome="done", acknowledged=True, note="Live count is ready."))
-        if kind == "LEAD2-LEAN-CHECK":
-            folder = Path(execution["walk"]) / "checks/walk"
-            folder.mkdir(parents=True, exist_ok=True)
-            answer = {}
-            for ref, promise in question["facts"]["Required promises"].items():
-                if promise["result"] == "The CSV contains the count":
-                    script = """
-const check = require('../kit/checker-assert.cjs');
-module.exports = () => check('setup', () => require('node:fs').accessSync('venue-export-fixture.csv'));
-"""
-                else:
-                    script = """
-const fs = require('node:fs'), http = require('node:http'), path = require('node:path');
-const {once} = require('node:events');
+        assert kind == "LEAD2-W3"
+        from shared.w3_fixture import Walker
+
+        walker = Walker(question)
+        file = walker.target / "findings/handoff.cjs"
+        file.write_text("""
+const fs = require('node:fs'), http = require('node:http'), {once} = require('node:events');
 const assert = require('node:assert/strict');
-const check = require('../kit/checker-assert.cjs'), browser = require('../kit/browser.cjs');
-module.exports = async () => {
+const [kit, product, shot] = process.argv.slice(2);
+async function run() {
   const server = http.createServer((request, response) => {
-    const ok = request.url === '/index.html';
-    response.writeHead(ok ? 200 : 404, {'Content-Type': 'text/html'});
-    console.error(`"${request.method} ${request.url} HTTP/${request.httpVersion}" ${response.statusCode}`);
-    response.end(ok ? fs.readFileSync('index.html') : '');
+    if (request.url === '/index.html') response.end(fs.readFileSync(product + '/index.html'));
+    else response.writeHead(404).end();
   });
   server.listen(0, '127.0.0.1');
   try {
     await once(server, 'listening');
-    await browser(`http://127.0.0.1:${server.address().port}/index.html`, async ({page}) => {
-      await check('setup', () => page.getByRole('heading').waitFor());
-      await page.screenshot({path: path.join(process.env.SELDON_EVIDENCE_DIR, 'handoff.png')});
+    await require(kit)(`http://127.0.0.1:${server.address().port}/index.html`, async ({page}) => {
+      await page.screenshot({path: shot});
       const handoff = await page.context().browser().newContext({offline: true});
       const incoming = await handoff.newPage();
-      await assert.rejects(incoming.goto(`http://127.0.0.1:${server.address().port}/index.html`));
+      await assert.rejects(incoming.goto(page.url()));
       await handoff.setOffline(false);
-      await incoming.goto(`http://127.0.0.1:${server.address().port}/index.html`);
-      await check('result', async () => {
-        assert.equal(await page.getByRole('heading').textContent(), '15 places', 'Handoff changed the count');
-        assert.equal(await incoming.getByRole('heading').textContent(), '15 places', 'Handoff changed the count');
-      });
+      await incoming.goto(page.url());
+      const count = await page.getByRole('heading').textContent();
+      assert.equal(await incoming.getByRole('heading').textContent(), count);
+      process.stdout.write(count);
     });
   } finally {
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));
   }
-};
-"""
-                (folder / promise["file"]).write_text(script, encoding="utf-8")
-                scenarios = list(promise["scenarios"]) if promise["result"] == "See the same count" else []
-                answer[ref] = dict(reason="Read the count fixture.", severity="Major", scenario_ids=scenarios)
-            return json.dumps(answer)
-        assert kind == "LEAD2-HUNT"
-        return json.dumps(dict(note="Checked the count.", probes=[], questions=[]))
+}
+run().catch(error => { console.error(error); process.exitCode = 1; });
+""", encoding="utf-8")
+        shot = "findings/handoff.png"
+        seen = subprocess.check_output(["node", str(file), str(browser), str(walker.product),
+                                        str(walker.target / shot)], text=True)
+        for ref, promise in question["facts"]["Approved plan"]["nodes"].items():
+            if promise.get("result") == "See the same count":
+                walker.record("handoff", walker.scenarios(ref), observed=seen, expected="15 places",
+                              failure="Handoff changed the count", replay="findings/handoff.cjs",
+                              screenshots=[shot])
+        return json.dumps(walker.save())
 
     with closing(Run.reopen(product, reviewed_build, None)) as run:
         assert run.run().state == "C", run.store.records("lead2_fault")
@@ -484,11 +477,8 @@ require(process.argv[1])(base + 'walk', async ({page}) => {
   const inspector = page.locator('#insp');
   await inspector.getByRole('button', {name: 'Keep the door count', exact:true}).first().click();
   await inspector.getByRole('button', {name: /Result r/}).click();
-  const module = inspector.getByRole('link', {name: 'index.html'});
-  const source = await page.request.get(new URL(await module.getAttribute('href'), page.url()).href);
-  assert.equal(await source.text(), '<h1>15 places</h1>');
   await inspector.getByRole('link', {name: /Saved check r/}).click();
-  await page.getByText('Result assertion · passed', {exact:true}).waitFor();
+  await page.getByRole('heading', {name: 'Observed 15 places.'}).waitFor();
 }).catch(error => { console.error(error); process.exitCode = 1; });
 """, str(browser), page], check=True)
         digest = read_status()["proof"]["digest"]

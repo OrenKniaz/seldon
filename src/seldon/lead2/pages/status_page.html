@@ -598,6 +598,7 @@ function releaseProvenance(row, notes) {
   return ` · ${build}${row.revision == null ? "" : ` · spec revision ${esc(row.revision)}`}`;
 }
 function requiredProofRows(notes) {
+  if (notes.tier === "unchecked") return [{text: "Post-build QA \u00b7 unchecked"}];
   const required = Object.values(notes.requiredPromises || {}).map(row => ({
     text: row.label, check: row
   }));

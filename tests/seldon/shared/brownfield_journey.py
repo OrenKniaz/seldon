@@ -119,24 +119,16 @@ def journey(tmp_path, monkeypatch):
             with (workspace / "PLAN.md").open("a", encoding="utf-8") as plan:
                 plan.write("\nDelivered CSV export.\n")
             return dict(outcome="done", note="CSV delivered and project plan updated.")
-        if kind == "LEAD2-LEAN-CHECK":
-            suite = Path(execution["walk"]) / "checks/walk"
-            suite.mkdir(parents=True, exist_ok=True)
-            answer = {}
-            for ref, row in facts["Required promises"].items():
-                file, output = wanted[row["result"]]
-                (suite / row["file"]).write_text(
-                    "const { execFileSync } = require('node:child_process');\n"
-                    "const check = require('../kit/checker-assert.cjs');\n"
-                    "module.exports = async () => {\n"
-                    "  await check('setup', () => require('node:fs').accessSync('test_board.cjs'));\n"
-                    "  await check('result', () => require('node:assert/strict').equal("
-                    f"execFileSync(process.execPath, [{json.dumps(file)}], {{encoding:'utf8'}}).trim(),"
-                    f" {json.dumps(output)}));\n}};\n", encoding="utf-8")
-                answer[ref] = dict(reason="Exercise the actual CLI.", severity="Critical", scenario_ids=list(row["scenarios"]))
-            return answer
-        if kind == "LEAD2-HUNT":
-            return dict(note="Checked the command-line entry points.", probes=[], questions=[])
+        if kind == "LEAD2-W3":
+            from shared.w3_fixture import Walker
+
+            walker = Walker(question)
+            for ref, row in facts["Approved plan"]["nodes"].items():
+                if row["kind"] == "promise":
+                    file, output = wanted[row["result"]]
+                    observed = subprocess.check_output(["node", file], cwd=walker.product, text=True).strip()
+                    walker.record(ref, walker.scenarios(ref), observed=observed, expected=output)
+            return walker.save()
         raise AssertionError(kind)
 
     def owner(item):
