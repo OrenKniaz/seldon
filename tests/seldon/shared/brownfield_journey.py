@@ -133,7 +133,7 @@ def journey(tmp_path, monkeypatch):
                     "  await check('result', () => require('node:assert/strict').equal("
                     f"execFileSync(process.execPath, [{json.dumps(file)}], {{encoding:'utf8'}}).trim(),"
                     f" {json.dumps(output)}));\n}};\n", encoding="utf-8")
-                answer[ref] = dict(reason="Exercise the actual CLI.", severity="Critical")
+                answer[ref] = dict(reason="Exercise the actual CLI.", severity="Critical", scenario_ids=list(row["scenarios"]))
             return answer
         if kind == "LEAD2-HUNT":
             return dict(note="Checked the command-line entry points.", probes=[], questions=[])

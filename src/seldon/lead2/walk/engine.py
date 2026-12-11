@@ -165,6 +165,9 @@ def release_proposal(store, run, notes):
             result_ref = row.get("resultReceipt", row["receipt"])
             receipt = f" [{result_ref}]" if result_ref else ""
             lines.append(f"- {row['label']} · {status} {row['reason']}{receipt}")
+            for key, scenario in row.get("scenarios", {}).items():
+                witness = f" [{scenario['receipt']}]" if scenario["receipt"] else ""
+                lines.append(f"  - {scenario['label']} [{key}] · {scenario['status']}{witness}")
             if (checker := row.get("check")) and checker["receipt"]:
                 lines.append(f"  - Independent check · {checker['status']} · "
                              f"{checker['reason']} [{checker['receipt']}]")

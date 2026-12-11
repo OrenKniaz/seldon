@@ -20,6 +20,7 @@ def lean_journey(tmp_path, monkeypatch, case):
     monkeypatch.delenv("SELDON_ON", raising=False)
     claim_fault = case in {"claim-tagged", "claim-untagged"}
     lean = case
+    scenario_case = case.startswith("scenario-")
     stale_case = case in {"good", "fault", "repair-other"}
     sequence_error = case == "sequence-error"
     limited_receipt = case in {"receipt-pass-limit", "receipt-fail-limit"}
@@ -67,6 +68,9 @@ def lean_journey(tmp_path, monkeypatch, case):
                   for label, (file, _) in counts.items()],
             link=[entry for file, _ in counts.values() for entry in
                   (dict(source=story[file], targets=[file]), dict(source=file, targets=[f"walk-{file}"]))])
+        if scenario_case:
+            answer["check"] = [dict(ref="board-saved", action="Open the saved count", expected="15")]
+            answer["link"].append(dict(source="board", targets=["board-saved"]))
         if case == "design-id-repeat":
             answer["design"] = [dict(ref="bounded-stop", decision="Bound the display stop.",
                                      reason="Release the display promptly.", words="Stop promptly.")]
@@ -125,14 +129,19 @@ def lean_journey(tmp_path, monkeypatch, case):
                 suite = workspace / "checks/walk"
                 suite.mkdir(parents=True, exist_ok=True)
                 setup = "wrong-fixture" if lean == "unreachable" else "ready"
+                saved_assertion = (
+                    "    assert.equal(fs.readFileSync('saved.txt', 'utf8'), '15');\n"
+                    if case == "scenario-complete" else "")
                 (suite / promise["file"]).write_text(
                     "const fs = require('node:fs');\n"
                     "const assert = require('node:assert/strict');\n"
                     "const check = require('../kit/checker-assert.cjs');\n"
                     "module.exports = async () => {\n"
                     f"  await check('setup', () => assert.equal(fs.readFileSync('probe.txt', 'utf8'), '{setup}'));\n"
-                    "  await check('result', () => assert.equal(fs.readFileSync('board.txt', 'utf8'), '15'));\n"
-                    "};\n", encoding="utf-8")
+                    "  await check('result', () => {\n"
+                    "    assert.equal(fs.readFileSync('board.txt', 'utf8'), '15');\n"
+                    "    assert.equal(fs.readFileSync('board.txt', 'utf8'), '15');\n"
+                    + saved_assertion + "  });\n};\n", encoding="utf-8")
                 scope = execution["planTool"]
                 from seldon.lead2.plan_tool import server
                 with closing(Store(product)) as tool_store:
@@ -142,6 +151,11 @@ def lean_journey(tmp_path, monkeypatch, case):
                 answer = {ref: dict(reason=earlier_reason if held_repair else
                                     "Read the count on the initially opened board." if limited_receipt else
                                     "Read 15 on the initially opened board.", severity="Major")}
+                if "scenarios" in promise and case != "scenario-unnamed":
+                    answer[ref]["scenario_ids"] = [key for key, scenario in promise["scenarios"].items()
+                                                   if scenario["kind"] == "walk" or case == "scenario-complete"]
+                    if case == "scenario-partial":
+                        answer[ref]["scenario_ids"].append("unapproved")
                 if limited_receipt:
                     answer["cannot_complete"] = [dict(id=ref, reason=check_limit,
                         owner_need="Check the venue display on site.", environment_bound=True)]
@@ -204,6 +218,9 @@ def lean_journey(tmp_path, monkeypatch, case):
                                        for name in ("switch", "resume", "export-again")}, reasons
                     for name in ("reopen", "switch", "resume", "export-again"):
                         (workspace / f"{name}.txt").write_text("15", encoding="utf-8")
+                if scenario_case:
+                    (workspace / "saved.txt").write_text("15" if case == "scenario-complete" else "14",
+                                                         encoding="utf-8")
                 (workspace / "export.txt").write_text("ready", encoding="utf-8")
                 (workspace / "probe.txt").write_text("ready", encoding="utf-8")
                 (workspace / "board.txt").write_text("15", encoding="utf-8")
@@ -634,7 +651,27 @@ def lean_journey(tmp_path, monkeypatch, case):
                     assert len(builds) == 4 and len(hunts) >= 2
         state = frontdoor.state(product)
         notes = state["releaseNotes"]
-        required, = notes["requiredPromises"].values()
+        (promise_id, required), = notes["requiredPromises"].items()
+        if scenario_case:
+            from seldon.lead2.store import SpecStore
+
+            complete = case == "scenario-complete"
+            assert required["status"] == ("passed" if complete else "partly evidenced")
+            graph = SpecStore(run.store).snapshot(notes["revision"]).graph
+            assert required["scenarios"].keys() == {target for source, target in graph.links
+                                                   if source == promise_id}
+            assert notes["recommendAccept"] == complete
+            assert required["receipt"] and required["setupVerified"]
+            if case == "scenario-unnamed":
+                assert "Scoped evidence." in required["reason"]
+            assert {row["label"]: row["status"] for row in required["scenarios"].values()} == {
+                "Read Current count": "unexercised" if case == "scenario-unnamed" else "proven",
+                "Open the saved count": "proven" if complete else "unexercised",
+            }
+            proposal = state["waitingFor"]["ask"]["proposal"]
+            for key, row in required["scenarios"].items():
+                assert f'{row["label"]} [{key}] · {row["status"]}' in proposal
+            return
         if claim_fault or case == "hunt-repeat":
             assert required["receipt"] and required["setupVerified"]
             assert any(row["outcome"] == "failed" and row["candidate"] == notes["candidate"]

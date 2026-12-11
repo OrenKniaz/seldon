@@ -77,6 +77,15 @@ def test_fresh_lead_lean_qa_reaches_c_with_candidate_evidence(tmp_path, monkeypa
 
 
 @pytest.mark.fast
+@pytest.mark.parametrize("case", ["scenario-partial", "scenario-complete", "scenario-unnamed"])
+def test_fresh_lead_required_scenarios_at_c(tmp_path, monkeypatch, case):
+    """C preserves the exact coverage of a green checker receipt."""
+    from shared.lean_journey import lean_journey
+
+    lean_journey(tmp_path, monkeypatch, case)
+
+
+@pytest.mark.fast
 @pytest.mark.parametrize("accepted", [False, True], ids=["offered", "reopened"])
 def test_fresh_lead_day_two_keeps_prior_behavior_on_the_changed_build(tmp_path, monkeypatch, accepted):
     """An approval covers one displayed edit; the fresh walk catches a same-story regression."""
@@ -155,7 +164,7 @@ def test_fresh_lead_day_two_keeps_prior_behavior_on_the_changed_build(tmp_path, 
                     "  await check('setup', () => { if (!fs.existsSync('board.html')) throw Error('Missing board'); });\n"
                     f"  await check('result', () => require('node:assert/strict').ok("
                     f"fs.readFileSync('board.html','utf8').includes({json.dumps(expected)})));\n}};", encoding="utf-8")
-                answer[ref] = dict(reason="Check the visible board.", severity="Major")
+                answer[ref] = dict(reason="Check the visible board.", severity="Major", scenario_ids=list(row["scenarios"]))
             return answer
         if kind == "LEAD2-HUNT":
             return dict(note="Visited the board.", probes=[], questions=[])

@@ -827,7 +827,9 @@ const moduleLink = module => module.url
   : `<code>${esc(module.path)}</code>`;
 const checkerEvidence = row => row.check?.receipt
   ? `<br>Independent check · ${esc(row.check.status)} · ${esc(row.check.reason)} ${checkLink(row.check)}` : "";
-const checkOutcome = row => `<strong>${esc(cap(row.status))}</strong> · ${esc(row.reason)} ${checkLink(row)}${checkerEvidence(row)}`;
+const scenarioEvidence = row => Object.entries(row.scenarios || {}).map(([id, scenario]) =>
+  `<br>${esc(scenario.label)} <code>${esc(id)}</code> · ${esc(scenario.status)} ${checkLink(scenario)}`).join("");
+const checkOutcome = row => `<strong>${esc(cap(row.status))}</strong> · ${esc(row.reason)} ${checkLink(row)}${checkerEvidence(row)}${scenarioEvidence(row)}`;
 function repairEvidence(row) {
   const earlier = row.repair;
   if (!earlier) return "";

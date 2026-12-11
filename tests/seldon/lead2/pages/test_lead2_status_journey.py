@@ -427,8 +427,15 @@ module.exports = async () => {
     await browser(`http://127.0.0.1:${server.address().port}/index.html`, async ({page}) => {
       await check('setup', () => page.getByRole('heading').waitFor());
       await page.screenshot({path: path.join(process.env.SELDON_EVIDENCE_DIR, 'handoff.png')});
-      await check('result', async () => assert.equal(await page.getByRole('heading').textContent(),
-        '15 places', 'Handoff changed the count'));
+      const handoff = await page.context().browser().newContext({offline: true});
+      const incoming = await handoff.newPage();
+      await assert.rejects(incoming.goto(`http://127.0.0.1:${server.address().port}/index.html`));
+      await handoff.setOffline(false);
+      await incoming.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+      await check('result', async () => {
+        assert.equal(await page.getByRole('heading').textContent(), '15 places', 'Handoff changed the count');
+        assert.equal(await incoming.getByRole('heading').textContent(), '15 places', 'Handoff changed the count');
+      });
     });
   } finally {
     server.closeAllConnections();
@@ -437,7 +444,8 @@ module.exports = async () => {
 };
 """
                 (folder / promise["file"]).write_text(script, encoding="utf-8")
-                answer[ref] = dict(reason="Read the count fixture.", severity="Major")
+                scenarios = list(promise["scenarios"]) if promise["result"] == "See the same count" else []
+                answer[ref] = dict(reason="Read the count fixture.", severity="Major", scenario_ids=scenarios)
             return json.dumps(answer)
         assert kind == "LEAD2-HUNT"
         return json.dumps(dict(note="Checked the count.", probes=[], questions=[]))

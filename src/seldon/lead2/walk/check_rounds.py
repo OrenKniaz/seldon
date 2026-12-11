@@ -11,12 +11,11 @@ TURN = "lead2_core_answer"
 ROUND = "lead2_core_round"
 
 
-def run(store, work, due, metadata, outputs, schema, prompt, dispatch, capture, name):
+def run(store, work, due, outputs, schema, prompt, dispatch, capture, name):
     target, scope = work["target"], work["revision"]
     turns = [row["answer"] for _, _, row in store.records(TURN) if row["target"] == target]
     completed = {row["answer"]: row for _, _, row in store.records(ROUND) if row["target"] == target}
     for row in completed.values():
-        metadata.update(row["metadata"])
         outputs.update(row["outputs"])
     while True:
         limits = loop.limits(store, scope)
@@ -66,5 +65,4 @@ def run(store, work, due, metadata, outputs, schema, prompt, dispatch, capture, 
             ref = store.record(ROUND, completed[source])
             for key, count in waiting.items():
                 rule_hits.hit(store, "core-attempts", key, count, "check-other-promises-first", ref)
-        metadata.update(rows)
         outputs.update(files)

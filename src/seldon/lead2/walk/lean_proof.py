@@ -9,9 +9,10 @@ from seldon.lead2.common import work_marks
 from seldon.lead2.planning import required_proof
 from seldon.shared import gitwork, inference
 from seldon.shared.processes import reconcile_call
-from seldon.shared.schema import TEXT, choice, obj
+from seldon.shared.schema import REFS, TEXT, choice, obj
 from seldon.shared.states import LEAD2_WALK
 from . import builder_proof, check_rounds, checker_execution as checks, checker_reuse, checker_tool, replay, stalls
+from .check_results import approved_scenarios, record_results
 from .walk_record import finish_walk
 
 CORE = "LEAD2-LEAN-CHECK"
@@ -23,7 +24,9 @@ for a date filter seed both an in-range and an out-of-range record and read both
 the exact returned IDs. Use checks/kit/checker-assert.cjs for assertions named 'setup' and 'result'.
 A setup assertion should establish the observed preconditions, not merely that a page opens.
 Save .cjs files exporting async functions in checks/walk and call run_check with each filename.
-In reason, state the specific scenario exercised or the concrete limitation. Rate failure severity
+In scenario_ids, name only supplied approved scenario IDs whose behavior this saved witness actually
+exercised. Leave out scenarios that the witness only set up or partially exercised. Use an empty list
+when none apply. In reason, state the specific observation or concrete limitation. Rate failure severity
 by owner impact. Leave product files and the builder suite untouched."""
 
 
@@ -57,7 +60,17 @@ def _call(store, provider, work, schema, brief, facts, tool, consume):
                                              candidate=candidate, checker=tool)
     work_marks.attach(store, question, work["revision"], facts["Required promises"])
     return inference.call(store, provider, recovered or question, completed=completed, consume=consume,
-                          normalise=loop.defaults)
+                          normalise=_normalise)
+
+
+def _normalise(body, schema):
+    body = loop.defaults(body, schema)
+    if isinstance(body, dict):
+        for key, value in body.items():
+            fields = schema["properties"].get(key, {}).get("properties", {})
+            if "scenario_ids" in fields and isinstance(value, dict):
+                value.setdefault("scenario_ids", [])
+    return body
 
 
 def _core_name(ref):
@@ -91,7 +104,9 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
     outputs = {store.read(ref).get("file"): ref for ref in saved.values()}
     due = {ref: {**row, "file": _core_name(ref)} for ref, row in required.items()
            if ref not in limits and ref not in held and replay.SUITE + _core_name(ref) not in outputs}
-    core_meta = old.get("coreMeta", {})
+    scenarios = {key: approved_scenarios(graph, key) for key in required}
+    for key, row in due.items():
+        row["scenarios"] = {ref: graph.nodes[ref] for ref in scenarios[key]}
     stalled = stalls.deferred(store, target, revision)
     if stalled in due:
         due.pop(stalled)
@@ -117,11 +132,12 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
                     context["Earlier attempts"] = {**recovery["Earlier attempts"], **facts.get("Earlier attempts", {})}
                 return _call(store, provider, work, schema, prompt, context, marker, consume)
 
-            check_rounds.run(store, work, due, core_meta, outputs, obj(reason=TEXT, severity=SEVERITY),
+            check_rounds.run(store, work, due, outputs, obj(reason=TEXT, severity=SEVERITY, scenario_ids=REFS),
                              CORE_BRIEF, dispatch, lambda names: _capture(store, work, marker, names), _core_name)
     dispositions = (dict.fromkeys(environment.held(store, revision), {"reason": "Verification is on hold."})
                     | loop.limits(store, revision) | owner_holds)
-    required_rows = _required_results(store, stamp, required, core_meta, dispositions)
+    required_rows = record_results(store, stamp, required, scenarios, dispositions,
+                                   {replay.SUITE + _core_name(key): key for key in required})
     if not last.get("builder_test"):
         builder = dict(label=builder_proof.LABEL, status="unexercised",
                        reason="The release evidence comes from independent QA.")
@@ -147,8 +163,7 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
     guide = next((gitwork.git(project, "show", f"{candidate}:{path}") for path in
                   ("TRY.md", "TRY.txt", "README.md") if path in files), "")
     with store.transaction():
-        proof = store.record("lead2_lean_proof", dict(**note, required=required_rows, builder=builder,
-                                                     coreMeta=core_meta))
+        proof = store.record("lead2_lean_proof", dict(**note, required=required_rows, builder=builder))
         finish_walk(store, target, snapshot, last, stories, prior, request, evidence, note,
                     notes, _frames(store, evidence, note, required_rows, stories), guide,
                     lean=proof, replays=list(saved.values()))
@@ -171,40 +186,6 @@ def _capture(store, work, attempt, names):
         results[replay.SUITE + name] = existing or checks.execute(
             store, attempt, work, suite, work["candidate"], name)
     return results
-
-
-def _required_results(store, stamp, required, metadata, dispositions):
-    by_file = {replay.SUITE + _core_name(key): key for key in required}
-    results = {key: _result(store, None, dispositions.get(key, {}), promise["result"])
-               for key, promise in required.items()}
-    rank = {"unexercised": 0, "proven": 1, "failed": 2}
-    for ref, _, execution in store.records(checks.EXECUTION):
-        if (execution["candidate"], execution["revision"]) != (stamp["candidate"], stamp["revision"]):
-            continue
-        if key := by_file.get(execution["file"]):
-            row = _result(store, ref, metadata.get(key, {}), required[key]["result"])
-            if rank[row["status"]] >= rank[results[key]["status"]]:
-                results[key] = row
-    return results
-
-
-def _result(store, ref, meta, label):
-    output = checks.output_receipt(store, store.read(ref)) if ref else {}
-    setup = checks.assertion_result(output, "setup")
-    outcome = checks.assertion_result(output, "result")
-    complete = bool(ref and output.get("outcomes", {}).get(Path(store.read(ref)["file"]).name) == "passed")
-    ordered = output.get("assertionOrder", ())
-    verified = setup.get("outcome") == "passed" and (
-        "result" not in ordered or ordered.index("setup") < ordered.index("result"))
-    status = "unexercised"
-    if verified and complete:
-        status = {"passed": "proven", "failed": "failed"}.get(outcome.get("outcome"), "unexercised")
-    reason = meta.get("reason", "No independent check was available.")
-    if ref and status == "unexercised":
-        reason = (setup.get("diagnostic") or output.get("reason") or
-                  "The independent check did not verify the result on this build.")
-    return dict(label=label, status=status, setupVerified=verified, receipt=ref, reason=reason,
-                severity=meta.get("severity"), diagnostic=outcome.get("diagnostic", ""))
 
 
 def _frames(store, evidence, stamp, required_rows, stories):
