@@ -32,7 +32,7 @@ def _place(store, provider, waves, disputed):
     return {ref: next(iter(options)) for ref, options in picks.items() if len(options) == 1}, source
 
 
-def delivery_plan(store, provider, plan, graph, compact):
+def delivery_plan(store, provider, plan, graph):
     stories = {ref: node["story"] for ref, node in graph.nodes.items() if node["kind"] == "story"}
     fields = access_fields(plan)
     rows = plan["build_order"]
@@ -42,10 +42,8 @@ def delivery_plan(store, provider, plan, graph, compact):
         access = list(dict.fromkeys(key for value in row.get("access", ())
                                     if (key := value.strip().lstrip("$")) in fields))
         waves.append({**row, "stories": members, "access": access})
-    if not waves or compact and len(waves) > 1:
-        waves = [dict(outcome="Complete product", stories=list(stories),
-                      demo="; ".join(row["demo"] for row in waves if row.get("demo")),
-                      access=list(dict.fromkeys(key for row in waves for key in row["access"])))]
+    if not waves:
+        waves = [dict(outcome="Complete product", stories=list(stories), access=[])]
     owners = defaultdict(list)
     for i, wave in enumerate(waves, 1):
         for ref in wave["stories"]:
@@ -69,7 +67,8 @@ def delivery_plan(store, provider, plan, graph, compact):
                 outcome = target["outcome"]
             else:
                 remaining.append(ref)
-                outcome = "Placement unresolved — " + (waves[0]["outcome"] if compact else "completion delivery")
+                fallback = waves[0]["outcome"] if len(waves) == 1 else "completion delivery"
+                outcome = f"Placement unresolved — {fallback}"
             issues.append(f"{cause} · {item['story']} → {outcome}")
     sources = {ref: i for i, row in enumerate(waves) for ref in row["stories"]}
     for i, row in enumerate(waves):
@@ -85,7 +84,7 @@ def delivery_plan(store, provider, plan, graph, compact):
         order = range(len(waves))
     result = [{k: v for k, v in waves[i].items() if k == "stories" or v} for i in order]
     if remaining:
-        if compact:
+        if len(result) == 1:
             result[0]["stories"].extend(remaining)
         else:
             result.append(dict(outcome="Remaining stories", stories=remaining))

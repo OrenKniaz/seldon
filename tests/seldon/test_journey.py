@@ -709,6 +709,7 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
     The graph-only journey bypasses kickoff, the provider, displayed options and bind-on-reopen.
     It cannot catch early approval, lost option context, or a trace gap stalling B.
     A review button applies its own edit before B, while Other spends one planner call.
+    Approving an amended acceptance rule must get a fresh review before B can offer it.
     The fault twin rephrases the same blocker with a fresh ID. The planner's equivalence verdict
     moves it to the B offer instead of sending another review call, even after reopening.
     """
@@ -732,6 +733,9 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
               {"id": "field-venue-printer", "need": "Check the label printer at the venue.",
                "supplier": "the venue printer", "stand_in": "Print to a local PDF.", "deferred": True}]
     qualification = "Approve, only if the CSV includes each correction reason."
+    amendment = dict(result="An export lists each outstanding claim and correction reason",
+                     not_met_if="The CSV omits any correction reason.")
+    amended_review = "Reviewed the amended acceptance rule."
     review_question = "Where can people claim their coat?"
     counter = "Offer a printed claim lookup beside the existing desk."
 
@@ -851,9 +855,7 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
                 assert condition == qualification
                 export = next(line.split("]")[0][1:] for line in proposal.splitlines()
                               if "An export lists each outstanding claim" in line)
-                patch = dict(ref=export,
-                             result="An export lists each outstanding claim and correction reason",
-                             not_met_if="The CSV omits any correction reason.")
+                patch = dict(ref=export, **amendment)
                 return json.dumps({"answer": dict(reason="Preserve the correction reason",
                                                    amendments=[patch], retire=[story], build_order=[])})
             assert any("Share a live list" in row for row in facts["Owner-settled choices"])
@@ -910,6 +912,10 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
             assert [row["outcome"] for row in facts["Proposed build order"]] == build_order
             assert facts["Proposed access needs"] == access
             assert other in facts["Earlier replies"] and "A restart loses the receipt" in proposal
+            if amendment["not_met_if"] in proposal:
+                assert amendment["result"] in proposal
+                assert "Focus on this unresolved issue" not in facts
+                return json.dumps(dict(reason="Check the new acceptance rule", findings=amended_review))
             if calls.count(kind) > 1:
                 gaps = facts["Missing proof links"]
                 if calls.count(kind) == 3 and review_reply != "repeat":
@@ -1207,9 +1213,15 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
             assert scope["gate"] == "scope" and "The CSV omits any correction reason" in scope["ask"]["proposal"]
             assert spec.snapshot().graph == original_graph
             reply("confirm acceptance", ("round", "approve", {}))
+            assert run.step() == "L2-REVIEW" and "B" not in spec.pins()
             assert run.step() == "B" and run.step() == "B"
             revised = frontdoor.state(product)["waitingFor"]
-            assert revised["request"] != original["request"]
+            assert revised["gate"] == "B" and revised["request"] != original["request"]
+            assert revised["subject"]["lead2_revision"] == scope["subject"]["lead2_revision"]
+            assert revised["subject"]["review"] != original["subject"]["review"]
+            review = run.store.read(revised["subject"]["review"])
+            assert review["kind"] == "REVIEW" and review["answer"]["findings"] == amended_review
+            assert "B" not in spec.pins()
             summary = revised["ask"]["proposal"]
             assert "### Changes since the last offer" in summary and qualification in summary
             assert "The CSV omits any correction reason" in summary
@@ -1315,7 +1327,7 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
         assert gitwork.git(product, "rev-parse", "HEAD") == initial_commit
         expected_calls = ["REVIEW", "REVIEW"] if loose_answer else ["REVIEW"]
         if loose_answer:
-            expected_calls += ([] if review_reply == "limit" else ["REVIEW"]) + ["LEAD2-SPEC"]
+            expected_calls += ([] if review_reply == "limit" else ["REVIEW"]) + ["LEAD2-SPEC", "REVIEW"]
         if review_reply == "other":
             expected_calls.append("LEAD2-SPEC")
         assert not any("editable design ID" in reason for _, _, row in run.store.records("lead2_correction")

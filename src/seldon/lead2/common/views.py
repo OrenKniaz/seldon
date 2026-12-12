@@ -51,14 +51,20 @@ def render_person(spec: SpecStore, *, revision: int | None = None, commit: str |
 def changed_promises(prior, current, *, detailed=False):
     for ref in sorted(Delta(prior, current).nodes, key=lambda ref: (ref in prior.nodes, ref)):
         old, new = prior.nodes.get(ref), current.nodes.get(ref)
-        if (new or old)["kind"] != "promise":
+        if (new or old)["kind"] == "story":
+            if old and new and old["story"] == new["story"]:
+                continue
+            field = "story"
+        elif (new or old)["kind"] == "promise":
+            field = "result"
+        else:
             continue
         verb = "Added" if old is None else "Removed" if new is None else "Updated"
-        yield f"- {verb} · " + (_details(new or old) if detailed else (new or old)["result"])
+        yield f"- {verb} · " + (_details(new or old) if detailed else (new or old)[field])
         if old and new:
             if detailed:
                 yield f"  - Previously {_details(old)}"
-            elif new["not_met_if"] != old["not_met_if"]:
+            elif field == "result" and new["not_met_if"] != old["not_met_if"]:
                 yield f"  - Not met if {new['not_met_if']}"
 
 
@@ -81,7 +87,16 @@ def b_changes(before, after, prior, current):
               "access": "Access needs", "link_observables": "Role observations"}
     changes.extend(f"- {label} updated." for field, label in labels.items()
                    if prior.get(field, []) != current.get(field, []))
-    return "\n".join(changes) or "No changes to promises, build order or access needs."
+    for plan, other, graph, action, issue in (
+        (prior, current, before.graph, "No longer required", "Previously unmatched"),
+        (current, prior, after.graph, "Now required", "Unmatched"),
+    ):
+        for ref in sorted(set(plan.get("required_proof", ())) - set(other.get("required_proof", ()))):
+            changes.append(f"- Evidence · {action} · {graph.nodes[ref]['result']}")
+        unmatched = set(plan.get("required_proof_unresolved", ()))
+        for ref in sorted(unmatched.difference(other.get("required_proof_unresolved", ()))):
+            changes.append(f"- Evidence · {issue} target · {ref}")
+    return "\n".join(changes) or "No changes to promises, build order, access or evidence."
 
 
 def b_summary(graph, plan, groups, picked, *, changes=""):
@@ -118,9 +133,12 @@ def b_summary(graph, plan, groups, picked, *, changes=""):
             procedure = f" {row['procedure']}" if row["procedure"] else ""
             observations.append(f"- {label} · {surfaces[row['surface']]} — {row['observable']}{procedure}")
     required = [graph.nodes[ref]["result"] for ref in plan.get("required_proof", ()) if ref in graph.nodes]
+    evidence = [f"- {line}" for line in required]
+    for ref in plan.get("required_proof_unresolved", ()):
+        evidence.append(f"- Unmatched proof target · {ref} — not covered. Ask for a correction.")
     return "\n".join(["### Promises", *promises,
-                      *(["", "### Evidence required before recommending acceptance",
-                         *(f"- {line}" for line in required)] if required else []),
+                      "", "### Evidence required before recommending acceptance",
+                      *(evidence or ["None selected."]),
                       *(["", "### Build order issues", *(f"- {issue}" for issue in plan["delivery_issues"])]
                         if plan.get("delivery_issues") else []),
                       "", "### Build order",

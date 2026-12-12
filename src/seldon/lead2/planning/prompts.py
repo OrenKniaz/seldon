@@ -23,7 +23,7 @@ WAVES = """Name build stages at meaningful handoffs and changes in real access (
 For each stage, give its outcome, the story refs delivered, any access IDs it needs, and one observable demo.
 In after, give prerequisite story refs or access IDs from earlier stages. An access setup stage can deliver
 no stories directly. Use [] for no stories, prerequisites or access.
-For micro and small, give one delivery. If a larger product has no meaningful boundary, give one delivery."""
+Honor the owner's milestones at every size. Use one delivery when there is no meaningful boundary."""
 ACCESS = array(obj(id=TITLE, need=TEXT, supplier=TITLE, stand_in=TITLE, deferred=YES_NO))
 STACK = obj(stack=SPEC_EDITS["design"], questions=QUESTIONS)
 LINKS = "\n".join(f"{kind} → {', '.join(sorted(b for a, b in LINEAGE | CONTEXT if a == kind))}"
@@ -59,7 +59,7 @@ Answer same_as_previous yes (true) if it is the same unresolved condition as the
 if the wording or proposed fix differs. Give unresolved_issue and finding_id "" when no blocker remains.
 For a repeated finding, offer a concrete material owner choice if the owner's input would resolve it.
 Use the finding ID as the question ID for an owner choice about that finding.
-For id "pickup" with recommended_id "counter" or alternative_id "locker", use those IDs in option_id.
+Attach edits to the chosen question_id and its local option_id.
 New refs belong to their option. Keep access [] unless changed.""",
 }
 
@@ -137,7 +137,8 @@ def question(kind, words, current, *, nodes, references, qualification=None, own
             }
             fields = {**extra, **SPEC_EDITS, "access": ACCESS}
             if kind == "LEAD2-SPEC":
-                fields.update(story=SPEC_STORY, build_order=DELIVERY)
+                fields.update(story=SPEC_STORY, build_order=DELIVERY, owner_staged=YES_NO)
+                prompt += "\nSet owner_staged when the owner requested multiple deliveries."
                 if owner_cards:
                     fields["delivery_prices"] = DELIVERY_PRICES
                     prompt += ("\nAttach a delivery price to each story by ref. State the practical consequence "

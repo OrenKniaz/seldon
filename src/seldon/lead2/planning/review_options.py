@@ -1,5 +1,7 @@
 """C8/C10: attach ordinary spec edits to the options the owner sees."""
 
+from collections import defaultdict
+
 from seldon.lead2.common import chat
 from seldon.lead2.store.contracts import SPEC_EDITS, normalise_edits
 from seldon.lead2.store.graph import edited
@@ -7,20 +9,23 @@ from seldon.lead2.common.views import changed_promises
 
 
 def offer(graph, answer, references, errors):
-    groups, group_ids, option_ids = [], set(), {"other", "unclear"}
+    patches = defaultdict(dict)
+    for kind in SPEC_EDITS:
+        for row in answer[f"option_{kind}"]:
+            key = row["question_id"].strip(), row["option_id"].strip()
+            patches[key].setdefault(kind, []).append(row["ref"] if kind == "retire" else row)
+    groups, group_ids = [], set()
     for question in answer["questions"]:
         group_id, title = question["id"].strip(), question["question"].strip()
         if not (group_id and title) or group_id in group_ids:
             continue
-        options = []
+        options, option_ids = [], {"other", "unclear"}
         for role in ("recommended", "alternative"):
             ref, label = question[f"{role}_id"].strip(), question[role].strip()
             if not (ref and label) or ref in option_ids:
                 continue
-            rows = {kind: [row["ref"] if kind == "retire" else row
-                           for row in answer[f"option_{kind}"] if row["option_id"].strip() == ref]
-                    for kind in SPEC_EDITS}
-            edits, issues = normalise_edits(graph, rows, references, prefix=f"{len(option_ids)}-")
+            rows = patches.pop((group_id, ref), {})
+            edits, issues = normalise_edits(graph, rows, references, prefix=f"{len(groups)}-{len(options)}-")
             errors.extend(issues)
             option, _ = edited(graph, {"edits": edits})
             changes = changed_promises(graph, option, detailed=True)
@@ -30,6 +35,7 @@ def offer(graph, answer, references, errors):
         if options:
             group_ids.add(group_id)
             groups.append(chat.group(group_id, title, options))
+    errors.extend(f"Attach edits to a displayed question and option: {q!r}, {o!r}." for q, o in patches)
     return groups
 
 

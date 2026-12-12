@@ -1,14 +1,13 @@
 """C8/C9/C19: the living spec's SQLite writer and decision bindings."""
 
 import json
-import re
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 
 from seldon.shared.schema import validate
 from seldon.shared.store import Store, encode
 from seldon.lead2.common.build_status import build_status
-from .contracts import BATCH_SCHEMA
+from .contracts import BATCH_SCHEMA, NODE_BODIES
 from .graph import Delta, Graph, edited
 from .spec_observations import OBSERVATION_BODY as OBSERVATION_BODY
 from .spec_observations import OBSERVATIONS, Observation, read_observations, record_observation
@@ -118,7 +117,6 @@ class SpecStore:
             scope = self.scope_changes(delta)
             if owner_answer and owner_answer == self._store.cursor().requestedChange:
                 self._record("approval", owner_answer)
-                scope &= graph.nodes.keys()
                 batch["reason"] += f" (owner answer {owner_answer})"
             mode = ("scope-proposal" if mode == "scope-proposal" or scope else
                     "wording-only" if mode == "wording-only" and _wording_only(delta) else "substantive")
@@ -244,8 +242,12 @@ class SpecStore:
         pins = self.pins()
         if "A" not in pins:
             return set()
-        locked = self.snapshot(pins["A"]).graph.nodes if "B" not in pins else None
-        return promise_changes(delta) & locked.keys() if locked is not None else promise_changes(delta)
+        if "B" in pins:
+            return promise_changes(delta)
+        locked = self.snapshot(pins["A"]).graph.nodes
+        return {ref for ref in delta.nodes & locked.keys()
+                if locked[ref]["kind"] in {"story", "promise"}
+                and not _presentation_only(delta.before.nodes.get(ref), delta.after.nodes.get(ref))}
 
     def _check_approval(self, gate: str, revision: int, approval: str) -> dict:
         receipt = self._record("approval", approval)
@@ -298,8 +300,4 @@ def _wording_only(delta: Delta) -> bool:
 
 
 def _presentation_only(old, new):
-    def tokens(text):
-        return re.findall(r"\w+(?:[.,'’/-]\w+)*|[^\w\s.,;:!?()\"“”]", text.lower())
-
-    return (old and new and old.get("words") == new.get("words")
-            and all(tokens(old[key]) == tokens(value) for key, value in new.items() if key != "title"))
+    return old and new and all(old[key] == new[key] for key in NODE_BODIES[old["kind"]]["properties"])

@@ -85,18 +85,21 @@ def _propose(store, spec, snapshot, answer_ref, answer, size, context, look, ali
         plan["acceptance_base"] = previous["acceptance_base"]
     if align.get("build_work") or "build_work" in previous:
         plan["build_work"] = align.get("build_work", [])
+    compact = store.read(cursor.A)["size"] in {"micro", "small"}
+    if not plan_ref and (not order or compact and len(order) > 1 and not answer.get("owner_staged")):
+        stories = [ref for ref, node in updated.graph.nodes.items() if node["kind"] == "story"]
+        order = [dict(outcome="Complete product", stories=stories,
+                      access=list(dict.fromkeys(key for row in order for key in row["access"])),
+                      demo="; ".join(row["demo"] for row in order if row["demo"]))]
     if order:
         plan["build_order"] = order
-    elif not plan_ref:
-        stories = [ref for ref, node in updated.graph.nodes.items() if node["kind"] == "story"]
-        plan["build_order"] = [dict(outcome="Complete product", stories=stories)]
     plan.update(for_plan(previous, answer, references, updated.graph))
     screens = (prepare_screens(store, answer_ref, answer, align, updated.graph, references)
                if cursor.state == "L2-SPEC" and not cursor.requestedChange else [])
     inference.correct(store, answer_ref, answer, errors)
     if plan["build_order"] and any(value != previous.get(key) for key, value in plan.items()):
         plan_ref = store.record("lead2_plan", {**plan, "source": answer_ref})
-    store.cursor(replace(cursor, leadPlan=plan_ref, failure=""))
+    store.cursor(replace(cursor, leadPlan=plan_ref if updated.accepted else cursor.leadPlan, failure=""))
     if not updated.accepted:
         pending = ({"review": answer_ref, "review_groups": groups} if reviewing else
                    {"plan_answer": answer_ref, "mock_screens": screens})
@@ -107,7 +110,7 @@ def _propose(store, spec, snapshot, answer_ref, answer, size, context, look, ali
             [chat.gate_group("scope")],
             proposal="\n".join(changed_promises(snapshot.graph, updated.graph, detailed=True)),
             summary="Changes to the agreed scope",
-            **pending,
+            proposed_plan=plan_ref, **pending,
         )
     elif reviewing:
         _finish_review(store, updated.revision, answer_ref, groups)
@@ -118,10 +121,18 @@ def _propose(store, spec, snapshot, answer_ref, answer, size, context, look, ali
 def _finish_plan(store, revision, source, answer_ref=None, screens=()):
     cursor = store.cursor()
     if cursor.state == "L2-REVIEW":
-        _finish_review(store, revision, cursor.review, source=source)
+        if answer_ref:
+            # The planner proposed a change to locked scope while resolving a review reply.
+            advance(store, "focus", source, requestedChange=None, review=None)
+        else:
+            _finish_review(store, revision, cursor.review, source=source)
         return
     if cursor.requestedChange:
-        advance(store, "resolved", source, requestedChange=None)
+        offered = store.read(cursor.requestedChange)["subject"]
+        if revision == offered["lead2_revision"]:
+            advance(store, "resolved", source, requestedChange=None)
+        else:
+            advance(store, "planned", source, requestedChange=None, review=None)
         return
     answer = store.read(answer_ref or source).get("answer", {})
     if not resolve_look(store, cursor, revision, source, answer, screens, answer_ref):

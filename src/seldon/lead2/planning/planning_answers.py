@@ -29,7 +29,8 @@ def _answer(store, spec, user, cursor):
     explicit = picked.get(chat.ROUND, {}).get("optionId") == chat.APPROVE
     review = gate == "Review choices"
     notes = _reply_notes(gate, ask, reply, choices, picked)
-    split = gate == "B" and picked.get("waves", {}).get("optionId") == "split" and not notes
+    split = gate == "B" and not notes and any(
+        picked.get(group, {}).get("optionId") == "split" for group in ("waves", "delivery-1"))
     changes = bool(notes) or split
     needs_choice = (gate == "B" and any(g["id"] == "acceptance" for g in ask["groups"])
                     and picked.get("acceptance", {}).get("optionId") != "keep")
@@ -37,7 +38,10 @@ def _answer(store, spec, user, cursor):
     effect = "approve" if approve or review else "direct"
     with store.transaction():
         expected = spec.snapshot(revision).parent if gate == "scope" else revision
-        if store.cursor().decision != ref or spec.snapshot().revision != expected:
+        current = store.cursor()
+        stale_b = gate == "B" and (
+            current.review != subject.get("review") or current.leadPlan != subject["plan"])
+        if current.decision != ref or spec.snapshot().revision != expected or stale_b:
             raise ValueError("The proposal changed. Reopen the current proposal before recording a reply.")
         raw = store.record(
             "user_words",
@@ -147,6 +151,8 @@ def _answer(store, spec, user, cursor):
         elif approve:
             spec.bind_decision(gate, revision, approval)
             if gate == "scope":
+                if proposed_plan := subject.get("proposed_plan"):
+                    store.cursor(replace(store.cursor(), leadPlan=proposed_plan))
                 if reviewed := subject.get("review"):
                     groups = subject.get("review_groups", [])
                     if options := subject.get("options"):
@@ -184,6 +190,8 @@ def _reply_notes(gate, ask, reply, choices, picked):
             written.append(text)
     notes = list(dict.fromkeys(filter(None, written)))
     if gate == "Review choices":
+        if not notes and any(group["id"] not in picked for group in ask["groups"]):
+            return []
         for group in ask["groups"]:
             selected = picked.get(group["id"], {}).get("optionId")
             for option in group["options"]:

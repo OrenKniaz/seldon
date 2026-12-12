@@ -4,3 +4,4 @@ tests/seldon/shared/test_front_door.py
 tests/seldon/test_journey.py::test_provider_works_without_disturbing_desktop
 tests/seldon/test_journey_planfix2.py
 tests/seldon/test_journey_planfix1.py
+tests/seldon/test_journey_planfix3.py

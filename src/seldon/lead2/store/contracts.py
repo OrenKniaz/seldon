@@ -26,7 +26,7 @@ SPEC_EDITS["story"] = array(obj(**SPEC_EDITS["story"]["items"]["properties"], su
 SPEC_STORY = array(obj(**SPEC_EDITS["story"]["items"]["properties"],
                        core_job_why=TEXT, core_job=YES_NO, nice_why=TITLE, nice=YES_NO))
 OPTION_FIELDS = {
-    f"option_{kind}": array(obj(option_id=TEXT, **(
+    f"option_{kind}": array(obj(question_id=TEXT, option_id=TEXT, **(
         {"ref": TEXT} if kind == "retire" else field["items"]["properties"])))
     for kind, field in SPEC_EDITS.items()
 }
@@ -83,6 +83,20 @@ def typed_reply(body, schema):
         fields = schema["properties"]["answer"]["properties"]
         answer = {key: answer.get(key, []) if field.get("type") == "array" else answer.get(key)
                   for key, field in fields.items()}
+        if "findings" in fields and isinstance(answer["questions"], list):
+            # An unqualified option reference is usable only when one question owns it.
+            owners = {}
+            for question in answer["questions"]:
+                if isinstance(question, dict):
+                    for key in ("recommended_id", "alternative_id"):
+                        owners.setdefault(str(question.get(key)), []).append(question.get("id"))
+            for field in OPTION_FIELDS:
+                if isinstance(answer[field], list):
+                    for row in answer[field]:
+                        if isinstance(row, dict) and "question_id" not in row:
+                            matches = owners.get(str(row.get("option_id")), [])
+                            if len(matches) == 1:
+                                row["question_id"] = matches[0]
         if isinstance(answer.get("retire"), list):
             refs = [_reference(value) for value in answer["retire"]]
             if all(isinstance(ref, str) for ref in refs):
@@ -106,8 +120,9 @@ def typed_reply(body, schema):
         if "matched_answers" in fields and isinstance(answer.get("questions"), list):
             answer["questions"] = [{"id": "", **row} if isinstance(row, dict) else row
                                    for row in answer["questions"]]
-        if "same_as_previous" in fields and answer["same_as_previous"] is None:
-            answer["same_as_previous"] = False
+        for key in ("same_as_previous", "owner_staged"):
+            if key in fields and answer[key] is None:
+                answer[key] = False
         if isinstance(answer.get("access"), list):
             answer["access"] = [
                 {"id": "", "stand_in": "", **row} if isinstance(row, dict) else row

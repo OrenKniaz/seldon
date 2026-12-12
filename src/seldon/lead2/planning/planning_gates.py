@@ -35,7 +35,7 @@ def _offer_b(store, spec, cursor, provider, *, refresh=False):
     original = store.read(plan_ref)
     compact = store.read(cursor.A)["size"] in {"micro", "small"}
     plan = _recover(store, spec, cursor, original) if refresh else original
-    plan = delivery_plan(store, provider, plan, snapshot.graph, compact)
+    plan = delivery_plan(store, provider, plan, snapshot.graph)
     plan = required_proof.add_to_plan(store, provider, snapshot, plan)
     order = plan["build_order"]
     priorities = priority_rows(snapshot.graph)
@@ -52,20 +52,22 @@ def _offer_b(store, spec, cursor, provider, *, refresh=False):
             ("skip", "Skip demonstration", "Keep this in the build order."),
             ("show", "Show me this working", "Demonstrate this delivery."),
         )
-        if compact or not base:
-            groups.append(chat.group("delivery-1", "Demonstrate this wave?",
-                                     [show, skip] if order[0].get("demo") else [skip, show]))
-        if not compact:
-            groups.append(chat.group("waves", "How should we stage the work?", chat.options(
-                ("split", "Split into waves", "Ask the planner for working stages and their demos."),
-                ("single", "Keep a single wave", "Approve the build order shown."))))
+        split, single = chat.options(
+            ("split", "Split into waves", "Ask the planner for working stages and their demos."),
+            ("single", "Keep a single wave", "Approve the build order shown."))
+        demos = [show, skip] if order[0].get("demo") else [skip, show]
+        if compact:
+            groups.append(chat.group("delivery-1", "How should we deliver this?", [*demos, split]))
+        else:
+            if not base:
+                groups.append(chat.group("delivery-1", "Demonstrate this wave?", demos))
+            groups.append(chat.group("waves", "How should we stage the work?", [split, single]))
     if priorities:
         accept, change = chat.options(
             ("accept", "Accept priorities as shown", "Use the planner's picks."),
             ("change", "Change some", 'Relay only overrides as story IDs and priorities, e.g. {"s1":"should"}.'),
         )
         groups.append(chat.group("priorities", "Story priorities", [accept, {**change, "note": True}]))
-    groups, _ = chat.group_page(groups)
     offers = reversed(store.records("decision_request"))
     prior = next((r["subject"] for _, _, r in offers if r["gate"] == "B"), None)
     changes = (
