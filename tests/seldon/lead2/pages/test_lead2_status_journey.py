@@ -394,8 +394,11 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
             from seldon.shared.providers import render_question
 
             assert "Lose Wi-Fi just before the swap" in render_question(question)[0]
-            count = 15 if "Repair records" in question["facts"] else 14
-            (workspace / "index.html").write_text(f"<h1>{count} places</h1>", encoding="utf-8")
+            if "Export the closed night" in render_question(question)[0]:
+                (workspace / "count.csv").write_text("count\n15\n", encoding="utf-8")
+            else:
+                count = 15 if "Repair records" in question["facts"] else 14
+                (workspace / "index.html").write_text(f"<h1>{count} places</h1>", encoding="utf-8")
             (workspace / "TRY.md").write_text("Open index.html and read the live count.", encoding="utf-8")
             return json.dumps(dict(outcome="done", acknowledged=True, note="Live count is ready."))
         assert kind == "LEAD2-W3"
@@ -444,9 +447,25 @@ run().catch(error => { console.error(error); process.exitCode = 1; });
         return json.dumps(walker.save())
 
     with closing(Run.reopen(product, reviewed_build, None)) as run:
+        first = run.run()
+        state = tool("state", run=str(product))
+        checkpoint = state["waitingFor"]
+        assert checkpoint["gate"] == "Walk decision"
+        proof = read_status()["proof"]
+        assert proof["candidate"] == first.candidate and "Open index.html" in proof["guide"]
+        download = urljoin(page, f"walk-build/{first.candidate}")
+        assert download in checkpoint["ask"]["proposal"]
+        with urlopen(download, timeout=5) as response, zipfile.ZipFile(io.BytesIO(response.read())) as archive:
+            assert archive.read("index.html") == b"<h1>15 places</h1>"
+            assert "count.csv" not in archive.namelist()
+        tool("answer", run=str(product), request=first.decision, replyId="handoff-tried",
+             selections=[{"groupId": "round", "optionId": "continue"}])
+    with closing(Run.reopen(product, reviewed_build, lambda _: frontdoor.read_answer(
+            frontdoor.side(product) / "answer.json"))) as run:
         assert run.run().state == "C", run.store.records("lead2_fault")
         state = tool("state", run=str(product))
         assert read_status()["releaseNotes"] == state["releaseNotes"]
+        assert "field-managed-login" in state["releaseNotes"]["ownerFieldChecks"]
         offer = state["waitingFor"]["ask"]
         assert "Seldon recommends resolving" in offer["proposal"]
         expected = next(line for line in offer["proposal"].splitlines() if "See the same count" in line)

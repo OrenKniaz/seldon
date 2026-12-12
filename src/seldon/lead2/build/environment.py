@@ -5,6 +5,7 @@ from collections import defaultdict
 from seldon.lead2.common import chat, repeated_work as loop
 from seldon.lead2.common import work_marks
 from seldon.shared import owner_cards, rule_hits
+from seldon.shared.states import LEAD2_WALK
 from seldon.shared.processes import reconcile_call
 
 GATE = "Enable verification"
@@ -20,6 +21,16 @@ def _latest(store, revision):
 
 def pending(store, revision):
     return {ref: item for ref, item, result in _latest(store, revision).values() if not result}
+
+
+def enabled(store, revision):
+    return {key for key, (_, _, result) in _latest(store, revision).items()
+            if result.get("status") in {"enabled", "verified"}}
+
+
+def ask_access(store, revision, key, need, substitute=""):
+    offer(store, revision, dict(id=key, check=need, reason=substitute,
+                                owner_action="Enable access for the independent walk.", verification=None))
 
 
 def _need_key(need):
@@ -43,14 +54,20 @@ def builder_reserved(store, revision, blocker, need):
 
 def builder_fields(store, revision):
     checks = defaultdict(list)
+    available = enabled(store, revision)
     for key, need in _builder_reservations(store, revision).values():
-        checks[key].append(need)
+        if key not in available:
+            checks[key].append(need)
     return {key: {"check": " ".join(needs), "why": "Needs owner access."} for key, needs in checks.items()}
 
 
 def held(store, revision):
-    return ({key for key, (_, _, result) in _latest(store, revision).items() if result.get("status") != "verified"}
-            | work_marks.fields(store, revision).keys() | builder_fields(store, revision).keys())
+    unavailable = _latest(store, revision).keys() - enabled(store, revision)
+    delivery = store.cursor().leadReturn
+    last = store.read(delivery) if delivery else {}
+    dependencies = last.get("dependencies", {}) if last.get("revision") == revision else {}
+    dependent = {ref for key in unavailable for ref in dependencies.get(key, ())}
+    return unavailable | dependent | work_marks.fields(store, revision).keys() | builder_fields(store, revision).keys()
 
 
 def offer(store, revision, row):
@@ -100,7 +117,7 @@ def _reply(store, revision, provider, ref, item, response):
                                       chat.reply_text(reply, choices), **{"Environment request": item["ask"]["proposal"]})["option"]
     proof = None
     counts = loop.exhausted_counts(store, revision, [key])
-    if picked == "enabled" and key not in counts:
+    if picked == "enabled" and subject["verification"] and key not in counts:
         command = subject["verification"]
         argv = [command["executable"], *command["arguments"]] if command["executable"] else []
         reconcile_call(store)
@@ -111,7 +128,11 @@ def _reply(store, revision, provider, ref, item, response):
                                           "rejected": picked == "clarify"})
         if picked == "clarify":
             return True
-        status = "field" if picked == "enabled" else picked
+        status = picked
+        if picked == "enabled" and not subject["verification"] and store.cursor().state == LEAD2_WALK:
+            targets = store.records("lead2_walk_target")
+            if targets and targets[-1][2]["delivery"] == store.cursor().leadReturn:
+                store.record("lead2_walk_target", targets[-1][2])
         if proof:
             verified = proof["status"] == "proven"
             loop.record(store, revision, proof["id"], [key], {}, tried="Re-ran the saved item verification.",
@@ -133,7 +154,7 @@ def release(store, revision):
     fields, passed = work_marks.fields(store, revision) | builder_fields(store, revision), {}
     for key, (_, item, result) in _latest(store, revision).items():
         subject = item["subject"]
-        if result.get("status") == "verified":
+        if result.get("status") in {"enabled", "verified"}:
             continue
         details = " ".join(filter(None, (subject["reason"], subject["owner_action"])))
         why = loop.owner_history(store, revision, [key], details)

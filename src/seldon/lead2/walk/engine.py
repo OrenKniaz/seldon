@@ -5,8 +5,9 @@ from dataclasses import replace
 from seldon.shared import gitwork, owner_cards, rule_hits
 from seldon.shared.processes import UncertainCleanup
 from seldon.shared.states import ACCEPTED_RELEASE, advance
+from seldon.lead2.build import environment
 from seldon.lead2.common import chat
-from seldon.lead2.common.delivery_plan import _deliveries, delivery_index
+from seldon.lead2.common.delivery_plan import scope
 from seldon.lead2.common import repeated_work as loop
 from seldon.lead2.common.views import promise_sections
 from seldon.lead2.store import SpecStore
@@ -16,6 +17,7 @@ from .walk_record import (
     RELEASE_SECTIONS, candidate_walk, current_walk, matches_offer, release_notes, superseded_qa_offer,
 )
 
+DEMO = "Walk decision"
 REPAIR_DECISION = "Related findings"
 
 
@@ -57,17 +59,23 @@ def step(store, spec, provider, user):
                       counts={key: len(history[key]) for key in escalated})
     if cursor.state == "C":
         return _offer(store, run, release_notes(store, run))
-    advance(store, "proved" if run["final"] else "continue", target)
+    if not run["final"]:
+        return _offer(store, run, notes, gate=DEMO, question="Continue to the next delivery?", options=chat.options(
+            ("continue", "Continue", "Keep this build and start the next agreed delivery."),
+            ("rewalk", "Walk again", "Repeat independent verification on this candidate."),
+            (chat.CHANGE, "Change the app", "Describe the change for review."),
+            ("stop", "Stop here", "Keep the current candidate and end the run.")))
+    if environment.pending(store, run["revision"]):
+        chat.pause_run(store, "Independent checks are complete. Enable remaining access or defer it to C.")
+    advance(store, "proved", target)
 
 
 def _walk(store, snapshot, provider, target, request):
     last = store.read(request["delivery"])
+    job = last.get("mission")
+    plan = store.read(store.read(store.cursor().B)["subject"]["plan"])
+    snapshot, plan = scope(snapshot, plan, job)
     stories = coverage.stories(snapshot.graph)
-    plan, order, _ = _deliveries(store, store.read(store.cursor().B))
-    if last["outcome"] != "done" and (point := request["demo"]):
-        through = delivery_index(order, store.read(point))
-        shown = {ref for row in plan["build_order"][:through] for ref in row.get("stories", ())}
-        stories = {ref: row for ref, row in stories.items() if ref in shown}
     prior_ref = request.get("prior")
     if not current_walk(store, snapshot.revision):
         previous_ref, previous = candidate_walk(store, snapshot.revision)
@@ -76,6 +84,11 @@ def _walk(store, snapshot, provider, target, request):
     prior = store.read(prior_ref) if prior_ref else {}
     if prior:
         prior = {**prior, "notes": [*prior["notes"], *historical_hunt(store, prior_ref).get("notes", ())]}
+    if job and job["previous"]:
+        point = store.read(job["previous"])["point"]
+        prior = {**prior, "history": [*prior.get("history", ()), point]}
+    if prior.get("candidate") != last["candidate"]:
+        prior.pop("launch", None)
     candidate = last["candidate"]
     if not gitwork.has_commit(store.project, candidate):
         chat.pause_run(store, f"Build {candidate} is unavailable. Restore its Git objects, then resume.")
@@ -120,7 +133,7 @@ def _offer(store, run, notes, gate="C", options=None, question="How should we co
         choices = [option for option in choices if option["id"] != chat.APPROVE] + [
             dict(option, label="Accept anyway") for option in choices if option["id"] == chat.APPROVE
         ]
-    frames = filmstrip.frames(store, run) if gate == "C" and owner_cards.enabled_for(store) else []
+    frames = filmstrip.frames(store, run) if gate in ("C", DEMO) and owner_cards.enabled_for(store) else []
     groups = [chat.group(chat.ROUND, question, choices), *filmstrip.groups(frames)]
     bound_findings = {"repairIds": repair_ids, "threshold": threshold or []} if repair_ids else {}
     if rule_request:
@@ -130,11 +143,21 @@ def _offer(store, run, notes, gate="C", options=None, question="How should we co
             return
         if qualified:
             rule_hits.hit(store, "release-proof", run["ref"], 1, "offer-accept-anyway", notes["ref"])
+        job = store.read(run["source"]).get("mission")
+        if gate in (DEMO, "C") and job and job["demo"]:
+            checks = notes.get("requiredPromises", {})
+            passed = bool(checks and notes.get("recommendAccept") and (run["launch"] or run["guide_text"]))
+            result = "passed" if passed else "not fully verified"
+            bound_findings["point"] = store.record("lead2_demo_point", dict(
+                delivery=job["destination"], outcome=job["demo"], plan=job["plan"], through=job["through"],
+                revision=run["revision"], candidate=run["candidate"], walk=run["ref"], source=run["source"],
+                launch=run["launch"], guide=run["guide_text"], passed=passed, stories=list(run["stories"]),
+                reason=f'{job["demo"]} · {result} on walk {run["ref"]}'))
         proposal = release_proposal(store, run, notes)
         if repair_ids:
             proposal = loop.owner_history(store, run["revision"], repair_ids, proposal, work=True)
         ref = chat.request(store, gate, run["revision"], groups,
-                           proposal=proposal, summary="Release notes",
+                           proposal=proposal, summary=job["demo"] if gate == DEMO else "Release notes",
                            candidate=run["candidate"], walk=run["ref"], release=notes["ref"],
                            details={"frames": frames} if frames else None, **bound_findings)
         if ref:
@@ -148,12 +171,25 @@ def release_proposal(store, run, notes):
     from seldon.lead2.pages.status_page import registered_links
 
     lines = [f"Build `{notes['candidate']}` · spec revision {notes['revision']}"]
+    job = store.read(run["source"]).get("mission")
+    if job and job["demo"]:
+        lines += ["", f'### Demonstration · {job["demo"]}', f'Walk {store.read(notes["ref"])["walk"]} · {run["tier"]}']
+        if run["guide_text"]:
+            lines += ["", f'From the project, run `git worktree add --detach demo-{run["candidate"][:10]} '
+                      f'{run["candidate"]}`. In `demo-{run["candidate"][:10]}` follow this guide:',
+                      "", run["guide_text"]]
+        elif not run["launch"]:
+            lines += ["", "No launch instructions were verified for this build."]
+        if job["future"]:
+            lines += ["", "Future deliveries: " + " · ".join(job["future"])]
     if notes.get("tier") == "unchecked":
         lines += ["", "**Post-build QA · unchecked**"]
     if "requiredPromises" in notes:
         recommendation = ("Seldon recommends accepting this build." if notes["recommendAccept"] else
                           "Seldon recommends resolving the outstanding release evidence before accepting.")
-        lines += ["", f"**{recommendation}**", "", "### Required promises"]
+        if run["final"]:
+            lines += ["", f"**{recommendation}**"]
+        lines += ["", "### Required promises"]
         for row in notes["requiredPromises"].values():
             status = "passed:" if row["status"] == "passed" else f"**{row['status']}** ·"
             result_ref = row.get("resultReceipt", row["receipt"])
@@ -174,8 +210,12 @@ def release_proposal(store, run, notes):
         lines += ["", "### Dropped from this delivery by the owner"]
         lines.extend(f"- {key} — {check}" for key, check in exclusions.items())
     lines.extend(promise_sections(notes["changes"]))
-    if (run.get("launch") or run.get("guide_text")) and (base := registered_links(store.project).get("statusPage")):
+    base = registered_links(store.project).get("statusPage")
+    if base:
         lines += ["", f"[Open the build and walk]({base}walk) · [Follow the proof]({base}proof)"]
+        if job and job["demo"]:
+            lines += [f'[Download this build]({base}walk-build/{run["candidate"]}) · '
+                      f'[Walk digest]({base}walk-digest/{store.read(notes["ref"])["walk"]}/)']
     for section, title in RELEASE_SECTIONS.items():
         items = [row for row in notes["items"] if row["section"] == section
                  and (section != "untested" or row["id"] not in (fields or {}))]
@@ -190,6 +230,9 @@ def release_proposal(store, run, notes):
                 provenance = f" ({candidate}{revision})"
             label = f"{row['label']} · " if section == "history" else ""
             address = f"{row['id']} · " if row["observation"] else ""
+            replay = store.read(row["observation"]).get("reproduction", {}) if row["observation"] else {}
+            if receipt := replay.get("receipt"):
+                provenance += f" [Replay {receipt}]" + (f"({base}walk-check/{receipt}/)" if base else "")
             lines.append(f"- {address}{label}{row['text']}{provenance}")
     if notes["gaps"]:
         lines += ["", "### Missing links in the builder map", *(f"- {gap}" for gap in notes["gaps"])]
@@ -206,6 +249,10 @@ def _reply(store, spec, provider, user, ref):
     bound = matches_offer(run, notes, subject)
     picked = next((row["optionId"] for row in choices if row["group"] == chat.ROUND), None)
     text = chat.reply_text(reply, choices)
+    if bound and item["gate"] == DEMO and text and picked != chat.REVISE:
+        picked = loop.owner_direction(store, provider, "LEAD2-BUILD-DIRECTION",
+                                      item["ask"]["groups"][0]["options"], text,
+                                      **{"Current demonstration": item["ask"]["proposal"]})["option"]
     if bound and item["gate"] == REPAIR_DECISION and picked == "other":
         picked = loop.owner_direction(store, provider, "LEAD2-REPAIR-DIRECTION",
                                  item["ask"]["groups"][0]["options"], text)["option"]
@@ -213,6 +260,10 @@ def _reply(store, spec, provider, user, ref):
         if ref != (store.cursor().decision or chat.accepted_release(store)):
             return
         if accepted and (not bound or not text):
+            return
+        if bound and item["gate"] == DEMO and (picked == "clarify" or picked == chat.CHANGE and not text):
+            store.record("user_words", {**reply, "words": words, "origin": item["origin"], "rejected": True})
+            store.cursor(replace(store.cursor(), failure="Choose Continue or describe what should change."))
             return
         if bound and picked == chat.REVISE:
             ids = set(text.replace(",", " ").split())
@@ -248,6 +299,14 @@ def _reply(store, spec, provider, user, ref):
                 _offer(store, run, notes, gate=REPAIR_DECISION, repair_ids=ids, threshold=subject.get("threshold"),
                        options=item["ask"]["groups"][0]["options"],
                        rule_request=subject.get("ruleRequest", request), question="How should Seldon handle these findings?")
+        elif item["gate"] == DEMO and picked == "continue":
+            point = store.read(subject["point"])
+            handoff = store.record("lead2_delivery_handoff", dict(
+                point=subject["point"], reply=raw, words=words, through=point["through"], candidate=point["candidate"],
+                walk=point["walk"], demonstration=point["reason"], guide=point["guide"]))
+            advance(store, "continue", handoff, checkin=handoff)
+        elif item["gate"] == DEMO and picked == "rewalk":
+            store.record("lead2_walk_target", dict(store.read(run["target"]), prior=run["ref"]))
         elif picked == chat.APPROVE and item["gate"] == "C" and not text:
             scripted = store.read(store.cursor().kickoff)["setup"].get("scriptedUser", False)
             approval = store.record("approval", {"request": ref, "subject": subject,
@@ -255,9 +314,9 @@ def _reply(store, spec, provider, user, ref):
             advance(store, "scripted" if scripted else "approve", approval)
         elif picked == chat.REVISE:
             _repair(store, run, targets, ids, reply.get("direction", ""))
-        elif text and (accepted or picked == chat.CHANGE or item["gate"] == "C"):
+        elif text and (accepted or picked == chat.CHANGE or item["gate"] in ("C", DEMO)):
             _change(store, request, subject, raw)
-        elif picked == chat.CHANGE:
+        elif picked == chat.CHANGE and item["gate"] == "C":
             _offer(store, run, notes, question="What would you like to change in this app?")
 
 

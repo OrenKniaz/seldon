@@ -119,6 +119,13 @@ def lean_journey(tmp_path, monkeypatch, case):
                 if case == "scenario-complete":
                     walker.record("saved-count", saved, observed=(walker.product / "saved.txt").read_text(),
                                   expected="15")
+                if case == "good":
+                    if len(builds) == 1:
+                        assert not (walker.product / "export.txt").exists()
+                    else:
+                        export, = [ref for ref, row in walker.nodes.items() if row["scenario"] == "Read Export readiness"]
+                        walker.record("export", [export], observed=(walker.product / "export.txt").read_text(),
+                                      expected="ready")
                 if case == "repeat" and len(builds) == 4:
                     walker.record("export", [], observed=(walker.product / "export.txt").read_text(),
                                   expected="ready", replay=script, failure="The export is unavailable.")
@@ -136,9 +143,13 @@ def lean_journey(tmp_path, monkeypatch, case):
                 count_id = next((key for key, label in references.items() if label == "Current count"), required[0]
                                  if required else None)
                 if turn == 1:
-                    assert "Read Current count" in prompt and "Read Export readiness" in prompt
+                    assert "Read Current count" in prompt
+                    assert ("Read Export readiness" in prompt) == (case != "good")
                     assert "Test these yourself before you return done" in prompt
                     (workspace / "board.cjs").write_text("console.log('15');", encoding="utf-8")
+                elif case == "good":
+                    assert execution["session"] == "builder-1" and "Read Export readiness" in prompt
+                    assert (workspace / "board.txt").read_text() == "15"
                 elif execution["session"] is None:
                     assert facts["Repair records"]
                 answer = dict(outcome="done", launch_recipe=recipe)
@@ -172,7 +183,7 @@ def lean_journey(tmp_path, monkeypatch, case):
                                            launch_recipe=recipe)), "builder"
                 if case == "env-mark" and turn == 1:
                     mark(question, count_id, workspace)
-                if turn > 1:
+                if turn > 1 and case != "good":
                     repair = [finding for batch in facts["Repair records"].values()
                               for finding in batch["findings"].values()]
                     for finding in repair:
@@ -183,8 +194,9 @@ def lean_journey(tmp_path, monkeypatch, case):
                 board = "14" if case == "repeat" or case == "must-fix" and turn == 1 else "15"
                 (workspace / "board.txt").write_text(board, encoding="utf-8")
                 (workspace / "saved.txt").write_text("15", encoding="utf-8")
-                (workspace / "export.txt").write_text("offline" if case == "repeat" and turn == 4 else "ready",
-                                                      encoding="utf-8")
+                if case != "good" or turn > 1:
+                    export = "offline" if case == "repeat" and turn == 4 else "ready"
+                    (workspace / "export.txt").write_text(export, encoding="utf-8")
                 (workspace / f"return-{turn}.txt").write_text("Candidate return", encoding="utf-8")
                 return json.dumps(answer), f"builder-{turn}"
             else:
@@ -306,7 +318,9 @@ def lean_journey(tmp_path, monkeypatch, case):
         else:
             assert check["status"] == "passed" and notes["recommendAccept"]
             assert "Should the board retain the last filter?" in offer["ask"]["proposal"]
-            if case == "must-fix":
+            if case == "good":
+                assert len(builds) == len(walks) == 2
+            elif case == "must-fix":
                 assert len(builds) == len(walks) == 2
                 assert "The board displays 14 instead of 15." in offer["ask"]["proposal"]
             else:

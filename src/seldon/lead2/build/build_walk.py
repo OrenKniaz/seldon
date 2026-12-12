@@ -4,8 +4,9 @@ from seldon.shared.states import advance
 
 
 def _walk(store, delivery, repair_refs=(), change=None, *, qa_now=False):
-    request = {"delivery": delivery, "demo": None}
-    if qa_now:
+    job = store.read(delivery).get("mission")
+    request = {"delivery": delivery}
+    if qa_now and (not job or job["final"]):
         request["qaNow"] = True
     repairs = [store.read(ref) for ref in repair_refs]
     if repairs:

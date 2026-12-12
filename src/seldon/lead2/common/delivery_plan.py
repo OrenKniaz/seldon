@@ -1,8 +1,11 @@
 """C8/C17: read the approved delivery order and project its build progress."""
 
 import re
+from dataclasses import replace
 
-from seldon.shared.states import LEAD2_BUILT, LEAD2_READY, LEAD2_WALK
+from seldon.shared.states import LEAD2_READY, LEAD2_WALK
+
+from .field_access import access_fields
 
 
 def delivery_name(delivery):
@@ -27,24 +30,56 @@ def _next_delivery(order, shown=()):
     return next((ref for ref in order if ref not in shown), None)
 
 
-def delivery_index(order, point):
-    if delivery := point.get("delivery"):
-        return list(order).index(delivery) + 1
-    return point["index"]
+def mission(store, revision):
+    cursor = store.cursor()
+    approval = store.read(cursor.B)
+    plan, order, selected = _deliveries(store, approval)
+    previous = store.read(cursor.checkin) if cursor.checkin else {}
+    start = previous.get("through", 0)
+    destination = next((ref for ref in list(order)[start:] if ref in selected), next(reversed(order)))
+    end = list(order).index(destination) + 1
+    waves = plan["build_order"]
+    demo = waves[end - 1].get("demo") or order[destination]
+    return dict(approval=cursor.B, revision=revision, plan=approval["subject"]["plan"],
+                base=cursor.candidate, previous=cursor.checkin, destination=destination,
+                through=end, final=end == len(order), build=waves[start:end],
+                preserve=[ref for row in waves[:start] for ref in row["stories"]],
+                demo=demo if destination in selected else "",
+                future=list(order.values())[end:])
+
+
+def scope(snapshot, plan, job):
+    """Use the same accepted prefix for WORK and W3. Final includes post-B edits."""
+    if not job or len(plan["build_order"]) == 1:
+        return snapshot, plan
+    waves = plan["build_order"][:job["through"]]
+    graph = snapshot.graph
+    if not job["final"]:
+        stories = {ref for row in waves for ref in row["stories"] if ref in graph.nodes}
+        refs = {key for ref in stories for key in graph.follow(ref)}
+        refs.update(b for a, b in graph.links if a in stories and graph.nodes[b]["kind"] == "walk")
+        # A shared walk must not bring a future sibling story into this assignment.
+        refs.update(a for a, b in graph.links if b in refs and graph.nodes[a]["kind"] == "person")
+        graph = replace(graph, nodes={k: v for k, v in graph.nodes.items() if k in refs},
+                        links=tuple(link for link in graph.links if set(link) <= refs))
+        snapshot = replace(snapshot, graph=graph)
+    access = access_fields(plan)
+    due = {key for row in waves for key in row.get("access", ())}
+    fields = [dict(row, id=key) for key, row in access.items() if key in due]
+    return snapshot, dict(plan, build_order=waves, access=fields,
+                          required_proof=[ref for ref in plan.get("required_proof", ()) if ref in graph.nodes])
 
 
 def delivery_progress(order, last, shown, state, started):
     reached = max((i for i, ref in enumerate(order, 1) if ref in shown), default=0)
-    if last.get("outcome") == "done":
-        return dict.fromkeys(
-            order, "under review" if state in (LEAD2_READY, LEAD2_WALK, LEAD2_BUILT) else "passed"
-        )
-    passed = "under review" if state == LEAD2_WALK else "passed"
+    through = last.get("mission", {}).get("through", 0)
     progress = {}
-    for index, ref in enumerate(order):
-        if index < reached:
-            progress[ref] = passed
-        elif index == reached and started and state == LEAD2_READY:
+    for index, ref in enumerate(order, 1):
+        if index <= reached:
+            progress[ref] = "built" if through == reached and state != LEAD2_READY else "stale"
+        elif index <= through and state != LEAD2_READY:
+            progress[ref] = "under review" if state == LEAD2_WALK else "built"
+        elif index == reached + 1 and started and state == LEAD2_READY:
             progress[ref] = "building"
         else:
             progress[ref] = "planned"

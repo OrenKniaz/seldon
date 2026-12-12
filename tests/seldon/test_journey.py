@@ -3135,3 +3135,170 @@ def test_fresh_lead_gallery_follows_confirmed_surfaces(tmp_path, case):
             _check_look_gallery_browser(tmp_path, payload, case, state, previews, card_html, approved_html)
     finally:
         run.close()
+
+@pytest.mark.fast
+def test_fresh_lead_first_demo_and_cumulative_repair(tmp_path, monkeypatch):
+    """A final-only journey misses a repeated K1, forgotten acceptance and a later restart regression."""
+    from contextlib import closing
+    from shared.w3_fixture import Walker
+    from seldon.lead2.pages import walk_page
+    from seldon.lead2.pages.status_read import status
+    from seldon.shared import frontdoor, owner_card_views
+    from seldon.shared.decisions import Waiting
+    from seldon.shared.providers import ResumeUnavailable, render_question
+
+    product = tmp_path / "notes"
+    side = frontdoor.side(product)
+    side.mkdir()
+    monkeypatch.setattr(frontdoor, "spawn", frontdoor.state)
+    demos = ["Save and reopen a note", "Share a saved note"]
+    failures = ["Restart loses the note", "Recipient gets an empty note"]
+    builds, walks = [], []
+    recipe = "python notes.py save hello && python notes.py read"
+
+    def launch(folder, *args):
+        return subprocess.check_output([sys.executable, "notes.py", *args], cwd=folder, text=True).strip()
+
+    def answer(question):
+        kind, facts, execution = (question[key] for key in ("kind", "facts", "execution"))
+        if kind == "LEAD2-ALIGN":
+            return expansion() if expanding(question) else understanding(dict(
+                reason="Keep notes across sessions", product_name="Notes", size="medium",
+                size_reason="Local storage and a shared channel"))
+        if kind == "LEAD2-STACK":
+            return dict(reason="Python CLI and local storage")
+        if kind == "LEAD2-SPEC":
+            return dict(reason="Keep saving independent of sharing",
+                        person=[dict(ref="author", role="Author")],
+                        story=[dict(ref=f"task{i}", title=demo, story=demo, core_job=True,
+                                    core_job_why="Owner requested", nice=False, nice_why="") for i, demo in enumerate(demos)],
+                        promise=[dict(ref=f"p{i}", action=demo, result=result, not_met_if=failures[i])
+                                 for i, (demo, result) in enumerate(zip(demos, ["Note survives", "Note arrives"]))],
+                        walk=[dict(ref=f"w{i}", scenario=demo, interruption="Restart") for i, demo in enumerate(demos)],
+                        link=[dict(source=ref, targets=["task0", "task1"]) for ref in ("author", "brief")]
+                        + [dict(source=f"task{i}", targets=[f"p{i}"]) for i in range(2)]
+                        + [dict(source=f"p{i}", targets=[f"w{i}"]) for i in range(2)],
+                        access=[dict(id="field-channel", need="Connect a receiver", supplier="Owner",
+                                     stand_in="Local outbox", deferred=True)],
+                        build_order=[dict(outcome=name, stories=[f"task{i}"], after=[],
+                                          access=["field-channel"] if i else [], demo=demos[i])
+                                     for i, name in enumerate(["Saving", "Sharing"])])
+        if kind == "REVIEW":
+            return dict(reason="Check both deliveries", findings="Ready.")
+        if kind == "LEAD2-REQUIRED-PROOF":
+            return dict(required=list(facts["Promises"]))
+        if kind == "WORK":
+            folder = Path(execution["cwd"])
+            base = gitwork.git(folder, "rev-parse", "HEAD")
+            prompt = render_question(question)[0]
+            assert failures[0] in prompt
+            if not builds:
+                assert failures[1] not in prompt and demos[0] in prompt
+            elif len(builds) == 1:
+                assert not execution["session"] and base == walks[0] and base in prompt
+                assert failures[1] in prompt and "Local outbox" in prompt
+                assert launch(folder, "save", "cold") == "" and launch(folder, "read") == "cold"
+            else:
+                assert execution["session"] == "notes-writer" and base == walks[-1]
+                assert "lost after restart" in prompt and "replay.py" in prompt
+            builds.append(base)
+            app = ("from pathlib import Path\nimport sys\np = Path('note')\n"
+                   "if sys.argv[1]=='save': p.write_text(sys.argv[2])\n"
+                   + ("if sys.argv[1]=='read': print('lost')\n" if len(builds) == 2 else
+                      "if sys.argv[1]=='read': print(p.read_text())\n"))
+            if len(builds) > 1:
+                app += "if sys.argv[1]=='share': print(p.read_text())\n"
+            (folder / ".gitignore").write_text("/note\n")
+            (folder / "notes.py").write_text(app)
+            share = [key for key, label in facts["Plan references"].items() if label == "Note arrives"]
+            return dict(outcome="done", launch_recipe=recipe,
+                        dependencies=[dict(access="field-channel", promises=share)] if share else [])
+        assert kind == "LEAD2-W3"
+        walker = Walker(question)
+        walks.append(facts["Candidate"])
+        assert facts["Candidate"] == gitwork.git(walker.product, "rev-parse", "HEAD")
+        assert len(walker.nodes) == (1 if len(builds) == 1 else 2)
+        launch(walker.product, "save", "hello")
+        replay = "findings/replay.py"
+        (walker.target / replay).write_text(
+            "import subprocess, sys\nsubprocess.check_call([sys.executable, 'notes.py', 'save', 'hello'])\n"
+            "assert subprocess.check_output([sys.executable, 'notes.py', 'read']).strip() == b'hello'\n")
+        for key, row in walker.nodes.items():
+            action = "read" if row["scenario"] == demos[0] else "share"
+            walker.record(action, [key], observed=launch(walker.product, action),
+                          expected="hello", failure="Note lost after restart", replay=replay)
+        return walker.save()
+
+    class Provider:
+        def invoke(self, question, started):
+            if question["kind"] == "WORK":
+                if len(builds) == 1 and question["execution"]["session"]:
+                    raise ResumeUnavailable("Writer expired", False, True)
+                return json.dumps(answer(question)), "notes-writer"
+            return json.dumps(answer(question)), None
+
+    def owner(item):
+        if item["gate"] in ("A", "Stack", "B"):
+            return dict(request=item["request"], replyId=item["request"], selections=[
+                dict(groupId=g["id"], optionId=g["default"]) for g in item["ask"]["groups"]
+                if item["gate"] != "A" or g["id"] == "round"])
+        reply = frontdoor.read_answer(side / "answer.json")
+        if reply and reply["request"] == item["request"]:
+            return reply
+        raise Waiting()
+
+    def send(ref, option):
+        return frontdoor.relay_answer(product, ref, replyId=option,
+                                      selections=[dict(groupId="round", optionId=option)])
+
+    with closing(Run(product, tmp_path / "work", "Save notes first, then share. Show both.",
+                     {"ownerCards": True}, Provider(), owner)) as run:
+        row = run.run()
+        assert not row.failure, run.store.records("lead2_fault")
+        state = frontdoor.state(product)
+        offer = state["waitingFor"]
+        assert offer["gate"] == "Walk decision" and state["approvedSpec"]["demonstrations"] == [
+            "delivery-1", "delivery-2"]
+        card = owner_card_views.offer(run.store, "notes", row.decision, run.store.read(row.decision))
+        page = status(run.store)
+        assert page["waiting"]["gate"] == offer["gate"]
+        assert page["proof"]["walk"] == card["subject"]["walk"] == offer["subject"]["walk"]
+        assert page["proof"]["candidate"] == card["subject"]["candidate"] == walks[0]
+        for text in (card["proposal"], offer["ask"]["proposal"]):
+            assert recipe in text and "Sharing" in text and "passed" in text
+        assert state["build"]["features"]["Sharing"] == "planned"
+        first, = page["proof"]["checks"].values()
+        assert b"hello" in walk_page.check(run.store, first["receipt"] + "/")[1]
+        assert len(walks) == len(builds) == 1
+    with closing(Run.reopen(product, Provider(), owner)) as run:
+        assert run.run().decision == offer["request"]
+    send(offer["request"], "continue")
+    with closing(Run.reopen(product, Provider(), owner)) as run:
+        while len(walks) < 2:
+            run.step()
+        page = status(run.store)
+        assert page["proof"]["candidate"] == walks[1] != walks[0]
+        checks = {r["label"]: r for r in page["proof"]["checks"].values()}
+        assert checks["Note arrives"]["status"] == "unexercised"
+        assert checks["Note survives"]["status"] == "failed"
+        assert b"check_output" in walk_page.check(run.store, checks["Note survives"]["receipt"] + "/")[1]
+        assert any(r["candidate"] == walks[0] and "passed" in r["text"]
+                   for r in page["releaseNotes"]["items"] if r["section"] == "history")
+        access, = frontdoor.state(product)["pendingRequests"]
+        command = next(part for part in card["proposal"].split("`") if part.startswith("git worktree add"))
+        subprocess.run(command.split(), cwd=product, check=True)
+        saved = product / command.split()[-2]
+        launch(saved, "save", "available")
+        assert launch(saved, "read") == "available"
+        run.step()
+        assert run.store.cursor().state == "L2-READY"
+    send(access["request"], "enabled")
+    with closing(Run.reopen(product, Provider(), owner)) as run:
+        row = run.run()
+        assert row.state == "C", run.store.records("lead2_fault")
+        final = frontdoor.state(product)
+        assert builds[1:] == walks[:2] and len(set(walks)) == len(walks) == 3
+        assert not final["pendingRequests"] and final["waitingFor"]["subject"]["candidate"] == walks[2]
+        assert [r["status"] for r in final["releaseNotes"]["requiredPromises"].values()] == ["passed"] * 2
+        assert "lost after restart" in final["waitingFor"]["ask"]["proposal"]
+        assert checks["Note survives"]["receipt"] in final["waitingFor"]["ask"]["proposal"]
