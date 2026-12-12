@@ -25,11 +25,10 @@ IDEA = obj(id=TITLE, title=TEXT, story=TEXT, why=TEXT, cost=TEXT, people=REFS, s
 EXPAND = dict(named=NAMED, ideas=array(IDEA), thin=REFS, reopenUnderstanding=TITLE,
               topics=array(obj(id=TEXT, topic=TEXT, ideaIds=REFS, reason=TITLE)))
 
-STATE_BACK = """First read the whole brief, source materials and owner replies for the scale of the ambition
-and the quality the owner expects. State that ambition in one concrete line that covers the whole product
-effort and its defining outcomes. Preserve an exceptional goal and articulate what would make it exceptional,
-even if the next tranche is narrow. Raise the quality bar with product insight; keep a deliberately small
-job excellent at its own scale. A restart instruction, old work package or planning procedure is not the product.
+STATE_BACK = """Read the whole brief, materials and replies as a domain expert. State the ambition in one
+line: what core result do users come for, and how would they judge an exceptional result? In their walks
+show the controls, trade-offs and difficult conditions that shape that result. Preserve the full ambition
+even if the next tranche is narrow. A restart instruction or old work package is not the product.
 Show the next tranche in in_scope and the exclusions from that tranche in map.outOfScope.
 
 Identify the distinct experiences or tools the product provides to its users. A specialist tool for testing,
@@ -78,7 +77,9 @@ reopen (a conflict). Give the short decision handle and why, e.g.
 Leave design mechanics until material.
 Size by builder effort. Honor the owner's chosen size. The owner can confirm or correct this understanding."""
 
-GROW = """Check Latest owner direction and Newly answered product choices against the confirmed understanding. If an answer contradicts
+GROW = """As the domain expert, start reason with the core capability: what result do users come for?
+Reflect the effect of new direction in your own words. Use open assumptions until the owner changes them.
+Check new direction and answers against the confirmed understanding. If an answer contradicts
 or materially changes who uses the product, its surfaces or scope, put a one-line reason in reopenUnderstanding
 and return no ideas this round. Otherwise use an empty reopenUnderstanding and proceed.
 
@@ -88,19 +89,14 @@ IDs of the ideas that cover it, or a one-line reason if you cannot propose or ed
 When the owner asks for a focused round, stay on those topics. A missing item at Lock gets one
 expansion pass: propose or edit ideas for it and leave the decision to the owner.
 
-Use the confirmed ambition, surfaces, user walks, tranche and settled decisions. Work like a product
-cofounder. For each named surface, look for an exceptional outcome: a breakthrough in a user's job, a leap in
-quality or confidence, or a research bet with a measurable payoff. Develop the core experience and any tools,
-evaluation or demonstration experiences on their own merits. Look for compound gains across surfaces, such as
-better tuning evidence that also makes a demonstration more persuasive. Propose capabilities or improvements the
-owner did not name. Link each idea to its primary surface id in surface, or use "" when none is recorded.
-Consider strong near-term improvements and larger moves where warranted. Respect the ambition and constraints,
-and say when a proposal belongs later. For a deliberately small dream, raise quality without inflating scope.
-Routine hygiene and restating existing stories are not expansion. Name any surface where the opportunity is still thin.
+Grow that core first. Propose distinct improvements beyond the brief: new controls over the result,
+quality trade-offs and robustness in difficult cases. Then consider supporting workflows, tools and
+demonstrations across the surfaces. Respect the confirmed walks, choices and constraints. Keep small
+jobs small and flag ambitious bets for later.
 
-Each idea is opt-in. Put the most important ideas first. Give each a distinct ID, a short title,
-one observable user story, why it advances the ambition,
-and rough work or cost (including a dependency or trade-off where it matters, labeled as an estimate).
+Keep each option short and opt-in. Give a distinct ID, title and primary surface ID ("" if none).
+In story show what the user does and what changes. In why say how to judge the gain against the trade-off.
+In cost name the underlying engine, algorithm or domain logic work that makes it real and estimate effort.
 Use the shown person handles for people. Do not reoffer accepted or rejected ideas. For an owner-edited
 idea, return the revised proposal using its exact ID in revises. Leave passed ideas alone
 unless Latest owner direction requests reviving one, then put that existing ID in revises. For new ideas use an empty revises.

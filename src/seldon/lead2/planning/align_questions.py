@@ -28,15 +28,22 @@ def display(row):
 
 def reconcile(current, answer, mapped):
     prior = decisions(current)
+    questions = {row["id"]: row for row in current.get("questions", [])}
+    answered = {row["group"] for _, row in prior.values() if "group" in row}
+    # A planner can reuse a local ID for a new choice. Keep it open across later partial rounds.
+    matched = answered - questions.keys()
+    matched.difference_update("gap:" + g["id"] for g in current.get("map", {}).get("gaps", []))
     links = {}
     for row in answer.get("matched_answers", []):
         ref = row["decision"].strip().lstrip("$")
         key = row["question"].strip()
-        if row["action"] != "new" and ref in prior and row["why"].strip():
-            links[key if key.startswith("gap:") else question_id(key)] = row, prior[ref]
+        key = key if key.startswith("gap:") else question_id(key)
+        if row["action"] == "new":
+            matched.discard(key)
+        elif ref in prior and row["why"].strip():
+            links[key] = row, prior[ref]
 
-    questions = {row["id"]: row for row in current.get("questions", [])}
-    reserved = set(questions) | {row["group"] for _, row in prior.values() if "group" in row}
+    reserved = questions.keys() | answered
     reserved.update(question_id(row["id"]) for row in answer["questions"])
     available = (f"q{i}" for i in count(1) if f"q{i}" not in reserved)
     for row in answer["questions"]:
@@ -44,10 +51,12 @@ def reconcile(current, answer, mapped):
         for group in chat.product_groups([{**row, "id": key}]):
             questions[key] = group
 
-    aliases = duplicate_gaps(mapped["gaps"], questions)
+    aliases = duplicate_gaps(mapped["gaps"], questions.keys() | answered)
     changes = {}
     reopen = dict(current.get("reopen", {}))
-    matched = set()
+    # An alias can point back to a receipt. Only open questions still have a control to share.
+    matched.update("gap:" + gap for gap, key in aliases.items() if key not in questions)
+    aliases = {gap: key for gap, key in aliases.items() if key in questions}
     for key in [*questions, *("gap:" + gap["id"] for gap in mapped["gaps"])]:
         if key not in links:
             continue

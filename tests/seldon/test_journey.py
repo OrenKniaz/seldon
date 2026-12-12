@@ -1152,7 +1152,10 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
             assert current["waitingFor"] is None
             assert "A replacement tablet can recover an open claim" in current["spec"]
         pinned = spec.snapshot(spec.pins()["A"])
-        assert pinned.revision == a["subject"]["lead2_revision"]
+        assert pinned.parent == a["subject"]["lead2_revision"]
+        assert run.store.read(run.store.cursor().A)["request"] == a["request"]
+        assert any(node.get("owner_choice") is False and "Keep the claim open" in node["decision"]
+                   for node in pinned.graph.nodes.values())
         assert run.step() == "L2-REVIEW"
         if not loose_answer:
             if review_reply == "button":
@@ -1193,7 +1196,8 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
             assert frontdoor.state(product)["waitingFor"]["ask"]["delta"] == (
                 "The export still needs a pickup queue reference.")
         assert "field-1: Desk tablet — Volunteer lead" in offered
-        assert "None." in offered.split("### Assumptions")[1]
+        defaults = offered.split("### Assumptions")[1].split("###")[0]
+        assert "Keep the claim open" in defaults and "Wi-Fi" not in defaults
         if not loose_answer:
             for result in ("CSV rows", "print rows", "screen rows"):
                 assert f"pickup time and claim ID, {result}" in offered
@@ -2938,6 +2942,67 @@ def test_fresh_lead_align3_confirm_and_approve_with_note(tmp_path):
 
 
 @pytest.mark.fast
+@pytest.mark.parametrize("confirm,approve", [("confirm", "approve"), ("confirm-note", "approve-note")])
+def test_fresh_lead_confirm_with_unreviewed_map_and_ideas(tmp_path, confirm, approve):
+    """Small note journeys never overflowed. A page must not consume a stage decision or invent answers."""
+    from seldon.lead2.store import SpecStore
+
+    note = "Consider storm cover during handoff."
+    answer = _align3_understanding(questions=[_align3_question(i) for i in range(1, 6)])
+    answer["map"]["tiles"] = [dict(id=f"step{i}", role="lead", moment="normal", surface="main",
+                                   label=f"Review item {i}") for i in range(22)]
+    answer["map"]["gaps"] = [dict(id="backup", role="lead", moment="normal", label="Who covers absences?",
+                                  sameAs="", options=[dict(id="deputy", label="Deputy",
+                                                          price=dict(text="Same shift", estimated=False))])]
+    inputs = []
+
+    def planner(question):
+        if not expanding(question):
+            return json.dumps(dict(answer=answer))
+        inputs.append(question["facts"])
+        return json.dumps(dict(answer={**expansion(), "ideas": [_align3_idea(str(i)) for i in range(5)]}))
+
+    run = Run(tmp_path / "desk", tmp_path / "workers", "Check the shifts.",
+              {"ownerCards": True}, planner, None)
+    try:
+        assert run.step() == "A"
+        first = _align3_offer(run)
+        assert len(first["ask"]["map"]["tiles"]) == 22 and "q5" in first["subject"]["deferred"]
+        pick = ("round", confirm, note) if confirm == "confirm-note" else ("round", confirm)
+        assert _align3_reply(run, ("q1", "o2"), pick) == "ALIGN"
+        assert run.step() == "A"
+        offer = _align3_offer(run)
+        assert offer["subject"]["alignStage"] == "expand"
+        if confirm == "confirm-note":
+            assert note in inputs[0]["Latest owner direction"]
+            assert note not in offer["ask"]["delta"] + offer["ask"]["proposal"]
+        open_items = inputs[0]["Open product questions from the previous offer"]
+        assert "Deputy" in open_items["gap:backup"] and "Save" in open_items["q5"]
+        assert "q1" not in open_items
+        assert _align3_reply(run, ("round", "review")) == "A"
+        lock = _align3_offer(run)
+        assert lock["subject"]["alignStage"] == "lock"
+        for card in (offer, lock):
+            lines = card["ask"]["delta"].splitlines()
+            for question, recommendation in (("shift 5", "Save"), ("absences", "Deputy")):
+                assert any(question in line and recommendation in line and "assumed — change anytime" in line
+                           for line in lines)
+            assert not any("shift 1" in line and "assumed" in line for line in lines)
+            assert card["subject"]["deferred"]
+        assert "Review item 21" in lock["ask"]["proposal"]
+        assert "review 0 in the queue" not in lock["ask"]["proposal"]
+        words = "Keep it local." if approve == "approve-note" else None
+        assert _align3_reply(run, ("round", approve), words=words) == "L2-SPEC"
+        spec = SpecStore(run.store)
+        pinned = spec.snapshot(spec.pins()["A"])
+        assert pinned.parent == lock["subject"]["lead2_revision"]
+        assert {n["decision"] for n in pinned.graph.nodes.values() if n.get("owner_choice") is False} == {
+            "Who covers absences? Deputy", *(f"How should shift {i} close? Save" for i in range(2, 6))}
+    finally:
+        run.close()
+
+
+@pytest.mark.fast
 def test_fresh_lead_align3_merges_and_carries_overflow_questions(tmp_path):
     """A duplicate gap yields one question, and a later offer retains the remaining IDs."""
     from seldon.lead2.planning.planner_check import check
@@ -2960,6 +3025,18 @@ def test_fresh_lead_align3_merges_and_carries_overflow_questions(tmp_path):
         assert {"q1", "q2", "q3", "q4", "q5"} <= ids
         assert "gap:copy" not in ids
         assert all(g["id"] != "q1" for g in second) and len(second) <= 4
+        assert _align3_question(1)["question"] not in _align3_offer(run)["ask"]["delta"]
+
+        # The planner returns just the map alias on a later revision. Its question is now a receipt.
+        answer["questions"] = []
+        answer["person"] = []
+        gap = dict(answer["map"]["gaps"][0], role="p1")
+        answer["map"]["gaps"] = [gap, dict(gap, id="time", label="When do we close?", sameAs="")]
+        assert _align3_reply(run, words="Keep the closing walk.") == "ALIGN"
+        assert run.step() == "A"
+        assert _align3_reply(run, ("round", "next-choices")) == "A"
+        remaining = {g["id"] for g in _align3_offer(run)["ask"]["groups"]}
+        assert {"q5", "gap:time"} <= remaining and remaining.isdisjoint({"q1", "gap:copy"})
     finally:
         run.close()
 

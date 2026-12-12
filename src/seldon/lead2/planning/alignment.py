@@ -30,15 +30,29 @@ def refresh_legacy_offer(store, cursor):
 def state(store):
     current = next((row for _, _, row in reversed(store.records(RECORD))), None)
     if current is not None:
-        if answered := set(current.pop("answered", [])):
-            current["questions"] = [q for q in current["questions"] if q["id"] not in answered]
-            current["map"]["gaps"] = [g for g in current["map"]["gaps"]
-                                      if "gap:" + g["id"] not in answered and g.get("sameAs") not in answered]
+        _remove_answered(current, set(current.pop("answered", [])))
         return current
     choices = {f"{row['request']}/{key}": value
                for _, _, row in store.records("approval") if "choices" in row and "size" in row
                for key, value in row["choices"].items()}
     return {"choices": choices} if choices else {}
+
+
+def _remove_answered(current, answered):
+    # IDs belong to this offer. A later planner round may reuse one for a different decision.
+    if answered:
+        current["questions"] = [q for q in current["questions"] if q["id"] not in answered]
+        current["map"]["gaps"] = [g for g in current["map"]["gaps"]
+                                  if "gap:" + g["id"] not in answered and g.get("sameAs") not in answered]
+
+
+def _open_groups(current):
+    return [*current["questions"], *dream_map.groups(current["map"], tiles=False)]
+
+
+def _open_items(current):
+    return {g["id"]: (f"{g['question']} · {g['options'][0]['label']} (assumed — change anytime)"
+                      if g["options"] else f"Still open · {g['question']}") for g in _open_groups(current)}
 
 
 def facts(current, references):
@@ -71,8 +85,9 @@ def facts(current, references):
                                for r in current.get("named", [])],
         "Latest owner direction": current.get("newDirection"),
         "Why understanding reopened": current.get("reopenReason"),
-        "Open product questions from the previous offer": {
-            row["id"]: row["question"] for row in current.get("questions", [])},
+        "Open product questions from the previous offer": (
+            _open_items(current) if current.get("phase") == "expand" else
+            {row["id"]: row["question"] for row in current.get("questions", [])}),
         "Expansion ideas and dispositions": [
             {**{key: value for key, value in row.items() if key not in {"storyId", "ownerReply"}},
              "people": [handles[ref] for ref in row["people"] if ref in handles]}
@@ -175,9 +190,6 @@ def _request(store, revision, current, stage, summary, *, ask_size=False, remain
 
     mapped = current["map"]
     attention = _attention(current)
-    if stage in {"expand", "lock"}:
-        remaining_questions = [*current["questions"], *dream_map.groups(mapped, tiles=False)]
-        attention.extend("Still open · " + row["question"] for row in remaining_questions)
     groups = list(current["questions"]) if stage == "understand" else []
     details = {"map": mapped} if enabled_for(store) and stage == "understand" else {}
     if stage == "reopen":
@@ -217,8 +229,7 @@ def _request(store, revision, current, stage, summary, *, ask_size=False, remain
         if attention:
             options = (revise, *options[:-1])
     groups = {group["id"]: group for group in groups}
-    order = (remaining if remaining is not None else
-             list(dict.fromkeys([*current.get("carry", []), *groups])))
+    order = remaining if remaining is not None else groups
     ordered = [groups[key] for key in order if key in groups and not key.startswith("tile:")]
     visible, overflow = chat.group_page(ordered)
     if details:
@@ -230,7 +241,7 @@ def _request(store, revision, current, stage, summary, *, ask_size=False, remain
         overflow = [g for g in overflow if g["id"] not in targets]
     deferred = [group["id"] for group in overflow]
     if deferred:
-        options = ((NEXT_CHOICES, "See the next choices", "Carry the rest to the next card."), *options)
+        options = (*options, (NEXT_CHOICES, "See the next choices", "Carry the rest to the next card."))
     if any(group["id"].startswith("idea:") for group in visible):
         options = (*options, (PASS_REST, "Pass on the rest",
                               "Recommended after you review ideas. Pass on unticked ideas shown on this card."))
@@ -240,12 +251,15 @@ def _request(store, revision, current, stage, summary, *, ask_size=False, remain
             option["note"] = True
         if option["id"] == PASS_REST:
             option["recommendAfterReview"] = True
+    # Gate A materializes unanswered defaults as editable product questions, including map gaps.
+    assumed = [{**g, "id": align_questions.question_id(g["id"])}
+               for g in _open_groups(current) if g["options"]] if stage == "lock" else []
     return chat.request(store, "A", revision,
                         [*visible, chat.group(chat.ROUND, "How should we continue?", actions)],
                         proposal=_proposal(current, stage),
                         summary=_progress(current, stage, summary, deferred, attention),
                         size=current["size"], alignStage=stage,
-                        deferred=deferred, details=details)
+                        deferred=deferred, details=details, assumed=assumed)
 
 
 def _attention(current):
@@ -270,6 +284,7 @@ def _progress(current, stage, reason, deferred, attention):
     if deferred:
         lines.append(f"{len(deferred)} more choices to review.")
     if stage in {"expand", "lock"}:
+        lines.extend(_open_items(current).values())
         if attention:
             lines.append("Revisit these open items before Lock.")
         optional = sum(r["status"] == "proposed" for r in current["ideas"])
@@ -338,12 +353,7 @@ def reply(store, spec, cursor, item, envelope, words, picked):
         or row["status"] == "editing" and row["id"] not in passed and option != "reject" for row in ideas
     )
     reviewed = any(row["id"] in picked for row in ideas)
-    page = bool(deferred) and (
-        action == NEXT_CHOICES or not editing
-        and action in {"confirm", CONFIRM_NOTE, "review", PASS_REST, chat.APPROVE, APPROVE_NOTE}
-        and (not notes or action in {CONFIRM_NOTE, APPROVE_NOTE})
-    )
-    lock = (stage == "lock" and not page and not editing and not reviewed
+    lock = (stage == "lock" and not editing and not reviewed
             and (action == APPROVE_NOTE or action == chat.APPROVE and not notes))
     revision = subject["lead2_revision"]
     with store.transaction():
@@ -383,25 +393,20 @@ def reply(store, spec, cursor, item, envelope, words, picked):
             revision = result.revision
             ideas = [{**row, "storyId": result.names["$" + row["id"]]} if "$" + row["id"] in result.names else row
                      for row in ideas]
-        current = {**current, "revision": revision, "choices": {**current.get("choices", {}), **keyed}, "ideas": ideas,
-                   "reopen": reopen,
-                   "questions": [q for q in current.get("questions", []) if q["id"] not in choices],
-                   "map": {**current.get("map", {}), "gaps": [
-                       g for g in current.get("map", {}).get("gaps", [])
-                       if "gap:" + g["id"] not in choices and g.get("sameAs") not in choices]},
-                   "revised": True, "lastPicks": list(keyed),
-                   "changes": [*notes,
-                               *(f"{r['status'].capitalize()} · {r['title']}" for r in ideas
-                                 if r.get("ownerReply") == raw)],
+        _remove_answered(current, choices)
+        current = {**current, "revision": revision, "size": size, "ideas": ideas,
+                   "choices": {**current.get("choices", {}), **keyed}, "reopen": reopen,
+                   "revised": True, "lastPicks": [] if action == NEXT_CHOICES else list(keyed),
+                   "changes": [f"{r['status'].capitalize()} · {r['title']}" for r in ideas
+                               if r.get("ownerReply") == raw],
                    "newChoices": [*current.get("newChoices", []), *keyed],
-                   "newDirection": list(dict.fromkeys([*current.get("newDirection", []), *notes])),
-                   "carry": deferred, "size": size}
+                   "newDirection": list(dict.fromkeys([*current.get("newDirection", []), *notes]))}
         if (stage == "understand" and choices and not action and not notes
                 and (current["questions"] or current["map"]["gaps"])):
             store.record(RECORD, current)
             _request(store, revision, current, stage, "Review the remaining choices or confirm to explore.",
                      ask_size=chat.SIZE not in picked and (chat.SIZE in visible or chat.SIZE in deferred))
-        elif page:
+        elif action == NEXT_CHOICES:
             store.record(RECORD, current)
             _request(store, revision, current, stage, "Continue with the remaining choices.",
                      ask_size=chat.SIZE in deferred, remaining=deferred)
@@ -427,7 +432,7 @@ def reply(store, spec, cursor, item, envelope, words, picked):
             _request(store, revision, current, "lock",
                      "Review the agreed scope. Lock only if the remaining uncertainties can wait.")
         else:
-            expand = (stage == "understand" and (action == CONFIRM_NOTE or action == "confirm" and not notes)
+            expand = (stage == "understand" and action in {"confirm", CONFIRM_NOTE}
                       or stage in {"expand", "lock"} and action != chat.REVISE)
             store.record(RECORD, {**current, "phase": "expand" if expand else "understand",
                                   "returnToLock": expand and stage == "lock" and (bool(notes) or editing)})
