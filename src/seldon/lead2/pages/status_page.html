@@ -388,6 +388,7 @@ collapse.onclick = () => setSidebar(!side.classList.contains("collapsed"));
 /* status of a promise -> level 0-4 (planned, building, checked, proven, approved), tone, label */
 const ST = {
   planned: [0, "grey", "Planned"], built: [1, "blue", "Built"], building: [1, "blue", "Building"],
+  "partly evidenced": [2, "blue", "Partly evidenced"], unexercised: [1, "grey", "Unexercised"],
   "under review": [2, "blue", "Under review"], passed: [3, "gold", "Proven"],
   "proven-current": [3, "gold", "Proven"], walked: [3, "gold", "Proven"],
   accepted: [4, "gold", "Accepted by you"], failed: [-1, "red", "Failing"], fixing: [-1, "red", "Failing · fixing"],
@@ -454,7 +455,7 @@ function mapAt(i) {
     story.bug = story.rows.some(row => row.lvl < 0);
     story.need = story.rows.some(row => row.status === "not-verifiable-here");
     story.bucket = story.rows.length ? story.rows.reduce((bucket, row) => Math.min(bucket,
-      row.lvl >= 3 ? 4 : ["built", "under review", "not-verifiable-here"].includes(row.status) ? 3 : 2), 4)
+      row.lvl >= 3 ? 4 : row.lvl > 0 ? 3 : 2), 4)
       : story.agreed && frame.stage >= 2 ? 1 : 0;
   }
   if (unplaced.stories.length) groups.set(unplaced.id, unplaced);
@@ -472,7 +473,7 @@ function attention(frame, i, rows) {
     out.push({kind: "wait", tag: "Limits Seldon hit", text: frame.detail});
   } else if (frame.activity === "Waiting on you") {
     const w = i === data.frames.length - 1 && data.waiting;
-    out.push({kind: "wait", tag: "Waiting on you", text: w && w.gate === "C" ? `Your OK on ${data.idea.label}: accept, fix these, or stop`
+    out.push({kind: "wait", tag: "Waiting on you", text: w && w.gate === "C" ? `Review the release notes for ${data.idea.label} in chat`
       : w?.title || frame.detail || "Answer in chat"});
   } else if (["Paused", "Stopped"].includes(frame.activity)) {
     out.push({kind: "stop", tag: frame.activity, text: frame.detail || "Ask in chat to continue"});
@@ -643,7 +644,7 @@ function showRelease(notes) {
     list("n", "Owner questions", rows("questions").map(item)) +
     list("n", "Not tested here", rows("untested").map(item)) +
     list("n", "Earlier evidence", rows("history").map(item)) +
-    list("k", "Missing links in the builder map", notes.gaps.map(gap => `<li>${esc(gap)}</li>`));
+    list("k", "Missing code or test links", notes.gaps.map(gap => `<li>${esc(gap)}</li>`));
 }
 function mockGallery(look) {
   const gallery = document.createElement("section"), title = document.createElement("h3");
@@ -841,7 +842,8 @@ const moduleLink = module => module.url
   : `<code>${esc(module.path)}</code>`;
 const checkerEvidence = row => row.check?.receipt
   ? `<br>Independent check · ${esc(row.check.status)} · ${esc(row.check.reason)} ${checkLink(row.check)}` : "";
-const scenarioEvidence = row => Object.entries(row.scenarios || {}).map(([id, scenario]) =>
+const scenarioEvidence = (row, story) => Object.entries(row.scenarios || {})
+  .filter(([, step]) => !story || step.story === story).map(([id, scenario]) =>
   `<br>${esc(scenario.label)} <code>${esc(id)}</code> · ${esc(scenario.status)} ${checkLink(scenario)}`).join("");
 const checkOutcome = row => `<strong>${esc(cap(row.status))}</strong> · ${esc(row.reason)} ${checkLink(row)}${checkerEvidence(row)}${scenarioEvidence(row)}`;
 function repairEvidence(row) {
@@ -852,10 +854,11 @@ function repairEvidence(row) {
     ${attempts.map(ref => checkLink(row, ref)).join(" · ")}<pre>${esc(earlier.reason)}</pre>
     <span class="fixed">→ Repair → Re-walk passed</span> ${checkLink(row)}</div>`;
 }
-const exercised = row => row && ["passed", "failed"].includes(row.status);
+const exercised = row => row && ["passed", "failed", "partly evidenced"].includes(row.status);
 const cPending = proof => proof.current && data.waiting?.gate === "C";
-const cLabel = proof => proof.notes?.recommendAccept === false ? "Qualified release offer" : "Ready for your OK";
-const cRecommendation = proof => proof.notes?.recommendAccept === false
+const cLabel = proof => proof.notes?.tier === "unchecked" ? "Unchecked build" :
+  proof.notes?.recommendAccept ? "Ready for your OK" : "Qualified release offer";
+const cRecommendation = proof => proof.notes?.recommendAccept !== true
   ? "Seldon recommends resolving the outstanding release evidence before accepting." : "";
 function showProof() {
   const evidence = data.proof;
@@ -969,6 +972,8 @@ function showProof() {
   const sharedText = [...repeated].filter(([, ids]) => ids.length > 1);
   $("#nowText").textContent = reachable ? `Proof trace · build ${evidence.candidate.slice(0,8)}` : "Live status unavailable";
   $("#proofBuild").textContent = `${data.idea.label} · spec revision ${evidence.revision} · walk ${evidence.walk} · build ${evidence.candidate.slice(0,8)}${evidence.current ? "" : " · earlier build"}`;
+  const results = Object.values(checks);
+  $("#proofBuild").textContent += ` · ${results.filter(exercised).length}/${results.length} required promises tried · ${results.filter(row => row.status === "passed").length} passed`;
   if (cPending(evidence)) $("#proofBuild").textContent += ` · ${cLabel(evidence)}`;
   if (evidence.replay) $("#proofBuild").textContent += ` · Independent recheck needed · ${evidence.replay}`;
   const ratio = ({covered, total}) => `${covered}/${total}`;
@@ -976,7 +981,7 @@ function showProof() {
   $("#proofOverview").hidden = false;
   $("#proofCoverage").innerHTML = bridges.map(b => `<button type="button" class="panel ${tone(b)}" data-node="${b.id}">
     <b class="coverage-ring" style="--covered:${b.total ? b.covered / b.total * 100 : 0}%">${b.total ? Math.round(b.covered / b.total * 100) + "%" : "–"}</b>
-    <span>${b.label}<b>${ratio(b)} covered</b></span></button>`).join("");
+    <span>${b.label}<b>${ratio(b)} linked</b></span></button>`).join("");
   const entries = items => items.map(item => `<div class="proof-entry">${item}</div>`).join("");
   const fold = (items, empty) => items.length > 1
     ? `<details class="proof-fold"><summary>Show all (${items.length})</summary>${entries(items)}</details>`
@@ -989,6 +994,8 @@ function showProof() {
     ${checkEntries.length ? `<section class="panel"><h2>Required check results</h2><ul>
       ${checkEntries.map(([id, row]) => `<li><b>${esc(trace.find(p => p.promise === id)?.feature.label || row.label)}</b>
         · ${checkOutcome(row)}</li>`).join("")}</ul></section>` : ""}
+    ${evidence.gaps.length ? `<details class="panel proof-gap"><summary>Missing code or test links (${evidence.gaps.length})</summary>
+      <ul>${evidence.gaps.map(gap => `<li>${esc(gap)}</li>`).join("")}</ul></details>` : ""}
     <section class="panel proof-v" id="proof-v" aria-label="Proof trace">
     <svg class="proof-arms" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path d="M3 3 L25 98 M97 3 L75 98" fill="none" stroke="currentColor" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>
     <div class="proof-pair proof-sides"><span>Plan side — what we promised ↓</span><span></span><span>Proof side — what we proved ↑</span></div>
@@ -1002,6 +1009,7 @@ function showProof() {
         const entry = wired.get(row.promise), check = checks[row.promise], matches = rows.filter(obs => obs.promises?.includes(row.promise));
         return `<tr><td data-label="Promise">${promise(row)}</td>
           <td data-label="Actual code and tests"> ${check?.modules.map(moduleLink).join("<br>") || entry?.modules.map(esc).join("<br>") || "Module link missing"}
+          ${check?.tests.length ? `<p>Walker tests · ${check.tests.map(esc).join("<br>")}</p>` : ""}
           ${entry?.tests.length ? `<p>${entry.tests.map(esc).join("<br>")}</p>` : ""}</td>
           <td class="proof-check" data-label="Observed check">${check ? checkOutcome(check) + repairEvidence(check)
             : matches.map(test).join("<br>") || "Observation missing"}</td></tr>`;
@@ -1037,9 +1045,10 @@ function showWalkRelease(notes) {
     ${rows("questions").length ? section("n", "Owner questions", rows("questions")) : ""}
     ${section("n", "Not tested here", rows("untested"))}
     ${rows("history").length ? section("n", "Earlier evidence", rows("history")) : ""}
+    ${section("n", "Missing code or test links", notes.gaps.map(text => ({text})))}
     <a href="proof">Follow the proof</a>
     ${cPending(proof) ? `<span class="lbl">Your choice</span>
-      <div class="walk-choices"><span class="badge gold">${notes.recommendAccept === false ? "Accept anyway" : "Accept"}</span>
+      <div class="walk-choices"><span class="badge gold">${notes.recommendAccept !== true ? "Accept anyway" : "Accept"}</span>
       <span class="badge gold">Change the app</span>${notes.items.some(row => row.fixable) ? '<span class="badge gold">Fix these</span>' : ""}
       <span class="badge red">Stop</span></div>
       <p class="walk-chatnote">Answer in chat. This page only shows; it never acts.</p>` : ""}`;
@@ -1063,14 +1072,14 @@ function showWalk() {
     if (rows.length > 1 && rows.at(-1).outcome === "works" && !rows.at(-1).wrong_or_lost_result) fixed.add(id);
   }
   const awaiting = cPending(proof);
-  const resultLine = [`${walked}/${stories.length} stories walked`,
+  const resultLine = [`${walked}/${stories.length} stories tried · ${stories.filter(({story}) => story.status === "Walked").length} passed`,
     `${Object.keys(proof.defects).length} findings · ${fixed.size} fixed and rechecked`,
     awaiting ? cLabel(proof) : proof.approval || (!proof.current ? "Earlier build" : "")].filter(Boolean).join(" · ");
   let number = 0;
   const steps = proof.steps.map(step => ({
     label: step.kind === "fix" ? "Fix" : step.kind === "rewalk" ? "Re-walk" : `Walk ${++number}`,
-    mark: step.kind === "fix" ? "↻" : "✓",
-    tone: step.kind === "fix" ? "fix" : "done",
+    mark: step.kind === "fix" ? "↻" : "·",
+    tone: step.kind === "fix" ? "fix" : "",
     detail: [walkTime(step.at), "Build " + step.candidate.slice(0,8)].filter(Boolean).join(" · ")
   }));
   if (!proof.steps.some(step => step.kind === "fix")) steps.push({label: "Fix", mark: "–", detail: "No repair recorded"});
@@ -1078,9 +1087,9 @@ function showWalk() {
   steps.push({label: awaiting ? cLabel(proof) : "Your OK", mark: proof.approval ? "✓" : "C", tone: awaiting || proof.approval ? "done" : "",
     detail: [walkTime(proof.offer), proof.approval || (awaiting ? "Answer in chat" : "Waiting"),
       proof.offer ? "Build " + short : ""].filter(Boolean).join(" · ")});
-  hero.innerHTML = `<div class="walk-head"><div><div class="eyebrow">The Walk <span>walked by</span>
+  hero.innerHTML = `<div class="walk-head"><div><div class="eyebrow">Post-build QA
     <span class="role-chip checker" title="Independent walker">The Second Foundation</span></div>
-    <h1>${esc(data.idea.label)}, walked</h1><p>${esc(resultLine)}</p></div>
+    <h1>${esc(data.idea.label)}</h1><p>${esc(resultLine)}</p></div>
     <div class="walk-actions">${proof.launch ? `<form method="post" action="walk-preview/${build}"><button type="submit">Open this build</button></form>` : ""}
       ${proof.digest ? `<a href="${esc(proof.digest)}">Walk digest</a>` : ""}
       <a href="walk-build/${build}" title="Build ${esc(short)}">Download a clean copy</a></div></div>
@@ -1100,7 +1109,8 @@ function showWalk() {
       }).join("")}</span>
       <span class="disclose">Details</span></span></summary>
       <div class="step"><p class="walk-meta">Build ${esc(short)}</p><p>Story · ${esc(story.story)}</p>
-      ${checks.map(row => `<section class="walk-check"><h3>${esc(row.label)}</h3><p>${checkOutcome(row)}</p>
+      ${checks.map(row => `<section class="walk-check"><h3>${esc(row.label)}</h3><p>${Object.values(row.scenarios).some(step => step.story && step.story !== id)
+          ? scenarioEvidence(row, id) : checkOutcome(row)}</p>
         ${row.requests.length ? `<details><summary>Observed browser and API requests</summary><ul>${row.requests.map(parts =>
           `<li><code>${esc(parts.join(" "))}</code></li>`).join("")}</ul></details>` : ""}
         ${film(row.frames.filter(frame => frame.stories.includes(id)))}${repairEvidence(row)}</section>`).join("")}

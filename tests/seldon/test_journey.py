@@ -54,6 +54,7 @@ def test_fresh_lead_brownfield_keeps_project_sources_and_reaches_c(tmp_path, mon
 
 @pytest.mark.fast
 @pytest.mark.parametrize("case", ["good", "must-fix", "repeat", "step-log-retry", "unchecked",
+                                  "empty", "no-guide", "question", "field", "remainder", "one-read", "shared",
                                   "scenario-partial", "scenario-complete", "scenario-unnamed", "scenario-outside",
                                   "environment-repeat", "plan-id-repeat", "design-id-repeat",
                                   "environment-across-ids", "env-mark"])
@@ -159,6 +160,10 @@ def test_fresh_lead_day_two_keeps_prior_behavior_on_the_changed_build(tmp_path, 
                 expected = "<h1>15</h1>" if row["result"] == retained_result else "<button>Export</button>"
                 walker.record(ref, walker.scenarios(ref), observed=expected if expected in board else board,
                               expected=expected, failure="The board shows 14 in place of 15.")
+                if expected in board:
+                    reopened = (walker.product / "board.html").read_text(encoding="utf-8")
+                    walker.record(ref + "-again", walker.scenarios(ref), phase="recovery",
+                                  observed=expected if expected in reopened else reopened, expected=expected)
             return walker.save()
         if kind == "WORK":
             workspace = Path(execution["cwd"])
@@ -175,6 +180,7 @@ def test_fresh_lead_day_two_keeps_prior_behavior_on_the_changed_build(tmp_path, 
                 finding, = batch["findings"].values()
                 assert finding["reproduction"]["observed"].startswith("The board shows 14")
                 assert finding["candidate"] == builds[-1] and finding["promises"]
+            (workspace / "TRY.md").write_text("Open board.html and check the count.")
             (workspace / "board.html").write_text(
                 ("<h1>14</h1>" if len(builds) == 2 else "<h1>15</h1>")
                 + ("<button>Export</button>" if len(builds) > 1 else ""), encoding="utf-8")
@@ -3208,11 +3214,15 @@ def test_fresh_lead_first_demo_and_cumulative_repair(tmp_path, monkeypatch):
                 assert "lost after restart" in prompt and "replay.py" in prompt
             builds.append(base)
             app = ("from pathlib import Path\nimport sys\np = Path('note')\n"
-                   "if sys.argv[1]=='save': p.write_text(sys.argv[2])\n"
-                   + ("if sys.argv[1]=='read': print('lost')\n" if len(builds) == 2 else
-                      "if sys.argv[1]=='read': print(p.read_text())\n"))
+                   "args = sys.argv[1:]\n"
+                   "if args[0]=='save':\n"
+                   "    p.write_text(args[1])\n"
+                   "    args = args[2:]\n"
+                   + ("elif args == ['read']: print('lost'); sys.exit()\n" if len(builds) == 2 else "")
+                   + "if args == ['read']: print(p.read_text())\n")
             if len(builds) > 1:
-                app += "if sys.argv[1]=='share': print(p.read_text())\n"
+                app += "if args == ['share']: print(p.read_text())\n"
+            (folder / "TRY.md").write_text(recipe)
             (folder / ".gitignore").write_text("/note\n")
             (folder / "notes.py").write_text(app)
             share = [key for key, label in facts["Plan references"].items() if label == "Note arrives"]
@@ -3223,14 +3233,15 @@ def test_fresh_lead_first_demo_and_cumulative_repair(tmp_path, monkeypatch):
         walks.append(facts["Candidate"])
         assert facts["Candidate"] == gitwork.git(walker.product, "rev-parse", "HEAD")
         assert len(walker.nodes) == (1 if len(builds) == 1 else 2)
-        launch(walker.product, "save", "hello")
         replay = "findings/replay.py"
         (walker.target / replay).write_text(
             "import subprocess, sys\nsubprocess.check_call([sys.executable, 'notes.py', 'save', 'hello'])\n"
             "assert subprocess.check_output([sys.executable, 'notes.py', 'read']).strip() == b'hello'\n")
         for key, row in walker.nodes.items():
             action = "read" if row["scenario"] == demos[0] else "share"
-            walker.record(action, [key], observed=launch(walker.product, action),
+            current = launch(walker.product, "save", "hello", action)
+            walker.record(action, [key], observed=current, expected="hello", modules=["notes.py"])
+            walker.record(action + "-restart", [key], phase="recovery", observed=launch(walker.product, action),
                           expected="hello", failure="Note lost after restart", replay=replay)
         return walker.save()
 
@@ -3286,6 +3297,8 @@ def test_fresh_lead_first_demo_and_cumulative_repair(tmp_path, monkeypatch):
         checks = {r["label"]: r for r in page["proof"]["checks"].values()}
         assert checks["Note arrives"]["status"] == "unexercised"
         assert checks["Note survives"]["status"] == "failed"
+        assert {step["phase"]: step["status"] for step in checks["Note survives"]["scenarios"].values()} == {
+            "ordinary": "proven", "recovery": "failing witness"}
         assert b"check_output" in walk_page.check(run.store, checks["Note survives"]["receipt"] + "/")[1]
         assert any(r["candidate"] == walks[0] and "passed" in r["text"]
                    for r in page["releaseNotes"]["items"] if r["section"] == "history")

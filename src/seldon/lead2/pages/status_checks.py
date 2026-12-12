@@ -53,6 +53,9 @@ def project(store, run, history, notes, delivery):
         execution = executions.get(ref)
         observed = requests(output_receipt(store, execution)) if execution else []
         modules = [{"path": path, "source": "Builder code map"} for path in entry.get("modules", ())]
+        steps = row["scenarios"].values()
+        modules.extend({"path": path, "source": "Walker · " + step["receipt"]}
+                       for step in steps for path in step.get("modules", ()))
         if not modules:
             modules = [{"path": path, "source": "Served file recorded by this check",
                         "url": f"walk-check/{ref}/file/{quote(path)}"}
@@ -68,24 +71,27 @@ def project(store, run, history, notes, delivery):
             repair = {"candidate": earlier_walk["candidate"], "check": earlier["receipt"],
                       "attempts": attempts, "reason": earlier["reason"]}
         result[promise] = {**row, "reason": owner_text(row["reason"], store.cursor().scratch),
-                           "modules": modules, "requests": observed, "repair": repair,
+                           "modules": list({m["path"]: m for m in modules}.values()),
+                           "tests": sorted({path for step in steps for path in step.get("tests", ())}),
+                           "requests": observed, "repair": repair,
                            "frames": [{"artifact": frame["artifact"], "candidate": frame["candidate"],
                                        "ref": frame["ref"], "stories": frame["stories"]}
                                       for frame in frames if promise in frame.get("promises", ())]}
     return result
 
 
-def story_status(story, checks, rows):
-    outcomes = [checks.get(promise, {}).get("status") for promise in story["promises"]]
-    walked = any(status in ("passed", "failed", "partly evidenced") for status in outcomes) or any(
-        row.get("story") and row.get("outcome") in ("works", "broken") for row in rows
-    )
-    if "failed" in outcomes or any(row.get("wrong_or_lost_result") or row.get("outcome") == "broken"
-                                   for row in rows):
+def story_status(ref, story, checks, rows):
+    steps = [step for promise in story["promises"]
+             for step in checks.get(promise, {}).get("scenarios", {}).values() if step.get("story") == ref]
+    walked = any(step["receipt"] for step in steps) or any(
+        row.get("story") and row.get("outcome") in ("works", "broken") for row in rows)
+    if any(step["status"] == "failing witness" for step in steps) or any(
+            row.get("wrong_or_lost_result") or row.get("outcome") == "broken" for row in rows):
         return "Issue found", walked
     if not walked:
         return "Unexercised", False
-    if any(outcomes) and not all(status == "passed" for status in outcomes):
+    if any(step["status"] != "proven" for step in steps) or (
+            steps and set(story["promises"]) != {step["promise"] for step in steps}):
         return "Partially walked", True
     return "Walked", True
 

@@ -427,7 +427,7 @@ async function run() {
       await incoming.goto(page.url());
       const count = await page.getByRole('heading').textContent();
       assert.equal(await incoming.getByRole('heading').textContent(), count);
-      process.stdout.write(count);
+      process.stdout.write(JSON.stringify([count, await incoming.getByRole('heading').textContent()]));
     });
   } finally {
     server.closeAllConnections();
@@ -437,13 +437,16 @@ async function run() {
 run().catch(error => { console.error(error); process.exitCode = 1; });
 """, encoding="utf-8")
         shot = "findings/handoff.png"
-        seen = subprocess.check_output(["node", str(file), str(browser), str(walker.product),
-                                        str(walker.target / shot)], text=True)
+        seen, incoming = json.loads(subprocess.check_output(
+            ["node", str(file), str(browser), str(walker.product), str(walker.target / shot)], text=True))
         for ref, promise in question["facts"]["Approved plan"]["nodes"].items():
             if promise.get("result") == "See the same count":
                 walker.record("handoff", walker.scenarios(ref), observed=seen, expected="15 places",
                               failure="Handoff changed the count", replay="findings/handoff.cjs",
-                              screenshots=[shot])
+                              screenshots=[shot], modules=["index.html", "absent.js"])
+                if seen == "15 places":
+                    walker.record("incoming", walker.scenarios(ref), phase="recovery", observed=incoming,
+                                  expected="15 places", modules=["index.html"])
         return json.dumps(walker.save())
 
     with closing(Run.reopen(product, reviewed_build, None)) as run:
@@ -466,6 +469,10 @@ run().catch(error => { console.error(error); process.exitCode = 1; });
         state = tool("state", run=str(product))
         assert read_status()["releaseNotes"] == state["releaseNotes"]
         assert "field-managed-login" in state["releaseNotes"]["ownerFieldChecks"]
+        proof = read_status()["proof"]
+        assert any(m["path"] == "index.html" for row in proof["checks"].values() for m in row["modules"])
+        assert "absent.js" not in str(proof["checks"])
+        assert any("missing tests" in gap for gap in proof["gaps"])
         offer = state["waitingFor"]["ask"]
         assert "Seldon recommends resolving" in offer["proposal"]
         expected = next(line for line in offer["proposal"].splitlines() if "See the same count" in line)
@@ -485,7 +492,11 @@ require(process.argv[1])(base + 'walk', async ({page}) => {
   await page.locator('#walkView .story').filter({hasText: 'Download the count'})
     .getByText('Unexercised', {exact:true}).first().waitFor();
   await page.locator('#walkHero').getByText('Qualified release offer', {exact:true}).waitFor();
+  assert.match(await page.locator('#walkHero').innerText(), /1 passed/);
   await page.goto(base + 'proof');
+  // Redrawing created two distinct required promises per story. Only the handoff was tried.
+  await page.locator('#proofBuild').filter({hasText: '2/4 required promises tried · 2 passed'}).waitFor();
+  await page.locator('#proofView').getByText(/Missing code or test links/).first().waitFor();
   const results = page.locator('#proofView section').filter({has: page.getByRole('heading', {name: 'Required check results'})});
   await results.getByText('Passed', {exact:true}).first().waitFor();
   await results.getByText('Unexercised', {exact:true}).first().waitFor();

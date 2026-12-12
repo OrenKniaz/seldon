@@ -128,6 +128,10 @@ def journey(tmp_path, monkeypatch):
                     file, output = wanted[row["result"]]
                     observed = subprocess.check_output(["node", file], cwd=walker.product, text=True).strip()
                     walker.record(ref, walker.scenarios(ref), observed=observed, expected=output)
+                    again = subprocess.check_output(["node", file], cwd=walker.product, text=True).strip()
+                    walker.record(ref + "-again", walker.scenarios(ref), observed=again, expected=output,
+                                  phase="recovery", modules=[file],
+                                  tests=["test_board.cjs"] if file == "board.cjs" else [])
             return walker.save()
         raise AssertionError(kind)
 
@@ -159,6 +163,8 @@ def journey(tmp_path, monkeypatch):
     state = frontdoor.state(project)
     checks = list(state["releaseNotes"]["requiredPromises"].values())
     assert len(checks) == 2 and all(row["status"] == "passed" for row in checks)
+    gap, = state["releaseNotes"]["gaps"]
+    assert "missing tests" in gap and "modules" not in gap
     assert survey_count == 1
     candidate = gitwork.git(project, "rev-parse", "HEAD")
     assert gitwork.git(project, "rev-parse", f"{candidate}^") == base

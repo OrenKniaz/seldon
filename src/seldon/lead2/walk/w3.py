@@ -15,7 +15,7 @@ from seldon.shared.schema import obj
 from seldon.shared.walk_activity import WalkStalled
 
 from . import builder_proof, stalls
-from .check_results import approved_scenarios, record_results
+from .check_results import evidence_scope, record_results, step_id
 from .step_log import W3StepLog
 from .walk_record import finish_walk
 
@@ -29,7 +29,9 @@ def _text(value):
 
 
 def _ids(values):
-    return list(dict.fromkeys(value for raw in values if (value := _text(raw)))) if isinstance(values, list) else []
+    if not isinstance(values, list):
+        values = [values]
+    return list(dict.fromkeys(value for raw in values if (value := _text(raw))))
 
 
 def artifact(folder, value):
@@ -62,7 +64,7 @@ def _rows(ledger, key):
     return (row for row in rows if isinstance(row, dict)) if isinstance(rows, list) else ()
 
 
-def _context(store, graph, plan, stories, approved_ids, dispositions, last, guide, prior, workspace):
+def _context(store, graph, plan, stories, scope, dispositions, last, guide, prior, workspace):
     cursor = store.cursor()
     previous = {}
     for ref in prior.get("notes", ()):
@@ -74,7 +76,7 @@ def _context(store, graph, plan, stories, approved_ids, dispositions, last, guid
         "Approved expanded dream": store.read(cursor.vision)["answer"] if cursor.vision else {},
         "Approved plan": {"delivery": plan, "stories": stories, "nodes": graph.nodes,
                           "links": sorted(graph.links)},
-        "Approved scenario IDs": {ref: graph.nodes[ref] for ref in approved_ids},
+        "Evidence steps": scope,
         "Earlier findings (reuse the local ID if the same finding still occurs)": previous,
         "Owner and environment dispositions": dispositions,
         "Local runner": {
@@ -96,8 +98,9 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
     project = store.project
     folder = (Path(store.cursor().scratch) / "walk" / f"w3-{target}").resolve()
     folder.mkdir(parents=True, exist_ok=True)
+    paths = set(gitwork.paths(project, candidate))
     guide = next((gitwork.git(project, "show", f"{candidate}:{path}")
-                  for path in ("TRY.md", "TRY.txt", "README.md") if path in gitwork.paths(project, candidate)), "")
+                  for path in ("TRY.md", "TRY.txt", "README.md") if path in paths), "")
     if "w3" in {name.strip() for name in os.getenv("SELDON_OFF", "").split(",")}:
         with store.transaction():
             finish_walk(store, target, snapshot, last, stories, prior, request, folder, stamp,
@@ -106,11 +109,9 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
     graph = snapshot.graph
     active = {ref for row in stories.values() for ref in row["promises"]}
     required = required_proof.for_revision(store, snapshot, plan)
-    scenarios = {ref: approved_scenarios(graph, ref) for ref in sorted(required)
-                 if ref in active or last["outcome"] == "done" or request.get("qaNow")}
-    context_scope = scenarios | {ref: approved_scenarios(graph, ref) for ref in active - scenarios.keys()}
-    approved_ids = sorted({ref for labels in context_scope.values() for ref in labels}
-                          | {ref for story in stories.values() for ref in story["walks"]})
+    due = sorted(ref for ref in required
+                 if ref in active or last["outcome"] == "done" or request.get("qaNow"))
+    scope = evidence_scope(graph, stories, active.union(due))
     dispositions = (dict.fromkeys(environment.held(store, revision), "Verification is on hold.")
                     | {key: row["reason"] for key, row in loop.limits(store, revision).items()}
                     | dict.fromkeys(owner_items(store, revision, "drop"), "The owner dropped this from delivery.")
@@ -131,7 +132,7 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
                     SELDON_EVIDENCE_DIR=str(folder / "findings"),
                     SELDON_PREVIEW_RECIPE=str(folder / "preview-launch.json"))
     question = build_brief.question(KIND, obj(note=build_brief.STRING), PROMPT.read_text(encoding="utf-8"),
-                                    Candidate=candidate, **_context(store, graph, plan, stories, approved_ids,
+                                    Candidate=candidate, **_context(store, graph, plan, stories, scope,
                                                                    dispositions, last, guide, prior, workspace))
     question["execution"] = dict(walk=str(folder), product=str(workspace), candidate=candidate,
                                  runtimeEnvironment=settings)
@@ -155,9 +156,12 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
                         notes, [], guide, lean=None, tier="unchecked")
             events.event(log, "result", ledgerPresent=False, reason=reason)
             return
-        notes, frames, receipts = _publish(store, stamp, folder, ledger, graph, stories, approved_ids)
+        notes, frames, receipts, open_ids = _publish(store, stamp, folder, ledger, scope, paths)
+        if not due:
+            notes.append(store.record("lead2_release_item", dict(
+                stamp, kind="untested", stories=[], reason="No required promises were selected for this walk.")))
         proof = store.record("lead2_lean_proof", dict(
-            stamp, required=record_results(graph, scenarios, receipts, dispositions), builder=builder,
+            stamp, required=record_results(graph, due, scope, receipts, dispositions, open_ids), builder=builder,
             digest=answer.get("note", ""), ledgerPresent=True))
         finish_walk(store, target, snapshot, last, stories, prior, request, folder, stamp,
                     notes, frames, guide, lean=proof, tier="w3")
@@ -193,9 +197,16 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
     stalls.dispose(store, workspace, target)
 
 
-def _publish(store, stamp, folder, ledger, graph, stories, approved_ids):
-    notes, frames, receipts = [], [], []
-    approved_ids = set(approved_ids)
+def _publish(store, stamp, folder, ledger, scope, paths):
+    notes, frames, receipts, open_ids = [], [], [], set()
+
+    def steps(raw):
+        return [key for key in _ids(raw.get("evidenceIds")) if key in scope]
+
+    def tracked(raw, field):
+        return [path for name in _ids(raw.get(field)) if (path := Path(name).as_posix()) in paths
+                and not any(part.lower().startswith(".env") for part in Path(path).parts)]
+
     for group, field in (("positiveProofClaims", "witness"), ("findings", "replayPath")):
         failed = group == "findings"
         for raw in _rows(ledger, group):
@@ -203,23 +214,32 @@ def _publish(store, stamp, folder, ledger, graph, stories, approved_ids):
             key = _text(raw.get("id"))
             if not reason or failed and not key:
                 continue
-            ids = [ref for ref in _ids(raw.get("scenarioIds")) if ref in approved_ids]
-            promised = {p for ref in ids for p in graph.follow(ref, upstream=True)
-                        if graph.nodes[p]["kind"] == "promise"}
-            linked = sorted((set(_ids(raw.get("storyIds"))) & stories.keys()) |
-                            {ref for ref, row in stories.items() if promised.intersection(row["promises"])})
+            keys = steps(raw)
+            identities = [step_id(scope[k]) for k in keys]
+            ids = sorted({scope[key]["scenario"] for key in keys})
+            promised = sorted({scope[key]["promise"] for key in keys})
+            linked = sorted({scope[key]["story"] for key in keys if scope[key]["story"]})
             file = artifact(folder, raw.get(field))
             severity = SEVERITIES.get(_text(raw.get("severity")).casefold())
             receipt = None
             if file:
-                row = dict(stamp, scenarioIds=ids, file=file, failed=failed, reason=reason, severity=severity)
+                try:
+                    identity = (folder / file).stat().st_ino
+                except OSError:
+                    file = None
+            if file:
+                row = dict(stamp, scenarioIds=ids, evidenceIds=keys, file=file, failed=failed,
+                           steps=identities,
+                           reason=reason, severity=severity, modules=tracked(raw, "modules"),
+                           tests=tracked(raw, "tests"))
                 receipt = store.record("lead2_w3_witness", row)
-                receipts.append((receipt, row))
+                receipts.append((receipt, dict(row, identity=identity)))
             if failed:
                 expected = _text(raw.get("expected"))
                 detail = f"{reason} Expected: {expected}" if expected else reason
                 notes.append(store.record("lead2_release_item", dict(
-                    stamp, finding=f"w3:{key}", kind="rough", stories=linked, promises=sorted(promised), scenarioIds=ids,
+                    stamp, finding=f"w3:{key}", kind="rough", stories=linked, promises=promised, scenarioIds=ids,
+                    steps=identities,
                     reason=detail, outcome="broken" if receipt else "can't-test-here",
                     wrong_or_lost_result=bool(receipt and str(raw.get("mustFix")).strip().lower() == "true"),
                     reproduction=dict(receipt=receipt, file=file, expected=expected, observed=reason,
@@ -232,10 +252,19 @@ def _publish(store, stamp, folder, ledger, graph, stories, approved_ids):
             for name in screenshots:
                 if (shot := artifact(folder, name)) and shot.lower().endswith(".png"):
                     frames.append(store.record("lead2_walk_evidence", dict(
-                        stamp, kind="visual", reason=reason, stories=linked, promises=sorted(promised),
+                        stamp, kind="visual", reason=reason, stories=linked, promises=promised,
                         artifact=f"{folder.name}/{shot}", outcome="broken" if failed else "works")))
-    for raw in _rows(ledger, "ownerQuestions"):
-        if reason := _text(raw.get("question") or raw.get("reason")):
+    for group in ("notTried", "ownerQuestions"):
+        question = group == "ownerQuestions"
+        entries = ledger.get(group) or []
+        for entry in entries if isinstance(entries, list) else [entries]:
+            raw = entry if isinstance(entry, dict) else {"reason": entry}
+            keys = steps(raw)
+            open_ids.update(keys)
+            labels = [scope[key]["label"] for key in keys] or _ids(raw.get("scenarioIds"))
+            detail = _text(raw.get("question") or raw.get("reason"))
+            reason = " — ".join(filter(None, [*labels, detail])) or json.dumps(entry, ensure_ascii=False)
             notes.append(store.record("lead2_release_item", dict(
-                stamp, kind="rough", stories=[], reason=reason, ownerQuestion=True)))
-    return notes, frames, receipts
+                stamp, kind="rough" if question else "untested", ownerQuestion=question,
+                stories=sorted({scope[k]["story"] for k in keys if scope[k]["story"]}), reason=reason)))
+    return notes, frames, receipts, open_ids

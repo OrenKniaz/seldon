@@ -7,7 +7,7 @@ from . import status_checks
 from .status_walk import observed_row, walk_history, walk_sequence
 from seldon.lead2.walk.observations import observations
 from seldon.lead2.walk.walk_digest import RECORD as DIGEST_RECORD
-from seldon.lead2.walk.walk_record import release_notes, trace_gaps
+from seldon.lead2.walk.walk_record import release_notes
 
 
 def read_proof(store, spec, revision, run):
@@ -39,7 +39,7 @@ def read_proof(store, spec, revision, run):
     }
     rows = [observed_row(store, row) for row in rows.values()] if uses_current_qa(shown) else []
     for ref, story in stories.items():
-        story["status"], story["walked"] = status_checks.story_status(story, checks, [
+        story["status"], story["walked"] = status_checks.story_status(ref, story, checks, [
             row for row in rows if row["candidate"] == shown["candidate"] and row["revision"] == revision
             and (row["story"] == ref or ref in (row["stories"] or ()))
         ])
@@ -76,7 +76,7 @@ def read_proof(store, spec, revision, run):
         map=delivery["code_map"],
         fixes=delivery.get("fixes", {}),
         changed=target.get("changed", []),
-        gaps=list(trace_gaps(store, shown)),
+        gaps=notes["gaps"] if notes else [],
         rows=rows,
         replay=owner_text(recheck.get("reason", ""), store.cursor().scratch),
         defects=defects,

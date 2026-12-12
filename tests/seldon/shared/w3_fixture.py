@@ -9,21 +9,30 @@ class Walker:
         self.target = Path(question["execution"]["walk"])
         self.product = Path(question["execution"]["product"])
         self.ledger = {key: [] for key in ("findings", "positiveProofClaims", "ownerQuestions", "notTried")}
-        self.nodes = question["facts"]["Approved scenario IDs"]
-        self.links = question["facts"]["Approved plan"]["links"]
+        self.steps = question["facts"]["Evidence steps"]
+        nodes = question["facts"]["Approved plan"]["nodes"]
+        self.nodes = {step["scenario"]: nodes[step["scenario"]] for step in self.steps.values()}
 
     def scenarios(self, promise):
-        return [target for source, target in self.links if source == promise and target in self.nodes]
+        return [step["scenario"] for step in self.steps.values()
+                if step["promise"] == promise and step["phase"] == "ordinary"]
 
-    def record(self, key, scenarios, *, observed, expected, replay=None, failure=None, screenshots=()):
+    def evidence(self, scenarios, phase="ordinary"):
+        return [key for key, step in self.steps.items()
+                if step["scenario"] in scenarios and step["phase"] == phase]
+
+    def record(self, key, scenarios, *, observed, expected, replay=None, failure=None, screenshots=(),
+               phase="ordinary", modules=(), tests=()):
+        ids = self.evidence(scenarios, phase)
         artifact = f"findings/{key}.txt"
         (self.target / artifact).write_text(str(observed), encoding="utf-8")
         if observed == expected:
             self.ledger["positiveProofClaims"].append(dict(
-                scenarioIds=scenarios, claim=f"Observed {observed}.", witness=artifact, screenshots=list(screenshots)))
+                scenarioIds=scenarios, evidenceIds=ids, modules=list(modules), tests=list(tests),
+                claim=f"Observed {observed}.", witness=artifact, screenshots=list(screenshots)))
         else:
             self.ledger["findings"].append(dict(
-                id=key, scenarioIds=scenarios, symptom=failure or f"Observed {observed}.",
+                id=key, scenarioIds=scenarios, evidenceIds=ids, symptom=failure or f"Observed {observed}.",
                 expected=str(expected), severity="major", mustFix=True, replayPath=replay or artifact,
                 screenshots=list(screenshots)))
         self.save()

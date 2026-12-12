@@ -62,6 +62,11 @@ def lean_journey(tmp_path, monkeypatch, case):
                   for label, (file, _) in counts.items()],
             link=[entry for file, _ in counts.values() for entry in
                   (dict(source=story[file], targets=[file]), dict(source=file, targets=[f"walk-{file}"]))])
+        if case == "field":
+            answer["access"] = [dict(id="venue", need=env_step, supplier="Venue manager",
+                                     stand_in="Use local data.", deferred=True)]
+        if case == "shared":
+            answer["link"].append(dict(source="export", targets=["walk-board"]))
         if scenario_case:
             answer["check"] = [dict(ref="board-saved", action="Open the saved count", expected="15")]
             answer["link"].append(dict(source="board", targets=["board-saved"]))
@@ -92,7 +97,7 @@ def lean_journey(tmp_path, monkeypatch, case):
                 answer = dict(reason="Review the two features.", findings="Two features are covered.")
             elif kind == "LEAD2-REQUIRED-PROOF":
                 required[:] = [ref for ref, row in facts["Promises"].items() if row["result"] == "Current count"]
-                answer = dict(required=required)
+                answer = dict(required=[] if case == "empty" else list(facts["Promises"]) if case == "shared" else required)
             elif kind == "LEAD2-W3":
                 from shared.w3_fixture import Walker
 
@@ -107,13 +112,25 @@ def lean_journey(tmp_path, monkeypatch, case):
                 board = (walker.product / "board.txt").read_text(encoding="utf-8")
                 if case in {"scenario-unnamed", "legacy-qa", "legacy-repair"}:
                     main = []
-                if case == "scenario-partial":
-                    main.append("unapproved-scenario")
                 script = "findings/read-count.cjs"
                 (walker.target / script).write_text(
                     "console.log(require('node:fs').readFileSync('board.txt','utf8'));", encoding="utf-8")
                 walker.record("board-count", main, observed=board, expected="15", replay=script,
                               failure="The board displays 14 instead of 15.")
+                if case == "scenario-partial":
+                    walker.ledger["positiveProofClaims"][0]["evidenceIds"].append("unapproved-step")
+                if case == "shared":
+                    claim = walker.ledger["positiveProofClaims"][0]
+                    claim["evidenceIds"] = [key for key in claim["evidenceIds"]
+                                            if walker.steps[key]["promise"] == promise]
+                elif case == "one-read":
+                    claim = walker.ledger["positiveProofClaims"][0]
+                    walker.ledger["positiveProofClaims"].append(dict(
+                        claim, claim="Restarted and read 15.", evidenceIds=walker.evidence(main, "recovery")))
+                elif board == "15" and (not scenario_case or case == "scenario-complete"):
+                    walker.record("reopened", main, phase="recovery", expected="15",
+                                  observed=(walker.product / "board.txt").read_text(),
+                                  modules=["board.cjs", "imaginary.cjs"], tests=["absent.cjs"])
                 if case == "scenario-outside":
                     walker.ledger["positiveProofClaims"][0]["witness"] = str(walker.product / "board.txt")
                 if case == "scenario-complete":
@@ -123,13 +140,18 @@ def lean_journey(tmp_path, monkeypatch, case):
                     if len(builds) == 1:
                         assert not (walker.product / "export.txt").exists()
                     else:
-                        export, = [ref for ref, row in walker.nodes.items() if row["scenario"] == "Read Export readiness"]
+                        export, = walker.nodes.keys() - set(scenarios)
                         walker.record("export", [export], observed=(walker.product / "export.txt").read_text(),
                                       expected="ready")
                 if case == "repeat" and len(builds) == 4:
                     walker.record("export", [], observed=(walker.product / "export.txt").read_text(),
                                   expected="ready", replay=script, failure="The export is unavailable.")
-                walker.ledger["ownerQuestions"].append(dict(question="Should the board retain the last filter?"))
+                if case == "question":
+                    walker.ledger["ownerQuestions"].append(dict(question="Should the board retain the last filter?"))
+                if case == "remainder":
+                    walker.ledger["notTried"] = [dict(reason="Second staff login unavailable",
+                                                     evidenceIds=walker.evidence(main, "recovery")),
+                                                 "Offline export"]
                 answer = walker.save()
             elif kind == "WORK":
                 workspace = Path(execution["cwd"])
@@ -146,6 +168,8 @@ def lean_journey(tmp_path, monkeypatch, case):
                     assert "Read Current count" in prompt
                     assert ("Read Export readiness" in prompt) == (case != "good")
                     assert "Test these yourself before you return done" in prompt
+                    if case != "no-guide":
+                        (workspace / "TRY.md").write_text(recipe)
                     (workspace / "board.cjs").write_text("console.log('15');", encoding="utf-8")
                 elif case == "good":
                     assert execution["session"] == "builder-1" and "Read Export readiness" in prompt
@@ -283,13 +307,40 @@ def lean_journey(tmp_path, monkeypatch, case):
                 assert "Q observed a stale display." in offer["ask"]["proposal"]
                 assert not any(item["fixable"] for item in notes["items"] if item["section"] == "history")
             return
+        if case in {"field", "unchecked", "empty", "one-read", "remainder", "question", "no-guide", "shared"}:
+            assert notes["recommendAccept"] is False
+            assert next(o["label"] for o in offer["ask"]["groups"][0]["options"]
+                        if o["id"] == "approve") == "Accept anyway"
+        if case == "empty":
+            assert not notes["requiredPromises"] and "No required promises" in offer["ask"]["proposal"]
+            return
+        if case == "shared":
+            assert notes["requiredPromises"][required[0]]["status"] == "partly evidenced"
+            other, = [row for ref, row in notes["requiredPromises"].items() if ref != required[0]]
+            assert other["status"] == "unexercised"
+            return
         if case == "unchecked":
             assert notes["tier"] == "unchecked" and "unchecked" in offer["ask"]["proposal"]
             assert not walks and not notes.get("requiredPromises")
             return
         (key, check), = notes["requiredPromises"].items()
         assert recipe == walks[0]["facts"]["Local runner"]["startRecipe"]
-        if environment_case:
+        if case in {"one-read", "remainder"}:
+            assert check["status"] == "partly evidenced"
+            if case == "one-read":
+                assert "unexercised" in offer["ask"]["proposal"] and "Reopen the file" in offer["ask"]["proposal"]
+            else:
+                for gap in ("Second staff login unavailable", "Offline export"):
+                    assert gap in offer["ask"]["proposal"]
+                    assert any(gap in item["text"] and item["section"] == "untested" for item in notes["items"])
+        elif case == "field":
+            assert check["status"] == "passed"
+            assert env_step in offer["ask"]["proposal"] and notes["ownerFieldChecks"]
+        elif case in {"question", "no-guide"}:
+            assert check["status"] == "passed"
+            assert ("Should the board retain" if case == "question" else "setup guide") in offer["ask"]["proposal"]
+        elif environment_case:
+            assert not notes["recommendAccept"]
             assert len(builds) == 2 and not owner_questions
             (field,) = notes["ownerFieldChecks"].values()
             assert field["observable"] == environment_need
@@ -308,6 +359,8 @@ def lean_journey(tmp_path, monkeypatch, case):
             observed = {row["label"]: row["status"] for row in check["scenarios"].values()}
             assert observed == {
                 "Read Current count": "proven" if case in {"scenario-partial", "scenario-complete"} else "unexercised",
+                "Recovery · Read Current count — Reopen the file": (
+                    "proven" if case == "scenario-complete" else "unexercised"),
                 "Open the saved count": "proven" if case == "scenario-complete" else "unexercised",
             }
             assert check["status"] == {"scenario-complete": "passed", "scenario-partial": "partly evidenced"
@@ -317,7 +370,7 @@ def lean_journey(tmp_path, monkeypatch, case):
                 assert f'{row["label"]} [{ref}] · {row["status"]}' in offer["ask"]["proposal"]
         else:
             assert check["status"] == "passed" and notes["recommendAccept"]
-            assert "Should the board retain the last filter?" in offer["ask"]["proposal"]
+            assert any("Board" in gap and "missing tests" in gap for gap in notes["gaps"])
             if case == "good":
                 assert len(builds) == len(walks) == 2
             elif case == "must-fix":

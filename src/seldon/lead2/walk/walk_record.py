@@ -9,7 +9,7 @@ from seldon.lead2.common.field_access import access_fields
 from seldon.lead2.common import repeated_work as loop
 from seldon.lead2.store import SpecStore
 from seldon.lead2.store.graph import Delta
-from .check_results import required_checks, uses_current_qa
+from .check_results import required_checks, step_id, uses_current_qa
 from .observations import observation, observations, observed_reason, read_walk
 from .owner_guide import owner_text
 from .preview import launch_recipe
@@ -45,7 +45,7 @@ def finish_walk(store, target, snapshot, last, stories, prior, request, evidence
                 notes, evidence_refs, guide_text, *, lean, tier):
     fields = field_checks(last)
     files = gitwork.paths(store.project, last["candidate"])
-    guide_text = guide_text or last.get("launch_recipe") or prior.get("guide_text", "")
+    guide_text = guide_text.strip()
     if not guide_text and not any(store.read(ref)["kind"] == "documentation" for ref in notes):
         notes.append(store.record("lead2_release_item", {**stamp, "kind": "documentation",
             "reason": "A setup guide was not available to the walker.", "stories": []}))
@@ -69,7 +69,8 @@ def finish_walk(store, target, snapshot, last, stories, prior, request, evidence
         "final": last["outcome"] == "done" or bool(request.get("fieldOnly") or request.get("qaNow")),
         "stories": stories, "results": {}, "notes": notes, "evidence": evidence_refs,
         "history": list(dict.fromkeys(history)), "replays": [], "changes": changed,
-        "guide_text": guide_text, "launch": launch_recipe(evidence, files) or prior.get("launch"),
+        "guide_text": guide_text or last.get("launch_recipe", ""), "hasGuide": bool(guide_text),
+        "launch": launch_recipe(evidence, files) or prior.get("launch"),
         "leanQA": lean, "tier": tier})
     store.record("lead2_release_notes", {"walk": walk, "source": stamp["source"]})
     from . import walk_digest
@@ -91,8 +92,8 @@ def release_notes(store, run):
     limits = loop.limits(store, run["revision"])
     owner_replies = {ref for ref, _, _ in store.records("user_words")} if limits else set()
     required = required_checks(store, run)
-    proven = {ref for check in required.values() for ref, row in check["scenarios"].items()
-              if row["status"] == "proven"}
+    proven = {step_id(step) for check in required.values() for step in check["scenarios"].values()
+              if step["status"] == "proven"}
     env_fields, env_passed = environment.release(store, run["revision"])
     history = [observation(store, ref) for ref in run.get("history", ())]
     delivery = store.read(store.read(run["target"])["delivery"])
@@ -138,7 +139,7 @@ def release_notes(store, run):
                       section="history", candidate=row["candidate"], revision=row["revision"], blocked=False,
                       repair=False, fixable="scenarioIds" in row and row.get("outcome") == "broken" and row["id"] not in checks
                       and bool(set(row["stories"]) & run["stories"].keys())
-                      and not (row.get("scenarioIds") and set(row["scenarioIds"]) <= proven),
+                      and not (row.get("steps") and all(tuple(step) in proven for step in row["steps"])),
                       stories=row["stories"], observation=row["ref"])
                  for row in history if row.get("outcome") != "works" and (
                      row["id"] not in current_ids
@@ -148,12 +149,15 @@ def release_notes(store, run):
                 ownerFieldChecks={key: dict(label=key, observable=row["check"], procedure=row["why"])
                                   for key, row in checks.items()},
                 deliveryExclusions={key: row["check"] for key, row in exclusions.items()},
-                works=[], items=items, changes=run.get("changes", {}), gaps=list(trace_gaps(store, run)))
+                works=[], items=items, changes=run.get("changes", {}), recommendAccept=False,
+                gaps=list(trace_gaps(delivery, run, required)))
     if tier := run.get("tier"):
         result["tier"] = tier
     if lean:
         result.update(requiredPromises=required, builderTest=lean["builder"],
-                      recommendAccept=not (limits or env_fields or env_passed)
+                      recommendAccept=bool(required and run.get("hasGuide"))
+                      and not (limits or checks or env_passed)
+                      and not any(item["section"] in {"questions", "untested"} for item in items)
                       and not any(row.get("cannot_complete") for row in rows.values())
                       and all(row["status"] == "passed" for row in required.values())
                       and lean["builder"]["status"] != "failed"
@@ -167,13 +171,14 @@ def matches_offer(run, notes, subject):
         subject.get("walk"), subject.get("candidate"), subject["lead2_revision"], subject.get("release"))
 
 
-def trace_gaps(store, run):
-    delivery = store.read(store.read(run["target"])["delivery"])
+def trace_gaps(delivery, run, required):
     mapped = {row["promise"]: row for row in delivery["code_map"]}
-    for story in run["stories"].values():
+    for key, story in run["stories"].items():
         for promise in story["promises"]:
             entry = mapped.get(promise, {})
-            missing = [name for name in ("modules", "tests") if not entry.get(name)]
+            steps = required.get(promise, {}).get("scenarios", {}).values()
+            missing = [name for name in ("modules", "tests") if not entry.get(name)
+                       and not any(step.get("story") == key and step.get(name) for step in steps)]
             if missing:
                 yield f"{story['title']} · {promise[:8]}: missing " + ", ".join(missing) + "."
     for key, fix in delivery.get("fixes", {}).items():

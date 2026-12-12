@@ -13,29 +13,65 @@ def same_walk(row, run):
     return all(row.get(key) == run[key] for key in ("target", "candidate", "revision"))
 
 
-def record_results(graph, scenarios, receipts, dispositions):
-    """Join candidate witnesses to approved scenario IDs. A failing witness takes precedence."""
+def evidence_scope(graph, stories, promises):
+    scope = {}
+    for promise in sorted(promises):
+        owners = [key for key, story in stories.items() if promise in story["promises"]]
+        for scenario, action in approved_scenarios(graph, promise).items():
+            interruption = graph.nodes[scenario].get("interruption", "").strip()
+            for story in owners or [None]:
+                label = f"{stories[story]['title']} · {action}" if len(owners) > 1 else action
+                step = dict(story=story, promise=promise, scenario=scenario)
+                ordinary = f"e{len(scope) + 1}"
+                scope[ordinary] = dict(step, phase="ordinary", label=label)
+                if interruption:
+                    scope[f"e{len(scope) + 1}"] = dict(step, phase="recovery", after=ordinary,
+                                                       label=f"Recovery · {label} — {interruption}")
+    return scope
+
+
+def step_id(step):
+    return step["story"], step["promise"], step["scenario"], step["phase"]
+
+
+def record_results(graph, required, scope, receipts, dispositions, open_ids):
+    """Keep one witness per scoped step. A failure wins even over a disputed positive."""
     observed = {}
+    ordinary = {}
+    for _, row in receipts:
+        for key in row["evidenceIds"]:
+            if scope[key]["phase"] == "ordinary":
+                ordinary.setdefault(key, set()).add(row["identity"])
     for receipt, row in receipts:
-        for scenario in row["scenarioIds"]:
-            if scenario not in observed or row["failed"]:
-                observed[scenario] = receipt, row
+        for key in row["evidenceIds"]:
+            after = scope[key].get("after")
+            reused = after and (after not in ordinary or row["identity"] in ordinary[after])
+            if not row["failed"] and (key in observed or reused):
+                continue
+            observed[key] = dict(receipt=receipt, file=row["file"], reason=row["reason"],
+                                 severity=row["severity"], modules=row["modules"], tests=row["tests"],
+                                 status="failing witness" if row["failed"] else
+                                 "open" if key in open_ids else "proven")
+    by_promise = {promise: {} for promise in required}
+    for key, step in scope.items():
+        promise = step["promise"]
+        if promise in by_promise:
+            item = dict(step, status="unexercised", receipt=None)
+            if promise not in dispositions and step["scenario"] not in dispositions:
+                item.update(observed.get(key, {}))
+            by_promise[promise][key] = item
     results = {}
-    for promise, labels in scenarios.items():
-        coverage = {ref: dict(label=label, status="unexercised", receipt=None) for ref, label in labels.items()}
-        result = dict(label=graph.nodes[promise]["result"], status="unexercised", receipt=None, setupVerified=False,
-                      diagnostic="", severity=None, scenarios=coverage, reason=dispositions.get(promise, "No independent witness was available."))
-        if promise not in dispositions:
-            for ref in labels.keys() & observed.keys():
-                receipt, row = observed[ref]
-                coverage[ref].update(status="failing witness" if row["failed"] else "proven", receipt=receipt)
-            seen = [observed[ref] for ref in labels if coverage[ref]["receipt"]]
-            if seen:
-                receipt, row = next((item for item in seen if item[1]["failed"]), seen[0])
-                status = "failed" if row["failed"] else "proven" if len(seen) == len(labels) else "partly evidenced"
-                result.update(status=status, receipt=receipt, reason=row["reason"],
-                              file=row["file"], severity=row["severity"])
-        results[promise] = result
+    for promise, coverage in by_promise.items():
+        seen = [item for item in coverage.values() if item["receipt"]]
+        failure = next((item for item in seen if item["status"] == "failing witness"), None)
+        best = failure or (seen[0] if seen else {})
+        status = ("failed" if failure else "unexercised" if not seen else
+                  "proven" if all(item["status"] == "proven" for item in coverage.values())
+                  else "partly evidenced")
+        results[promise] = dict(label=graph.nodes[promise]["result"], status=status, scenarios=coverage,
+                                receipt=best.get("receipt"), severity=best.get("severity"), diagnostic="",
+                                reason=best.get("reason") or dispositions.get(promise)
+                                or "No independent witness was available.")
     return results
 
 
@@ -54,20 +90,13 @@ def required_checks(store, run):
 
 def _release_check(store, run, row):
     coverage = row["scenarios"]
-    row = dict(row)
-    if not (ref := row["receipt"]):
+    if not row["receipt"]:
         return row
-    execution = store.read(ref)
-    if not same_walk(execution, run):
-        return dict(row, receipt=None, status="unexercised", setupVerified=False, diagnostic="",
-                    scenarios={ref: dict(item, status="unexercised", receipt=None) for ref, item in coverage.items()},
-                    reason="No matching check receipt on this build.")
-    row["file"] = execution["file"]
-    if row["status"] == "failed":
-        row["reason"] = row["diagnostic"] or row["reason"]
-    if row["status"] == "proven":
-        if coverage and all(item["status"] == "proven" for item in coverage.values()):
-            row["status"] = "passed"
-        else:
-            row.update(status="partly evidenced", reason="Scoped evidence. " + row["reason"])
-    return row
+    if any("phase" not in item or item["receipt"] and not same_walk(store.read(item["receipt"]), run)
+           for item in coverage.values()):
+        return dict(row, receipt=None, status="unexercised",
+                    scenarios={key: dict(label=item["label"], status="unexercised", receipt=None)
+                               for key, item in coverage.items()},
+                    reason="No matching phase evidence on this build.")
+    status = "passed" if row["status"] == "proven" and coverage else row["status"]
+    return dict(row, status=status, file=store.read(row["receipt"])["file"])
