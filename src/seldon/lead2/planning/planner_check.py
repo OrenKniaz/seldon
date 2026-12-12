@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 from seldon.shared.answers import Mismatch
+from seldon.shared.questions import decode
 from . import align_expansion, align_questions, dream_map, review_options
 from seldon.lead2.store.contracts import normalise_edits, typed_reply
 from seldon.lead2.store.graph import Graph, edited
@@ -102,9 +103,17 @@ def people_merges(graph, answer, references):
     return merges, errors
 
 
+def planning_reply(draft, schema):
+    reply = typed_reply(draft, schema)
+    answer = reply["answer"]
+    if isinstance(answer, dict) and "pick" in answer and answer["pick"] is None:
+        answer["pick"] = {"id": "", "reason": ""}
+    return reply
+
+
 def check(draft, question):
     schema = question["schema"]
-    reply = typed_reply(draft, schema)
+    reply = planning_reply(draft, schema)
     if errors := validation_errors(reply, schema, "draft"):
         return errors
     if not (snapshot := question.get("renderContext", {}).get("answerCheck")):
@@ -146,7 +155,7 @@ def local_instruction(folder):
 
 def main(file, question_file):
     try:
-        draft = json.loads(Path(file).read_text(encoding="utf-8-sig"))
+        draft = decode(Path(file).read_text(encoding="utf-8-sig"))
         question = json.loads(Path(question_file).read_text(encoding="utf-8-sig"))
         issues = check(draft, question)
     except (OSError, ValueError, TypeError, KeyError) as error:

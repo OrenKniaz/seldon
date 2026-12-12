@@ -1,11 +1,12 @@
 """C1/C23: route the fresh Lead planning step and ask the next planning question."""
 
+from dataclasses import replace
 from functools import partial
 
 from seldon.shared import inference, owner_cards
 from seldon.shared.answers import ConsumptionFailure
 from seldon.shared.decisions import Waiting
-from .planner_check import check_context
+from .planner_check import check_context, planning_reply
 from seldon.shared.processes import reconcile_call
 from seldon.shared.questions import AnswerRejected
 from seldon.shared.schema import obj
@@ -13,7 +14,6 @@ from seldon.shared.states import TERMINAL
 from seldon.lead2.common import chat
 from seldon.lead2.common import repeated_work as loop
 from . import align_expansion, align_prompts, alignment, brownfield, correction, planning_review, prompts, release_change
-from seldon.lead2.store.contracts import typed_reply
 from seldon.lead2.store.graph import review_issues
 from .planning_answers import _answer
 from .planning_edits import _add_words, _propose
@@ -119,6 +119,7 @@ def _plan(store, spec, provider, cursor):
             facts["Previously focused findings by ID"] = previous
             if direction := planning_review.direction(store):
                 facts["Owner direction"] = direction
+    look = None
     if change:
         facts.update(release_change.facts(store, change, refs, requested))
         refs |= {ref: ref for ref in refs.values()}
@@ -133,9 +134,12 @@ def _plan(store, spec, provider, cursor):
                                 nodes=snapshot.graph.nodes, references=refs,
                                 align_phase=phase,
                                 **{k: v for k, v in facts.items() if v})
+    if look and look["choice"] == "choose":
+        question["schema"] = obj(answer=obj(reason=prompts.TEXT, pick=prompts.PICK))
+        question["prompt"] = "Choose one of the shown looks by ID and explain why in pick."
     if existing is not None:
         question["facts"]["Owner's words"] = initial["words"]
-        question["facts"].update(brownfield.planning_facts(store, existing))
+        brownfield.attach_sources(store, existing, question)
         question["prompt"] += "\n" + (align_prompts.BROWNFIELD if kind == "LEAD2-ALIGN" else (
             "The verbatim existing project documents are the macro input. Treat the planner's reading "
             "as context. Apply the owner's explicit corrections and choices. Propose additions and changes "
@@ -144,10 +148,9 @@ def _plan(store, spec, provider, cursor):
         ))
         if kind == "LEAD2-ALIGN":
             question["renderContext"]["brownfieldDirection"] = True
-    cycle = correction.scope(cursor)
-    if correction.prepare(store, snapshot.revision, cycle) is True:
-        return
-    issues = correction.pending(store, cycle)
+    cycle = correction.scope(store)
+    pending = correction.prepare(store, snapshot.revision, cycle)
+    issues = pending.get("issues")
     if issues:
         for _, _, row in store.records("lead2_correction_direction"):
             if row["scope"] == cycle:
@@ -163,13 +166,21 @@ def _plan(store, spec, provider, cursor):
 
     def accept(source, answer):
         consume(source, answer)
-        correction.accepted(store, cycle, source, answer, correction.pending(store, cycle))
+        correction.accepted(store, cycle, source)
+        if store.cursor().failure:
+            store.cursor(replace(store.cursor(), failure=""))
 
-    def repair(original, reason, draft, attempt, field):
+    def repair(failure, rejected=None):
+        draft, field = failure["answer"], failure["field"]
+        reason, attempt = failure["reason"], failure["attempt"]
+        if rejected:
+            correction.failed(store, cycle, attempt, field, reason, draft, rejected)
+        outstanding = correction.prepare(store, snapshot.revision, cycle)
         if field == "screens":
-            return repair_screens(original, reason, draft)
-        request, apply = correction.question(store, snapshot.revision, cycle, original, reason, draft,
-                                             attempt, field, track=field != "topics")
+            return repair_screens(question, reason, draft)
+        request, apply = correction.question(store, cycle, question, reason, draft, outstanding["issues"])
+        if not rejected:
+            request["facts"]["Current proposal"] = proposal
         if field == "topics":
             rows = align_expansion.proposals(draft, align)
             ids = align_expansion.known_ideas(align) | {row["id"]: row["id"] for row in rows if row["id"]}
@@ -182,8 +193,8 @@ def _plan(store, spec, provider, cursor):
             store,
             provider,
             question,
-            normalise=typed_reply,
-            repair=repair, retry_fields=("topics", "screens"),
+            normalise=planning_reply,
+            repair=repair, rejected=pending.get("draft"),
             consume=accept,
         )
     except (AnswerRejected, ConsumptionFailure) as error:
@@ -194,9 +205,8 @@ def _plan(store, spec, provider, cursor):
         )
         store.record("lead2_unusable_answer", {"reason": reason})
         attempt = store.records("attempt")[-1][0]
-        failure = next((row for _, _, row in reversed(store.records("consumption_failure"))
-                        if row["attempt"] == attempt), {})
-        correction.failed(store, cycle, attempt, failure.get("field", "schema"), reason, failure.get("answer") or {})
+        field = "schema" if isinstance(error, AnswerRejected) else getattr(error.__cause__, "field", "answer")
+        correction.failed(store, cycle, attempt, field, reason, {})
         correction.prepare(store, snapshot.revision, cycle)
         if isinstance(error, AnswerRejected):
             raise UnusableAnswer(f"Planning paused. {reason}") from error

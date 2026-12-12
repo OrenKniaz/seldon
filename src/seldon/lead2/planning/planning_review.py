@@ -8,21 +8,18 @@ from seldon.shared.states import advance
 
 
 def focused_findings(store):
-    rounds = []
-    for _, _, row in reversed(store.records("transition")):
-        if row["event"] == "planned" and row["next"] == "L2-REVIEW":
-            break
-        if row["input"] == "L2-REVIEW" and row["event"] == "focus":
-            rounds.append(row["cause"])
-    findings, previous = {}, None
-    for source in reversed(rounds):
-        answer = store.read(source).get("answer", {})
-        if issue := answer.get("unresolved_issue"):
-            key = previous if answer.get("same_as_previous") and previous else answer.get("finding_id") or source
-            findings.pop(key, None)
-            findings[key] = issue
-            previous = key
-    return dict(reversed(findings.items()))
+    review = store.cursor().review
+    if not review:
+        return {}
+    answer = store.read(review)["answer"]
+    issue = answer.get("unresolved_issue", "").strip()
+    if not issue:
+        return {}
+    # One verdict has one focus. Read its recorded binding, including after an owner offer.
+    for _, _, row in reversed(store.records(loop.ATTEMPT)):
+        if row["source"] == review:
+            return {key: issue for key, item in row["items"].items() if item["still_open"]}
+    return {answer.get("finding_id", "").strip() or review: issue}
 
 
 def scope(store):
@@ -51,22 +48,24 @@ def _finish_review(store, revision, answer_ref, groups=(), *, source=None):
     answer = store.read(answer_ref)["answer"]
     cursor = store.cursor()
     previous = focused_findings(store)
-    key = answer.get("finding_id", "").strip()
-    if answer.get("same_as_previous") and previous:
-        key = next(iter(previous))
     issue = answer.get("unresolved_issue", "").strip()
+    key = answer.get("finding_id", "").strip()
+    verified = previous.keys() & answer.get("verified", ())
+    if previous and (answer.get("same_as_previous") or not verified):
+        # A new label does not discharge the pending focus. The reviewer judges resolution.
+        key = next(iter(previous))
+    if issue and not key:
+        key = answer_ref
     repeated = key in previous
     fields = access_fields(store.read(cursor.leadPlan) if cursor.leadPlan else {})
     deferred = fields.get(key, {}).get("deferred")
     cycle = scope(store)
     if not source:
-        open_issues = {key: issue} if key and issue and not deferred else {}
-        key_for_decline = {key} if key and not deferred else set()
-        assigned = set(list(previous)[:1]) | open_issues.keys() | key_for_decline
+        open_issues = {key: issue} if issue and not deferred else {}
+        assigned = previous.keys() | open_issues.keys()
         loop.record(store, cycle, answer_ref, assigned, answer, tried=answer["findings"],
-                    failed={**{k: previous[k] for k in assigned & previous.keys()}, **open_issues})
-        loop.round_result(store, cycle, "review", answer_ref, assigned,
-                          set(answer.get("verified", ())) & previous.keys() - open_issues.keys())
+                    failed=open_issues, count_withheld=True)
+        loop.round_result(store, cycle, "review", answer_ref, assigned, verified - open_issues.keys())
     limits = loop.limits(store, cycle)
     offered = {group["id"] for group in groups}
     if key in limits:
@@ -104,19 +103,18 @@ def _finish_review(store, revision, answer_ref, groups=(), *, source=None):
             finding=key,
         )
         return
-    if issue and not deferred and not source and key not in limits:
+    if issue and not deferred and not source:
         counts = loop.exhausted_counts(store, cycle, [key])
-        if key in counts:
+        if key in counts or key in limits:
             request = loop.offer(store, revision, cycle, {key: issue},
                                  "How should we handle this unresolved review finding?", review=answer_ref)
             if request:
-                rule_hits.hit(store, "review-attempts", key, counts[key], "ask-owner", answer_ref, request=request)
+                count = len(loop.history(store, cycle, [key])[key])
+                rule_hits.hit(store, "review-attempts", key, count, "ask-owner", answer_ref, request=request)
             store.cursor(review_cursor(store, answer_ref))
             return
-        if key:
-            advance(store, "focus", answer_ref, review=answer_ref, requestedChange=None)
-            return
-        store.record("lead2_planning_note", {"id": key or answer_ref, "reason": issue, "review": answer_ref})
+        advance(store, "focus", answer_ref, review=answer_ref, requestedChange=None)
+        return
     for key, limit in limits.items():
         reason = " ".join(filter(None, (limit["reason"], limit["owner_need"])))
         store.record("lead2_planning_note", {"id": key, "reason": reason, "review": answer_ref,

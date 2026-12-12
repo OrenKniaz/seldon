@@ -147,14 +147,22 @@ def resolve_look(store, cursor, revision, source, answer, screens, answer_ref=No
         return True
     if look := _look_reply(store):
         row = _picked_mock(answer, look["mocks"])
-        if not (
-            look["choice"] == "choose"
-            and row
-            and _approve_look(
-                store, revision, look["approval"], row["file"], row["label"], answer["pick"]["reason"].strip(), row.get("screen_files", ())
-            )
+        if look["choice"] == "choose" and row and _approve_look(
+            store, revision, look["approval"], row["file"], row["label"],
+            answer["pick"]["reason"].strip(), row.get("screen_files", ())
         ):
-            advance(store, "revise", look["ref"])
-            rule_hits.hit(store, "mock-choice-unavailable", look["ref"], 1, "redraw-mockups", source)
+            return True
+        original = store.read(store.read(look["approval"])["request"])
+        options = chat.options(*((item["id"], item["label"], item["means"])
+                                 for item in desktop.shown_mocks(cursor.scratch, original)
+                                 if not item["screen_missing"]))
+        if not options:
+            options = chat.options(("redraw", "Redraw the looks", "Make a new set of previews."))
+        request = chat.request(
+            store, "Mockups", revision, [chat.group("mockup", "Which look should we build?", options)],
+            proposal="I couldn't apply that choice. Pick a saved look or use Other to describe a change.",
+            summary="The look is still open.", **{key: value for key, value in original["subject"].items()
+                                                if key.startswith("mock_")})
+        rule_hits.hit(store, "mock-choice-unavailable", look["ref"], 1, "ask-owner", source, request=request)
         return True
     return False

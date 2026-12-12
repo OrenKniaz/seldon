@@ -12,13 +12,10 @@ from .schema import obj
 
 
 def correct(store, source, answer, errors):
-    """Return mechanical errors once, retaining the model's explanation and unchecked evidence."""
-    attempt = store.read(source)["attempt"]
-    if errors and "correction_note" not in answer and any(
-        row["attempt"] == attempt for _, _, row in store.records("call_session")
-    ):
+    """Only a structurally usable draft can become a proposal."""
+    if errors:
         raise Mismatch("answer", "\n".join(dict.fromkeys(errors)))
-    if errors or "correction_note" in answer:
+    if "correction_note" in answer:
         store.record("lead2_correction", {"answer": source, "remaining": errors,
                                           "note": answer.get("correction_note", "")})
 
@@ -51,7 +48,7 @@ def completed_call(store, after, kind, candidate):
 
 def call(store, provider, question, check=lambda answer: None, retries=2, binding=None,
          consume=lambda source, answer: None, field="answer", retained=None, normalise=None, completed=None,
-         repair=None, retry_fields=()):
+         repair=None, rejected=None):
     kickoff = store.read(store.cursor().kickoff)
     setup = kickoff["setup"]
     from .model_settings import effective
@@ -197,17 +194,25 @@ def call(store, provider, question, check=lambda answer: None, retries=2, bindin
         return ref
 
     original, correction, apply_patch = question, None, None
+    if rejected:
+        question, apply_patch = repair(store.read(rejected))
+    if repair:
+        retries = 0  # Planning owns recovery across turns, including schema errors.
+    elif copilot:
+        retries = 1
+    elif normalise:
+        retries = 0
     while True:
         if retained:
             body = store.read(retained)
             attempt, answer = body.get("attempt"), body["answer"]
         else:
-            answer = questions.ask(invoke, question, recorded,
-                                   retries=1 if copilot else 0 if normalise else retries,
+            answer = questions.ask(invoke, question, recorded, retries=retries,
                                    normalise=normalise, correct_schema=copilot)
         try:
             if apply_patch:
                 answer = apply_patch(answer)
+                apply_patch = None
             # Only answer-to-record work belongs here; provider calls and execution stay outside.
             # Roll back partial records so an exact correction never applies an answer twice.
             with store.transaction():
@@ -229,8 +234,9 @@ def call(store, provider, question, check=lambda answer: None, retries=2, bindin
                 + (str(error) if isinstance(error, ValueError) else
                    f"unexpected {type(error).__name__} while turning this field into records. "
                    "Send this field using the supplied handles and facts; if it repeats, pause for a Seldon fix."))
-            exact = (fresh and isinstance(error, Mismatch) and correction is None
-                     and (session or failed_field in retry_fields))
+            # An unbound operation needs fresh context against the retained draft.
+            exact = (fresh and isinstance(error, Mismatch) and apply_patch is None
+                     and (repair or session and correction is None))
             disabled = {name.strip() for name in os.getenv("SELDON_OFF", "").split(",")}
             fallback = normalise is None and correction is None and not walk and "answerRepair" not in disabled
             with store.transaction():
@@ -242,7 +248,7 @@ def call(store, provider, question, check=lambda answer: None, retries=2, bindin
             if exact:
                 correction, retained = reason, None
                 if repair:
-                    question, apply_patch = repair(original, reason, answer, attempt, failed_field)
+                    question, apply_patch = repair(store.read(failed), failed)
                     continue
                 schema = original["schema"]
                 flat = original["renderContext"].get("flatAnswer")

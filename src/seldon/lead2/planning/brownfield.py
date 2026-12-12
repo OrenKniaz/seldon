@@ -1,6 +1,6 @@
 """C24: pin the original project sources and keep the planner's reading alongside them."""
 
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 
 from seldon.lead2.build import build_brief
 from seldon.shared import gitwork, inference
@@ -76,9 +76,25 @@ def alignment(record):
     ))
 
 
-def planning_facts(store, record):
-    documents = {
-        path: {"blob": oid, "content": gitwork.git(store.project, "cat-file", "blob", oid, binary=True).decode("utf-8")}
-        for path, oid in record["sources"].items()
-    }
-    return {SOURCES: documents, READING: reading(record)}
+def attach_sources(store, record, question):
+    """Show originals at intake. Later turns can read the same blobs without a shell."""
+    cursor = store.cursor()
+    root = Path(cursor.scratch) / "planning-sources"
+    documents = {}
+    for path, oid in record["sources"].items():
+        file = root / f"{oid}.txt"
+        if not file.is_file():
+            root.mkdir(exist_ok=True)
+            data = gitwork.git(store.project, "cat-file", "blob", oid, binary=True)
+            staged = file.with_suffix(".tmp")
+            staged.write_bytes(data)
+            staged.replace(file)
+        row = {"blob": oid}
+        # Inline a short source when that costs less than carrying its file address.
+        if not cursor.vision or file.stat().st_size <= len(str(file).encode("utf-8")):
+            row["content"] = file.read_bytes().decode("utf-8")
+        else:
+            row["read_only_file"] = str(file)
+            question["execution"]["inspectProject"] = str(root)
+        documents[path] = row
+    question["facts"].update({SOURCES: documents, READING: reading(record)})

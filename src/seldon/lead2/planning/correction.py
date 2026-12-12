@@ -1,98 +1,76 @@
 """C4/C10: apply a planner's correction to its rejected draft by record ID."""
 
 from collections import Counter, defaultdict
+from dataclasses import replace
 
-from seldon.lead2.common import chat, repeated_work as loop
+from seldon.lead2.common import repeated_work as loop
 from seldon.lead2.store.contracts import TITLE
 from seldon.shared import rule_hits
 from seldon.shared.answers import Mismatch
 from seldon.shared.decisions import Waiting
 from seldon.shared.schema import array, choice, obj
-from seldon.shared.states import advance
 
 PENDING = "lead2_correction_open"
 
 
-def scope(cursor):
-    return f"correction:{cursor.state}:{cursor.requestedChange or cursor.A or cursor.kickoff}"
+def scope(store):
+    # One planning turn can span several calls and owner directions.
+    return f"correction:{store.records('transition')[-1][0]}"
 
 
 def pending(store, cycle):
-    return next((row["issues"] for _, _, row in reversed(store.records(PENDING)) if row["scope"] == cycle), {})
+    return next((row for _, _, row in reversed(store.records(PENDING)) if row["scope"] == cycle), {})
 
 
 def prepare(store, revision, cycle):
-    issues = pending(store, cycle)
-    if issues and issues.keys() <= loop.limits(store, cycle).keys():
-        return _park(store, cycle, issues)
-    waiting = loop.exhausted_counts(store, cycle, issues)
-    if waiting:
-        with store.transaction():
-            cursor = store.cursor()
-            recent = [row for _, _, row in store.records(loop.ROUND)
-                      if row["scope"] == cycle and row["phase"] == "correction"][-loop.ROUTE_AFTER:]
-            history_ids = {key for row in recent for key in row["ids"]}
-            request = loop.offer(store, revision, cycle, {key: issues[key] for key in waiting},
-                                 "How should we handle these unresolved plan corrections?",
-                                 can_report=bool(cursor.leadPlan and not cursor.requestedChange), history_ids=history_ids)
-            if request:
-                cause = store.records(PENDING)[-1][0]
-                for key, count in waiting.items():
-                    rule_hits.hit(store, "planning-correction-attempts", key, count, "ask-owner", cause,
-                                  request=request)
-        raise Waiting()
-    return issues
+    outstanding = pending(store, cycle)
+    issues = outstanding.get("issues", {})
+    waiting = loop.exhausted_counts(store, cycle, issues) if issues else {}
+    if not waiting:
+        return outstanding
+    with store.transaction():
+        request = loop.offer(store, revision, cycle, issues,
+                             "How should we handle these unresolved plan corrections?", can_report=False)
+        if request:
+            store.cursor(replace(store.cursor(), failure=""))
+            cause = store.records(PENDING)[-1][0]
+            for key, count in waiting.items():
+                rule_hits.hit(store, "planning-correction-attempts", key, count, "ask-owner", cause,
+                              request=request)
+    raise Waiting()
 
 
-def failed(store, cycle, attempt, field, reason, answer):
-    if any(row["source"] == attempt for _, _, row in store.records(loop.ATTEMPT)):
-        return
-    issue = {f"draft:{field}": reason}
+def failed(store, cycle, attempt, field, reason, answer, draft=None):
+    previous = pending(store, cycle)
+    # A bad patch still owes the original repair, even if its error is in a different field.
+    key = f"draft:{field}"
+    if previous.get("draft"):
+        draft = draft or previous["draft"]
+        if key not in previous["issues"]:
+            reason = f"{key} · {reason}"
+            key = next(iter(previous["issues"]))
+    issue = {key: reason}
     attempted = answer.get("correction_note") or answer.get("reason") or "Returned a draft."
-    loop.record(store, cycle, attempt, issue, answer, tried=attempted, failed=issue)
-    loop.round_result(store, cycle, "correction", attempt, issue, [])
-    store.record(PENDING, {"scope": cycle, "issues": issue})
+    with store.transaction():
+        loop.record(store, cycle, attempt, issue, answer, tried=attempted, failed=issue, count_withheld=True)
+        loop.round_result(store, cycle, "correction", attempt, issue, [])
+        store.record(PENDING, {"scope": cycle, "issues": issue, "draft": draft})
 
 
-def accepted(store, cycle, source, answer, issues):
-    if not issues:
-        return
-    loop.record(store, cycle, source, issues, answer,
-                tried=answer.get("correction_note") or answer.get("reason") or "Revised the draft.", failed=issues)
-    loop.round_result(store, cycle, "correction", source, issues, issues.keys() - loop.limits(store, cycle).keys())
-    _notes(store, cycle, store.cursor().review or source)
-    store.record(PENDING, {"scope": cycle, "issues": {}})
-
-
-def _notes(store, cycle, review):
-    for key, row in loop.limits(store, cycle).items():
-        reason = " ".join(filter(None, (row["reason"], row["owner_need"])))
-        store.record("lead2_planning_note", {"id": key, "reason": reason, "review": review,
-                                             "environment_bound": row["environment_bound"], "limited": True,
-                                             "correction": True})
-
-
-def _park(store, cycle, issues):
-    cursor = store.cursor()
-    if cursor.leadPlan and not cursor.requestedChange and cursor.state in {"L2-SPEC", "L2-REVIEW"}:
-        ref = store.record(PENDING, {"scope": cycle, "issues": {}})
-        _notes(store, cycle, cursor.review or ref)
-        if cursor.state == "L2-REVIEW":
-            advance(store, "reviewed", ref, review=cursor.review or ref)
-        else:
-            advance(store, "planned", ref, review=None)
-        return True
-    chat.pause_run(store, "Planning needs a usable draft before B. " + " ".join(issues.values()))
+def accepted(store, cycle, source):
+    if issues := pending(store, cycle).get("issues"):
+        loop.round_result(store, cycle, "correction", source, issues, issues)
+        store.record(PENDING, {"scope": cycle, "issues": {}})
 
 
 def reply(store, spec, user, ref, item):
     def apply(choice, words, raw, subject):
-        cycle = subject["loop_scope"]
         if choice == "report":
-            loop.defer(store, cycle, raw, subject["loop_issues"])
+            # Keep the unresolved draft, never substitute it for a usable plan or review.
+            store.cursor(replace(store.cursor(), failure="Resume to retry the unresolved draft."))
         elif words:
-            store.record("lead2_correction_direction", {"scope": cycle, "words": words})
-    return loop.reply(store, spec, user, ref, item, apply)
+            store.record("lead2_correction_direction", {"scope": subject["loop_scope"], "words": words})
+    return loop.reply(store, spec, user, ref, item, apply, retry_on_resume=True)
 
 
 def _addresses(draft) -> dict[str, dict[str, int | None]]:
@@ -112,11 +90,7 @@ def _addresses(draft) -> dict[str, dict[str, int | None]]:
     return addresses
 
 
-def question(store, revision, cycle, original, reason, draft, attempt, field, *, track=True):
-    issues = {}
-    if track:
-        failed(store, cycle, attempt, field, reason, draft)
-        issues = prepare(store, revision, cycle)
+def question(store, cycle, original, reason, draft, issues):
     addresses = _addresses(draft)
     fields = original["schema"]["properties"]["answer"]["properties"]
     operations = []
@@ -138,6 +112,11 @@ def question(store, revision, cycle, original, reason, draft, attempt, field, *,
         "explain in correction_note. Otherwise leave correction_note empty."
     )
     facts = {"Owner's words": "", "Rejected draft addresses": shown}
+    links = {ref: row for field, handles in shown.items() if isinstance(draft[field], list)
+             for ref, row in zip(handles, draft[field], strict=True)
+             if isinstance(row, dict) and "targets" in row}
+    if links:
+        facts["Draft links"] = links
     if direction := original["facts"].get("Owner correction direction"):
         facts["Owner correction direction"] = direction
     prompt, facts = loop.brief(store, cycle, issues, prompt, facts)

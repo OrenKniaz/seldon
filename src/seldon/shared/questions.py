@@ -15,17 +15,16 @@ class AnswerRejected(ValueError):
         super().__init__(message)
         self.answer = answer
 
-def _decode(text):
-    """One JSON reply. A stray closing bracket or fence after a complete object is noise, not a second answer."""
-    try:
-        return json.loads(text)
-    except json.JSONDecodeError as error:
-        if not error.msg.startswith("Extra data"):
-            raise
-        value, end = json.JSONDecoder().raw_decode(text.lstrip())
-        if text.lstrip()[end:].strip(" \t\r\n}]`"):
-            raise
-        return value
+def decode(text):
+    """Keep one complete JSON value, allowing a fence or redundant trailing closers."""
+    text = text.lstrip()
+    first, _, rest = text.partition("\n")
+    if first.strip() in {"```json", "```"}:
+        text = rest.lstrip()
+    value, end = json.JSONDecoder().raw_decode(text)
+    if text[end:].strip(" \t\r\n}]`"):
+        raise json.JSONDecodeError("Extra data", text, end)
+    return value
 
 
 def ask(provider, question, record, retries=2, normalise=None, *, correct_schema=False):
@@ -33,21 +32,16 @@ def ask(provider, question, record, retries=2, normalise=None, *, correct_schema
     rejected = []
     for attempt in range(retries + 1):
         raw = provider(question)
-        raw_body = raw
-        if correct_schema:
-            lines = raw.strip().splitlines()
-            if len(lines) >= 3 and lines[0] in {"```json", "```"} and lines[-1] == "```":
-                raw_body = "\n".join(lines[1:-1])
         errors = []
         answer = None
         try:
             flat = question.get("renderContext", {}).get("flatAnswer")
             try:
-                decoded = _decode(raw_body)
+                decoded = decode(raw)
             except ValueError:
                 if not flat or normalise is None:
                     raise
-                decoded = raw_body
+                decoded = raw
             if normalise:
                 decoded = normalise(decoded, question["schema"])
             changes = render_constraint_values(decoded) if original["kind"] == "ALIGN" else []
