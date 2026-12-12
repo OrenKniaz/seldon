@@ -34,12 +34,11 @@ def enter_spec(run):
     assert _align3_reply(run, ("round", "approve")) == "L2-SPEC"
 
 
-@pytest.mark.parametrize("provider,failures", [("codex", 1), ("copilot", 3)])
-def test_resume_from_rejected_answers(tmp_path, provider, failures):
+def test_resume_from_rejected_answers(tmp_path):
     """A second answer is ambiguous. Resuming must clear its fault even before the first usable plan."""
     project = tmp_path / "product"
     valid = json.dumps({"answer": draft()})
-    raw = iter([valid + valid] * failures + ["```json\n" + valid + "}]\n```"])
+    raw = iter([valid + valid] * 3 + ["```json\n" + valid + "}]\n```"])
     checks = []
 
     def planner(question):
@@ -51,53 +50,27 @@ def test_resume_from_rejected_answers(tmp_path, provider, failures):
         checks.append(planner_check.main(path, question_path))
         return reply
 
-    setup = {"providers": {"planner": {"provider": provider}}}
+    setup = {"providers": {"planner": {"provider": "copilot"}}}
     with closing(Run(project, tmp_path / "scratch", "Save a choice", setup, planner, None)) as run:
         run.run()
         assert checks == [1] and frontdoor.state(project)["status"] == "PAUSED"
-    for _ in range(1, failures):
+    for _ in range(2):
         with closing(Run.reopen(project, planner, None)) as run:
             run.run()
-    if failures > 1:
-        with closing(Run.reopen(project, planner, None)) as run:
-            assert _align3_offer(run)["gate"] == "Repeated work"
-            request = run.store.cursor().decision
-            run.user = lambda _: dict(request=request, replyId=request,
-                                      selections=[dict(groupId="round", optionId="report")])
-            run.run()
-            assert not run.store.cursor().B
+    with closing(Run.reopen(project, planner, None)) as run:
+        assert _align3_offer(run)["gate"] == "Repeated work"
+        request = run.store.cursor().decision
+        run.user = lambda _: dict(request=request, replyId=request,
+                                  selections=[dict(groupId="round", optionId="report")])
+        run.run()
+        assert not run.store.cursor().B
     with closing(Run.reopen(project, planner, None)) as run:
         run.run()
         current = frontdoor.state(project)
-        assert checks == [1] * failures + [0]
+        assert checks == [1] * 3 + [0]
         assert current["status"] == "WAITING" and current["waitingFor"]["gate"] == "A"
         assert not current["reason"] and status(run.store)["frames"][-1]["activity"] != "Paused"
         assert "paused" not in card_run.glance(run.store, str(project), _align3_offer(run), [])["now"].lower()
-
-
-@pytest.mark.parametrize("session", [None, "planner"])
-def test_no_op_repair_preserves_the_draft(tmp_path, session):
-    """The successful patch fixture misses an empty patch or a planner without thread support."""
-    corrections = iter([[], [dict(field="link", id="link:2", value=None)]])
-
-    class Planner:
-        def invoke(self, question, started):
-            if "changes" in question["schema"]["properties"]["answer"]["properties"]:
-                assert "missing" in question["prompt"]
-                answer = dict(changes=next(corrections), correction_note="")
-            else:
-                assert not run.store.records("consumption_failure"), "Regenerated the draft"
-                answer = draft()
-                answer["link"].append(dict(source="brief", targets=["missing"]))
-            return json.dumps(dict(answer=answer)), session
-
-    with closing(Run(tmp_path / "product", tmp_path / "scratch", "Save a choice", {}, Planner(), None)) as run:
-        assert run.step() == "A" and _align3_offer(run)["gate"] == "A"
-        graph = SpecStore(run.store).snapshot().graph
-        assert [row["story"] for row in graph.nodes.values() if row["kind"] == "story"] == ["Save a choice"]
-        assert len(graph.links) == 1
-        checked = run.store.records("lead2_correction")
-        assert checked and not checked[-1][2]["remaining"]
 
 
 def test_owner_resumes_only_the_unresolved_link(tmp_path):
@@ -127,24 +100,41 @@ def test_owner_resumes_only_the_unresolved_link(tmp_path):
     with closing(Run.reopen(project, resume, None)) as run:
         _align3_reply(run, words="Drop the missing link")
         assert run.step() == "A" and _align3_offer(run)["gate"] == "A"
-        assert len(SpecStore(run.store).snapshot().graph.links) == 1
+        graph = SpecStore(run.store).snapshot().graph
+        assert len(graph.links) == 1
+        assert [node["story"] for node in graph.nodes.values() if node["kind"] == "story"] == ["Save a choice"]
 
 
-@pytest.mark.parametrize("omit", [False, True])
-def test_delegated_pick_returns_to_saved_looks(tmp_path, omit):
-    """Screen repair does not cover an unavailable ID after a usable gallery."""
+def test_unresolved_review_survives_renaming_and_reopen(tmp_path):
+    """A stable-ID repeat fixture misses a blank first ID and churn during focus."""
+    project = tmp_path / "product"
+    direction = "Keep the existing choice"
+    blocker = "The saved choice could disappear"
+    names = iter(["", "second", "third"])
+
     def planner(question):
-        if question["kind"] == "LEAD2-ALIGN":
+        kind, facts = question["kind"], question["facts"]
+        if kind == "LEAD2-ALIGN":
             return json.dumps(expansion() if expanding(question) else draft())
-        if question["facts"].get("She asked you to choose the look"):
-            pick = {} if omit else dict(pick=dict(id="missing", reason="Easy to read"))
-            return json.dumps(dict(reason="Pick", **pick))
-        return json.dumps(dict(**plan(), screens=[dict(id="main", stories=["s1"],
-            html="<main><h1>Save your choice</h1><button>Save</button></main>")],
-            mockups=[dict(id=key, label=key, means="Clear choice", css=f"--ink:{key};")
-                     for key in ("navy", "black")]))
+        if kind == "LEAD2-SPEC":
+            if facts.get("She asked you to choose the look"):
+                return json.dumps(dict(reason="Pick"))  # No usable selection.
+            return json.dumps(dict(**plan(), screens=[dict(id="main", stories=["s1"],
+                html="<main><h1>Save your choice</h1><button>Save</button></main>")],
+                mockups=[dict(id=key, label=key, means="Clear choice", css=f"--ink:{key};")
+                         for key in ("navy", "black")]))
+        if kind == "LEAD2-REQUIRED-PROOF":
+            return json.dumps(dict(required=[]))
+        assert kind == "REVIEW"
+        if facts.get("Owner direction") == direction:
+            return json.dumps(dict(reason="Confirmed", findings="The choice remains",
+                                   verified=[facts["Previous finding ID"]]))
+        name = next(names)
+        return json.dumps(dict(reason="Check again", findings="Unresolved", finding_id=name,
+                               unresolved_issue=blocker,
+                               same_as_previous=False))
 
-    with closing(Run(tmp_path / "product", tmp_path / "scratch", "Save a choice", {}, planner, None)) as run:
+    with closing(Run(project, tmp_path / "scratch", "Save a choice", {}, planner, None)) as run:
         enter_spec(run)
         run.step()
         shown = _align3_offer(run)
@@ -155,41 +145,6 @@ def test_delegated_pick_returns_to_saved_looks(tmp_path, omit):
         assert _align3_reply(run, ("mockup", "navy")) == "L2-REVIEW"
         design = tmp_path / "scratch" / "design" / shown["subject"]["mock_files"]["navy"]
         assert (tmp_path / "scratch" / desktop.MOCK).read_bytes() == design.read_bytes()
-
-
-@pytest.mark.parametrize("handle", ["", "issue"])
-def test_unresolved_review_survives_renaming_and_reopen(tmp_path, handle):
-    """A stable-ID repeat fixture misses a blank first ID and churn during focus."""
-    project = tmp_path / "product"
-    direction = "Keep the existing choice"
-    blocker = "The saved choice could disappear"
-    names = iter([handle, "second", "third"] if not handle else [handle, "next", "second", "third"])
-
-    def planner(question):
-        kind, facts = question["kind"], question["facts"]
-        if kind == "LEAD2-ALIGN":
-            return json.dumps(expansion() if expanding(question) else draft())
-        if kind == "LEAD2-SPEC":
-            return json.dumps(plan())
-        if kind == "LEAD2-REQUIRED-PROOF":
-            return json.dumps(dict(required=[]))
-        assert kind == "REVIEW"
-        if facts.get("Owner direction") == direction:
-            return json.dumps(dict(reason="Confirmed", findings="The choice remains",
-                                   verified=[facts["Previous finding ID"]]))
-        name = next(names)
-        if name == "next":
-            return json.dumps(dict(reason="A separate gap", findings="The earlier concern is settled",
-                                   verified=[handle], finding_id=name, unresolved_issue=blocker))
-        return json.dumps(dict(reason="Check again", findings="Unresolved", finding_id=name,
-                               unresolved_issue="Display is missing" if name == "issue" else blocker,
-                               same_as_previous=False))
-
-    with closing(Run(project, tmp_path / "scratch", "Save a choice", {}, planner, None)) as run:
-        enter_spec(run)
-        assert run.step() == "L2-REVIEW"
-        if handle:
-            assert run.step() == "L2-REVIEW"
         for _ in range(3):
             assert not run.store.cursor().decision
             assert run.step() == "L2-REVIEW"

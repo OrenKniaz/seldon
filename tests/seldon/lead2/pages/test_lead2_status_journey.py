@@ -26,30 +26,6 @@ pytestmark = pytest.mark.fast
 from shared.align_fixture import approve_alignment, expanding, expansion, understanding
 
 
-def test_status_page_before_any_walk(tmp_path, monkeypatch, status_process):
-    """The kickoff URL can show a new run and a state introduced by a newer writer."""
-    monkeypatch.setattr(frontdoor, "spawn", frontdoor.state)
-    product = tmp_path / "product"
-    app = frontdoor.server(lambda: {})
-    result = asyncio.run(app.call_tool("start", {"dream": "Keep the doors in sync.", "folder": str(product)}))
-    assert not result.is_error, result
-    page = json.loads(result.content[0].text)["statusPage"]
-    with urlopen(page + "walk", timeout=5) as response:
-        assert "The independent walk has yet to start." in response.read().decode()
-    with urlopen(page + "state.json", timeout=5) as response:
-        initial = json.load(response)
-        assert initial["releaseNotes"] is None
-        assert initial["idea"]["label"] == "New plan"
-
-    with closing(Store(product)) as store, store.transaction():
-        store.record("transition", {"input": store.cursor().state, "next": "L2-FUTURE", "unit": None})
-    with urlopen(page + "state.json", timeout=5) as response:
-        state = json.load(response)
-    future = next(frame for frame in state["frames"] if frame["activity"] == "L2-FUTURE")
-    assert "deliveryTrace" not in future
-    assert state["proof"] is None
-
-
 def test_kickoff_page_follows_the_plan_and_keeps_a_replay(tmp_path, monkeypatch, status_process):
     """The same URL shows the revisions through B without exposing a chat mutation route.
 
@@ -500,6 +476,23 @@ require(process.argv[1])(base + 'walk', async ({page}) => {
             frontdoor.side(product) / "answer.json"))) as run:
         assert run.run().state == "ACCEPTED"
     assert tool("state", run=str(product))["outcome"]["acceptedByPerson"] is True
-    neighbor = tool("start", dream="# Next venue", folder=str(tmp_path / "next"))
+    neighbor = tool("start", dream="Keep the doors in sync.", folder=str(tmp_path / "next"))
     assert all("Door count" not in label for _, label, _ in sidebar_links(neighbor["statusPage"]))
     assert "Door count" in read_home().split('id="earlier"', 1)[1]
+
+    # The same listener also handles a new venue written by a newer controller.
+    page = neighbor["statusPage"]
+    with urlopen(page + "walk", timeout=5) as response:
+        assert "The independent walk has yet to start." in response.read().decode()
+    with urlopen(page + "state.json", timeout=5) as response:
+        initial = json.load(response)
+        assert initial["releaseNotes"] is None
+        assert initial["idea"]["label"] == "New plan"
+
+    with closing(Store(tmp_path / "next")) as store, store.transaction():
+        store.record("transition", {"input": store.cursor().state, "next": "L2-FUTURE", "unit": None})
+    with urlopen(page + "state.json", timeout=5) as response:
+        state = json.load(response)
+    future = next(frame for frame in state["frames"] if frame["activity"] == "L2-FUTURE")
+    assert "deliveryTrace" not in future
+    assert state["proof"] is None

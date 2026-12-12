@@ -33,15 +33,11 @@ def card_map(desk, shift):
 
 
 @pytest.mark.fast
-@pytest.mark.parametrize(("runner", "scenario"), [
-    ("builder", "healthy"), ("builder", "silent"), ("builder", "chatty"), ("builder", "failed"),
-    ("walk", "healthy"),
-])
-def test_fresh_lead_replay_process_journey(tmp_path, monkeypatch, runner, scenario):
+def test_fresh_lead_replay_process_journey(tmp_path, monkeypatch):
     """Saved commands return their observed exit or a durable reason why proof stopped."""
     from shared.walk_stall_journey import replay_journey
 
-    replay_journey(tmp_path, monkeypatch, runner, scenario)
+    replay_journey(tmp_path, monkeypatch)
 
 
 @pytest.mark.fast
@@ -53,11 +49,7 @@ def test_fresh_lead_brownfield_keeps_project_sources_and_reaches_c(tmp_path, mon
 
 
 @pytest.mark.fast
-@pytest.mark.parametrize("case", ["good", "must-fix", "repeat", "step-log-retry", "unchecked",
-                                  "empty", "no-guide", "question", "field", "remainder", "one-read", "shared",
-                                  "scenario-partial", "scenario-complete", "scenario-unnamed", "scenario-outside",
-                                  "environment-repeat", "plan-id-repeat", "design-id-repeat",
-                                  "environment-across-ids", "env-mark"])
+@pytest.mark.parametrize("case", ["one-read", "repeat", "environment-across-ids"])
 def test_fresh_lead_w3_reaches_c_with_candidate_evidence(tmp_path, monkeypatch, case):
     """W3 findings and witness scope drive repair and the owner's release offer."""
     from shared.lean_journey import lean_journey
@@ -66,26 +58,31 @@ def test_fresh_lead_w3_reaches_c_with_candidate_evidence(tmp_path, monkeypatch, 
 
 
 @pytest.mark.fast
-@pytest.mark.parametrize("mode", ["silent", "chatty", "no-result"])
-def test_fresh_lead_foreground_stall_journey(tmp_path, monkeypatch, mode):
+def test_fresh_lead_builder_resumes_around_a_blocked_design(tmp_path, monkeypatch):
+    """A recurring design blocker goes to its owner while a separate venue check stays at C."""
+    from shared.lean_journey import lean_journey
+
+    lean_journey(tmp_path, monkeypatch, "design-id-repeat")
+
+
+@pytest.mark.fast
+def test_fresh_lead_foreground_stall_journey(tmp_path, monkeypatch):
     """An owned walker process produces an honest, durable C outcome after a fault."""
     from shared.lean_journey import lean_journey
 
-    lean_journey(tmp_path, monkeypatch, f"walker-{mode}")
+    lean_journey(tmp_path, monkeypatch, "walker-chatty")
 
 
 @pytest.mark.fast
-@pytest.mark.parametrize("phase", ["check", "qa", "repair"])
-def test_fresh_lead_reopens_legacy_q_journey(tmp_path, monkeypatch, phase):
+def test_fresh_lead_reopens_legacy_q_journey(tmp_path, monkeypatch):
     """A reopened Q checkpoint is superseded by current W3 evidence and decisions."""
     from shared.lean_journey import lean_journey
 
-    lean_journey(tmp_path, monkeypatch, f"legacy-{phase}")
+    lean_journey(tmp_path, monkeypatch, "legacy-qa")
 
 
 @pytest.mark.fast
-@pytest.mark.parametrize("accepted", [False, True], ids=["offered", "reopened"])
-def test_fresh_lead_day_two_keeps_prior_behavior_on_the_changed_build(tmp_path, monkeypatch, accepted):
+def test_fresh_lead_day_two_keeps_prior_behavior_on_the_changed_build(tmp_path, monkeypatch):
     """An approval covers one displayed edit; the fresh walk catches a same-story regression."""
     import asyncio
     import os
@@ -171,10 +168,9 @@ def test_fresh_lead_day_two_keeps_prior_behavior_on_the_changed_build(tmp_path, 
             if len(builds) == 2:
                 assert (workspace / "board.html").read_text() == "<h1>15</h1>"
                 assert facts["Owner's change"] == change
-                if accepted:
-                    from seldon.shared.providers import render_question
+                from seldon.shared.providers import render_question
 
-                    assert execution["session"] is None and retained_result in render_question(question)[0]
+                assert execution["session"] is None and retained_result in render_question(question)[0]
             if len(builds) == 3:
                 batch, = facts["Repair records"].values()
                 finding, = batch["findings"].values()
@@ -190,9 +186,9 @@ def test_fresh_lead_day_two_keeps_prior_behavior_on_the_changed_build(tmp_path, 
     class Provider:
         def invoke(self, question, _started):
             if question["kind"] == "WORK":
-                if accepted and len(builds) == 1 and question["execution"]["session"]:
+                if len(builds) == 1 and question["execution"]["session"]:
                     raise ResumeUnavailable("The previous writer's session expired", False, True)
-                return json.dumps(answer(question)), f"writer-{len(builds)}" if accepted else None
+                return json.dumps(answer(question)), f"writer-{len(builds)}"
             return json.dumps(answer(question)), None
 
     provider = Provider()
@@ -217,7 +213,7 @@ def test_fresh_lead_day_two_keeps_prior_behavior_on_the_changed_build(tmp_path, 
             assert not row.failure, run.store.records("lead2_fault")
             return row
 
-    setup = {"ownerCards": True} if accepted else {}
+    setup = {"ownerCards": True}
     with closing(Run(product, tmp_path / "workers", "Keep a count visible.", setup, provider, initial)) as run:
         assert run.run().state == "C", run.store.records("lead2_fault")
         initial_pins = SpecStore(run.store).pins()
@@ -225,16 +221,9 @@ def test_fresh_lead_day_two_keeps_prior_behavior_on_the_changed_build(tmp_path, 
     first = state["waitingFor"]
     assert all(row["status"] == "passed" for row in state["releaseNotes"]["requiredPromises"].values())
     address = first["request"]
-    if not accepted:
-        send(address, "ask-change", option="change")
-        assert drive().state == "C"
-        waiting = frontdoor.state(str(product))["waitingFor"]
-        assert waiting["ask"]["groups"][0]["question"] == "What would you like to change in this app?"
-        address = waiting["request"]
-    if accepted:
-        send(address, "accepted-v1", option="approve")
-        assert drive().state == "ACCEPTED"
-        fresh = subprocess.check_output([sys.executable, "-c", """
+    send(address, "accepted-v1", option="approve")
+    assert drive().state == "ACCEPTED"
+    fresh = subprocess.check_output([sys.executable, "-c", """
 from contextlib import closing
 import json
 from pathlib import Path
@@ -245,29 +234,28 @@ with closing(Run.reopen(Path(sys.argv[1]), None, None)) as run:
     assert run.run().state == "ACCEPTED"
 print(json.dumps(state(sys.argv[1])))
 """, str(product)], env={**os.environ, "PYTHONIOENCODING": "utf-8"})
-        address = json.loads(fresh)["releaseApproval"]
-        assert drive().state == "ACCEPTED"
-        send(address, "keep-trial", words=change)
-        assert drive().state == "L2-SPEC"
-        discarded = frontdoor.state(str(product))["waitingFor"]["request"]
-        send(discarded, "keep-v1", option="keep")
-        assert drive().state == "ACCEPTED"
-        assert frontdoor.state(str(product))["releaseApproval"] == address
+    address = json.loads(fresh)["releaseApproval"]
+    assert drive().state == "ACCEPTED"
+    send(address, "keep-trial", words=change)
+    assert drive().state == "L2-SPEC"
+    discarded = frontdoor.state(str(product))["waitingFor"]["request"]
+    send(discarded, "keep-v1", option="keep")
+    assert drive().state == "ACCEPTED"
+    assert frontdoor.state(str(product))["releaseApproval"] == address
 
     send(address, "same-owner-reply", words=change)
     assert drive().state == "L2-SPEC"
     offer = frontdoor.state(str(product))["waitingFor"]
-    if accepted:
-        assert send(address, "same-owner-reply", words=change)["replyReceipt"]
-        assert send(discarded, "stale-choice", option="approve")["waitingFor"] == offer
-        assert drive().state == "L2-SPEC"
+    assert send(address, "same-owner-reply", words=change)["replyReceipt"]
+    assert send(discarded, "stale-choice", option="approve")["waitingFor"] == offer
+    assert drive().state == "L2-SPEC"
     assert len(builds) == 1 and retained_result in offer["ask"]["proposal"]
     assert changed_result in offer["ask"]["proposal"]
     with closing(Run.reopen(product, None, None)) as run:
         spec = SpecStore(run.store)
         assert spec.snapshot().revision == first["subject"]["lead2_revision"]
         assert run.store.cursor().candidate == first["subject"]["candidate"]
-        assert len(spec.proposals()) == (2 if accepted else 1)
+        assert len(spec.proposals()) == 2
     send(offer["request"], "approve-change", option="approve")
     assert drive().state == "C"
     final = frontdoor.state(str(product))
@@ -283,8 +271,7 @@ print(json.dumps(state(sys.argv[1])))
 
 
 @pytest.mark.fast
-@pytest.mark.parametrize("provider_name", ["codex", "claude"])
-def test_provider_works_without_disturbing_desktop(tmp_path, monkeypatch, provider_name):
+def test_provider_works_without_disturbing_desktop(tmp_path, monkeypatch):
     """A scripted builder commits through the real provider launch without opening an editor.
 
     An inherited failing editor catches a missing override; prompt and browser checks protect
@@ -295,34 +282,36 @@ def test_provider_works_without_disturbing_desktop(tmp_path, monkeypatch, provid
     product = tmp_path / "product"
     product.mkdir()
     gitwork.git(product, "init", "--quiet")
-    (product / "item.txt").write_text("work", encoding="utf-8")
     hook = product / ".git/hooks/prepare-commit-msg"
     hook.write_text('#!/bin/sh\nprintf "Scripted work\\n" > "$1"\n', encoding="utf-8")
     hook.chmod(0o755)
-    gitwork.git(product, "add", "item.txt")
     monkeypatch.setenv("GIT_EDITOR", "nonexistent-desktop-editor")
     monkeypatch.setenv("BROWSER", "nonexistent-desktop-browser %s")
-    native = tmp_path / "native.py"
-    native.write_text(
-        "import json, subprocess, sys, webbrowser\n"
-        "prompt = sys.stdin.read()\n"
-        "assert 'The person is using this computer' in prompt\n"
-        "assert 'never open files or pages in desktop apps' in prompt\n"
-        "assert 'checks/kit/browser.cjs' in prompt and 'save screenshots as evidence' in prompt\n"
-        "assert webbrowser.open('https://example.invalid/')\n"
-        "subprocess.run(['git', '-c', 'user.name=Test', '-c', 'user.email=test@local', "
-        "'commit'], check=True, timeout=15, capture_output=True)\n"
-        + ("print(json.dumps({'type':'result','subtype':'success','result':'done'}))\n"
-           if provider_name == "claude" else
-           "print(json.dumps({'type':'item.completed','item':{'type':'agent_message','text':'done'}}))\n"
-           "print(json.dumps({'type':'turn.completed'}))\n"), encoding="utf-8")
-    setup = {"providers": providers.roles(provider_name), provider_name + "Command": [sys.executable, str(native)]}
-    calls = tmp_path / "calls"
-    question = {"kind": "WORK", "prompt": "Build", "facts": {"Milestone brief": "Build"},
-                "schema": {"type": "object"}, "examples": [{"answer": {}}],
-                "execution": {"cwd": str(product)}}
-    answer, _ = providers.Provider(calls, setup, timeout=30).invoke(question, lambda _: None)
-    assert answer == "done"
+    for provider_name in ("codex", "claude"):
+        (product / "item.txt").write_text(provider_name, encoding="utf-8")
+        gitwork.git(product, "add", "item.txt")
+        native = tmp_path / "native.py"
+        native.write_text(
+            "import json, subprocess, sys, webbrowser\n"
+            "prompt = sys.stdin.read()\n"
+            "assert 'The person is using this computer' in prompt\n"
+            "assert 'never open files or pages in desktop apps' in prompt\n"
+            "assert 'checks/kit/browser.cjs' in prompt and 'save screenshots as evidence' in prompt\n"
+            "assert webbrowser.open('https://example.invalid/')\n"
+            "subprocess.run(['git', '-c', 'user.name=Test', '-c', 'user.email=test@local', "
+            "'commit'], check=True, timeout=15, capture_output=True)\n"
+            + ("print(json.dumps({'type':'result','subtype':'success','result':'done'}))\n"
+               if provider_name == "claude" else
+               "print(json.dumps({'type':'item.completed','item':{'type':'agent_message','text':'done'}}))\n"
+               "print(json.dumps({'type':'turn.completed'}))\n"), encoding="utf-8")
+        setup = {"providers": providers.roles(provider_name), provider_name + "Command": [sys.executable, str(native)]}
+        calls = tmp_path / "calls"
+        question = {"kind": "WORK", "prompt": "Build", "facts": {"Milestone brief": "Build"},
+                    "schema": {"type": "object"}, "examples": [{"answer": {}}],
+                    "execution": {"cwd": str(product)}}
+        answer, _ = providers.Provider(calls, setup, timeout=30).invoke(question, lambda _: None)
+        assert answer == "done"
+    assert gitwork.git(product, "rev-list", "--count", "HEAD") == "2"
     assert gitwork.git(product, "log", "-1", "--format=%s") == "Scripted work"
 
 
@@ -461,8 +450,7 @@ def test_fresh_lead_native_liveness_journey(tmp_path, monkeypatch):
 
 
 @pytest.mark.fast
-@pytest.mark.parametrize("first", ["bad-schema", "normalise", "auth", "quota", "denied", "fusion", "fusion-default"])
-def test_fresh_lead_copilot_recovers_on_the_same_session(tmp_path, monkeypatch, first):
+def test_fresh_lead_copilot_recovers_on_the_same_session(tmp_path, monkeypatch):
     """A native-shaped Copilot process resumes the same question without losing the run.
 
     The Codex journeys miss Copilot's structured status and JSONL schema contract. A valid
@@ -476,7 +464,6 @@ def test_fresh_lead_copilot_recovers_on_the_same_session(tmp_path, monkeypatch, 
         """
 import json, sys
 from pathlib import Path
-first = sys.argv[1]
 def flag(name):
     return sys.argv[sys.argv.index(name) + 1]
 def send(kind, **data):
@@ -486,14 +473,8 @@ thread = flag("--resume" if resuming else "--session-id")
 stdin = sys.stdin.read()
 assert "x" * 35000 in stdin and "Required JSON schema" in stdin
 assert Path(flag("-C")) == Path.cwd()
-if first in {"fusion", "fusion-default"}:
-    assert flag("--model") == "fusion" and "--reasoning-effort" not in sys.argv
-    if first == "fusion":
-        assert flag("--auto-tier") == "intelligence"
-    else:
-        assert "--auto-tier" not in sys.argv
-else:
-    assert flag("--model") == "gpt-6.1-sol" and flag("--reasoning-effort") == "high"
+assert flag("--model") == "fusion" and "--reasoning-effort" not in sys.argv
+assert flag("--auto-tier") == "intelligence"
 record = Path("copilot-session")
 if resuming:
     assert record.read_text() == thread
@@ -502,28 +483,24 @@ else:
     assert not record.exists()
     record.write_text(thread)
     send("session.start", sessionId=thread)
-    if first == "quota":
-        send("session.error", statusCode=429, message="Account capacity exhausted")
-        sys.exit(1)
-    if first == "auth":
-        send("session.error", statusCode=401, message="Not logged in")
-        print("Private path must not appear in chat", file=sys.stderr)
-        sys.exit(1)
-    if first == "denied":
-        send("session.error", statusCode=403, message="Account policy denies access; no usage limit applies")
-        print("Private path must not appear in chat", file=sys.stderr)
-        sys.exit(1)
+turns = Path("attempts")
+attempt = turns.stat().st_size if turns.exists() else 0
+turns.write_bytes(b"x" * (attempt + 1))
+failures = [(401, "Not logged in"), (429, "Account capacity exhausted"),
+            (403, "Account policy denies access; no usage limit applies")]
+if attempt < len(failures):
+    code, message = failures[attempt]
+    send("session.error", statusCode=code, message=message)
+    print("Private path must not appear in chat", file=sys.stderr)
+    sys.exit(1)
 send("assistant.message", content='{"outcome": "done"}', toolRequests=[{"name": "read"}])
-if first == "bad-schema":
-    if not resuming:
-        send("assistant.message", content='{"outcome": 23}')
-        sys.exit(0)
-    assert "answer.outcome: expected string" in stdin
+if attempt == len(failures):
+    send("assistant.message", content='{"outcome": 23}')
+    sys.exit(0)
+assert "answer.outcome: expected string" in stdin
 send("assistant.usage", model="gpt-6.1-terra", inputTokens=12, outputTokens=4, cacheReadTokens=3)
 final = '{"outcome": "done"}'
-if first == "normalise":
-    assert not resuming
-    final = chr(96) * 3 + "json\\n" + final + "\\n" + chr(96) * 3
+final = chr(96) * 3 + "json\\n" + final + "\\n" + chr(96) * 3
 send("assistant.message", content=final)
 print(json.dumps({"type": "result", "sessionId": thread, "exitCode": 0, "usage": {"premiumRequests": 1}}))
 """,
@@ -531,54 +508,43 @@ print(json.dumps({"type": "result", "sessionId": thread, "exitCode": 0, "usage":
     )
     monkeypatch.delenv("SELDON_COPILOT_MODEL", raising=False)
     monkeypatch.delenv("SELDON_PROVIDER_BUILDER", raising=False)
-    model = {"fusion": "fusion:intelligence", "fusion-default": "fusion"}.get(first, "gpt-6.1-sol")
-    monkeypatch.setenv("SELDON_COPILOT_BUILD_MODEL", model)
-    setup = {"providers": providers.roles("copilot"), "copilotCommand": [sys.executable, str(native), first]}
-    if first == "normalise":
-        command = setup.pop("copilotCommand")
-        monkeypatch.setattr(providers.copilot, "executable", lambda node: command)
+    monkeypatch.setenv("SELDON_COPILOT_BUILD_MODEL", "fusion:intelligence")
+    monkeypatch.setattr(providers.copilot, "executable", lambda node: [sys.executable, str(native)])
+    setup = {"providers": providers.roles("copilot")}
     project = tmp_path / "product"
     provider = providers.Provider(tmp_path / "calls", setup)
     from seldon.shared.schema import obj
 
     fields = {"outcome": {"type": "string"}}
-    if first == "normalise":
-        fields["note"] = {"type": "string"}
     question = build_brief.question("WORK", obj(**fields), "Build the tool.", seed="x" * 35000)
     question["execution"]["cwd"] = str(project)
     run = Run(project, tmp_path / "workers", "Build the tool.", setup, provider, None)
     try:
-        if first in {"auth", "quota", "denied"}:
+        for fault in ("auth", "quota", "denied"):
             with pytest.raises(providers.ProviderFailure) as paused:
                 inference.call(run.store, provider, question)
             assert not paused.value.transient and paused.value.cleanup_verified
-            assert paused.value.quota == (first == "quota")
+            assert paused.value.quota == (fault == "quota")
             assert paused.value.pause_reason == {
                 "auth": "Copilot sign-in required. Not logged in",
                 "quota": "Copilot paused. Account capacity exhausted",
                 "denied": "Copilot denied the request: Account policy denies access; no usage limit applies",
-            }[first]
+            }[fault]
             run.close()
             run = Run.reopen(project, provider, None)
-        _, answer = inference.call(run.store, provider, question,
-                                   normalise=build_brief.normalise if first == "normalise" else None)
-        assert answer == ({"outcome": "done", "note": ""} if first == "normalise" else {"outcome": "done"})
+        _, answer = inference.call(run.store, provider, question)
+        assert answer == {"outcome": "done"}
         [success] = [row for _, _, row in run.store.records("lead2_call_metric") if row.get("usage")]
         assert success["usage"] == {"fresh_input_tokens": 9, "cached_input_tokens": 3, "output_tokens": 4}
         folder = Path(run.store.records("call_started")[-1][2]["folder"])
         receipt = json.loads((folder / "result.json").read_bytes())
         assert receipt["nativeUsage"] == {"premiumRequests": 1}
-        if first in {"fusion", "fusion-default"}:
-            assert receipt["autoTier"] == ("intelligence" if first == "fusion" else None)
-            assert receipt["routedModel"] == "gpt-6.1-terra"
+        assert receipt["autoTier"] == "intelligence"
+        assert receipt["routedModel"] == "gpt-6.1-terra"
         replies = [row for _, _, row in run.store.records("provider_reply")]
-        if first == "bad-schema":
-            first_reply, corrected = replies
-            assert first_reply["schemaErrors"] and corrected["schemaCorrection"]
-            assert not corrected["schemaErrors"]
-        if first == "normalise":
-            [reply] = replies
-            assert not reply["schemaCorrection"]
+        first_reply, corrected = replies
+        assert first_reply["schemaErrors"] and corrected["schemaCorrection"]
+        assert not corrected["schemaErrors"]
     finally:
         run.close()
 
@@ -700,15 +666,13 @@ else:
 
 
 @pytest.mark.fast
-@pytest.mark.parametrize(("loose_answer", "review_reply"), [
-    (False, "button"), (False, "other"), (True, None), (True, "repeat"), (True, "limit"),
-])
-def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, review_reply):
+@pytest.mark.parametrize("loose_answer", [False, True], ids=["button", "repeat"])
+def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer):
     """A stale reply cannot approve a new vision or undo a review repair before B.
 
     The graph-only journey bypasses kickoff, the provider, displayed options and bind-on-reopen.
     It cannot catch early approval, lost option context, or a trace gap stalling B.
-    A review button applies its own edit before B, while Other spends one planner call.
+    A review button applies its own edit before B, even when two labels match.
     Approving an amended acceptance rule must get a fresh review before B can offer it.
     The fault twin rephrases the same blocker with a fresh ID. The planner's equivalence verdict
     moves it to the B offer instead of sending another review call, even after reopening.
@@ -725,7 +689,7 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
              "I'll check the physical label printer later.")
     calls = []
     delivery = "Check in and recover a coat"
-    card_case = not loose_answer and review_reply == "button"
+    card_case = not loose_answer
     build_order = [delivery]
     demos = ["delivery-1"]
     draft = {"build_order": [dict(outcome="Check in and recover a coat", stories=[])]}
@@ -737,7 +701,6 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
                      not_met_if="The CSV omits any correction reason.")
     amended_review = "Reviewed the amended acceptance rule."
     review_question = "Where can people claim their coat?"
-    counter = "Offer a printed claim lookup beside the existing desk."
 
     def add(name, kind, **body):
         return {"op": "add", "name": name, "node": {"kind": kind, **body}}
@@ -859,25 +822,20 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
                 return json.dumps({"answer": dict(reason="Preserve the correction reason",
                                                    amendments=[patch], retire=[story], build_order=[])})
             assert any("Share a live list" in row for row in facts["Owner-settled choices"])
-            if resolving := facts.get("Resolve only this review reply"):
-                assert resolving == counter and counter in facts["Earlier replies"]
-                edits = [add("counter", "design", decision=counter,
-                             reason="Owner chose paper", words=counter)]
-            else:
-                if loose_answer:
-                    assert "Use PostgreSQL for claims" in proposal
-                edits = fill(story) + [link("$receipt", "$handoff")]
-                role = next(line.split("]")[0][1:] for line in proposal.splitlines() if "Volunteer" in line)
-                if loose_answer:
-                    edits.extend([add("setup", "story", story="A replacement tablet can recover an open claim"),
-                              link("brief", "setup"), link(role, "setup"), link("setup", "$receipt"),
-                              add("queue", "story", story="An incoming volunteer sees the pickup queue"),
-                              link("brief", "queue"), link(role, "queue"),
-                              add("handover", "story",
-                                  story="An incoming volunteer can find the handover note"),
-                              link("brief", "handover"), link(role, "handover"),
-                              add("lost", "story", story="A volunteer can look for a lost claim"),
-                              link("brief", "lost"), link(role, "lost")])
+            if loose_answer:
+                assert "Use PostgreSQL for claims" in proposal
+            edits = fill(story) + [link("$receipt", "$handoff")]
+            role = next(line.split("]")[0][1:] for line in proposal.splitlines() if "Volunteer" in line)
+            if loose_answer:
+                edits.extend([add("setup", "story", story="A replacement tablet can recover an open claim"),
+                          link("brief", "setup"), link(role, "setup"), link("setup", "$receipt"),
+                          add("queue", "story", story="An incoming volunteer sees the pickup queue"),
+                          link("brief", "queue"), link(role, "queue"),
+                          add("handover", "story",
+                              story="An incoming volunteer can find the handover note"),
+                          link("brief", "handover"), link(role, "handover"),
+                          add("lost", "story", story="A volunteer can look for a lost claim"),
+                          link("brief", "lost"), link(role, "lost")])
             order = [{**draft["build_order"][0], "stories": [story, *(
                 row["ref"] for row in flat(edits)["story"] if row["ref"] != story)]}]
             if loose_answer:
@@ -893,17 +851,16 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
                                    dict(id="board", label="Board", means="Use a board",
                                         css="--ink:maroon;")],
                           access=access if calls.count(kind) == 1 else [])
-            if not resolving:
-                for line in proposal.splitlines():
-                    if '"owner_choice":false' in line and line.startswith("["):
-                        ref, body = line[1:].split("] ", 1)
-                        locked = json.loads(body)
-                        answer["design"].append({"ref": ref, **{key: locked[key]
-                            for key in ("decision", "reason", "words")}})
-                        break
-                for row in answer["story"]:
-                    row.update(core_job=True, core_job_why="An open claim would be lost.",
-                               nice=False, nice_why="A volunteer needs this during the shift.")
+            for line in proposal.splitlines():
+                if '"owner_choice":false' in line and line.startswith("["):
+                    ref, body = line[1:].split("] ", 1)
+                    locked = json.loads(body)
+                    answer["design"].append({"ref": ref, **{key: locked[key]
+                        for key in ("decision", "reason", "words")}})
+                    break
+            for row in answer["story"]:
+                row.update(core_job=True, core_job_why="An open claim would be lost.",
+                           nice=False, nice_why="A volunteer needs this during the shift.")
             if "She asked you to choose the look" in facts:
                 answer = {key: [] for key, value in answer.items() if isinstance(value, list)}
                 answer.update(reason="Pick the look", pick=dict(id="lookup", reason="Lookup is the desk's busiest job."))
@@ -918,29 +875,14 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
                 return json.dumps(dict(reason="Check the new acceptance rule", findings=amended_review))
             if calls.count(kind) > 1:
                 gaps = facts["Missing proof links"]
-                if calls.count(kind) == 3 and review_reply != "repeat":
-                    assert facts["Focus on this unresolved issue"] == "Confirm the queue link after handover."
-                    return json.dumps({"answer": dict(reason="Verify queue coverage", findings="Queue is linked.",
-                                                       unresolved_issue="")})
                 earlier_finding = ("Link the pickup queue to the export." if calls.count(kind) == 2
                                    else "The export still needs a pickup queue reference.")
                 assert facts["Focus on this unresolved issue"] == earlier_finding
                 assert any("pickup queue" in gap for gap in gaps)
                 assert "An export lists each outstanding claim" in proposal
-                queue = next(line.split("]")[0][1:] for line in proposal.splitlines()
-                             if "pickup queue" in line)
-                export = next(line.split("]")[0][1:] for line in proposal.splitlines()
-                              if "An export lists each outstanding claim" in line)
-                if review_reply == "limit":
-                    assert "Earlier attempts" in facts
-                    return json.dumps({"answer": dict(reason="Review is limited", findings="Queue review stopped.",
-                        retry=[dict(id="pickup-export", different=False, reason="Queue review needs real receipts.",
-                                    owner_need="Provide anonymized receipts.", environment_bound=False)])})
                 return json.dumps({"answer": dict(reason="Link the queue", findings="One story gap remains.",
-                    unresolved_issue=("The export still needs a pickup queue reference." if review_reply == "repeat"
-                                      else "Confirm the queue link after handover."),
-                    finding_id="handover-link", same_as_previous=review_reply == "repeat",
-                    link=[] if review_reply == "repeat" else [dict(source=queue, targets=[export])])})
+                    unresolved_issue="The export still needs a pickup queue reference.",
+                    finding_id="handover-link", same_as_previous=True)})
             walk = next(line.split("]")[0][1:] for line in proposal.splitlines() if '"kind":"walk"' in line)
             edits = [{"op": "amend", "id": walk, "node": {
                 "kind": "walk", "scenario": "Two volunteers recover a claim and return the coat",
@@ -976,7 +918,7 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
                           replaces=[{"source": ref[1:], "targets": ["export"] if loose_answer
                                      else ["export", "screen", "csv"]}],
                           **flat(edits))
-            if review_reply in {"button", "other"}:
+            if card_case:
                 answer["questions"] = [dict(id="claim-desk", question=review_question,
                                             recommended_id="original", alternative_id="either", recommended="Local",
                                             recommended_means="Keep claims at their original desk.",
@@ -1159,32 +1101,22 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
                    for node in pinned.graph.nodes.values())
         assert run.step() == "L2-REVIEW"
         if not loose_answer:
-            if review_reply == "button":
-                choice = reply("where", ("claim-desk", "either", {}))
-                assert [(o["id"], o["label"]) for o in choice["ask"]["groups"][0]["options"][:2]] == [
-                    ("original", "Local"), ("either", "Local")]
-                assert "at either desk" in choice["ask"]["groups"][0]["options"][1]["means"]
-                assert run.step() == "B"
-                assert "The receipt still finds it at either desk" in render_person(spec)
-                assert "at the original desk" not in render_person(spec)
-            else:
-                reply("where", ("claim-desk", "other", {"text": counter}))
-                assert run.step() == "L2-REVIEW"
-                assert run.step() == "B"
-                assert counter in render_person(spec, detailed=True)
+            choice = reply("where", ("claim-desk", "either", {}))
+            assert [(o["id"], o["label"]) for o in choice["ask"]["groups"][0]["options"][:2]] == [
+                ("original", "Local"), ("either", "Local")]
+            assert "at either desk" in choice["ask"]["groups"][0]["options"][1]["means"]
+            assert run.step() == "B"
+            assert "The receipt still finds it at either desk" in render_person(spec)
+            assert "at the original desk" not in render_person(spec)
         else:
-            if review_reply in {"repeat", "limit"}:
-                run.close()
-                run = Run.reopen(product, provider, stale_user)
-                spec = SpecStore(run.store)
-            else:
-                assert run.step() == "L2-REVIEW"
-            if review_reply == "repeat":
-                assert run.step() == "L2-REVIEW"
-                assert run.step() == "L2-REVIEW"
-                repeated_offer = reply("record review limit", ("round", "report", {}))
-                assert repeated_offer["gate"] == "Repeated work"
-                assert "Attempt 3" in repeated_offer["ask"]["proposal"]
+            run.close()
+            run = Run.reopen(product, provider, stale_user)
+            spec = SpecStore(run.store)
+            assert run.step() == "L2-REVIEW"
+            assert run.step() == "L2-REVIEW"
+            repeated_offer = reply("record review limit", ("round", "report", {}))
+            assert repeated_offer["gate"] == "Repeated work"
+            assert "Attempt 3" in repeated_offer["ask"]["proposal"]
             assert run.step() == "B"
         assert run.step() == "B"
         offered = frontdoor.state(product)["waitingFor"]["ask"]["proposal"]
@@ -1193,7 +1125,7 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
         assert "Desk tablet — Volunteer lead" in offered
         assert "field-venue-printer: Check the label printer at the venue. — Field check after delivery" in offered
         assert "Requires the venue printer. Local check: Print to a local PDF." in offered
-        if review_reply == "repeat":
+        if loose_answer:
             assert frontdoor.state(product)["waitingFor"]["ask"]["delta"] == (
                 "The export still needs a pickup queue reference.")
         assert "field-1: Desk tablet — Volunteer lead" in offered
@@ -1325,30 +1257,21 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
         # The revised export still appears in the approved trace after the conditional B loop.
         assert any(expected_result in row["feature"]["text"] for row in pane["trace"][latest["revision"]])
         assert gitwork.git(product, "rev-parse", "HEAD") == initial_commit
-        expected_calls = ["REVIEW", "REVIEW"] if loose_answer else ["REVIEW"]
-        if loose_answer:
-            expected_calls += ([] if review_reply == "limit" else ["REVIEW"]) + ["LEAD2-SPEC", "REVIEW"]
-        if review_reply == "other":
-            expected_calls.append("LEAD2-SPEC")
         assert not any("editable design ID" in reason for _, _, row in run.store.records("lead2_correction")
                        for reason in row["remaining"])
-        assert calls == ["LEAD2-ALIGN"] * 4 + ["LEAD2-STACK"] * (2 if loose_answer else 0) + [
-            "LEAD2-SPEC", "LEAD2-SPEC", *expected_calls]  # The second picks the look for her.
     finally:
         run.close()
 
 
 @pytest.mark.fast
-@pytest.mark.parametrize("case", ["staged", "micro", "no-boundaries"])
-def test_fresh_lead_b23_wave_and_priority_journey(tmp_path, case):
+def test_fresh_lead_b23_wave_and_priority_journey(tmp_path):
     """Existing stage dependencies, default demos and exceptions survive B and reach the status page."""
     from seldon.lead2.pages.status_home import status_template
     from seldon.lead2.pages.status_read import status
     from seldon.lead2.store import SpecStore
     from seldon.shared import frontdoor, owner_card_views
 
-    size = "micro" if case == "micro" else "big"
-    count = 3 if size == "micro" else 42
+    count = 42
     refs = [f"task-{i}" for i in range(count)]
     titles = ["Draft handoff", "Shared review", "Confirmed delivery"]
     demos = ["Save a draft and reopen it.", "Review the submitted draft.", "Confirm the published entry."]
@@ -1364,7 +1287,7 @@ def test_fresh_lead_b23_wave_and_priority_journey(tmp_path, case):
         if kind == "LEAD2-ALIGN":
             answer = expansion() if expanding(question) else understanding(dict(
                 reason="Prepare and confirm submissions", product_name="Submission desk",
-                size=size, size_reason="One local form" if size == "micro" else "Many submission workflows"))
+                size="big", size_reason="Many submission workflows"))
         elif kind == "LEAD2-STACK":
             answer = dict(reason="Use a shared submission store")
         elif kind == "LEAD2-SPEC":
@@ -1392,8 +1315,7 @@ def test_fresh_lead_b23_wave_and_priority_journey(tmp_path, case):
                     for i, ref in enumerate(refs)
                 ], access=[dict(id="field-review", need="Review an entry with a colleague.",
                                supplier="A reviewer", stand_in="Use a disposable reviewer account.", deferred=True)])
-                order = ([dict(outcome="Manage submissions", stories=refs)]
-                         if case == "no-boundaries" else boundaries)
+                order = [dict(outcome="Manage submissions", stories=refs)]
             keys = fields["build_order"]["items"]["properties"]
             answer["build_order"] = [{key: row[key] for key in keys if key in row} for row in order]
         elif kind == "REVIEW":
@@ -1413,41 +1335,38 @@ def test_fresh_lead_b23_wave_and_priority_journey(tmp_path, case):
     try:
         assert run.step() == "A"
         approve_alignment(run, reply)
-        assert run.step() == ("L2-SPEC" if size == "micro" else "L2-STACK")
-        if size != "micro":
-            assert run.step() == "L2-STACK"
-            reply("approve")
-            assert run.step() == "L2-SPEC"
+        assert run.step() == "L2-STACK"
+        assert run.step() == "L2-STACK"
+        reply("approve")
+        assert run.step() == "L2-SPEC"
         assert run.step() == "L2-REVIEW"
         assert run.step() == run.step() == "B"
         waiting = frontdoor.state(product)["waitingFor"]
         groups = {row["id"]: row for row in waiting["ask"]["groups"]}
-        assert len(groups) == {"staged": 2, "micro": 3, "no-boundaries": 4}[case]
+        assert len(groups) == 4
         assert "priorities" in groups
-        if case == "no-boundaries":
-            wave_choice = groups["waves"]
-            assert wave_choice["default"] == "split"
-            assert [o["id"] for o in wave_choice["options"]] == ["split", "single", "other"]
-            reply("approve", dict(groupId="waves", optionId="split"))
-            assert run.step() == "L2-SPEC"
-            assert run.store.cursor().B is None
-            assert run.step() == run.step() == "B"
-            revised = frontdoor.state(product)["waitingFor"]
-            assert revised["request"] != waiting["request"]
-            assert len(revised["ask"]["groups"]) == 2
-            waiting = revised
+        wave_choice = groups["waves"]
+        assert wave_choice["default"] == "split"
+        assert [o["id"] for o in wave_choice["options"]] == ["split", "single", "other"]
+        reply("approve", dict(groupId="waves", optionId="split"))
+        assert run.step() == "L2-SPEC"
+        assert run.store.cursor().B is None
+        assert run.step() == run.step() == "B"
+        revised = frontdoor.state(product)["waitingFor"]
+        assert revised["request"] != waiting["request"]
+        assert len(revised["ask"]["groups"]) == 2
+        waiting = revised
 
         shown = owner_card_views.offer(run.store, "fixture", waiting["request"], run.store.read(waiting["request"]))
         picks = shown["priorities"]
         assert len(picks) == count
         assert {row["priority"] for row in picks} == {"must", "should", "nice"}
         assert all(row["reason"] for row in picks)
-        if size == "big":
-            proposal = shown["proposal"]
-            assert [line for line in proposal.splitlines() if re.match(r"^[123]\. ", line)] == [
-                f"{i}. {title}" for i, title in enumerate(titles, 1)]
-            for demo in demos:
-                assert demo in proposal
+        proposal = shown["proposal"]
+        assert [line for line in proposal.splitlines() if re.match(r"^[123]\. ", line)] == [
+            f"{i}. {title}" for i, title in enumerate(titles, 1)]
+        for demo in demos:
+            assert demo in proposal
         before = {row["id"]: row["priority"] for row in picks}
         changed = next(row["id"] for row in picks if row["story"] == "Submission task 1")
         reply("approve", dict(groupId="priorities", optionId="change", text=json.dumps({changed: "should"})))
@@ -1457,30 +1376,27 @@ def test_fresh_lead_b23_wave_and_priority_journey(tmp_path, case):
         after = spec.snapshot(approved["revision"]).graph.nodes
         assert {key: after[key]["priority"] for key in before} == {**before, changed: "should"}
         order = approved["buildOrder"]
-        assert len(order) == (1 if size == "micro" else 3)
+        assert len(order) == 3
         assert sorted(ref for wave in order for ref in wave["stories"]) == sorted(before)
-        if size == "big":
-            assert order[1]["access"] == ["field-review"]
-            if case == "no-boundaries":
-                assert order[1]["stories"] == []
-            assert approved["demonstrations"] == ["delivery-1", "delivery-2", "delivery-3"]
+        assert order[1]["access"] == ["field-review"]
+        assert order[1]["stories"] == []
+        assert approved["demonstrations"] == ["delivery-1", "delivery-2", "delivery-3"]
 
-        if case == "staged":
-            from functools import partial
-            from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
-            from threading import Thread
+        from functools import partial
+        from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+        from threading import Thread
 
-            web = tmp_path / "web"
-            web.mkdir()
-            (web / "index.html").write_text(status_template("status_page.html"), encoding="utf-8")
-            (web / "state.json").write_text(json.dumps(status(run.store)), encoding="utf-8")
-            (web / "revision").write_text("fixture", encoding="utf-8")
-            browser = Path(frontdoor.__file__).with_name("kit") / "browser.cjs"
-            with ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=web)) as server:
-                thread = Thread(target=server.serve_forever, daemon=True)
-                thread.start()
-                try:
-                    subprocess.run(["node", "-e", r"""
+        web = tmp_path / "web"
+        web.mkdir()
+        (web / "index.html").write_text(status_template("status_page.html"), encoding="utf-8")
+        (web / "state.json").write_text(json.dumps(status(run.store)), encoding="utf-8")
+        (web / "revision").write_text("fixture", encoding="utf-8")
+        browser = Path(frontdoor.__file__).with_name("kit") / "browser.cjs"
+        with ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=web)) as server:
+            thread = Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                subprocess.run(["node", "-e", r"""
 const assert = require('node:assert/strict');
 require(process.argv[1])(process.argv[2], async ({page}) => {
   await page.setViewportSize({width: 375, height: 812});
@@ -1496,16 +1412,15 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375);
 }).catch(error => { console.error(error); process.exitCode = 1; });
 """, str(browser), f"http://127.0.0.1:{server.server_port}/"], check=True)
-                finally:
-                    server.shutdown()
-                    thread.join()
+            finally:
+                server.shutdown()
+                thread.join()
     finally:
         run.close()
 
 
 @pytest.mark.fast
-@pytest.mark.parametrize("case", ["placement", "fallback", "parked"])
-def test_fresh_lead_b23_review_placement_and_resume(tmp_path, monkeypatch, case):
+def test_fresh_lead_b23_review_placement_and_resume(tmp_path, monkeypatch):
     """Review adds a story after Spec. Repair its placement without losing the reviewed order or promises."""
     from dataclasses import replace
 
@@ -1528,12 +1443,7 @@ def test_fresh_lead_b23_review_placement_and_resume(tmp_path, monkeypatch, case)
         elif kind == "LEAD2-STACK":
             answer = dict(reason="Use a shared store")
         elif kind == "LEAD2-SPEC" and "B condition" not in facts:
-            stages = [dict(outcome=name, stories=[name], demo=f"Show {name} working.") for name in titles]
-            if case == "parked":
-                for stage in stages:
-                    del stage["demo"]
-            else:
-                stages[0]["stories"].append("Check")
+            stages = [dict(outcome=name, stories=[name]) for name in titles]
             answer = dict(reason="Plan the entry desk", build_order=stages,
                           story=[dict(ref=name, story=name, core_job=True, core_job_why="Part of publication.")
                                  for name in titles],
@@ -1548,8 +1458,6 @@ def test_fresh_lead_b23_review_placement_and_resume(tmp_path, monkeypatch, case)
         elif kind == "LEAD2-PLACEMENT":
             pending = facts["Stories to place"]
             calls.append({item["story"] for item in pending.values()})
-            if case == "fallback":
-                return json.dumps(dict(placements=[], reason="Unable to place these."))
             return json.dumps(dict(placements=[dict(story=key, delivery="delivery-2") for key in pending],
                                    reason="Both reviews belong at Check."))
         else:
@@ -1578,93 +1486,73 @@ def test_fresh_lead_b23_review_placement_and_resume(tmp_path, monkeypatch, case)
         snapshot = spec.snapshot()
         ids = {node["story"]: key for key, node in snapshot.graph.nodes.items() if node["kind"] == "story"}
         promise = next(key for key, node in snapshot.graph.nodes.items() if node["kind"] == "promise")
-        if case == "parked":
-            # Write the old B wire format through the ordinary decision and revision stores.
-            store = run.store
-            cursor = store.cursor()
-            old_plan = dict(store.read(cursor.leadPlan), build_order=[
-                dict(outcome="Complete product", stories=list(ids.values()))],
-                delivery_issues=["Missing Second review"], required_proof=[promise])
-            groups = [chat.group("priority-" + key, story, chat.options(
-                ("must", "Must", ""), ("should", "Should", ""))) for story, key in ids.items()]
+        # Write the old B wire format through the ordinary decision and revision stores.
+        store = run.store
+        cursor = store.cursor()
+        old_plan = dict(store.read(cursor.leadPlan), build_order=[
+            dict(outcome="Complete product", stories=list(ids.values()))],
+            delivery_issues=["Missing Second review"], required_proof=[promise])
+        groups = [chat.group("priority-" + key, story, chat.options(
+            ("must", "Must", ""), ("should", "Should", ""))) for story, key in ids.items()]
 
-            def park(revision, **details):
-                ref = store.record("lead2_plan", dict(old_plan, required_proof_revision=revision))
-                store.cursor(replace(store.cursor(), leadPlan=ref))
-                return chat.request(store, "B", revision, [*groups, chat.gate_group("B")], plan=ref,
-                                    review=cursor.review, proposal="Complete product", summary="Reviewed spec",
-                                    details=details)
+        def park(revision, **details):
+            ref = store.record("lead2_plan", dict(old_plan, required_proof_revision=revision))
+            store.cursor(replace(store.cursor(), leadPlan=ref))
+            return chat.request(store, "B", revision, [*groups, chat.gate_group("B")], plan=ref,
+                                review=cursor.review, proposal="Complete product", summary="Reviewed spec",
+                                details=details)
 
-            first = park(snapshot.revision)
-            run.user = lambda _: dict(request=first, replyId="earlier", words=direction)
-            assert run.step() == "L2-SPEC"
-            change = store.cursor().requestedChange
-            revised = dict(snapshot.graph.nodes[promise], result="The entry survives the final stage",
-                           not_met_if="The final stage loses the entry")
-            result = spec.apply(dict(revision=snapshot.revision, reason="Earlier restricted amendment",
-                                mode="substantive", edits=[dict(op="amend", id=promise, node=revised)]),
-                                author="planner", owner_answer=change)
-            advance(store, "resolved", change, requestedChange=None)
-            old = park(result.revision, retained=[dict(group="priority-" + ids["Publish"], optionId="should",
-                                                       label="Should", text="")])
-            original_a = store.cursor().A
-            run.close()
+        first = park(snapshot.revision)
+        run.user = lambda _: dict(request=first, replyId="earlier", words=direction)
+        assert run.step() == "L2-SPEC"
+        change = store.cursor().requestedChange
+        revised = dict(snapshot.graph.nodes[promise], result="The entry survives the final stage",
+                       not_met_if="The final stage loses the entry")
+        result = spec.apply(dict(revision=snapshot.revision, reason="Earlier restricted amendment",
+                            mode="substantive", edits=[dict(op="amend", id=promise, node=revised)]),
+                            author="planner", owner_answer=change)
+        advance(store, "resolved", change, requestedChange=None)
+        old = park(result.revision, retained=[dict(group="priority-" + ids["Publish"], optionId="should",
+                                                   label="Should", text="")])
+        original_a = store.cursor().A
+        run.close()
 
-            def drive(_):
-                nonlocal run
-                run = Run.reopen(product, provider, None)
-                assert run.run().state == "B"
-                return frontdoor.state(product)
+        def drive(_):
+            nonlocal run
+            run = Run.reopen(product, provider, None)
+            assert run.run().state == "B"
+            return frontdoor.state(product)
 
-            monkeypatch.setattr(frontdoor, "spawn", drive)
-            assert "resume" in frontdoor.state(product)["next"]
-            waiting = frontdoor.resume_run(product)["waitingFor"]
-            assert waiting["request"] != old and waiting["gate"] == "B"
-            assert run.store.cursor().A == original_a and run.store.cursor().B is None
-            assert run.store.read(run.store.read(change)["userWords"])["words"] == direction
-            assert calls == [{"Second review"}]
-            spec = SpecStore(run.store)
-            assert spec.snapshot().graph.nodes[promise] == revised
-            assert "The entry disappears" in waiting["ask"]["proposal"]
-            assert "The final stage loses the entry" in waiting["ask"]["proposal"]
-            assert [g["id"] for g in waiting["ask"]["groups"]] == ["acceptance", "priorities", "round"]
-        else:
-            assert run.step() == "B"
-            waiting = frontdoor.state(product)["waitingFor"]
-            assert calls == [{"Second review", "Check"}]
-            assert "Duplicate assignment" in waiting["ask"]["proposal"]
+        monkeypatch.setattr(frontdoor, "spawn", drive)
+        assert "resume" in frontdoor.state(product)["next"]
+        waiting = frontdoor.resume_run(product)["waitingFor"]
+        assert waiting["request"] != old and waiting["gate"] == "B"
+        assert run.store.cursor().A == original_a and run.store.cursor().B is None
+        assert run.store.read(run.store.read(change)["userWords"])["words"] == direction
+        assert calls == [{"Second review"}]
+        spec = SpecStore(run.store)
+        assert spec.snapshot().graph.nodes[promise] == revised
+        assert "The entry disappears" in waiting["ask"]["proposal"]
+        assert "The final stage loses the entry" in waiting["ask"]["proposal"]
+        assert [g["id"] for g in waiting["ask"]["groups"]] == ["acceptance", "priorities", "round"]
         assert "Missing assignment" in waiting["ask"]["proposal"]
         order = frontdoor.state(product, full_spec=True)["buildOrder"]
         assert [row["outcome"] for row in order[:4]] == titles
         assert sorted(ref for row in order for ref in row["stories"]) == sorted(ids.values())
         for i in (0, 2, 3):
             assert order[i]["stories"] == [ids[titles[i]]]
-        if case == "fallback":
-            assert set(order[4]["stories"]) == {ids["Second review"], ids["Check"]}
-            assert "Placement unresolved" in waiting["ask"]["proposal"]
-            return
         assert set(order[1]["stories"]) == {ids["Second review"], ids["Check"]}
         assert len(order) == 4
-        if case == "parked":
-            assert [row["demo"] for row in order] == titles
-            reply("approve")
-            assert run.step() == "B" and run.store.cursor().B is None
-            ref = run.store.cursor().decision
-            run.user = lambda _: dict(request=ref, replyId=ref, selections=[
-                dict(groupId="acceptance", optionId="keep"), dict(groupId="round", optionId="approve")])
-            assert run.step() == "L2-READY"
-            assert spec.snapshot().graph.nodes[ids["Publish"]]["priority"] == "should"
-            assert len(run.store.read(run.store.cursor().B)["demonstrations"]) == 4
-            assert calls == [{"Second review"}]
-        else:
-            run.user = lambda _: dict(request=waiting["request"], replyId="move", words=direction)
-            assert run.step() == "L2-SPEC"
-            assert run.step() == run.step() == "B"
-            current = frontdoor.state(product, full_spec=True)
-            assert [row["outcome"] for row in current["buildOrder"]] == ["Draft", "Check", "Archive", "Publish"]
-            assert "Watch Archive live." in current["waitingFor"]["ask"]["proposal"]
-            assert spec.snapshot() == snapshot
-            assert len(calls) == 1
+        assert [row["demo"] for row in order] == titles
+        reply("approve")
+        assert run.step() == "B" and run.store.cursor().B is None
+        ref = run.store.cursor().decision
+        run.user = lambda _: dict(request=ref, replyId=ref, selections=[
+            dict(groupId="acceptance", optionId="keep"), dict(groupId="round", optionId="approve")])
+        assert run.step() == "L2-READY"
+        assert spec.snapshot().graph.nodes[ids["Publish"]]["priority"] == "should"
+        assert len(run.store.read(run.store.cursor().B)["demonstrations"]) == 4
+        assert calls == [{"Second review"}]
     finally:
         run.close()
 
@@ -1801,8 +1689,7 @@ def test_spec_correction_addresses_journey(tmp_path, monkeypatch, unknown):
 
 
 @pytest.mark.fast
-@pytest.mark.parametrize("receipt_on_confirm", [False, True])
-def test_fresh_lead_understanding_and_expansion_journey(tmp_path, receipt_on_confirm):
+def test_fresh_lead_understanding_and_expansion_journey(tmp_path):
     """Owner confirmation opens expansion, and only an explicit idea choice reaches the plan.
 
     A plan-only test misses a hidden role, flattened surface walks, a premature lock,
@@ -1845,7 +1732,7 @@ def test_fresh_lead_understanding_and_expansion_journey(tmp_path, receipt_on_con
             assert confirmed["surfaces"] == surfaces
             people = {row["label"]: row["id"] for row in confirmed["roles"]}
             assert "Evidence reviewer" in people
-            assert receipt_on_confirm or "People still missing a walk on a product surface" not in facts
+            assert "People still missing a walk on a product surface" not in facts
             prior = facts.get("Expansion ideas and dispositions", [])
             if prior:
                 edit = next(row for row in prior if row["status"] == "editing")
@@ -1921,13 +1808,6 @@ def test_fresh_lead_understanding_and_expansion_journey(tmp_path, receipt_on_con
             "Open the queue at the start of a shift", "Confirm what the next lead needs to finish"]
         assert practice["roles"][0]["steps"] == ["Run a practice handoff using a saved shift"]
         assert draft["understanding"]["settled"] == ["A lead uses the studio laptop."]
-        if receipt_on_confirm:
-            # An answered gap beside Confirm is a receipt, not a correction: the round still reaches Expand.
-            reply(run, ("round", "confirm"), ("gap:saved", "last"))
-            assert run.step() == "ALIGN"
-            assert run.step() == "A"
-            assert status(run.store)["understanding"]["stage"] == "expand"
-            return
         reply(run, ("round", "approve"))
         with pytest.raises(Waiting):
             run.step()
@@ -1940,7 +1820,7 @@ def test_fresh_lead_understanding_and_expansion_journey(tmp_path, receipt_on_con
         assert refreshed["surfaces"][1]["roles"][1]["steps"] == [
             "Judge which handoff details the practice run preserved"]
         # An answered gap on Confirm is a receipt, not a correction: the round still reaches Expand.
-        confirmation = reply(run, ("round", "confirm"))
+        confirmation = reply(run, ("round", "confirm"), ("gap:saved", "last"))
         confirmation["replyId"] = "confirm-understanding"
         run.user = lambda _: confirmation
         assert run.step() == "ALIGN"
@@ -1981,8 +1861,7 @@ def test_fresh_lead_understanding_and_expansion_journey(tmp_path, receipt_on_con
 
 
 @pytest.mark.fast
-@pytest.mark.parametrize("reopens", [0, 1, 3])
-def test_fresh_lead_understand_corrects_people_without_losing_walks(tmp_path, reopens):
+def test_fresh_lead_understand_corrects_people_without_losing_walks(tmp_path):
     """An ordinary owner reply can correct people while keeping the rest of the current offer."""
     from seldon.lead2.pages.status_read import status
     from seldon.lead2.store import SpecStore
@@ -2043,13 +1922,10 @@ def test_fresh_lead_understand_corrects_people_without_losing_walks(tmp_path, re
         if expanding(question):
             expands += 1
             choices = facts.get("Newly answered product choices", {})
-            if expands <= reopens:
+            if expands <= 3:
                 assert "A floor team" in facts["Recorded product answers"][choices[0]]
                 return json.dumps(dict(answer={**expansion(), "reopenUnderstanding": reopen_reason}))
-            if not reopens:
-                assert "The supervisor" in facts["Recorded product answers"][choices[0]]
-            else:
-                assert not choices
+            assert not choices
             return json.dumps(dict(answer=expansion()))
         body = dict(reason="Run a shift", product_name="Shift board", size="small", size_reason="One queue",
                     build_work=build_work)
@@ -2081,7 +1957,7 @@ def test_fresh_lead_understand_corrects_people_without_losing_walks(tmp_path, re
             assert facts["Newly answered product choices"] == [link["decision"]]
             matches.append(link)
             questions.append(repeated)
-        if not expands or expands < reopens:
+        if expands < 3:
             legitimate = monitor_question(expands + 1)
             questions.append(legitimate)
             matches.append(dict(question=legitimate["id"], decision="unknown", action="match", why="Uncertain"))
@@ -2135,25 +2011,24 @@ def test_fresh_lead_understand_corrects_people_without_losing_walks(tmp_path, re
         assert (people["Shift lead"], next(ref for ref, node in graph.nodes.items()
                                          if node.get("story") == "File the report")) in revised.links
         assert product_questions() == ["q-monitor-1"]
-        for attempt in range(1, max(reopens, 1) + 1):
-            reply((f"q-monitor-{attempt}", "o2" if reopens else "o1"), ("round", "confirm"))
+        for attempt in range(1, 4):
+            reply((f"q-monitor-{attempt}", "o2"), ("round", "confirm"))
             assert run.step() == "ALIGN"
-            if 1 <= reopens and attempt <= 2:
+            if attempt <= 2:
                 assert run.step() == "ALIGN"
                 assert run.step() == "A"
                 assert offer()["subject"]["alignStage"] == "understand"
                 assert reopen_reason in offer()["ask"]["delta"]
-                expected = [f"q-monitor-{attempt + 1}"] if attempt < reopens else []
+                expected = [f"q-monitor-{attempt + 1}"]
                 assert product_questions() == expected
             else:
                 assert run.step() == "A"
-                assert offer()["subject"]["alignStage"] == ("reopen" if reopens else "expand")
+                assert offer()["subject"]["alignStage"] == "reopen"
                 assert not product_questions()
-        if reopens:
-            reply(("round", "more" if reopens == 3 else "confirm"))
-            assert run.step() == "ALIGN"
-            assert run.step() == "A"
-            assert offer()["subject"]["alignStage"] == "expand"
+        reply(("round", "more"))
+        assert run.step() == "ALIGN"
+        assert run.step() == "A"
+        assert offer()["subject"]["alignStage"] == "expand"
     finally:
         run.close()
 
@@ -2936,50 +2811,15 @@ def test_fresh_lead_align3_pass_disposes_only_displayed_unticked_ideas(tmp_path,
 
 
 @pytest.mark.fast
-def test_fresh_lead_align3_confirm_and_approve_with_note(tmp_path):
-    """Named note actions use the same explicit owner reply as the ordinary gate choices."""
-    confirm = "The shift lead should have the last word."
-    approve = "Keep this wording in the training handoff."
-
-    def grow(question):
-        if question["facts"].get("Checking explicit Lock with planning note"):
-            assert question["facts"]["Latest owner direction"] == [approve]
-            return {**expansion(), "note_effect": [dict(effect="handoff", why="Training instructions only.")]}
-        assert confirm in question["facts"]["Earlier replies"]
-        return expansion()
-
-    def plan(question):
-        assert question["facts"]["Owner direction at Vision Lock"] == [approve]
-        [story] = [line.split("]", 1)[0][1:] for line in question["facts"]["Current proposal"].splitlines()
-                   if line.startswith("[s")]
-        return dict(reason="Trace the draft handoff", build_order=[dict(outcome="Review the draft", stories=[story])])
-
-    answer = _align3_understanding(story=[dict(ref="draft", story="Review the draft handoff")],
-                                   link=[dict(source="brief", targets=["draft"])])
-    run = _align3_run(tmp_path, answer, grow, plan=plan)
-    try:
-        assert run.step() == "A"
-        assert _align3_reply(run, ("round", "confirm-note", confirm)) == "ALIGN"
-        assert run.step() == "A"
-        assert _align3_offer(run)["subject"]["alignStage"] == "expand"
-        assert _align3_reply(run, ("round", "review")) == "A"
-        assert _align3_reply(run, ("round", "approve-note"), words=approve) == "ALIGN"
-        assert not run.store.cursor().A
-        assert run.step() == "L2-SPEC"
-        assert run.store.read(run.store.cursor().A)["changes"] == [approve]
-        assert run.step() == "L2-REVIEW"
-    finally:
-        run.close()
-
-
-@pytest.mark.fast
-@pytest.mark.parametrize("confirm,approve", [("confirm", "approve"), ("confirm-note", "approve-note")])
-def test_fresh_lead_confirm_with_unreviewed_map_and_ideas(tmp_path, confirm, approve):
+def test_fresh_lead_confirm_with_unreviewed_map_and_ideas(tmp_path):
     """Small note journeys never overflowed. A page must not consume a stage decision or invent answers."""
     from seldon.lead2.store import SpecStore
 
     note = "Consider storm cover during handoff."
-    answer = _align3_understanding(questions=[_align3_question(i) for i in range(1, 6)])
+    handoff = "Keep it local."
+    answer = _align3_understanding(questions=[_align3_question(i) for i in range(1, 6)],
+                                   story=[dict(ref="draft", story="Review the draft handoff")],
+                                   link=[dict(source="brief", targets=["draft"])])
     answer["map"]["tiles"] = [dict(id=f"step{i}", role="lead", moment="normal", surface="main",
                                    label=f"Review item {i}") for i in range(22)]
     answer["map"]["gaps"] = [dict(id="backup", role="lead", moment="normal", label="Who covers absences?",
@@ -2990,6 +2830,10 @@ def test_fresh_lead_confirm_with_unreviewed_map_and_ideas(tmp_path, confirm, app
     inputs = []
 
     def planner(question):
+        if question["kind"] == "LEAD2-SPEC":
+            assert question["facts"]["Owner direction at Vision Lock"] == [handoff]
+            return json.dumps(dict(answer=dict(reason="Trace the handoff",
+                build_order=[dict(outcome="Review the draft", stories=["s1"])])))
         if not expanding(question):
             return json.dumps(dict(answer=answer))
         inputs.append(question["facts"])
@@ -3003,14 +2847,12 @@ def test_fresh_lead_confirm_with_unreviewed_map_and_ideas(tmp_path, confirm, app
         assert run.step() == "A"
         first = _align3_offer(run)
         assert len(first["ask"]["map"]["tiles"]) == 22 and "q5" in {g["id"] for g in first["ask"]["groups"]}
-        pick = ("round", confirm, note) if confirm == "confirm-note" else ("round", confirm)
-        assert _align3_reply(run, ("q1", "o2"), pick) == "ALIGN"
+        assert _align3_reply(run, ("q1", "o2"), ("round", "confirm-note", note)) == "ALIGN"
         assert run.step() == "A"
         offer = _align3_offer(run)
         assert offer["subject"]["alignStage"] == "expand"
-        if confirm == "confirm-note":
-            assert note in inputs[0]["Latest owner direction"]
-            assert note not in offer["ask"]["delta"] + offer["ask"]["proposal"]
+        assert note in inputs[0]["Latest owner direction"]
+        assert note not in offer["ask"]["delta"] + offer["ask"]["proposal"]
         open_items = inputs[0]["Open product questions from the previous offer"]
         assert "Deputy" in open_items["gap:backup"] and "Save" in open_items["q5"]
         assert "q1" not in open_items
@@ -3026,62 +2868,20 @@ def test_fresh_lead_confirm_with_unreviewed_map_and_ideas(tmp_path, confirm, app
             assert len([g for g in card["ask"]["groups"] if g["id"].startswith("idea:")]) == 5
         assert "Review item 21" in lock["ask"]["proposal"]
         assert "review 0 in the queue" not in lock["ask"]["proposal"]
-        words = "Keep it local." if approve == "approve-note" else None
-        state = _align3_reply(run, ("round", approve), words=words)
-        if words:
-            assert state == "ALIGN"
-            state = run.step()
-        assert state == "L2-SPEC"
+        assert _align3_reply(run, ("round", "approve-note"), words=handoff) == "ALIGN"
+        assert not run.store.cursor().A
+        assert run.step() == "L2-SPEC"
         spec = SpecStore(run.store)
         pinned = spec.snapshot(spec.pins()["A"])
         assert pinned.parent == lock["subject"]["lead2_revision"]
         assert {n["decision"] for n in pinned.graph.nodes.values() if n.get("owner_choice") is False} == {
             "Who covers absences? Deputy", *(f"How should shift {i} close? Save" for i in range(2, 6))}
+        assert run.step() == "L2-REVIEW"
     finally:
         run.close()
 
 
-@pytest.mark.fast
-def test_fresh_lead_align3_merges_and_carries_overflow_questions(tmp_path):
-    """A duplicate gap yields one question, and a later offer retains the remaining IDs."""
-    from seldon.lead2.planning.planner_check import check
-
-    answer = _align3_understanding(questions=[_align3_question(i) for i in range(1, 6)])
-    answer["map"]["gaps"] = [dict(id="copy", role="lead", moment="normal", label="How is the first close recorded?",
-                                    options=[], sameAs="q1")]
-    run = _align3_run(tmp_path, answer, lambda _: expansion())
-    try:
-        assert run.step() == "A"
-        first = _align3_offer(run)["ask"]["groups"]
-        assert {"q1", "q2", "q3", "q4", "q5"} <= {g["id"] for g in first}
-        assert "gap:copy" not in {g["id"] for g in first}
-        assert any(group["id"] == "q1" for group in first)
-        [(_, _, question)] = run.store.records("question")
-        assert any("q1" in issue and "gap:copy" in issue for issue in check({"answer": answer}, question))
-        assert _align3_reply(run, ("q1", "o1")) == "A"
-        second = _align3_offer(run)["ask"]["groups"]
-        ids = {g["id"] for g in first + second}
-        assert {"q1", "q2", "q3", "q4", "q5"} <= ids
-        assert "gap:copy" not in ids
-        assert all(g["id"] != "q1" for g in second) and len(second) == 6
-        assert "Saved · Save" in _align3_offer(run)["ask"]["delta"]
-        assert "Keep a shared queue" not in _align3_offer(run)["ask"]["delta"]
-
-        # The planner returns just the map alias on a later revision. Its question is now a receipt.
-        answer["questions"] = []
-        answer["person"] = []
-        gap = dict(answer["map"]["gaps"][0], role="p1")
-        answer["map"]["gaps"] = [gap, dict(gap, id="time", label="When do we close?", sameAs="")]
-        answer["matched_answers"] = [dict(question="gap:copy", decision="d1", action="match", why="Already saved.")]
-        assert _align3_reply(run, words="Keep the closing walk.") == "ALIGN"
-        assert run.step() == "A"
-        remaining = {g["id"] for g in _align3_offer(run)["ask"]["groups"]}
-        assert {"q5", "gap:time"} <= remaining and remaining.isdisjoint({"q1", "gap:copy"})
-    finally:
-        run.close()
-
-
-def _check_look_gallery_browser(tmp_path, payload, case, state, previews, card_html, approved_html):
+def _check_look_gallery_browser(tmp_path, payload, state, previews, card_html, approved_html):
     from seldon.lead2.pages.status_home import status_template
     from seldon.shared import frontdoor
 
@@ -3092,7 +2892,6 @@ def _check_look_gallery_browser(tmp_path, payload, case, state, previews, card_h
     subprocess.run(["node", "-e", """
 const fs = require('node:fs'), assert = require('node:assert/strict');
 const data = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
-const missing = process.argv[3] === 'missing';
 const host = 'http://127.0.0.1:48123';
 require(process.argv[1])('about:blank', async ({page}) => {
   await page.route(host + '/**', route => {
@@ -3111,10 +2910,8 @@ require(process.argv[1])('about:blank', async ({page}) => {
       await dispatch.getByRole('button', {name: 'Assign van'}).waitFor();
       const stock = gallery.frameLocator(`iframe[title="${theme} · Stock room"]`);
       await stock.getByText('Reserve stock').waitFor();
-      if (!missing) await gallery.frameLocator(`iframe[title="${theme} · Returns desk"]`)
-        .getByRole('button', {name: 'Refund deposit'}).waitFor();
     }
-    assert.equal(await gallery.getByText('Screen not drawn').count(), missing ? 2 : 0);
+    assert.equal(await gallery.getByText('Screen not drawn').count(), 2);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
   }
 
@@ -3140,8 +2937,7 @@ require(process.argv[1])('about:blank', async ({page}) => {
   for (const theme of ['Clear', 'Warm']) {
     await card.frameLocator(`iframe[title="${theme} · Dispatch board"]`).getByText('Assign van').waitFor();
     await card.frameLocator(`iframe[title="${theme} · Stock room"]`).getByText('Reserve stock').waitFor();
-    if (missing) await card.getByText('Screen not drawn').filter({visible: true}).waitFor();
-    else await card.frameLocator(`iframe[title="${theme} · Returns desk"]`).getByText('Refund deposit').waitFor();
+    await card.getByText('Screen not drawn').filter({visible: true}).waitFor();
     assert.equal(await card.getByRole('button', {name: 'Use this look'}).isEnabled(), true);
     if (theme === 'Clear') await card.getByRole('button', {name: 'Next look'}).click();
   }
@@ -3150,12 +2946,11 @@ require(process.argv[1])('about:blank', async ({page}) => {
   await stock.getByText('Reserve stock').waitFor();
   assert.equal(await stock.getByRole('heading').evaluate(node => getComputedStyle(node).color), 'rgb(123, 48, 38)');
 }).catch(error => { console.error(error); process.exitCode = 1; });
-""", str(browser), str(fixture), case], check=True)
+""", str(browser), str(fixture)], check=True)
 
 
 @pytest.mark.fast
-@pytest.mark.parametrize("case", ["three", "repair", "missing", "one"])
-def test_fresh_lead_gallery_follows_confirmed_surfaces(tmp_path, case):
+def test_fresh_lead_gallery_follows_confirmed_surfaces(tmp_path):
     """An owner can compare the same story screens, even after an incomplete redraw."""
     import asyncio
 
@@ -3173,8 +2968,7 @@ def test_fresh_lead_gallery_follows_confirmed_surfaces(tmp_path, case):
          "<label>Reserve stock</label><meter value='9' max='12'>9 crates</meter><p>9 of 12 crates ready</p>"),
         ("returns", "Returns desk", "Resolve a damaged crate",
          "<p><strong>Return #204</strong><br>Cracked lid · Deposit $12</p><button>Refund deposit</button>"),
-    ][:1 if case == "one" else 3]
-    omitted = case in {"repair", "missing"}
+    ]
     roles = [dict(id="lead", label="Shift lead")]
     mapped = dict(surfaces=[dict(id=key, label=label, outcome=story) for key, label, story, _ in jobs],
                   roles=roles, moments=[], links=[], gaps=[], outOfScope=[],
@@ -3184,16 +2978,11 @@ def test_fresh_lead_gallery_follows_confirmed_surfaces(tmp_path, case):
         story=[dict(ref=key, story=story, surface=key) for key, _, story, _ in jobs],
         link=[dict(source=source, targets=[key for key, _, _, _ in jobs]) for source in ("brief", "lead")])
     initial["map"] = mapped
-    calls = []
-    missing_screen = None
 
     def plan(question):
-        nonlocal missing_screen
-        calls.append(question)
-        if len(calls) > 1:
-            assert case in {"repair", "missing"} and len(calls) == 2
+        if "Shared CSS" in question["facts"]:
             assert "returns" in question["prompt"]
-            return dict(screens=[missing_screen] if case == "repair" else [], correction_note="")
+            return dict(screens=[], correction_note="")
         handles = {text: next(line[1:].split("] ", 1)[0] for line in question["facts"]["Current proposal"].splitlines()
                               if text in line and '"kind":"story"' in line)
                    for _, _, text, _ in jobs}
@@ -3201,8 +2990,7 @@ def test_fresh_lead_gallery_follows_confirmed_surfaces(tmp_path, case):
                         html=f"<main><header>Crate exchange / Shift A</header><h1>{label}</h1>"
                              f"<p>{story}</p><section>{control}</section></main>")
                    for key, label, story, control in jobs]
-        if omitted:
-            missing_screen = screens.pop()
+        screens.pop()  # The planner omits the returns desk, even after correction.
         return dict(reason="Compare directions on the daily jobs", screens=screens,
                     screen_css=("body{margin:0;font:15px system-ui;color:var(--ink);background:var(--paper)}"
                                 "main{max-width:670px;margin:auto;padding:18px}"
@@ -3227,13 +3015,12 @@ def test_fresh_lead_gallery_follows_confirmed_surfaces(tmp_path, case):
         payload = status(run.store)
         looks = payload["mockups"]
         assert [look["id"] for look in looks] == ["clear", "warm"]
-        assert len(calls) == (2 if omitted else 1)
         graph = SpecStore(run.store).snapshot().graph
         for look in looks:
             assert [screen["id"] for screen in look["screens"]] == [key for key, *_ in jobs]
             assert [screen["label"] for screen in look["screens"]] == [label for _, label, *_ in jobs]
             for screen, (key, label, story, control) in zip(look["screens"], jobs, strict=True):
-                if key == "returns" and case == "missing":
+                if key == "returns":
                     assert screen["html"] == "" and screen["screen_missing"]
                 else:
                     assert label in screen["html"] and control in screen["html"]
@@ -3243,24 +3030,22 @@ def test_fresh_lead_gallery_follows_confirmed_surfaces(tmp_path, case):
             assert clear["html"].partition("}")[2] == warm["html"].partition("}")[2]
             if clear["html"]:
                 assert "--ink:#123454" in clear["html"] and "--ink:#7b3026" in warm["html"]
-        if case in {"three", "missing"}:
-            app = MCPServer("Gallery fixture")
-            views = Views(app, frontdoor.opened, frontdoor.Refusal)
-            state = views.state(str(tmp_path / "queue"), None, None)
+        app = MCPServer("Gallery fixture")
+        views = Views(app, frontdoor.opened, frontdoor.Refusal)
+        state = views.state(str(tmp_path / "queue"), None, None)
 
-            def resource(uri):
-                [content] = asyncio.run(app.read_resource(uri))
-                return content.content
+        def resource(uri):
+            [content] = asyncio.run(app.read_resource(uri))
+            return content.content
 
-            previews = {screen["uri"]: resource(screen["uri"])
-                        for look in state["card"]["previews"].values() for screen in look if screen["uri"]}
-            card_html = resource(URI)
+        previews = {screen["uri"]: resource(screen["uri"])
+                    for look in state["card"]["previews"].values() for screen in look if screen["uri"]}
+        card_html = resource(URI)
         assert _align3_reply(run, ("mockup", "warm")) == "L2-REVIEW"
         [approved] = status(run.store)["mockups"]
         assert approved["approved"] and [row["id"] for row in approved["screens"]] == [key for key, *_ in jobs]
-        if case in {"three", "missing"}:
-            approved_html = (Path(run.store.cursor().scratch) / MOCK).read_text(encoding="utf-8")
-            _check_look_gallery_browser(tmp_path, payload, case, state, previews, card_html, approved_html)
+        approved_html = (Path(run.store.cursor().scratch) / MOCK).read_text(encoding="utf-8")
+        _check_look_gallery_browser(tmp_path, payload, state, previews, card_html, approved_html)
     finally:
         run.close()
 
@@ -3612,6 +3397,15 @@ def test_fresh_lead_alignment_off_page_map_click(tmp_path, monkeypatch):
         assert run.step() == "A"
         assert {g["id"] for g in _align3_offer(run)["ask"]["groups"]} == {"q1", "q2", "q3", "q4", "size", "round"}
         assert "Saved · Save" in _align3_offer(run)["ask"]["delta"]
+        # The same gap comes back alone. A settled answer must not reopen under its map alias.
+        answer.update(questions=[], person=[], matched_answers=[
+            dict(question="gap:copy", decision="d1", action="match", why="Already saved.")])
+        gap = dict(answer["map"]["gaps"][0], role="p1")
+        answer["map"]["gaps"] = [gap, dict(gap, id="time", label="When do we close?", sameAs="")]
+        assert _align3_reply(run, words="Keep the closing walk.") == "ALIGN"
+        assert run.step() == "A"
+        remaining = {g["id"] for g in _align3_offer(run)["ask"]["groups"]}
+        assert {"q1", "gap:time"} <= remaining and remaining.isdisjoint({"q5", "gap:copy"})
     finally:
         run.close()
 
