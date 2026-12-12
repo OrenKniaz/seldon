@@ -101,6 +101,10 @@ def state(store, cursor, run, active, submitted=False, full_spec=False):
         item = store.read(cursor.decision)
         result["waitingFor"] = _visible_request(cursor.decision, item)
         ask, subject = item["ask"], result["waitingFor"]["subject"]
+        if "alignment" in subject:
+            from seldon.lead2.planning import align_turn
+
+            result["waitingFor"]["ask"].update(align_turn.read(store, cursor.decision))
         if cursor.B and item["gate"] in {"C", "Walk decision"}:
             from seldon.lead2.walk.engine import release_proposal
             from seldon.lead2.walk.walk_record import matches_offer
@@ -306,5 +310,9 @@ def read_reply(store, user, ref, item):
         choices.append({"group": key, "question": question["question"], **selection,
                         "label": option["label"] if option else "Other",
                         "meaning": option["means"] if option else selection["text"]})
+    if item["gate"] == "A":
+        # Keep the original note distinct from the nonempty display text required by the pin.
+        reply = {**reply, "ownerWords": reply_text(reply, choices),
+                 "picks": choices if reply.get("selections") else []}
     material = [c for c in choices if c["group"] != ROUND or c["optionId"] == "other"]
     return {**reply, "receivedAt": time.time()}, words or "\n".join(c["text"] or c["label"] for c in (material or choices)), choices

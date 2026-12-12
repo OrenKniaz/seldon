@@ -79,9 +79,9 @@ def _plan(store, spec, provider, cursor):
     if requested:
         kind = "LEAD2-SPEC"
     proposal, quoted_replies, refs = planning_facts(snapshot.graph, kickoff)
-    size = next((item["size"] for _, _, item in reversed(store.records("approval")) if "size" in item), None)
-    facts = {"Earlier replies": quoted_replies, "Owner's chosen size": size}
     align = alignment.state(store)
+    size = align.get("size") if align.get("sizeChosen") else None
+    facts = {"Earlier replies": quoted_replies, "Owner's chosen size": size}
     facts["Development work"] = align.get("build_work")
     phase = align.get("phase", "understand")
     if kind == "LEAD2-ALIGN":
@@ -91,6 +91,7 @@ def _plan(store, spec, provider, cursor):
     else:
         if cursor.A and (note := store.read(cursor.A).get("visionNote")):
             facts["Owner direction at Vision Lock"] = note
+        facts["Vision quality bar"] = align.get("quality")
         facts["Vision limits still to address"] = align.get("thin")
         facts["Owner-settled choices"] = alignment.settled(align)
         facts["Product surfaces"] = align.get("map", {}).get("surfaces")

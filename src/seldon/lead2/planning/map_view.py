@@ -1,0 +1,120 @@
+"""C6/C20/C29: resolve story-map references once and project the selected revision."""
+
+from collections import defaultdict
+
+from . import align_questions
+
+
+def bind(current, answer, refs, nodes, idea_ids, source):
+    mapped = current["map"]
+    decisions = align_questions.decisions(current)
+    roles = {r["id"] for r in mapped["roles"]}
+    moments = {r["id"] for r in mapped["moments"]}
+
+    def resolve(label):
+        key = label.strip().lstrip("$")
+        return refs.get(key, key)
+
+    placements = {row["tile"].strip(): row for row in answer["placements"]}
+    for tile in mapped["tiles"]:
+        if row := placements.get(tile["id"]):
+            stories = [key for label in row["stories"] if nodes.get(key := resolve(label), {}).get("kind") == "story"]
+            receipt = decisions.get(row["decision"].strip(), (None, {}))[1].get("receipt")
+            confidence = row["confidence"]
+            if confidence == "decided" and not receipt:
+                confidence = "unresolved"
+            tile.update(stories=list(dict.fromkeys(stories)), scope=row["scope"], feature=row["feature"],
+                        confidence=confidence, why=row["why"], receipt=receipt, reading=source)
+    ghosts = {g["id"]: {**g, "role": resolve(g["role"])} for g in current.get("ghosts", [])
+              if resolve(g["role"]) in roles}
+    for row in answer.get("ghosts", []):
+        key, role = idea_ids.get(row["idea"].strip()), resolve(row["role"])
+        if key and role in roles and row["moment"] in moments:
+            placement = row["id"].strip()
+            ghosts[placement] = {**row, "id": placement, "role": role, "idea": key, "reading": source}
+    current["ghosts"] = list(ghosts.values())
+
+
+def _steps(current, stories):
+    mapped = current.get("map", {})
+    rows = [{"scope": "open", "confidence": "unresolved", **t,
+             "stories": [s for s in t.get("stories", []) if s in stories]}
+            for t in mapped.get("tiles", [])]
+    ideas = {i["id"]: i for i in current.get("ideas", [])}
+    for ghost in current.get("ghosts", []):
+        idea = ideas[ghost["idea"]]
+        story = idea.get("storyId")
+        accepted = story in stories
+        if idea["status"] in {"rejected", "passed"} or (idea["status"] == "accepted" and not accepted):
+            continue
+        rows.append({**ghost, "id": "idea:" + ghost["id"], "stories": [story] if accepted else [],
+                     "surface": stories[story].get("surface", "") if accepted else idea.get("surface", ""),
+                     "scope": "in" if accepted else "idea", "receipt": idea.get("ownerReply"),
+                     "confidence": "decided" if accepted else "unresolved", "why": idea["why"]})
+    return rows
+
+
+def _changes(prior, current):
+    for kind, rows in current.items():
+        old = {row["id"]: row for row in prior.get(kind, [])}
+        for row in rows:
+            was = old.pop(row["id"], None)
+            if was is None or {**was, "reading": None} != {**row, "reading": None}:
+                status = "new" if was is None else "changed"
+                if kind == "stories" and not was and row.get("idea"):
+                    status = "included"
+                yield dict(kind=kind, id=row["id"], change=status, before=was, label=row["label"])
+        for key, row in old.items():
+            yield dict(kind=kind, id=key, change="dropped", before=row, label=row["label"])
+
+
+def _frame(current, nodes):
+    stories = {key: {"id": key, "label": node.get("title") or node["story"], **node}
+               for key, node in nodes.items() if node["kind"] == "story"}
+    steps = _steps(current, stories)
+    placements = defaultdict(list)
+    for step in steps:
+        for ref in step["stories"]:
+            placements[ref].append(step)
+    accepted = {i["storyId"]: i for i in current.get("ideas", []) if i.get("storyId")}
+    for ref, story in stories.items():
+        scopes = {t["scope"] for t in placements[ref]}
+        if ref in accepted:
+            story.update(idea=accepted[ref]["id"], receipt=accepted[ref].get("ownerReply"))
+            if not scopes:
+                scopes.add("in")
+        story.update(scope=next(iter(scopes)) if len(scopes) == 1 else "open",
+                     steps=[t["id"] for t in placements[ref]])
+    return {**current.get("map", {}), "tiles": steps, "stories": list(stories.values())}
+
+
+def project(current, nodes, previous, old_nodes, plan):
+    """Plain ordered data. A delivery is placement only, never evidence of completion."""
+    mapped = _frame(current, nodes)
+    changes = list(_changes(_frame(previous, old_nodes), mapped))
+    stories = {row["id"]: row for row in mapped["stories"]}
+    waves = defaultdict(set)
+    for number, wave in enumerate(plan.get("build_order", []), 1):
+        for ref in wave["stories"]:
+            waves[ref].add(number)
+    ideas = current.get("ideas", [])
+    counts = dict.fromkeys(("in", "later", "out", "open"), 0)
+    for ref, story in stories.items():
+        counts[story["scope"]] += 1
+        if plan:
+            story["wave"] = (next(iter(waves[ref])) if len(waves[ref]) == 1 else
+                             "Needs placement" if waves[ref] else "Unscheduled")
+    counts["ideas"] = sum(i["status"] in {"proposed", "editing"} for i in ideas)
+    issues = {g["issueId"]: g["id"] for g in current["issues"]}
+    receipts = {r["issueId"]: r["receipt"] for r in current.get("choices", {}).values() if r.get("issueId")}
+    gaps = [{**gap, "group": issues.get(gap.get("issueId")), "receipt": receipts.get(gap.get("issueId"))}
+            for gap in mapped["gaps"]]
+    features = defaultdict(dict)
+    for step in mapped["tiles"]:
+        if label := step.get("feature"):
+            members = features[step.get("surface", "")].setdefault(label, {})
+            members.update(dict.fromkeys(step["stories"]))
+    return {**mapped, "gaps": gaps, "stories": stories, "ideas": ideas,
+            "features": [dict(surface=surface, label=label, stories=list(ids))
+                         for surface, labels in features.items() for label, ids in labels.items()],
+            "unplaced": [key for key, row in stories.items() if not row["steps"]], "counts": counts, "changes": changes}

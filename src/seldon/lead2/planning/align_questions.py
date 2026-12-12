@@ -1,10 +1,9 @@
-"""C8/C23: keep product questions and their recorded answers addressable across offers."""
+"""C8/C23: bind local options to run-local issues and immutable decision receipts."""
 
 import logging
-from itertools import count
 
 from seldon.lead2.common import chat
-
+from . import dream_map
 
 LOG = logging.getLogger(__name__)
 
@@ -12,6 +11,11 @@ LOG = logging.getLogger(__name__)
 def question_id(value):
     value = value.strip()
     return value if not value or value.startswith("q") else "q-" + value
+
+
+def _key(value):
+    value = value.strip()
+    return value if value.startswith("gap:") else question_id(value)
 
 
 def decisions(current):
@@ -26,55 +30,97 @@ def display(row):
     return f"{row['question']} · {row['text'] or row['label']}"
 
 
-def reconcile(current, answer, mapped):
+def open_groups(current):
+    if "issues" in current:
+        return current["issues"]
+    return [*current.get("questions", []), *dream_map.groups(current.get("map", {"gaps": []}))]
+
+
+def record(current, choices, request, raw, revision):
+    groups = {row["id"]: row for row in open_groups(current)}
+    saved = current.setdefault("choices", {})
+    for key, pick in choices.items():
+        group = groups[key]
+        ref = f"{request}/{key}"
+        saved[ref] = {**pick, "revision": revision, "receipt": raw, "issueId": group.get("issueId"),
+                      "handle": f"d{len(saved) + 1}", "supersedes": group.get("supersedes")}
+        current.setdefault("newChoices", []).append(ref)
+    current["issues"] = [row for key, row in groups.items() if key not in choices]
+
+
+def reconcile(current, answer, mapped, source):
+    """Only explicit links carry a decision or replace an open issue across offers."""
     prior = decisions(current)
-    questions = {row["id"]: row for row in current.get("questions", [])}
-    answered = {row["group"] for _, row in prior.values() if "group" in row}
-    # A planner can reuse a local ID for a new choice. Keep it open across later partial rounds.
-    matched = answered - questions.keys()
-    matched.difference_update("gap:" + g["id"] for g in current.get("map", {}).get("gaps", []))
-    links = {}
-    for row in answer.get("matched_answers", []):
-        ref = row["decision"].strip().lstrip("$")
-        key = row["question"].strip()
-        key = key if key.startswith("gap:") else question_id(key)
-        if row["action"] == "new":
-            matched.discard(key)
-        elif ref in prior and row["why"].strip():
-            links[key] = row, prior[ref]
+    old = {g["id"]: g for g in current.get("issues", [])}
+    by_issue = {g["issueId"]: g for g in old.values()}
+    links = {_key(row["question"]): row for row in answer["matched_answers"] if row["why"].strip()}
+    incoming = chat.product_groups([{**q, "id": question_id(q["id"]) or f"q{i}"}
+                                    for i, q in enumerate(answer["questions"], 1)])
+    gaps = mapped["gaps"]
+    fresh = {g["id"].strip() for g in answer.get("map", {}).get("gaps", [])}
+    aliases = duplicate_gaps([g for g in gaps if g["id"] in fresh], old.keys() | {g["id"] for g in incoming})
+    for gap in gaps:
+        if gap["id"] in fresh:
+            gap["sameAs"] = aliases.get(gap["id"], "")
+    incoming.extend(g for g in dream_map.groups(mapped) if g["id"][4:] in fresh)
+    for gap, key in aliases.items():
+        if link := links.get("gap:" + gap):
+            links.setdefault(key, link)
 
-    reserved = questions.keys() | answered
-    reserved.update(question_id(row["id"]) for row in answer["questions"])
-    available = (f"q{i}" for i in count(1) if f"q{i}" not in reserved)
-    for row in answer["questions"]:
-        key = question_id(row["id"]) or next(available)
-        for group in chat.product_groups([{**row, "id": key}]):
-            questions[key] = group
+    changes, bound = {}, {}
+    removed = {"gap:" + r["id"].strip() for r in answer.get("remove_map", []) if r["collection"] == "gaps"}
+    issues = {k: g for k, g in old.items() if k not in removed}
+    for i, group in enumerate(incoming, 1):
+        key = group["id"]
+        link = links.get(key, {})
+        action, target = link.get("action"), link.get("decision", "").strip().lstrip("$")
+        previous = by_issue.get(target) if action == "continue" else None
+        if key.startswith("gap:") and not action:
+            previous = old.get(key)  # Map IDs, unlike question numbers, are stable.
+        if previous:
+            issues.pop(previous["id"], None)
+            group = {**previous, **group}
+        if action in {"match", "reopen"} and target in prior:
+            receipt, choice = prior[target]
+            if action == "match":
+                bound[key] = choice.get("issueId")
+                changes[receipt] = f"Already answered · {display(choice)} — {link['why']}"
+                continue
+            group.update(supersedes=receipt, material=True, why=link["why"])
+            changes[receipt] = f"Revisit · {display(choice)} — {link['why']}"
+        if key in issues:
+            other = issues.pop(key)
+            alias = "q-" + other["issueId"]
+            issues[alias] = {**other, "id": alias}
+        if action in {"match", "reopen", "continue"} and not previous and target not in prior:
+            group.update(material=True, why=link["why"])
+        group["issueId"] = (previous or {}).get("issueId") or f"i{source[1:]}-{i}"
+        issues[key] = group
+        bound[key] = group["issueId"]
 
-    aliases = duplicate_gaps(mapped["gaps"], questions.keys() | answered)
-    changes = {}
-    reopen = dict(current.get("reopen", {}))
-    # An alias can point back to a receipt. Only open questions still have a control to share.
-    matched.update("gap:" + gap for gap, key in aliases.items() if key not in questions)
-    aliases = {gap: key for gap, key in aliases.items() if key in questions}
-    for key in [*questions, *("gap:" + gap["id"] for gap in mapped["gaps"])]:
-        if key not in links:
-            continue
-        row, (receipt, choice) = links[key]
-        again = row["action"] == "reopen"
-        target = aliases.get(key[4:], key) if key.startswith("gap:") else key
-        if again:
-            reopen[target] = receipt
-            changes[receipt] = f"Revisit · {display(choice)} — {row['why']}"
-        else:
-            changes.setdefault(receipt, f"Already answered · {display(choice)} — {row['why']}")
-            matched.add(target)
-    matched.difference_update(reopen)
-    for key in matched:
-        questions.pop(key, None)
-    mapped["gaps"] = [{**gap, "sameAs": aliases.get(gap["id"], "")} for gap in mapped["gaps"]
-                      if "gap:" + gap["id"] not in matched and aliases.get(gap["id"]) not in matched]
-    return list(questions.values()), reopen, changes
+    for row in answer["alternatives"]:
+        if group := issues.get(_key(row["question"])):
+            group["options"].append(dict(id=f"o{len(group['options']) + 1}", label=row["label"], means=row["means"]))
+    for row in answer["concerns"]:
+        if group := issues.get(_key(row["question"])):
+            group.update(material=row["disposition"] == "material", why=row["why"],
+                         assumed=row["disposition"] == "assume" and bool(group["options"]))
+    current["issues"] = list(issues.values())
+    if current.get("newDirection"):
+        words = {}
+        for link in links.values():
+            old_group = by_issue.get(link["decision"].strip().lstrip("$"))
+            if link["action"] == "answer" and old_group and old_group in current["issues"]:
+                key = old_group["id"]
+                words[key] = dict(group=key, question=old_group["question"], optionId="other",
+                                  text=link["why"], label="Other", meaning=link["why"])
+        if words:
+            record(current, words, current["previous"], current["trigger"], current["revision"])
+    for gap in gaps:
+        if gap["id"] in fresh:
+            key = gap.get("sameAs") or "gap:" + gap["id"]
+            gap["issueId"] = bound.get(key) or old.get(key, {}).get("issueId")
+    return changes
 
 
 def duplicate_gaps(gaps, question_ids):

@@ -73,8 +73,9 @@ def bind(value, references, nodes, *, previous, remove):
     for kind in (*MAP_COLLECTIONS, "moments"):
         prior = {key: row for key, row in _by_id(previous.get(kind, [])).items() if (kind, key) not in removed}
         revised = {key: row for key, row in _by_id(value[kind]).items() if (kind, key) not in removed}
-        # A complete revision also owns the order. A partial reply keeps prior steps in place.
-        combined[kind] = list((revised if prior.keys() <= revised.keys() else prior | revised).values())
+        for key, row in revised.items():
+            prior[key] = {**prior.get(key, {}), **row}
+        combined[kind] = list(prior.values())
     roles = {ref: row for ref, row in _by_id(previous.get("roles", [])).items() if ref in people}
     for role in value["roles"]:
         label = role["id"].strip().lstrip("$")
@@ -93,16 +94,6 @@ def bind(value, references, nodes, *, previous, remove):
     return mapped, [ref for ref in people if ref not in walked]
 
 
-def delta(before, after):
-    """Report changed rows from the assembled map, including implicit removals."""
-    changes = []
-    for kind in ("roles", "surfaces", "tiles", "links", "outOfScope"):
-        old, new = _by_id(before.get(kind, [])), _by_id(after[kind])
-        changes.extend("Updated · " + row["label"] for key, row in new.items() if old.get(key) != row)
-        changes.extend("Removed · " + row["label"] for key, row in old.items() if key not in new)
-    return "".join("\n" + change for change in changes)
-
-
 def journeys(mapped):
     """Group ordered role walks by surface for the chat and status page."""
     surfaces = {row["id"]: {**row, "roles": []} for row in mapped.get("surfaces", [])}
@@ -119,12 +110,9 @@ def journeys(mapped):
     return [*surfaces.values(), *([unassigned] if unassigned["roles"] else [])]
 
 
-def groups(value, *, tiles=True):
-    from seldon.lead2.common.chat import group, options
+def groups(value):
+    from seldon.lead2.common.chat import group
 
-    tile_groups = [group("tile:" + row["id"], row["label"], options(
-        ("right", "Right", "Keep this step."), ("wrong", "Wrong, it’s…", "Correct this step."),
-        ("missing", "Missing a step here", "Add the step you describe."))) for row in value["tiles"]] if tiles else []
     gaps = []
     for gap in value["gaps"]:
         if gap.get("sameAs"):
@@ -134,7 +122,7 @@ def groups(value, *, tiles=True):
                    for row in _by_id(gap["options"]).values() if row["id"] != "other"]
         gaps.append(group("gap:" + gap["id"], gap["label"], choices) if choices else
                     {"id": "gap:" + gap["id"], "question": gap["label"], "options": [], "default": "other"})
-    return gaps + tile_groups
+    return gaps
 
 
 def latest(store):

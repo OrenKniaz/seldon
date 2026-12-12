@@ -1,0 +1,133 @@
+"""C8/C20/C29: one immutable request and its preceding reply, shared by all A readers."""
+
+from seldon.lead2.store import SpecStore
+from . import align_questions, dream_map, map_view
+
+
+def settled(current):
+    return [*current.get("settled", []),
+            *(align_questions.display(row) for _, row in align_questions.decisions(current).values())]
+
+
+def attention(current):
+    people = {r["id"] for r in current["map"]["roles"]} - set(current["missingWalks"])
+    topics = {r["id"] for r in current.get("topics", [])}
+    lines = ["Missing walk · " + r["label"] for r in current["map"]["roles"] if r["id"] not in people]
+    for row in current.get("named", []):
+        covered = row["person"] in people if row["kind"] == "user" else row["id"] in topics
+        if not covered and not row["reason"]:
+            lines.append(f"Uncovered {row['kind']} · {row['quote']}")
+    lines.extend(f"Uncovered topic · {r['topic']}" for r in current.get("topics", [])
+                 if not r["ideaIds"] and not r["reason"])
+    return lines
+
+
+def proposal(current, stage):
+    if stage == "expand" or stage == "understand" and current.get("revised"):
+        return "\n".join([current["ambition"], *current["inScope"], *current.get("thin", [])])
+
+    sections = [f"### Product ambition\n{current['ambition']}"]
+    mapped = current["map"]
+    for surface in dream_map.journeys(mapped):
+        if surface["label"]:
+            sections.append(f"### {surface['label']}\n{surface['outcome']}")
+        for role in surface["roles"]:
+            steps = "\n".join(f"{i}. {step}" for i, step in enumerate(role["steps"], 1))
+            sections.append(f"#### {role['label']}\n" + (steps or "Walk still to define."))
+    for heading, rows in (
+        ("Next tranche", current["inScope"]),
+        ("Development work", current.get("build_work", [])),
+        ("Outside this tranche", [row["label"] for row in current["map"]["outOfScope"]]),
+        ("Named by you", [row["quote"] for row in current.get("named", [])]),
+        ("Settled choices", settled(current)),
+        ("Walks to complete", [row["label"] for row in mapped["roles"]
+                              if row["id"] in current.get("missingWalks", [])]),
+        ("Expansion decisions", [row["story"] for row in current.get("ideas", [])
+                                 if row["status"] == "accepted"]),
+        ("Quality bar", current.get("quality", [])),
+        ("Still thin", current.get("thin", [])),
+    ):
+        if rows:
+            sections.append(f"### {heading}\n" + "\n".join(f"- {row}" for row in rows))
+    return "\n\n".join(sections)
+
+
+def passage(current, answer, ideas, refs):
+    moves = []
+    known = {row["id"] for row in current["issues"] + current["map"]["tiles"] + current.get("ideas", [])}
+    known.update("gap:" + gap["id"] for gap in current["map"]["gaps"])
+    for row in answer["turn"]:
+        focus = [ideas.get(k, refs.get(k, k)) for key in row["focus"] if (k := key.strip().lstrip("$"))]
+        focus = [k for k in focus if k in known or k in refs.values()]
+        if row["kind"] == "challenge":
+            if current.get("challenged"):
+                continue
+            current["challenged"] = True
+        moves.append({**row, "focus": focus})
+    return moves
+
+
+def open_items(current):
+    result = {}
+    for row in align_questions.open_groups(current):
+        text = row["question"]
+        if row.get("assumed"):
+            text += f" · {row['options'][0]['label']} (assumed — change anytime)"
+        else:
+            text = "Still open · " + text
+        result[row["id"]] = text + (" — " + row["why"] if row.get("why") else "")
+    return result
+
+
+def progress(current, stage, reason, attention):
+    lines = [*current.get("changes", []), reason, *attention]
+    lines.extend(f"{row['quote']} · {row['reason']}" for row in current.get("named", []) if row["reason"])
+    lines.extend(f"{row['topic']} · {row['reason']}" for row in current.get("topics", [])
+                 if not row["ideaIds"] and row["reason"])
+    if stage in {"expand", "lock"}:
+        lines.extend(open_items(current).values())
+        if attention:
+            lines.append("Revisit these open items before Lock.")
+        optional = sum(r["status"] == "proposed" for r in current["ideas"])
+        if optional:
+            lines.append(f"Optional ideas can wait ({optional} remaining). Only additions you choose enter scope.")
+    return "\n".join(lines)
+
+
+def read(store, request, *, plan=None, revision=None):
+    """Read within this run. Only the approved offer can be overlaid with a selected plan frame."""
+    item = store.read(request)
+    subject, ask = item["subject"], item["ask"]
+    current = store.read(subject["alignment"])
+    spec = SpecStore(store, readonly=True)
+    displayed = subject["lead2_revision"]
+    previous, old_nodes = {}, {}
+    if earlier := current.get("previous"):
+        prior = store.read(earlier)["subject"]
+        if "alignment" in prior:
+            previous = store.read(prior["alignment"])
+            old_nodes = spec.snapshot(prior["lead2_revision"]).graph.nodes
+    pin = spec.pins().get("A")
+    approval = spec.decision("A", pin) if pin else None
+    locked = bool(approval and store.read(approval)["request"] == request)
+    if not locked or not plan:
+        plan, revision = None, displayed
+    nodes = spec.snapshot(revision or displayed).graph.nodes
+    view = map_view.project(current, nodes, previous, old_nodes, store.read(plan) if plan else {})
+    raw = current.get("trigger")
+    reply = store.read(raw) if raw else {}
+    owner = dict(receipt=raw, words=reply.get("ownerWords", ""), picks=reply.get("picks", []),
+                 replyId=reply.get("replyId")) if raw else dict(words=store.read(store.cursor().kickoff)["words"], picks=[])
+    groups = [g["id"] for g in ask["groups"] if g["id"] not in {"size", "round"}]
+    superseded = {r.get("supersedes") for r in current.get("choices", {}).values()}
+    decisions = [{**row, "id": key, "status": "superseded" if key in superseded else "answered"}
+                 for key, row in current.get("choices", {}).items()]
+    turn = dict(request=request, alignment=subject["alignment"], revision=displayed, stage=subject["alignStage"],
+                previous=current.get("previous"), owner=owner, locked=locked, moves=current.get("moves", []),
+                pin=pin if locked else None, changes=current.get("changes", []), decisions=decisions,
+                noteEffect=current.get("noteEffect"), reason=current["reason"], quality=current.get("quality", []),
+                readiness=current.get("readiness"), risks=current.get("thin", []), issues=current["issues"],
+                ambition=current["ambition"], inScope=current["inScope"], settled=settled(current),
+                size=dict(value=current["size"], reason=current["sizeReason"], chosen=current.get("sizeChosen", False)),
+                visible=groups[:3], remaining=groups[3:])
+    return {"turn": turn, "mapView": {**view, "plan": plan, "revision": revision or displayed}}

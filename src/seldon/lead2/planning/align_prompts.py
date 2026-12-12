@@ -7,22 +7,54 @@ from .dream_map import MAP, MAP_COLLECTIONS
 QUESTIONS = array(obj(id=TITLE, question=TEXT, recommended=TEXT, recommended_means=TEXT,
                       alternative=TEXT, alternative_means=TEXT))
 NAMED = array(obj(id=TEXT, kind=choice("user", "topic"), quote=TEXT, person=TITLE, reason=TITLE))
-READ = """Read the owner's original words and new directions before proposing changes. In named, capture
+DIALOGUE = dict(
+    turn=array(obj(kind=choice("reflect", "propose", "what-if", "challenge"), text=TITLE, focus=REFS,
+                   payoff=TITLE, cost=TITLE, branches=REFS, evidence=TITLE, alternative=TITLE)),
+    note_effect=array(obj(effect=choice("handoff", "change", "uncertain", "defer"), why=TEXT)),
+    quality_bar=REFS, readiness=array(obj(ready={"type": "boolean"}, why=TEXT)),
+    questions=QUESTIONS, alternatives=array(obj(question=TEXT, label=TEXT, means=TEXT)),
+    matched_answers=array(obj(question=TEXT, decision=TITLE,
+                              action=choice("new", "continue", "match", "reopen", "answer"), why=TEXT)),
+    concerns=array(obj(question=TEXT, disposition=choice("material", "assume", "open"), why=TEXT)),
+    placements=array(obj(tile=TEXT, stories=REFS, feature=TITLE, scope=choice("in", "later", "out", "open"),
+                         confidence=choice("asked for", "assumed", "unresolved", "decided"), decision=TITLE, why=TEXT)),
+)
+READ = """Be the owner's domain expert. Listen, propose and probe consequential gaps. Write only the new
+passage in turn. Reflect the effect of their last words without quoting them (shown separately). Propose
+one move with payoff and cost. Use what-if for one to three concrete behaviours or alternative approaches.
+An explanatory branch needs no control. Kindly challenge a consequential misconception once, with evidence
+and a better option. Respect the owner's decision. Use the kinds that help. Focus names affected step,
+question, story or idea refs. Explain a deferral, unchanged reading or conflict. Never repeat the tour.
+For a note give one note_effect. At explicit Lock, handoff means unconditionally lock exactly as shown
+with instructions only for planning: return no edits. Conditions or doubt mean change or uncertain.
+For uncertainty ask a pointed question with consequences. No consent can be inferred from words.
+Supply the quality_bar when it changes. Give one readiness verdict and explain what remains before Lock.
+When checking explicit Lock, classify that note first. For a pure handoff leave product arrays empty.
+For changed placements link a map tile to story refs, a stable capability name, tranche scope and source.
+Use decided only with a recorded decision handle. Unknowns stay open. A later use can be in this release.
+In Expand place each idea in ghosts by role and moment with a short action label. Keep the same
+placement id across edits. Use short map labels. Keep tile IDs distinct from story handles.
+Ask only consequential questions, recommendation first, with consequences. Add further options via
+alternatives if useful (usually 2–4 options total). In concerns mark material choices requiring an
+answer, open questions, or a specific recommended assumption with its reason. Silence never settles one.
+Use matched_answers to continue an open issue by its issue ID, answer it from the latest words with
+the resulting rule in why, match an answered equivalent by decision handle, or reopen a conflict
+between a pick and a note. Give the local question or gap ID in question. A reused number means nothing.
+Read the owner's original words and new directions before proposing changes. In named, capture
 each product user and requested topic separately with a short source quote and a distinct stable id.
 Return only additions or corrections to the reading shown. Link users by person handle and topics by
 the same id in topics during expansion. Give a reason for any deferral. Leave unused fields empty.
 In reason explain the effect of this change and why another choice, exploration or Lock makes sense.
 """
 UNDERSTAND = dict(named=NAMED, product_name=TEXT, idea_headline=TEXT, owner_person=TITLE,
-                  size_reason=TEXT, questions=QUESTIONS, map=MAP, in_scope=REFS, settled=REFS,
+                  size_reason=TEXT, map=MAP, in_scope=REFS, settled=REFS,
                   build_work=REFS, merge_people=array(obj(source=TEXT, target=TEXT)),
                   remove_map=array(obj(collection=choice(*MAP_COLLECTIONS), id=TEXT)),
-                  matched_answers=array(obj(question=TEXT, decision=TITLE, action=choice("new", "match", "reopen"),
-                                            why=TEXT)),
                   story=SPEC_STORY,
                   **{kind: SPEC_EDITS[kind] for kind in ("person", "retire", "link", "unlink")})
 IDEA = obj(id=TITLE, title=TEXT, story=TEXT, why=TEXT, cost=TEXT, people=REFS, surface=TITLE, revises=TITLE)
-EXPAND = dict(named=NAMED, ideas=array(IDEA), thin=REFS, reopenUnderstanding=TITLE,
+EXPAND = dict(ghosts=array(obj(id=TEXT, idea=TEXT, role=TEXT, moment=TEXT, label=TEXT)),
+              named=NAMED, ideas=array(IDEA), thin=REFS, reopenUnderstanding=TITLE,
               topics=array(obj(id=TEXT, topic=TEXT, ideaIds=REFS, reason=TITLE)))
 
 STATE_BACK = """Read the whole brief, materials and replies as a domain expert. State the ambition in one
@@ -71,14 +103,14 @@ questions or a role-specific map gap. Order questions and gaps by importance. If
 represents a question in questions, set its sameAs to that question ID so only one group is asked.
 Otherwise leave sameAs empty. Give a recommendation first and a practical consequence for each
 option. Use a local q-prefixed ID or gap:<id>. Compare each question and gap by meaning with the
-recorded decisions. In matched_answers declare new (empty decision), match (already answered) or
+recorded decisions. For example declare new (empty decision), match (already answered) or
 reopen (a conflict). Give the short decision handle and why, e.g.
 {"question":"q-file","decision":"d2","action":"reopen","why":"The owner now requires offline signing."}.
 Leave design mechanics until material.
 Size by builder effort. Honor the owner's chosen size. The owner can confirm or correct this understanding."""
 
 GROW = """As the domain expert, start reason with the core capability: what result do users come for?
-Reflect the effect of new direction in your own words. Use open assumptions until the owner changes them.
+Reflect the effect of new direction in your own words. Keep explicit assumptions editable.
 Check new direction and answers against the confirmed understanding. If an answer contradicts
 or materially changes who uses the product, its surfaces or scope, put a one-line reason in reopenUnderstanding
 and return no ideas this round. Otherwise use an empty reopenUnderstanding and proceed.
@@ -111,5 +143,5 @@ the interpretation. Distinguish observed existing evidence from new product scop
 
 def framing(phase, sizes):
     if phase == "understand":
-        return {**UNDERSTAND, "size": choice(*sizes)}, READ + STATE_BACK
-    return EXPAND, READ + GROW
+        return {**DIALOGUE, **UNDERSTAND, "size": choice(*sizes)}, READ + STATE_BACK
+    return {**DIALOGUE, **EXPAND}, READ + GROW
