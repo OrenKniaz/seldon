@@ -81,3 +81,25 @@ def glance(store, run, item, offers):
             "stage": step, "slot": showing, "stages": STAGES, "slots": SLOTS, "now": now,
             "elapsedSeconds": max(0, int(end - start)), "terminal": state in DONE,
             "features": features, "layout": layout(), "needsOwner": bool(gate)}
+
+
+def thread(store, offers):
+    """Only committed A replies. Several turns can share a revision."""
+    replies = {row["request"]: (ref, row) for ref, _, row in store.records("user_words")
+               if "ownerWords" in row and not row.get("rejected") and row.get("effect") != "ignored"}
+    rows = []
+    for request, item in offers:
+        subject = item["subject"]
+        if "alignment" not in subject:
+            continue
+        alignment = store.read(subject["alignment"])
+        if rows and rows[-1]["request"] == alignment.get("previous"):
+            rows[-1]["result"] = [*alignment["changes"], alignment["reason"]]
+        if request not in replies:
+            continue
+        receipt, reply = replies[request]
+        rows.append(dict(request=request, result=[], stage=subject["alignStage"], receipt=receipt,
+                         words=reply["ownerWords"], picks=reply["picks"], reason=alignment["reason"],
+                         moves=alignment.get("moves", []), changes=alignment.get("changes", []),
+                         noteEffect=alignment.get("noteEffect"), groups=item["ask"]["groups"]))
+    return rows

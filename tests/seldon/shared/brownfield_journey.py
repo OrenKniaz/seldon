@@ -10,7 +10,6 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from seldon.lead2.pages import status_page
 from seldon.shared import frontdoor, gitwork
-from seldon.shared.decisions import Waiting
 from seldon.shared.providers import render_question
 from seldon.shared.run import Run
 
@@ -135,14 +134,9 @@ def journey(tmp_path, monkeypatch):
             return walker.save()
         raise AssertionError(kind)
 
-    def owner(item):
-        reply = frontdoor.read_answer(side / "answer.json")
-        if reply and reply["request"] == item["request"]:
-            return reply
-        raise Waiting()
-
     def drive():
-        run = Run.reopen(project, lambda question: json.dumps(provider(question)), owner)
+        run = Run.reopen(project, lambda question: json.dumps(provider(question)),
+                         lambda request: frontdoor.delivery(project, request))
         try:
             row = run.run()
             assert not row.failure, run.store.records("lead2_fault")

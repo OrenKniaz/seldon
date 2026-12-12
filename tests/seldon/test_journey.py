@@ -1049,9 +1049,9 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
                 ))
                 assert not result.is_error, result
                 if name == "list":
-                    returned = json.loads(result.content[0].text)
+                    returned = result.structured_content or json.loads(result.content[0].text)
                     assert returned["waitingFor"] is None and "The planner is working on round" in returned["reason"]
-                run.user = lambda _: frontdoor.read_answer(side / "answer.json")
+                run.user = lambda request: frontdoor.delivery(product, request)
             else:
                 run.user = lambda _: envelope
             return displayed
@@ -1076,10 +1076,9 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
 
                 before = card_tool("state", run=str(product))
                 offer = before["card"]
-                assert offer["kind"] == "map" and offer["map"]["gaps"][0]["id"] == "offline"
-                assert offer["map"]["scopeLabel"] == "Outside this tranche"
+                assert offer["kind"] == "map" and offer["mapView"]["gaps"][0]["id"] == "offline"
                 pane_map = read_pane(run.store)["understanding"]
-                assert pane_map["outOfScope"] == [row["label"] for row in offer["map"]["outOfScope"]]
+                assert pane_map["outOfScope"] == [row["label"] for row in offer["mapView"]["outOfScope"]]
                 assert pane_map["outOfScope"] == ["Payments", "[local reference]"]
                 before_layout = run.store.records()
                 assert card_tool("card_layout", run=offer["run"], layout="four") == {"layout": "four"}
@@ -2867,10 +2866,14 @@ def test_fresh_lead_align3_lock_words_receive_one_expansion(tmp_path):
 
 
 @pytest.mark.fast
-def test_fresh_lead_align3_pass_disposes_only_displayed_unticked_ideas(tmp_path):
+def test_fresh_lead_align3_pass_disposes_only_displayed_unticked_ideas(tmp_path, monkeypatch):
     """The next card keeps deferred ideas, and an explicit owner request can revive a passed one."""
+    import asyncio
     from seldon.lead2.pages.status_read import status
+    from seldon.shared import frontdoor
 
+    monkeypatch.setenv("SELDON_ON", "cards")
+    app = frontdoor.server()
     direction = "Bring back the backup review."
     def grow(question):
         prior = question["facts"].get("Expansion ideas and dispositions")
@@ -2882,9 +2885,21 @@ def test_fresh_lead_align3_pass_disposes_only_displayed_unticked_ideas(tmp_path)
     run = _align3_run(tmp_path, _align3_understanding(), grow)
     try:
         _align3_enter_expand(run)
-        groups = _align3_offer(run)["ask"]["groups"]
-        first, second, third, last = [g["id"] for g in groups if g["id"].startswith("idea:")]
-        assert _align3_reply(run, (first, "accept"), (second, "pass"), (third, "pass"), ("round", "review")) == "A"
+
+        def call(name, **values):
+            result = asyncio.run(app.call_tool(name, values))
+            assert not result.is_error, result
+            return result.structured_content
+
+        state = call("state", run=str(run.store.project), request=run.store.cursor().decision)
+        _card_browser(tmp_path, state, call, """
+  await button(/Add this idea/).first().click();
+  await button(/Pass these 2.*backup.*notes/).click();
+  await button("Review the vision").click();
+  await card.getByText(/Submitted · waiting/).waitFor();
+""")
+        run.user = lambda item: frontdoor.delivery(run.store.project, item)
+        assert run.step() == "A"
         ideas = {row["title"]: row["status"] for row in status(run.store)["understanding"]["ideas"]}
         assert ideas == {"Review handoff": "accepted", "Review backup": "passed", "Review notes": "passed",
                          "Review history": "proposed"}
@@ -3476,73 +3491,137 @@ def test_fresh_lead_alignment_history_after_partial_reply(tmp_path):
         run.close()
 
 
+def _card_browser(tmp_path, initial, dispatch, steps):
+    """Use Edge as the app host. Forward the rendered resource's calls to the run's MCP server."""
+    from seldon.shared import frontdoor, owner_card_views
+
+    fixture = tmp_path / "card.json"
+    fixture.write_text(json.dumps(dict(html=owner_card_views.Views.html(), initial=initial)), encoding="utf-8")
+    script = """
+const fs = require('node:fs'), assert = require('node:assert/strict'), file = process.argv[2];
+const lines = require('node:readline').createInterface({input:process.stdin});
+const replies = lines[Symbol.asyncIterator]();
+require(process.argv[1])('about:blank', async ({page, errors}) => {
+  await page.exposeFunction('dispatch', async params => {
+    console.log(JSON.stringify(params));
+    return JSON.parse((await replies.next()).value);
+  });
+  await page.evaluate(({html, initial}) => {
+    const frame = document.createElement('iframe');
+    window.addEventListener('message', async ({source, data}) => {
+      const send = message => source.postMessage({jsonrpc: '2.0', ...message}, '*');
+      if (data.method === 'ui/initialize') send({id:data.id, result:{hostContext:{theme:"dark"}}});
+      if (data.method === 'ui/notifications/initialized')
+        send({method:'ui/notifications/tool-result', params:{structuredContent:initial}});
+      if (data.method === 'tools/call') {
+        const value = await window.dispatch(data.params);
+        if (value) send({id:data.id, result:{structuredContent:value}});
+        else send({id:data.id, error:{message:"Lost response"}});
+      }
+    });
+    document.body.style.margin = '0';
+    frame.style.cssText = 'width:100%;height:1800px;border:0';
+    frame.srcdoc = html; document.body.append(frame);
+  }, JSON.parse(fs.readFileSync(file, 'utf8')));
+  const card = page.frameLocator('iframe'), frame = page.locator('iframe');
+  const button = name => card.getByRole('button', {name, exact:typeof name === 'string'});
+  const text = value => card.getByText(value, {exact:true}).filter({visible:true});
+  async function capture(name) {
+    for (const width of [390, 1200]) {
+      await page.setViewportSize({width, height: 1000});
+      const size = await card.locator('body').evaluate(el => [el.scrollWidth, el.getBoundingClientRect().height]);
+      assert.ok(size[0] <= width, 'Horizontal overflow ' + size);
+      await frame.evaluate((el, h) => {el.style.height = Math.ceil(h) + 'px'; window.scrollTo(0, 0);}, size[1]);
+      await frame.screenshot({path: file + name + width + '.png'});
+    }
+  }
+  await page.setViewportSize({width:390,height:844});
+""" + steps + """
+  assert.deepEqual(errors, []);
+}).then(() => process.exit(0), error => {console.error(error);process.exit(1);});
+"""
+    browser = Path(frontdoor.__file__).with_name("kit") / "browser.cjs"
+    with subprocess.Popen(["node", "-e", script, str(browser), str(fixture)], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, text=True, encoding="utf-8") as host:
+        for line in host.stdout:
+            params = json.loads(line)
+            print(json.dumps(dispatch(params["name"], **params["arguments"])), file=host.stdin, flush=True)
+        assert host.wait() == 0
+
+
 @pytest.mark.fast
-def test_fresh_lead_alignment_off_page_map_click(tmp_path):
-    """The SVG gap must navigate to a later issue without making an ordinary tile a decision."""
-    from seldon.shared import card_run, frontdoor, owner_cards, owner_card_views
+def test_fresh_lead_alignment_off_page_map_click(tmp_path, monkeypatch):
+    """Only a browser can catch a gap that submits immediately or forgets picks across local browsing."""
+    import asyncio
+
+    from seldon.shared import frontdoor
 
     answer = _align3_understanding(questions=[_align3_question(i) for i in range(1, 6)])
     answer["map"]["tiles"] = [dict(id=f"step{i}", role="lead", moment="normal", surface="main",
                                    label=f"Review item {i}") for i in range(8)]
     answer["map"]["gaps"] = [dict(id="copy", role="lead", moment="normal", label="Closing",
                                   options=[], sameAs="q5")]
-    run = Run(tmp_path / "desk", tmp_path / "workers", "Check the shifts.", {"ownerCards": True},
-              lambda q: json.dumps(dict(answer=answer)), None)
+    monkeypatch.setenv("SELDON_ON", "cards")
+    app = frontdoor.server()
+    product = tmp_path / "desk"
+    run = Run(product, tmp_path / "workers", "Check the shifts.", {"ownerCards": True},
+              lambda q: json.dumps(dict(answer=answer)), lambda item: frontdoor.delivery(product, item))
+
+    def call(name, **values):
+        result = asyncio.run(app.call_tool(name, values))
+        assert not result.is_error, result
+        return result.structured_content
+
     try:
         assert run.step() == "A"
-        ref = run.store.cursor().decision
-        card = owner_card_views.offer(run.store, "desk", ref, _align3_offer(run))
-        living = card_run.glance(run.store, "desk", _align3_offer(run), [(ref, _align3_offer(run))])
-        fixture = tmp_path / "card.json"
-        fixture.write_text(json.dumps(dict(html=owner_card_views.Views.html(), card=card, living=living)), encoding="utf-8")
-        browser = Path(frontdoor.__file__).with_name("kit") / "browser.cjs"
-        subprocess.run(["node", "-e", """
-const fs = require('node:fs'), file = process.argv[2], data = JSON.parse(fs.readFileSync(file, 'utf8'));
-require(process.argv[1])('about:blank', async ({page}) => {
-  await page.evaluate(({html, card, living}) => {
-    const frame = document.createElement('iframe');
-    window.addEventListener('message', ({source, data}) => {
-      const send = message => source.postMessage({jsonrpc: '2.0', ...message}, '*');
-      const state = {card, living, currentRequest: card.request, state:'A'};
-      if (data.method === 'ui/initialize') send({id:data.id, result:{hostContext:{}}});
-      if (data.method === 'ui/notifications/initialized')
-        send({method:'ui/notifications/tool-result', params:{structuredContent:state}});
-      if (data.method === 'tools/call') {
-        if (data.params.name === 'answer') window.answer = data.params.arguments;
-        else send({id:data.id, result:{structuredContent:state}});
-      }
-    });
-    frame.srcdoc = html; document.body.append(frame);
-  }, data);
-  const card = page.frameLocator('iframe');
-  const frame = page.locator('iframe');
-  await frame.evaluate(el => {document.body.style.margin = '0'; el.style.cssText = 'width:100%;height:1800px;border:0';});
-  await card.locator('[data-map-id="gap:copy"]').click();
-  await card.getByRole('button', {name:'Save', exact:true}).waitFor();
-  for (const width of [390, 1200]) {
-    await page.setViewportSize({width, height: 1000});
-    const size = await card.locator('body').evaluate(el => [el.scrollWidth, el.scrollHeight]);
-    if (size[0] > width) throw Error('Horizontal overflow ' + size);
-    await frame.evaluate((el, h) => {el.style.height = h + 'px'; window.scrollTo(0, 0);}, size[1]);
-    await frame.screenshot({path: file + width + '.png'});
-  }
+        state = call("state", run=str(product), request=run.store.cursor().decision)
+        _card_browser(tmp_path, state, call, """
+  await text("How should shift 1 close?").waitFor();
+  assert.equal(await card.locator('fieldset [aria-pressed=true]').count(), 0);
   await card.locator('[data-map-id="tile:step7"]').click();
-  if (await card.getByRole('button', {name:'Right', exact:true}).count() || await page.evaluate(() => !!window.answer)) throw Error('ballot');
+  await button("Correct this step").waitFor();
   await card.locator('[data-map-id="gap:copy"]').click();
-  await card.getByRole('button', {name:'Save', exact:true}).click();
-  const payload = await page.waitForFunction(() => window.answer);
-  fs.writeFileSync(file, JSON.stringify(await payload.jsonValue()));
-}).catch(error => { console.error(error); process.exitCode = 1; });
-""", str(browser), str(fixture)], check=True)
-        payload = json.loads(fixture.read_text())
-        owner_cards.submit(run.store, payload["request"], None, payload["replyId"], payload["selections"],
-                           None, ValueError)
-        run.user = lambda request: owner_cards.deliver(run.store, request)
+  await text("How should shift 5 close?").waitFor();
+  await card.locator('fieldset').filter({hasText:"shift 5"}).getByRole('button',{name:/Save/}).click();
+  await card.getByText(/All open/).click();
+  await button("How should shift 1 close?").click();
+  await button(/Send reply · 4 still open/).click();
+  await card.getByText(/Submitted · waiting/).waitFor();
+  assert.equal(await button(/Send reply/).isVisible(), false);
+""")
         assert run.step() == "A"
         assert {g["id"] for g in _align3_offer(run)["ask"]["groups"]} == {"q1", "q2", "q3", "q4", "size", "round"}
         assert "Saved · Save" in _align3_offer(run)["ask"]["delta"]
     finally:
         run.close()
+
+
+@pytest.mark.fast
+def test_fresh_lead_mcp_update_requires_reconnect(tmp_path):
+    """A fresh process per request misses a connected server answering with obsolete code."""
+    from seldon.shared import frontdoor
+
+    source = Path(frontdoor.__file__).resolve().parents[1]
+    for path in source.rglob("*"):
+        if path.suffix in {".py", ".js", ".html", ".css", ".cjs"}:
+            target = tmp_path / "seldon" / path.relative_to(source)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(path, target)
+    subprocess.run([sys.executable, "-B", "-c", """
+import asyncio, os
+from pathlib import Path
+from seldon.shared.frontdoor import server
+os.environ["SELDON_ON"] = "cards"
+app = server()
+folder = Path("new-project").resolve()
+path = Path("seldon/shared/owner_cards.py")
+path.write_bytes(path.read_bytes() + b'# update')
+for tool, args in [('start',dict(folder=str(folder), dream='One roster')),
+                   ('state',dict(run=str(folder))), ('answer',dict(run=str(folder), request='r1', words='Save'))]:
+    result = asyncio.run(app.call_tool(tool, args))
+    assert result.is_error and result.content[0].text == 'Seldon was updated — reconnect the seldon server', result
+assert not folder.exists()
+"""], cwd=tmp_path, check=True)
 
 
 @pytest.mark.fast
@@ -3563,6 +3642,11 @@ def test_fresh_lead_card_correction_survives_loss_and_follows_the_approved_story
     initial["person"].append(dict(ref="reader", role="Reviewer"))
     initial["map"]["roles"].append(dict(id="reader", label="Reviewer"))
     initial["map"]["tiles"].append(dict(id="read", role="reader", moment="normal", label="Read queue", surface="main"))
+    initial["map"]["moments"] = [dict(id="normal", label="Close the shift"), dict(id="setup", label="Open")]
+    initial["map"]["tiles"].extend([
+        dict(id="sign", role="lead", moment="setup", label="Open the register", surface="main"),
+        dict(id="queue", role="reader", moment="setup", label="Find a shift", surface="main")])
+    initial["map"]["surfaces"][0]["outcome"] = "Keep a signed record across shift changes."
     initial["map"]["gaps"] = [dict(id="close", role="lead", moment="normal", label="Closing", sameAs="q1", options=[])]
     initial["map"]["outOfScope"] = [dict(id="audit", label="Audit")]
     challenge = dict(kind="challenge", text="A printout can be lost.", evidence="Only paper survives closing.",
@@ -3588,7 +3672,7 @@ def test_fresh_lead_card_correction_survives_loss_and_follows_the_approved_story
                                       moment="normal", label="Inspect history") for r in people],
                       "turn": [dict(challenge, kind="propose", focus=["history"], text="Link signed changes.",
                                     payoff="One audit trail.", cost="Store immutable entries."),
-                               dict(challenge, kind="what-if", focus=["history"], branches=["What if a shift reopens?"])],
+                               dict(challenge, kind="what-if", text="One signature might change.", focus=["history"], branches=["What if a shift reopens?"])],
                       "readiness": [dict(ready=True, why="Both roles can review the audit.")]}
         elif "Product understanding" not in facts:
             answer = initial
@@ -3620,7 +3704,7 @@ def test_fresh_lead_card_correction_survives_loss_and_follows_the_approved_story
     app = frontdoor.server()
 
     def call(name, **values):
-        result = asyncio.run(app.call_tool(name, dict(run=str(product), **values)))
+        result = asyncio.run(app.call_tool(name, {"run":str(product), **values}))
         assert not result.is_error, result
         return result.structured_content
 
@@ -3633,14 +3717,40 @@ def test_fresh_lead_card_correction_survives_loss_and_follows_the_approved_story
         first = current()["turn"]
         assert first["owner"]["words"] == "Keep shifts accurate." and "q5" in first["remaining"]
         assert first["moves"][0]["evidence"] == challenge["evidence"]
-        envelope = dict(request=first["request"], replyId="mixed",
-                        selections=[dict(groupId="q1", optionId="o1")], words=note)
-        call("answer", **envelope)  # Lose the transport response after reservation.
-        run.close()
-        run = Run.reopen(product, provider, None)
-        assert call("answer", **envelope)["status"] == "submitted"
-        run.user = lambda request: owner_cards.deliver(run.store, request)
-        assert run.step() == "ALIGN" and run.step() == "A"
+        envelope = {}
+
+        def lose_response(name, **values):
+            nonlocal run
+            result = call(name, **values)
+            if name != "answer":
+                return result
+            assert not envelope and result["status"] == "submitted"
+            envelope.update(values)
+            run.close()
+            run = Run.reopen(product, provider, lambda item: frontdoor.delivery(product, item))
+            assert call("answer", **envelope)["status"] == "submitted"
+            assert run.step() == "ALIGN" and run.step() == "A"
+            return None
+
+        _card_browser(tmp_path, call("state", request=first["request"]), lose_response, """
+  await text("How should shift 1 close?").waitFor();
+  await text("Reviewer").waitFor();
+  await capture("first");
+  await card.locator('[data-map-id="gap:close"]').click();
+  await card.locator('fieldset').filter({hasText:"shift 1"}).getByRole('button',{name:/Save/}).click();
+  await card.getByRole('textbox').fill("  Include the audit in this release.  ");
+  await button(/Send reply/).click();
+  await text("You · Recorded").first().waitFor();
+  await card.getByText(/The audit moved into this release/).first().waitFor();
+  await card.locator('[data-map-id="gap:close"]').click();
+  await card.locator('details[open]').getByText("How should shift 1 close?",{exact:true}).waitFor();
+  await card.locator('details[open] summary').click();
+  await card.getByText(/All open/).click();
+  await button("Who reads history?").click();
+  await text("Who reads history?").waitFor();
+  assert.equal(await card.locator("fieldset [aria-pressed=true]").count(), 0);
+  await capture("correction");
+""")
         assert call("answer", **envelope)["status"] == "recorded"
         assert call("answer", **{**envelope, "replyId": "late"})["status"] == "stale"
         assert len(run.store.records("user_words")) == 1
@@ -3651,8 +3761,16 @@ def test_fresh_lead_card_correction_survives_loss_and_follows_the_approved_story
         assert turn["noteEffect"]["why"] == "Audit now included."
         assert {g["id"] for g in turn["issues"]} == {"q1", "q2", "q3", "q4", "q5"}
         assert view["gaps"][0]["receipt"] == turn["owner"]["receipt"] and not view["gaps"][0]["group"]
-        card = call("state", request=turn["request"])["card"]
-        assert not card["map"]["gaps"]  # The old renderer must not open the new q1 for a settled gap.
+        shown = asyncio.run(app.call_tool("state", dict(run=str(product), request=turn["request"])))
+        with monkeypatch.context() as plain:
+            plain.delenv("SELDON_ON")
+            plain.setattr("seldon.lead2.pages.status_page.links", lambda _: {})
+            plain_state = asyncio.run(frontdoor.server().call_tool("state", dict(run=str(product))))
+            assert plain_state.structured_content["thread"][0]["words"] == note
+            text = plain_state.content[0].text
+            assert text == shown.content[0].text and note in text and "Audit now included." in text
+        card = shown.structured_content["card"]
+        assert card["mapView"]["gaps"][0]["receipt"] == turn["owner"]["receipt"]
         assert any(g["question"] == "Who reads history?" for g in card["groups"])
         assert status(run.store)["frames"][-1]["alignment"] == turn["alignment"]
         assert view["tiles"][0]["confidence"] == "unresolved"
@@ -3661,14 +3779,48 @@ def test_fresh_lead_card_correction_survives_loss_and_follows_the_approved_story
         assert view["counts"]["in"] == 1
         assert _align3_reply(run, ("round", "confirm")) == "A"
         assert "Who reads history?" in current()["delta"]
-        assert _align3_reply(run, words="Leads only. Print all other shifts.") == "ALIGN"
+        with monkeypatch.context() as plain:
+            plain.delenv("SELDON_ON")
+            plain.setattr("seldon.lead2.pages.status_page.links", lambda _: {})
+            chat = frontdoor.server()
+            result = asyncio.run(chat.call_tool("state", {"run": str(product)}))
+            assert "Who reads history?" in result.content[0].text or "more open" in result.content[0].text
+            response = asyncio.run(chat.call_tool("answer", dict(run=str(product), request=current()["turn"]["request"],
+                                   replyId="words", words="Leads only. Print all other shifts.")))
+            assert response.structured_content["receipt"]["status"] == "submitted"
+            run.user = lambda item: frontdoor.delivery(product, item)
+            assert run.step() == "ALIGN"
         assert run.step() == "A" and not current()["turn"]["issues"]
         assert _align3_reply(run, ("round", "confirm")) == "ALIGN" and run.step() == "A"
         draft = current()
         idea = draft["turn"]["moves"][0]["focus"][0]
         assert draft["turn"]["moves"][1]["branches"] == ["What if a shift reopens?"]
         assert draft["mapView"]["counts"]["ideas"] == draft["mapView"]["counts"]["in"] == 1
-        assert _align3_reply(run, (idea, "accept"), ("round", "review")) == "A"
+        def review_idea(name, **values):
+            result = call(name, **values)
+            if name == "answer":
+                run.user = lambda item: frontdoor.delivery(product, item)
+                assert run.step() == "A"
+            return result
+
+        shown = asyncio.run(app.call_tool("state", dict(run=str(product), request=draft["turn"]["request"])))
+        assert "Link signed changes." in shown.content[0].text and "What if a shift reopens?" in shown.content[0].text
+        _card_browser(tmp_path, shown.structured_content, review_idea, """
+  await text("In 1").waitFor();
+  assert.equal(await button("Add").count(), 2);
+  // The map must keep its reading order when one neighbor is grouped and the next is a ghost.
+  const steps = card.getByRole("button", {name:/Shift lead · Close the shift/});
+  assert.match(await steps.first().innerText(), /Keep a shared queue/);
+  await capture("idea");
+  await button("Add").first().click();
+  await text("In 1").waitFor();
+  await button("Review the vision").click();
+  await text("In 2").waitFor();
+  assert.match(await steps.first().innerText(), /Keep a shared queue/);
+  await button("Lock this vision at A").waitFor();
+  assert.equal(await button("Add").count(), 0);
+  assert.equal(await text("W1").count(), 0);
+""")
         review = current()["mapView"]
         assert review["counts"]["in"] == 2 and review["counts"]["ideas"] == 0
         [story] = [key for key, row in review["stories"].items() if len(row["steps"]) == 2]
@@ -3684,8 +3836,16 @@ def test_fresh_lead_card_correction_survives_loss_and_follows_the_approved_story
         assert run.step() == "L2-SPEC" and call("answer", **approval)["status"] == "recorded"
         assert run.step() == "L2-REVIEW"
         one = call("state", request=lock["request"], replyId="lock")
+        _card_browser(tmp_path, one, call, """
+  await card.getByRole("heading", {name:"Proposed plan"}).waitFor();
+  await text("W1").first().waitFor();
+  assert.equal(await button(/Lock this vision/).count(), 0);
+  await capture("plan");
+""")
         call("card_layout", layout="four")
         archive = call("state", request=lock["request"], replyId="lock")["living"]["history"]
+        assert one["living"]["planMap"]["stories"][story]["wave"] == 1
+        assert "wave" not in archive[0]["vision"]["mapView"]["stories"][story]
         assert archive[0]["receipt"] == one["receipt"] and "card" not in one
         assert quality in archive[0]["summary"] and "review history in the queue" in archive[0]["summary"]
         frame = status(run.store)["frames"][-1]

@@ -1,5 +1,4 @@
 /* C29: render bound offers. Drafts and inspection never call answer. */
-let fullView = false, displayModes = [], redrawMap;
 let marked = new Map();
 
 function heading(title, detail) {
@@ -103,7 +102,7 @@ function drawHeader(view, archived) {
   }
   models.hidden = archived || !view.offerModels;
   const earlier = get("history");
-  const items = archived ? [] : view.history || [];
+  const items = archived ? [] : (view.history || []).filter(item => item.slot !== view.slot);
   const stamp = JSON.stringify(items);
   if (earlier.dataset.stamp !== stamp) {
     earlier.dataset.stamp = stamp;
@@ -113,111 +112,252 @@ function drawHeader(view, archived) {
       node("summary", view.slots[item.slot] + " · " + (item.receipt ? receiptLabel(item.receipt) : "Build recorded"),
         section);
       node("p", "Read-only · " + item.gate, section);
-      if (item.summary) showText(section, item.summary);
+      if (item.vision) {
+        if (item.look) node("p", "Chosen look · " + item.look, section);
+        review(section, item.vision.turn);
+        storyMap(section, item.vision.mapView);
+      } else if (item.summary) showText(section, item.summary);
     }
   }
 }
 
-function viewMap(mapped) {
-  const toolbar = node("div", "", body, "map-toolbar");
-  const label = node("label", "Role", toolbar);
-  const select = node("select", "", label);
-  for (const role of mapped.roles) node("option", role.label, select).value = role.id;
-  const story = button("Day in the life", toolbar, () => {
-    storyboard = !storyboard;
-    frame = 0;
+const stageNames = {understand:"Understand", expand:"Expand", lock:"Align", reopen:"Revisit Understand"};
+let draftWords;
+
+function ownerBubble(parent, owner, label) {
+  const box = node("div", "", parent, "owner-bubble");
+  node("strong", label, box, "speaker");
+  for (const p of owner.picks) {
+    if (p.group === "round" && p.optionId === "other") continue;
+    const label = p.group.startsWith("idea:") ? p.question + " · " + p.label : p.label;
+    const line = node("p", p.text || label, box);
+    if (!p.text && p.group !== "round") node("small", " — " + p.meaning, line);
+  }
+  if (owner.words) node("p", owner.words, box, "verbatim");
+  return box;
+}
+
+function earlierTurns(parent, rows, active) {
+  const history = node("div", "", parent, "turns");
+  const receipts = new Map();
+  for (const row of rows || []) {
+    const details = node("details", "", history);
+    receipts.set(row.receipt, details);
+    const picks = row.picks.map(p => p.group.startsWith("idea:") ? p.question + " · " + p.label : p.text || p.label).join(" · ");
+    const current = row.receipt === active;
+    const label = current ? "Earlier · " + row.reason : "You · " + (picks || row.words);
+    node("summary", stageNames[row.stage] + " · " + label, details);
+    for (const [, text] of row.passage) node("p", text, details);
+    for (const g of row.groups) {
+      node("strong", g.question, details);
+      for (const o of g.options) node("p", o.label + " — " + o.means, details);
+    }
+    if (!current) ownerBubble(details, row, "You · Recorded");
+    for (const line of row.result) node("p", line, details);
+  }
+  return ref => {
+    const section = receipts.get(ref);
+    if (!section) return;
+    section.open = true;
+    section.querySelector("summary").focus();
+    section.scrollIntoView({block:"center"});
+  };
+}
+
+function review(parent, turn) {
+  node("h3", turn.ambition, parent);
+  for (const [title, rows] of [["Included", turn.inScope], ["Decisions", turn.settled],
+    ["Quality bar", turn.quality], ["Still open", turn.risks]]) {
+    if (!rows.length) continue;
+    node("strong", title, parent, "speaker");
+    for (const text of rows) node("p", text, parent);
+  }
+  for (const g of turn.issues) {
+    if (g.assumed) node("p", "Assumed · " + g.question + " — " + g.options[0].label, parent);
+  }
+  if (turn.readiness) node("p", turn.readiness.why, parent);
+}
+
+function conversation(view) {
+  const {turn, mapView:map, groups} = card;
+  const byId = new Map(groups.map(g => [g.id, g]));
+  const ideas = new Set(map.ideas.map(i => i.id));
+  const ids = [...turn.visible, ...turn.remaining];
+  const selected = new Map(), drafts = new Map();
+  const panes = node("div", "", body, "conversation");
+  const thread = node("section", "", panes, "exchange");
+  const stages = node("div", "", thread, "stages");
+  for (const id of ["understand","expand","lock"]) {
+    const active = turn.stage === id || (id === "understand" && turn.stage === "reopen");
+    node("span", stageNames[id], stages, active ? "current" : "");
+  }
+  const owner = ownerBubble(thread, turn.owner, turn.owner.receipt ? "You · Recorded" : "You said");
+  if (turn.owner.words.length > 240) {
+    owner.classList.add("short");
+    button("Read full message", owner, e => {
+      owner.classList.remove("short");
+      e.currentTarget.remove();
+    });
+  }
+  for (const text of turn.changes) node("p", text, thread, "change");
+  for (const [label, text] of card.passage) {
+    const line = node("p", "", thread);
+    if (label) node("strong", label + " · ", line, "speaker");
+    line.append(text);
+  }
+  if (turn.stage === "lock") review(thread, turn);
+  const path = map.tiles.filter(t => turn.moves.some(m => m.focus.includes(t.id) || m.focus.includes(t.idea)));
+  if (path.length) node("p", path.map(t =>
+    map.roles.find(r => r.id === t.role).label + " · " + t.label).join(" → "), thread, "mobile-path");
+  if (ids.length) node("p", ids.length + (ids.length === 1 ? " choice" : " choices") +
+    " · Blank means unanswered", thread, "note");
+  const questions = node("div", "", thread, "questions");
+  const settings = node("div", "", thread);
+  const reply = node("section", "", thread, "reply");
+  reply.id = "reply";
+  const summary = node("div", "", reply);
+  const caption = node("label", "", reply, "speaker");
+  const input = node("textarea", "", reply);
+  input.id = "words";
+  caption.htmlFor = input.id;
+  input.placeholder = "Add a note or tell me what to change…";
+  const actions = node("div", "", reply, "reply-actions");
+  const earlier = earlierTurns(thread, view.thread, turn.owner.receipt);
+  let editing = "", start = 0;
+  draftWords = () => [...drafts.values()].filter(Boolean).join("\n");
+  function edit(key) {
+    editing = key;
+    caption.textContent = key ? "Other · " + byId.get(key).question : "Your reply";
+    input.value = drafts.get(key) || "";
+  }
+  edit("");
+  input.oninput = () => { drafts.set(editing, input.value); update(); };
+
+  function pick(group, option) {
+    const key = group.id;
+    if (selected.get(key) === option.id && option.id !== "other") selected.delete(key);
+    else selected.set(key, option.id);
+    if (option.id === "other") {
+      edit(key);
+      input.focus();
+    } else if (editing === key) edit("");
+    update();
+  }
+
+  function bind(btn, key, id) {
+    const group = byId.get(key), option = group?.options.find(o => o.id === id);
+    if (!option) return false;
+    btn.dataset.group = key;
+    btn.dataset.option = id;
+    btn.onclick = () => pick(group, option);
+    return true;
+  }
+
+  function choices(parent, g) {
+    const field = node("fieldset", "", parent);
+    field.dataset.question = g.id;
+    node("legend", g.question, field);
+    const issue = turn.issues.find(i => i.id === g.id);
+    if (issue?.why) node("p", (issue.assumed ? "Assumption · " : "") + issue.why, field, "note");
+    const options = node("div", "", field, "options");
+    for (const o of g.options) {
+      const choice = node("button", "", options, "option");
+      bind(choice, g.id, o.id);
+      node("strong", o.label, choice);
+      if (o.id === g.recommended) node("span", " · Recommended", choice, "speaker");
+      if (o.id !== "other" && o.means) node("small", price(o), choice);
+    }
+    return field;
+  }
+
+  function browse(id) {
+    start = Math.floor(ids.indexOf(id) / 3) * 3;
     draw();
-  });
-  let storyboard = false, frame = 0;
-  const expand = button("Full map", toolbar, async () => {
-    const allowed = ["fullscreen", "pip"].find(mode => displayModes.includes(mode));
-    if (!allowed) return;
-    try {
-      const {mode} = await call("ui/request-display-mode", {mode: fullView ? "inline" : allowed});
-      fullView = mode !== "inline";
-      draw();
-    } catch { status.textContent = "The host kept the map inline."; }
-  });
-  const panel = node("div", "", body, "map-panel");
-  const editor = node("div", "", body);
-  const transfers = node("details", "", body, "proposal");
-  node("summary", "Hand-offs and shared data", transfers);
-  for (const edge of mapped.links) node("p", "↳ " + edge.label, transfers);
-  transfers.hidden = !mapped.links.length;
-  const scope = node("div", "", body, "shelf");
-  if (mapped.outOfScope.length) node("strong", mapped.scopeLabel, scope, "micro");
-  for (const item of mapped.outOfScope) node("span", item.label, scope, "pill");
-
-  function inspect(id) {
-    if (!hostReady || busy) return;
-    const gap = mapped.gaps.find(row => "gap:" + row.id === id);
-    const group = card.groups.find(row => row.id === (gap?.sameAs || id));
-    if (!group) {
-      const item = gap || mapped.tiles.find(row => "tile:" + row.id === id);
-      editor.replaceChildren();
-      editorFor(editor, item.label, text =>
-        submit([{groupId: "round", optionId: "other", text: item.label + " · " + text}]));
-      return;
-    }
-    editor.replaceChildren();
-    editor.className = "editor";
-    const title = node("h3", group.question, editor);
-    title.tabIndex = -1;
-    title.focus();
-    const row = node("div", "", editor, "editor-actions");
-    const words = node("div", "", editor);
-    for (const option of group.options) {
-      const choice = node("div", "", row);
-      button(option.label, choice, () => {
-        words.replaceChildren();
-        if (["wrong", "missing"].includes(option.id) || option.id === "other") {
-          editorFor(words, "Your words", text =>
-            submit([explicit(group, option, text)], option.id === "other" ? undefined : text));
-        } else submit([explicit(group, option)]);
-      }, option.id === group.recommended);
-      if (price(option)) node("small", price(option), choice, "note");
-    }
+    const field = [...questions.querySelectorAll("fieldset")].find(f => f.dataset.question === id);
+    field?.querySelector("button").focus();
   }
-
   function draw() {
-    expand.hidden = !displayModes.some(mode => ["fullscreen", "pip"].includes(mode));
-    expand.textContent = fullView ? "Back to inline" : "Full map";
-    label.hidden = fullView && !storyboard;
-    story.textContent = storyboard ? "Map view" : "Day in the life";
-    story.setAttribute("aria-pressed", String(storyboard));
-    panel.classList.toggle("single", !fullView || storyboard);
-    panel.replaceChildren();
-    if (storyboard) {
-      const moment = mapped.moments[frame];
-      const beat = node("section", "", panel, "editor");
-      node("h3", moment.label, beat);
-      const cells = [
-        ...mapped.tiles.map(row => ["tile:", row]), ...mapped.gaps.map(row => ["gap:", row])
-      ].filter(([, row]) => row.role === select.value && row.moment === moment.id);
-      for (const [prefix, row] of cells) button(row.label, beat, () => inspect(prefix + row.id));
-      if (!cells.length) node("p", "No step mapped for this moment.", beat, "note");
-      const controls = node("div", "", beat, "editor-actions");
-      button("Previous moment", controls, () => { frame--; draw(); }).disabled = frame === 0;
-      node("span", (frame + 1) + " / " + mapped.moments.length, controls, "meta");
-      button("Next moment", controls, () => { frame++; draw(); }).disabled = frame + 1 === mapped.moments.length;
-    } else {
-      panel.innerHTML = fullView ? mapped.grid : mapped.rows[select.value];
-      for (const tile of panel.querySelectorAll("[data-map-id]")) {
-        tile.setAttribute("tabindex", "0");
-        tile.setAttribute("role", "button");
-        const selectTile = () => inspect(tile.dataset.mapId);
-        tile.addEventListener("click", selectTile);
-        tile.addEventListener("keydown", event => {
-          if (["Enter", " "].includes(event.key)) { event.preventDefault(); selectTile(); }
-        });
-      }
+    questions.replaceChildren();
+    const visible = ids.slice(start, start + 3).map(id => byId.get(id));
+    for (const g of visible) choices(questions, g);
+    const product = visible.filter(g => !ideas.has(g.id) && g.recommended !== "other");
+    if (product.length > 1) button("Use these recommendations", questions, () => {
+      for (const g of product) if (!selected.has(g.id)) selected.set(g.id, g.recommended);
+      update();
+    });
+    if (ids.length > visible.length) {
+      const list = node("details", "", questions);
+      node("summary", "All open · " + (ids.length - visible.length) + " more", list);
+      for (const key of ids) button(byId.get(key).question, list, () => browse(key));
+    }
+    update();
+  }
+
+  const size = byId.get("size");
+  if (size || turn.size.chosen) {
+    const label = (turn.size.chosen ? "Your size" : "Estimate") + " · " + turn.size.value;
+    node("span", label + (turn.size.chosen ? "" : " — " + turn.size.reason), settings, "note");
+    if (size) {
+      const change = button("Change", settings, () => { field.hidden = !field.hidden; });
+      change.className = "text-action";
+      const field = choices(settings, size);
+      field.hidden = true;
     }
   }
 
-  select.addEventListener("change", () => { frame = 0; draw(); });
-  redrawMap = draw;
+  function update() {
+    summary.replaceChildren();
+    for (const btn of panes.querySelectorAll("button[data-group]"))
+      btn.setAttribute("aria-pressed", selected.get(btn.dataset.group) === btn.dataset.option);
+    const picks = [];
+    for (const [key, id] of selected) {
+      const g = byId.get(key), option = g.options.find(o => o.id === id);
+      const text = id === "other" ? drafts.get(key) : undefined;
+      picks.push({groupId:key, optionId:id, text});
+      const label = g.question + " · " + (text || option.label);
+      button(label + " ×", summary, () => {
+        selected.delete(key);
+        if (editing === key) edit("");
+        update();
+      }).className = "draft-pick";
+    }
+    if (editing) button("Add a separate note", summary, () => { edit(""); input.focus(); update(); });
+    const words = drafts.get("")?.trim() ? drafts.get("") : undefined;
+    const ready = !picks.some(p => p.optionId === "other" && !p.text?.trim());
+    const missing = turn.issues.filter(g => !g.assumed && !selected.has(g.id));
+    const pending = turn.stage === "understand" && missing.length;
+    actions.replaceChildren();
+    const pass = ids.slice(start, start + 3).filter(k => ideas.has(k) && !selected.has(k));
+    if (pass.length > 1) button("Pass these " + pass.length + " · " + pass.map(k => byId.get(k).question).join(", "),
+      actions, () => { for (const key of pass) selected.set(key, "pass"); update(); });
+    if (pending || words || picks.length) {
+      const label = "Send reply" + (pending ? " · " + missing.length + " still open" : "");
+      button(label, actions, () => submit(picks, words), Boolean(pending)).disabled = !ready || (!picks.length && !words);
+    }
+    for (const o of byId.get("round").options) {
+      if (["other","confirm-note"].includes(o.id) || pending && o.id === "confirm") continue;
+      if (turn.stage === "understand" && o.id === "revise") continue;
+      if (o.id === "approve" && (words || picks.length) || o.id === "approve-note" && (!words || picks.length)) continue;
+      const id = o.id === "confirm" && words ? "confirm-note" : o.id;
+      const label = id === "confirm-note" ? "Confirm and expand with note" : o.label;
+      const action = button(label, actions, () => submit([...picks, {groupId:"round", optionId:id}], words),
+        ["confirm", "review", "approve", "approve-note"].includes(o.id));
+      action.disabled = !ready;
+      if (o.id === "approve-note") node("p", o.means, actions, "note");
+    }
+    if (pending)
+      button("Answer next", actions, () => browse(missing[0].id));
+  }
+  storyMap(panes, map, {focus: turn.moves.flatMap(m => m.focus), choose:bind, receipt:earlier, question:browse,
+    correct(row) {
+      edit("");
+      input.value += (input.value ? "\n" : "") + row.label + " · ";
+      input.oninput();
+      input.focus();
+    }});
   draw();
 }
+
 
 function filmstrip(frames) {
   const stories = Map.groupBy ? Map.groupBy(frames, frame => frame.story) : new Map();

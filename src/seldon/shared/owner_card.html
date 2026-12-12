@@ -111,19 +111,45 @@ textarea,select { display:block; width:100%; background:var(--sd-inset); color:v
   border-radius:var(--sd-radius-sm); background:white; pointer-events:none; }
 .look-screen { margin:10px 0 0; padding:0; }
 .look-screen figcaption { font-size:var(--sd-small); font-weight:650; margin-bottom:5px; }
-.dream-svg { width:100%; display:block; }
-.map-tile { cursor:pointer; }
-.map-tile rect { fill:var(--sd-raised); stroke:var(--sd-line); }
-.map-tile:focus rect,.map-tile:hover rect { stroke:var(--sd-focus); stroke-width:2px; }
-.map-gap rect { fill:var(--sd-inset); stroke:var(--sd-accent); stroke-dasharray:5 3; }
-.map-text { fill:var(--sd-ink); font:14px var(--sd-sans); pointer-events:none; }
-.map-gap .map-text { fill:var(--sd-question); }
-.map-label { fill:var(--sd-muted); font:600 13px var(--sd-sans); }
-.map-arrow { fill:none; stroke:var(--sd-accent); }
-.map-panel { border:1px solid var(--sd-line); border-radius:var(--sd-radius); background:var(--sd-inset); }
-.map-panel.single { max-width:420px; }
-.map-toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-bottom:8px; }
-.map-toolbar label { flex:1 1 120px; }
+.conversation{display:grid;grid-template-columns:minmax(0,1fr);gap:24px}
+@container(min-width:850px){.conversation{grid-template-columns:minmax(0,2fr) minmax(0,3fr);gap:32px}}
+.exchange{min-width:0}
+.exchange>*+*,.reply>*+*,.questions>*+*{margin-top:10px}
+.stages{display:flex;gap:12px;color:var(--sd-muted);font-size:var(--sd-small)}
+.stages span+span:before{content:"›";margin-right:12px;color:var(--sd-muted)}
+.owner-bubble{background:var(--sd-raised);padding:10px 14px;border-radius:12px 12px 2px 12px;
+  border-left:2px solid var(--sd-accent);margin-left:5%}
+.verbatim,.exchange p{white-space:pre-wrap}
+.short .verbatim{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.speaker,.change{color:var(--sd-accent);font-size:var(--sd-small);font-weight:600}
+.questions fieldset,.exchange fieldset{margin-inline:0;padding:0;border:none}
+.exchange legend{font-size:1rem;font-weight:600;padding:5px 0}
+.option,.draft-pick,.text-action,.exchange summary{min-height:44px;font-size:var(--sd-small);padding:8px}
+.options{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(143px,100%),1fr));gap:5px}
+.option{width:100%;text-align:left;display:block;border:1px solid var(--sd-line);border-radius:8px}
+.option[data-option=other]{grid-column:1/-1;text-align:center}
+.mobile-path{display:none;color:var(--sd-accent);font-size:var(--sd-small)}
+@container(max-width:849px){.mobile-path{display:block}}
+.exchange .note{line-height:1.35}
+.exchange p+p{margin-top:5px}
+.exchange .turns{margin-block:15px 0}
+.exchange .questions details:not([open]) summary{color:var(--sd-accent)}
+.exchange textarea{min-height:72px}
+.exchange legend{line-height:1.3}
+.exchange .reply{margin-top:5px}
+.option small{display:block;color:var(--sd-secondary);font-size:inherit}
+.option[aria-pressed=true],.draft-pick{border-color:var(--sd-accent);background:var(--sd-accent-wash)}
+.option[aria-pressed=true]::before{content:"✓ ";color:var(--sd-accent)}
+.reply-actions,.reply>div,.questions details[open]{display:flex;flex-wrap:wrap;gap:6px}
+.reply .btn,.exchange .btn{min-height:44px}
+.turns summary{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;border-top:1px solid var(--sd-line)}
+.turns p,.turns strong{font-size:var(--sd-small)}
+#reply:has(.notice:not(:empty)){border:1px solid var(--sd-accent);border-radius:10px;padding:10px}
+.card:has(.conversation) .hero{padding-block:12px}
+.card:has(.conversation) h1{font-size:clamp(1.6rem,3cqi,2.3rem);margin:4px 0}
+.card:has(.conversation) .rail-wrap{padding-bottom:8px}
+.card:has(.conversation) .rail{margin-bottom:4px}
+.card:has(.conversation) .body{padding-block:12px}
 .pill { color:var(--sd-secondary); border:1px solid var(--sd-line); border-radius:var(--sd-pill);
   padding:3px 8px; font-size:var(--sd-small); }
 .frames { flex-wrap:wrap; }
@@ -167,8 +193,8 @@ textarea,select { display:block; width:100%; background:var(--sd-inset); color:v
       </div>
       <div class="rail-wrap"><ol class="rail" aria-label="Run stages"></ol><p class="now" id="now"></p></div>
     </header>
-    <div id="model-controls" class="body"></div>
     <div id="body" class="body"></div>
+    <div id="model-controls" class="body"></div>
     <div id="status" class="notice" role="status" aria-live="polite">Reading Seldon’s state…</div>
     <div id="recovery"></div>
   </article>
@@ -199,7 +225,7 @@ textarea,select { display:block; width:100%; background:var(--sd-inset); color:v
 
   async function tool(name, args) {
     const result = await call("tools/call", { name, arguments: args });
-    if (result.isError) throw new Error("Tool call was declined or interrupted.");
+    if (result.isError) throw new Error(result.content?.[0]?.text || "Tool call interrupted.");
     return result.structuredContent || JSON.parse(result.content[0].text);
   }
 
@@ -421,18 +447,20 @@ textarea,select { display:block; width:100%; background:var(--sd-inset); color:v
     return box;
   }
 
+  /* owner card map */
   /* owner card views */
 
   function render(offer, view) {
     card = offer;
     sent = undefined;
     retry = false;
-    redrawMap = undefined;
+    draftWords = undefined;
     marked = new Map();
     locks.clear();
     body.replaceChildren();
+    body.after(status, recovery);
     if (!card) {
-      heading(view.slots[view.slot], view.now);
+      heading(view.planMap ? "Proposed plan" : view.slots[view.slot], view.planMap ? "Waves show delivery order." : view.now);
       for (const feature of view.features) {
         const row = node("div", "", body, "plan-row");
         node("span", feature.title, row);
@@ -440,22 +468,26 @@ textarea,select { display:block; width:100%; background:var(--sd-inset); color:v
       }
       return;
     }
+    if (card.turn) {
+      conversation(view);
+      get("reply").before(status, recovery);
+      return;
+    }
     const titles = {plan:"Approve the plan", release:"Review the release", mockups:"Choose a look",
       models:"Choose your models",
-      questions:"Owner questions", map:"Dream map"};
+      questions:"Owner questions"};
     const {lead2_revision: revision, candidate} = card.subject;
     const detail = [card.gate, revision != null ? "Spec revision " + revision : "",
       candidate ? "Build " + candidate.slice(0, 12) : ""].filter(Boolean).join(" · ");
     heading(titles[card.kind], detail);
-    if (card.delta && !card.proposal.includes(card.delta) && card.kind !== "release") {
+    if (card.delta && card.kind !== "release") {
       node("p", card.delta, body, "note");
     }
-    if (card.map) viewMap(card.map);
     if (card.prices) showPrices(card.prices);
     if (card.frames) filmstrip(card.frames);
     if (card.proposal && !card.previews) {
       const proposal = node("details", "", body, "proposal");
-      proposal.open = !card.prices && !card.map;
+      proposal.open = !card.prices;
       node("summary", card.kind === "release" ? "Release notes" : "Proposal", proposal);
       showText(proposal, card.proposal);
     }
@@ -473,11 +505,11 @@ textarea,select { display:block; width:100%; background:var(--sd-inset); color:v
       actions(card.groups.find(g => g.id === "round"), body);
     } else if (card.kind === "mockups") {
       looks(card.groups.find(g => g.id === "mockup"));
-    } else if (["plan", "release", "map"].includes(card.kind)) {
+    } else if (["plan", "release"].includes(card.kind)) {
       const extras = card.groups.filter(g => !["round"].includes(g.id) &&
-        !/^(tile|gap|frame):/.test(g.id));
+        !g.id.startsWith("frame:"));
       const details = extras.length ? node("details", "", body, "proposal") : body;
-      if (extras.length) node("summary", card.map ? "Other alignment choices" : "Plan choices and priorities", details);
+      if (extras.length) node("summary", "Plan choices and priorities", details);
       details.open = card.kind === "plan" && Boolean(card.priorities);
       actions(card.groups.find(g => g.id === "round"), body, picks(extras, details));
     } else {
@@ -486,8 +518,16 @@ textarea,select { display:block; width:100%; background:var(--sd-inset); color:v
     }
   }
 
+  function pendingLabel() {
+    return [...(sent.selections || []).map(p => card.groups.find(g => g.id === p.groupId)
+      .options.find(o => o.id === p.optionId).label), sent.words].filter(Boolean).join(" · ");
+  }
+
   function receiptLabel(receipt) {
-    if (receipt.status === "submitted") return "Submitted · waiting for Seldon to record it";
+    if (receipt.status === "submitted") {
+      const draft = sent ? pendingLabel() : "";
+      return "Submitted · waiting for Seldon to record it" + (draft ? " · " + draft : "");
+    }
     if (receipt.status === "rejected") return "The answer was not applied";
     const effect = receipt.disposition === "approve" ? "Approved" : "Recorded";
     return effect + (receipt.revision != null ? " · spec revision " + receipt.revision : "") +
@@ -510,56 +550,91 @@ textarea,select { display:block; width:100%; background:var(--sd-inset); color:v
     recovery.replaceChildren();
     hostReady = false;
     if (archived) {
+      const saved = view.history?.find(item => item.slot === pinned);
       if (!showingArchive || initial) {
         showingArchive = true;
-        if (!locks.size) freeze();
+        sent = undefined;
+        if (saved?.vision) {
+          body.replaceChildren();
+          body.after(status, recovery);
+          if (saved.look) node("p", "Chosen look · " + saved.look, body);
+          review(body, saved.vision.turn);
+          storyMap(body, saved.vision.mapView);
+          earlierTurns(body, view.thread);
+        } else if (!locks.size) freeze();
       }
-      const saved = view.history?.find(item => item.slot === pinned)?.receipt || lastReceipt;
-      status.textContent = (saved ? receiptLabel(saved) + " · " : "") +
+      status.textContent = (saved?.receipt ? receiptLabel(saved.receipt) + " · " : "") +
         "Read-only · Ask for state in chat to open " + view.slots[view.slot] + ".";
       return;
     }
     const incoming = value.card || null;
-    if (initial || showingArchive || incoming?.request !== card?.request || body.dataset.slot != view.slot) {
+    const stamp = [view.slot, view.planMap?.plan, view.planMap?.revision].join("/");
+    if (showingArchive || incoming?.request !== card?.request || body.dataset.frame !== stamp) {
+      const previous = sent || card;
+      const recorded = lastReceipt?.request === previous?.request ||
+        incoming?.turn?.owner.receipt && incoming.turn.owner.replyId === sent?.replyId;
+      const old = !recorded && draftWords?.();
       showingArchive = false;
       render(incoming, view);
-      body.dataset.slot = view.slot;
+      if (view.planMap && !incoming?.turn) storyMap(body, view.planMap);
+      if (!incoming && view.thread?.length) earlierTurns(body, view.thread);
+      if (old) node("p", "Offer changed · Review your unsent words before replying.\n" + old, body, "verbatim");
+      if (recorded && lastReceipt?.owner && !incoming?.turn) {
+        const bubble = ownerBubble(body, lastReceipt.owner, "You · Recorded");
+        body.prepend(bubble);
+      }
+      body.dataset.frame = stamp;
+      status.textContent = "";
     }
-    const boundReceipt = value.receipt?.request === card?.request ? value.receipt : null;
-    if (boundReceipt) {
+    const bound = value.receipt?.request === card?.request ? value.receipt : null;
+    if (bound || sent) {
       if (!locks.size) freeze();
-      status.textContent = receiptLabel(boundReceipt);
-      if (boundReceipt.status === "rejected") {
-        button("Answer again", recovery, () => {
-          retry = true; sent = undefined; hostReady = true; unfreeze(); status.textContent = "";
-        });
+      if (get("reply")) get("reply").hidden = true;
+      if (!bound) {
+        status.textContent = "No receipt yet. Retry the same reply.";
+        button("Retry submission", recovery, send);
+      } else if (sent && sent.replyId !== bound.replyId) {
+        status.textContent = "Another reply is being recorded. Your draft was not sent.";
+      } else {
+        status.textContent = receiptLabel(bound);
+        if (bound.status === "rejected") {
+          button("Answer again", recovery, () => {
+            retry = true; sent = undefined; hostReady = true; unfreeze(); status.textContent = "";
+            if (get("reply")) get("reply").hidden = false;
+            recovery.replaceChildren();
+          });
+        }
       }
     } else {
       hostReady = Boolean(card);
       if (!busy) unfreeze();
-      if (lastReceipt) status.textContent = receiptLabel(lastReceipt);
+      if (lastReceipt && !card?.turn) status.textContent = receiptLabel(lastReceipt);
       else if (initial || value.status === "stale") {
         status.textContent = value.status === "stale" ? "This offer has changed." : "";
       }
     }
   }
 
-  function disconnected() {
+  function disconnected(error) {
     hostReady = false;
     if (!locks.size) freeze();
-    status.textContent = "Connection interrupted. Use state in chat to reopen the offer.";
+    status.textContent = error?.message || "Connection interrupted. Use state in chat to reopen the offer.";
     recovery.replaceChildren();
-    if (sent) button("Retry submission", recovery, send);
-    else button("Refresh", recovery, () => refresh().catch(disconnected));
+    button("Check again", recovery, () => refresh().catch(disconnected));
   }
 
+  let poll = 0;
   async function refresh() {
     if (!living) return;
-    let value = await tool("state", {run: living.run});
-    if (sent && value.currentRequest !== sent.request) {
-      const prior = await tool("state", {run: living.run, request: sent.request, replyId: sent.replyId});
+    const ticket = ++poll, run = living.run;
+    if (sent) {
+      const prior = await tool("state", {run, request:sent.request, replyId:sent.replyId});
+      if (ticket !== poll) return;
       if (prior.receipt?.status === "recorded") lastReceipt = prior.receipt;
+      if (prior.receipt && prior.currentRequest === sent.request) return showState(prior);
     }
+    let value = await tool("state", {run});
+    if (ticket !== poll) return;
     if (retry && value.receipt?.status === "rejected") value = {...value, receipt: null};
     showState(value);
   }
@@ -574,14 +649,14 @@ textarea,select { display:block; width:100%; background:var(--sd-inset); color:v
 
   function submit(selections, words) {
     if (!hostReady || busy) return;
-    if (!selections.length || selections.some(pick => pick.optionId === "other" && !pick.text.trim())) {
+    if ((!selections.length && !words) || selections.some(pick => pick.optionId === "other" && !pick.text.trim())) {
       status.textContent = "Select an answer and fill in any Other text.";
       return;
     }
     const uuid = crypto.randomUUID?.() ?? [...crypto.getRandomValues(new Uint8Array(16))]
       .map(value => value.toString(16).padStart(2, "0")).join("");
     retry = false;
-    sent = { run: card.run, request: card.request, replyId: uuid, selections,
+    sent = { run: card.run, request: card.request, replyId: uuid, ...(selections.length ? {selections} : {}),
       ...(words === undefined ? {} : { words }) };
     send();
   }
@@ -590,29 +665,25 @@ textarea,select { display:block; width:100%; background:var(--sd-inset); color:v
     if (busy) return;
     busy = true;
     if (!locks.size) freeze();
-    status.textContent = "Waiting for the host…";
+    ++poll;
+    const reply = get("reply");
+    if (reply) reply.hidden = true;
+    status.textContent = "Sending · " + pendingLabel() +
+      " — Waiting for Seldon to record it";
+    status.scrollIntoView({block:"nearest"});
     recovery.replaceChildren();
     try {
       const answer = await tool("answer", sent);
       if (answer.status === "recorded") lastReceipt = answer;
       await refresh();
     } catch {
-      try {
-        const state = await tool("state", { run: card.run, request: card.request });
-        showState(state);
-        if (!state.receipt && state.card) {
-          status.textContent = "The host did not deliver the answer.";
-          button("Retry submission", recovery, send);
-        }
-      } catch { disconnected(); }
+      status.textContent = "Checking whether your reply arrived…";
+      try { await refresh(); } catch (error) { disconnected(error); }
     } finally { busy = false; if (hostReady) unfreeze(); }
   }
 
   function theme(context) {
     if (context?.theme) document.documentElement.dataset.theme = context.theme;
-    if (context?.availableDisplayModes) displayModes = context.availableDisplayModes;
-    if (context?.displayMode) fullView = context.displayMode !== "inline";
-    redrawMap?.();
   }
 
   window.addEventListener("message", ({ source, data }) => {

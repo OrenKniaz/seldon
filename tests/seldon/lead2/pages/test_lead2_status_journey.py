@@ -92,7 +92,7 @@ def test_kickoff_page_follows_the_plan_and_keeps_a_replay(tmp_path, monkeypatch,
     def tool(name, **args):
         result = asyncio.run(app.call_tool(name, args))
         assert not result.is_error, result
-        return json.loads(result.content[0].text)
+        return result.structured_content or json.loads(result.content[0].text)
 
     def provider(question):
         if question["kind"] == "LEAD2-REQUIRED-PROOF":
@@ -245,9 +245,7 @@ def test_kickoff_page_follows_the_plan_and_keeps_a_replay(tmp_path, monkeypatch,
         tool("answer", run=str(product), request=decision["request"], replyId=decision["request"],
              selections=[{"groupId": group, "optionId": option}, *extra])
 
-    with closing(Run.reopen(product, provider, lambda _: frontdoor.read_answer(
-        frontdoor.side(product) / "answer.json",
-    ))) as run:
+    with closing(Run.reopen(product, provider, lambda request: frontdoor.delivery(product, request))) as run:
         with urlopen(page, timeout=5) as response:
             assert 'href="walk"' in response.read().decode()
         with urlopen(urljoin(page, "walk"), timeout=5) as response:

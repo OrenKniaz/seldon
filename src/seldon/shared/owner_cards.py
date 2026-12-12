@@ -43,11 +43,13 @@ def receipt(store, entry):
     approval = (next((row for _, _, row in store.records("approval") if row.get("userWords") == raw), {})
                 if raw else {})
     record = store.read(raw) if raw else {}
-    rejected = record.get("rejected") or ("simple" in envelope and not approval)
+    rejected = record.get("rejected") or record.get("effect") == "ignored" or ("simple" in envelope and not approval)
     return {"id": ref, "replyId": envelope["replyId"], "request": envelope["request"],
             "status": ("rejected" if rejected else "recorded") if raw else "submitted",
             "disposition": approval.get("effect", record.get("effect")),
-            "userWords": raw, "revision": envelope.get("revision")}
+            "userWords": raw, "revision": envelope.get("revision"),
+            **({"owner": {"words": record["ownerWords"], "picks": record["picks"]}}
+               if "ownerWords" in record and not rejected else {})}
 
 
 def pending(store, request):
@@ -85,7 +87,7 @@ def normalise(store, item, payload):
     if gate == "B":
         overrides(ask, picked)
     words = payload.get("words")
-    if gate == "A" and "map" in ask:
+    if gate == "A" and "map" in ask and "alignment" not in item["subject"]:
         groups = {group["id"]: group for group in ask["groups"]}
         notes = []
         for key, pick in picked.items():
