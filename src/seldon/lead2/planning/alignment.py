@@ -1,5 +1,6 @@
 """C6/C8/C23: publish A offers and apply explicit owner choices by ID."""
 
+from copy import deepcopy
 from dataclasses import replace
 
 from seldon.lead2.common import chat
@@ -8,7 +9,7 @@ from seldon.shared import rule_hits
 from seldon.shared.answers import Mismatch
 from seldon.shared.states import advance
 
-from . import align_expansion, align_questions, align_turn, dream_map, map_view
+from . import align_expansion, align_questions, align_reply, align_turn, dream_map, map_view
 from .align_turn import settled as settled
 
 RECORD = "lead2_alignment"
@@ -18,7 +19,7 @@ APPROVE_NOTE = "approve-note"
 
 def legacy_offer(item):
     subject = item["subject"]
-    return item["gate"] == "A" and "size" in subject and "alignStage" not in subject
+    return item["gate"] == "A" and "size" in subject and "alignment" not in subject
 
 
 def refresh_legacy_offer(store, cursor):
@@ -76,14 +77,17 @@ def facts(current, references):
                                      for key, (_, row) in decisions.items()},
         "Newly answered product choices": [key for key, (receipt, _) in decisions.items()
                                            if receipt in current.get("newChoices", [])],
-        "Named by the owner": [{**r, "person": handles.get(r["person"], "")}
-                               for r in current.get("named", [])],
+        "Named by the owner": [{**{k: r[k] for k in ("id", "kind", "quote", "reason")},
+                                "person": handles.get(r["person"], "")} for r in current.get("named", [])],
         "Latest owner direction": current.get("newDirection"),
         "Why understanding reopened": current.get("reopenReason"),
         "Open product questions from the previous offer": align_turn.open_items(current),
         "Open issue IDs by question": {g["id"]: g["issueId"] for g in current.get("issues", [])},
         "Checking explicit Lock with planning note": bool(current.get("pendingLock")),
-        "Already challenged, respect the decision": current.get("challenged"),
+        "Offered choices": [{k: g[k] for k in ("id", "default", "options")} for g in current.get("issues", [])],
+        "Map corrections": current.get("corrections"),
+        "Coverage to review": current.get("topics") or (
+            [{"id": "core", "topic": current["ambition"]}] if "ambition" in current else []),
         "Quality bar": current.get("quality"),
         "Expansion ideas and dispositions": [
             {**{key: value for key, value in row.items()
@@ -95,22 +99,27 @@ def facts(current, references):
 
 
 def offer(store, snapshot, source, answer, references, chosen_size, current):
+    # The correction path reuses this input after rolling back a failed draft.
+    current = deepcopy(current)
     phase = current.get("phase", "understand")
     summary = answer["reason"]
-    idea_ids = align_expansion.known_ideas(current)
     effects = answer["note_effect"]
     pending = current.pop("pendingLock", None)
+    readiness = answer["readiness"]
     if (pending and len(effects) == 1 and effects[0]["effect"] == "handoff"
-            and all(r["ready"] for r in answer["readiness"])
-            and not any(answer.get(k) for k in ("ideas", "questions", "reopenUnderstanding", "placements",
-                                                "concerns", "matched_answers", "quality_bar", "ghosts", "named"))):
+            and (len(readiness) == 1 and readiness[0]["ready"] or not readiness and not current["readiness"])
+            and (not answer["thin"] or answer["thin"] == current.get("plannerRisks"))
+            and not any(value for key, value in answer.items()
+                        if key not in {"reason", "note_effect", "readiness", "thin"})):
         advance(store, "aligned", source)
         return _lock(store, SpecStore(store), current, pending, source)
     if pending:
         store.record("approval", {**pending, "effect": "direct", "interpretedBy": source})
+    if current.get("newDirection") and current.get("trigger") and not pending:
+        snapshot = align_reply.interpret(store, current, snapshot, answer)
     current["noteEffect"] = effects[0] if effects else None
     current["quality"] = answer["quality_bar"] or current.get("quality", [])
-    current["readiness"] = next(iter(answer["readiness"]), None)
+    current["readiness"] = next((r for r in readiness if not r["ready"]), next(iter(readiness), None))
     if effects and effects[0]["effect"] == "uncertain":
         current["readiness"] = {"ready": False, "why": effects[0]["why"]}
     named = {row["id"]: row for row in current.get("named", [])}
@@ -118,7 +127,7 @@ def offer(store, snapshot, source, answer, references, chosen_size, current):
         key = row["id"].strip()
         person = row["person"].strip().lstrip("$")
         named[key] = {**row, "id": key, "person": references.get(person, "")}
-    current = {**current, "revision": snapshot.revision, "changes": [],
+    current = {**current, "revision": snapshot.revision,
                "named": [{**r, "person": references.get(r["person"], r["person"])} for r in named.values()]}
     if phase == "understand":
         nodes = snapshot.graph.nodes
@@ -140,30 +149,15 @@ def offer(store, snapshot, source, answer, references, chosen_size, current):
             current.get("newChoices") or current.get("newDirection")
         ):
             return _reopen(store, snapshot.revision, source, current, reason)
-        ideas = {row["id"]: row for row in current.get("ideas", [])}
-        for number, incoming in enumerate(align_expansion.proposals(answer, current), 1):
-            idea = {**incoming}
-            revised = idea.pop("revises")
-            key = revised or f"idea:{source}-{number}"
-            if handle := idea.pop("id"):
-                idea_ids[handle] = key
-            idea_ids[key] = key
-            ideas[key] = {**idea, "id": key, "status": "proposed",
-                          "people": list(dict.fromkeys(ref for label in idea["people"]
-                              if snapshot.graph.nodes.get(ref := references.get(label.strip().lstrip("$")), {})
-                              .get("kind") == "person"))}
-        topics = {r["id"]: r for r in current.get("topics", [])}
-        for row in current["named"]:
-            if row["kind"] == "topic" and not row["reason"]:
-                topics.setdefault(row["id"], dict(id=row["id"], topic=row["quote"], ideaIds=[], reason=""))
-        topics.update(align_expansion.coverage(answer["topics"], idea_ids))
-        missing = align_expansion.missing(topics)
+        missing = align_expansion.expand(current, answer, source, references, snapshot.graph.nodes)
         if missing and "coverageRetry" not in answer:
             raise Mismatch("topics", "\n".join(align_expansion.feedback(missing)))
-        phase = "lock" if current.get("returnToLock") else "expand"
-        current.update(ideas=list(ideas.values()), thin=answer["thin"], returnToLock=False, topics=list(topics.values()))
+        phase = "lock" if current.pop("returnToLock", False) else "expand"
     changes = align_questions.reconcile(current, answer, current["map"], source)
-    current.update(newChoices=[], newDirection=[], moves=align_turn.passage(current, answer, idea_ids, references))
+    idea_ids = align_expansion.known_ideas(current)
+    current.pop("replySource", None)
+    current.update(newChoices=[], newDirection=[], corrections={},
+                   moves=align_turn.passage(current, answer, idea_ids, references))
     map_view.bind(current, answer, references, snapshot.graph.nodes, idea_ids, source)
     summary = "\n".join([summary, *changes.values()])
     advance(store, "aligned", source, **({"vision": source} if phase == "understand" else {}))
@@ -190,10 +184,14 @@ def _request(store, current, stage, summary):
     from .prompts import SIZES
 
     mapped = current["map"]
+    align_turn.review(current)
     attention = align_turn.attention(current)
     issues = current["issues"]
-    groups = list(issues) if stage in {"understand", "expand"} else []
-    details = {}
+    # The store accepts offered question defaults at Lock. Only declared assumptions may bind there.
+    ballots = stage in {"understand", "expand"} or stage == "lock" and current["blockers"]
+    groups = list(issues) if ballots else []
+    nodes = SpecStore(store, readonly=True).snapshot(current["revision"]).graph.nodes
+    details = {"corrections": map_view.corrections(current, nodes)}
     if stage == "understand":
         # Legacy SVG resolves sameAs directly. Never let an old alias address a reused local handle.
         active = {g["issueId"]: g["id"] for g in issues}
@@ -209,7 +207,7 @@ def _request(store, current, stage, summary):
             others = ((key, key.capitalize(), why) for key, why in SIZES.items() if key != size)
             groups.append(chat.group(chat.SIZE, "Estimated size · Change",
                                      chat.options((size, size.capitalize(), current["sizeReason"]), *others)))
-        options = (("confirm", "Confirm and expand", "Use the displayed understanding to explore expansion."),
+        options = (("confirm", "Confirm and expand", "Carry optional unanswered items forward for review."),
                    (CONFIRM_NOTE, "Confirm with a note", "Send direction forward with this confirmation."),
                    (chat.REVISE, "Correct the understanding", "Say what should change using Other."))
         if current.get("missingWalks"):
@@ -223,20 +221,26 @@ def _request(store, current, stage, summary):
             accept = ("accept", "Add this idea", f"{idea['story']} {idea['why']} {idea['cost']}")
             skip = ("pass", "Pass for now", "Leave it out. You can revisit this idea later.")
             reject = ("reject", "Reject", "Do not propose this again.")
-            picks = (accept, skip, reject) if idea["status"] == "proposed" else (skip, reject)
+            if idea["status"] == "editing":
+                accept = ("accept", "Add the original idea without the edit", idea["story"])
             title = " · ".join(filter(None, (surfaces.get(idea.get("surface", "").strip()), idea["title"])))
-            groups.append(chat.group(idea["id"], title, chat.options(*picks)))
+            groups.append(chat.group(idea["id"], title, chat.options(accept, skip, reject)))
         more = ("more", "Explore more ideas", "Ask for another expansion round.")
         revise = (chat.REVISE, "Revisit the understanding", "Review the ambition and user jobs again.")
-        options = ((chat.APPROVE, "Lock this vision at A", "Accept the understanding and the ideas you added."),
-                   (APPROVE_NOTE, "Lock as shown + planning note", "Send instructions to planning. Changes need a fresh agreement."),
-                   more, revise) if stage == "lock" else (
-                   ("review", "Review the vision", "Review the agreed scope and what is still thin."),
-                   more, revise)
-        if stage == "lock" and (any(q.get("material") for q in issues)
-                                or current.get("readiness") and not current["readiness"]["ready"]):
-            groups = [*issues, *groups]
-            options = (revise, more)
+        options = (more, revise)
+        if stage == "expand":
+            options = (("review", "Review the vision", "Review the agreed scope and what is still thin."),
+                       *options)
+        else:
+            if not current["blockers"]:
+                ready = current["readiness"]
+                lock = "Lock this vision at A" if ready else "I confirm readiness and lock this vision at A"
+                note = "Lock as shown" if ready else "Confirm readiness and lock"
+                options = ((chat.APPROVE, lock, "Accept the displayed scope and risks."),
+                           (APPROVE_NOTE, note + " + planning note", "Changes need a fresh agreement."),
+                           *options)
+            if any(g["id"].startswith("idea:") for g in groups):
+                options = (*options, ("review", "Review with changes", "Apply your picks before Lock."))
     actions = chat.options(*options)
     for option in actions:
         if option["id"] in {CONFIRM_NOTE, APPROVE_NOTE}:
@@ -258,6 +262,7 @@ def _lock(store, spec, current, receipt, source=None):
     revision = receipt["subject"]["lead2_revision"]
     if source:
         receipt.update(visionNote=current["newDirection"], interpretedBy=source)
+    current["thin"] = [*current.get("thin", []), *current.pop("deferred", [])]
     approval = store.record("approval", {**receipt, "effect": "approve"})
     spec.bind_decision("A", revision, approval)
     store.record(RECORD, current)
@@ -270,9 +275,11 @@ def _lock(store, spec, current, receipt, source=None):
 def reply(store, spec, cursor, item, envelope, words, picked):
     ref, subject = cursor.decision, item["subject"]
     stage = subject.get("alignStage", "legacy")
-    current = state(store)
+    current = store.read(subject["alignment"])
     action = picked.get(chat.ROUND, {}).get("optionId")
-    notes = [envelope.get("words"), picked.get(chat.ROUND, {}).get("text")]
+    corrections = {key: row["text"] for key, row in picked.items() if key in item["ask"].get("corrections", {})}
+    current["corrections"] = corrections
+    notes = [envelope.get("words"), picked.get(chat.ROUND, {}).get("text"), *corrections.values()]
     choices = {key: row for key, row in picked.items() if key.startswith(("q", "gap:"))}
     size = picked.get(chat.SIZE, {}).get("optionId", subject["size"])
     if size == "other":
@@ -287,7 +294,7 @@ def reply(store, spec, cursor, item, envelope, words, picked):
     editing = any(picked.get(row["id"], {}).get("optionId") == "other"
                   or row["status"] == "editing" and row["id"] not in picked for row in ideas)
     explicit = (stage == "lock" and action in {chat.APPROVE, APPROVE_NOTE} and not editing
-                and not choices and not any(row["id"] in picked for row in ideas))
+                and set(picked) == {chat.ROUND})
     revision = subject["lead2_revision"]
     with store.transaction():
         if store.cursor().decision != ref or spec.snapshot().revision != revision:
@@ -298,7 +305,8 @@ def reply(store, spec, cursor, item, envelope, words, picked):
                        scripted=store.read(cursor.kickoff)["setup"].get("scriptedUser", False),
                        choices=choices, changes=[*notes, *receipts])
         store.cursor(replace(cursor, decision=None, failure=""))
-        current.update(previous=ref, trigger=raw, size=size, moves=[], noteEffect=None, revised=True)
+        current.update(previous=ref, trigger=raw, size=size, moves=[], changes=[], noteEffect=None,
+                       revised=True, replySource=None)
         current.pop("questions", None)
         if explicit:
             if not notes:
@@ -307,28 +315,9 @@ def reply(store, spec, cursor, item, envelope, words, picked):
             store.record(RECORD, current)
             return advance(store, "revise", raw)
         approval = store.record("approval", {**receipt, "effect": "direct"})
-        edits = []
-        if notes or receipts:
-            edits.append({"op": "add", "name": "$direction",
-                          "node": {"kind": "dream", "words": "\n".join([*notes, *receipts])}})
-        if stage in {"expand", "lock"}:
-            graph = spec.snapshot(revision).graph
-            surfaces = dream_map.surface_ids(current.get("map", {}))
-            if any(picked.get(row["id"], {}).get("optionId") == "accept" for row in ideas):
-                edits.append({"op": "add", "name": "$reply", "node": {"kind": "dream", "words": words}})
-            ideas = [_decide(row, picked.get(row["id"], {}), raw, edits, graph, surfaces)
-                     for row in ideas]
-        if edits:
-            result = spec.apply({"revision": revision, "reason": f"Record the owner's A reply ({approval})",
-                                 "mode": "substantive", "edits": edits}, author="owner")
-            revision = result.revision
-            ideas = [{**row, "storyId": result.names["$" + row["id"]]} if "$" + row["id"] in result.names else row
-                     for row in ideas]
-        align_questions.record(current, choices, ref, raw, subject["lead2_revision"])
-        current.update(revision=revision, ideas=ideas,
-                       changes=[f"{r['status'].capitalize()} · {r['title']}" for r in ideas if r.get("ownerReply") == raw],
-                       newDirection=list(dict.fromkeys([*current.get("newDirection", []), *notes])))
-        required = [g for g in current["issues"] if g.get("material")]
+        align_reply.apply(spec, current, picked, words, revision, [*notes, *receipts])
+        current.update(newDirection=list(dict.fromkeys([*current.get("newDirection", []), *notes])))
+        required = [g for g in current["issues"] if g["id"] in current.get("blockers", [])]
         confirm = action in {"confirm", CONFIRM_NOTE}
         if (stage == "understand" and not notes and current["issues"]
                 and ((choices and not action) or (confirm and required))):
@@ -336,6 +325,10 @@ def reply(store, spec, cursor, item, envelope, words, picked):
             reason = "Before Expand I still need " + " · ".join(g["question"] for g in remaining)
             current["changes"] = ["Saved · " + row["label"] for row in choices.values()]
             return _request(store, current, stage, reason)
+        if stage == "understand" and confirm:
+            for issue in current["issues"]:
+                if not issue.get("material"):
+                    issue["carriedBy"] = raw
         if stage in {"expand", "lock"} and action in {"review", chat.APPROVE, APPROVE_NOTE, None} and not (
             notes or editing or choices
         ):
@@ -349,30 +342,7 @@ def reply(store, spec, cursor, item, envelope, words, picked):
         else:
             expand = (stage == "understand" and confirm or stage in {"expand", "lock"} and action != chat.REVISE)
             current.update(phase="expand" if expand else "understand",
-                           returnToLock=expand and stage == "lock" and action != "more")
+                           returnToLock=expand and (stage == "lock" and action != "more"
+                                                    or action == "review"))
         store.record(RECORD, current)
         advance(store, "revise", approval)
-
-
-def _decide(idea, selection, raw, edits, graph, surfaces):
-    option = selection.get("optionId")
-    if option == "other":
-        return {**idea, "status": "editing", "direction": selection["text"], "ownerReply": raw}
-    if option == "pass":
-        return {**idea, "status": "passed", "ownerReply": raw}
-    if option == "reject":
-        return {**idea, "status": "rejected", "ownerReply": raw}
-    if option != "accept":
-        return idea
-    ref = idea["id"]
-    source = "$" + ref
-    surface = dream_map.story_surface(idea.get("surface", ""), surfaces, ref)
-    edits.extend([
-        {"op": "add", "name": source, "node": {"kind": "story", "title": idea["title"],
-                                              "story": idea["story"], "priority": "should", "surface": surface}},
-        {"op": "link", "source": "$reply", "target": source},
-        *({"op": "link", "source": person, "target": source}
-          for person in idea["people"] if graph.nodes.get(person, {}).get("kind") == "person"),
-    ])
-    return {**{key: value for key, value in idea.items() if key != "surface"},
-            "status": "accepted", "ownerReply": raw}

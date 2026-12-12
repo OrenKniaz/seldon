@@ -86,20 +86,21 @@ def glance(store, run, item, offers):
 def thread(store, offers):
     """Only committed A replies. Several turns can share a revision."""
     replies = {row["request"]: (ref, row) for ref, _, row in store.records("user_words")
-               if "ownerWords" in row and not row.get("rejected") and row.get("effect") != "ignored"}
+               if "request" in row and not row.get("rejected") and row.get("effect") != "ignored"}
     rows = []
     for request, item in offers:
         subject = item["subject"]
-        if "alignment" not in subject:
+        if item["gate"] != "A" or "alignStage" not in subject:
             continue
-        alignment = store.read(subject["alignment"])
+        alignment = (store.read(subject["alignment"]) if "alignment" in subject
+                     else {"reason": item["ask"].get("delta", "")})
         if rows and rows[-1]["request"] == alignment.get("previous"):
             rows[-1]["result"] = [*alignment["changes"], alignment["reason"]]
         if request not in replies:
             continue
         receipt, reply = replies[request]
         rows.append(dict(request=request, result=[], stage=subject["alignStage"], receipt=receipt,
-                         words=reply["ownerWords"], picks=reply["picks"], reason=alignment["reason"],
+                         words=reply.get("ownerWords", reply["words"]), picks=reply.get("picks", []), reason=alignment["reason"],
                          moves=alignment.get("moves", []), changes=alignment.get("changes", []),
                          noteEffect=alignment.get("noteEffect"), groups=item["ask"]["groups"]))
     return rows

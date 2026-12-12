@@ -8,18 +8,63 @@ LOG = logging.getLogger(__name__)
 
 
 def proposals(answer, current):
-    existing = {row["id"]: row["status"] for row in current.get("ideas", [])}
-    rows = []
+    existing = {ref: row for row in current.get("ideas", [])
+                for ref in (row["id"], *row.get("aliases", []))}
+    seen = set()
     for row in answer.get("ideas", []):
-        revised = row["revises"].strip()
-        if revised and not (
-            existing.get(revised) == "editing"
-            or existing.get(revised) == "passed" and current.get("newDirection")
-        ):
-            LOG.warning("Dropped expansion revision with unavailable idea ID %r", revised)
+        handle = row["id"].strip().lstrip("$")
+        ref = row["revises"].strip().lstrip("$")
+        prior = existing.get(ref or handle)
+        if ref and (not prior or handle in existing and existing[handle] != prior):
             continue
-        rows.append({**row, "id": row.get("id", "").strip(), "revises": revised})
-    return rows
+        if prior:
+            # Only an explicit revival can bring a passed idea back onto the ballot.
+            if prior["status"] == "passed" and not (ref and current.get("newDirection")):
+                continue
+            if prior["status"] in {"accepted", "rejected"}:
+                continue
+            ref = prior["id"]
+        if (ref or handle) and (ref or handle) in seen:
+            continue
+        seen.add(ref or handle)
+        yield {**row, "id": handle, "revises": ref}
+
+
+def expand(current, answer, source, references, nodes):
+    ideas = {row["id"]: row for row in current.get("ideas", [])}
+    for number, idea in enumerate(proposals(answer, current), 1):
+        key = idea.pop("revises") or f"idea:{source}-{number}"
+        aliases = ideas.get(key, {}).get("aliases", [])
+        if handle := idea.pop("id"):
+            aliases = list(dict.fromkeys([*aliases, handle]))
+        people = [ref for label in idea["people"] if nodes.get(
+            ref := references.get(label.strip().lstrip("$")), {}).get("kind") == "person"]
+        ideas[key] = {**idea, "id": key, "aliases": aliases, "status": "proposed",
+                      "people": list(dict.fromkeys(people))}
+    current.update(ideas=list(ideas.values()), plannerRisks=answer["thin"])
+    ids = known_ideas(current)
+    incoming = coverage(answer["topics"], ids)
+    topics = {r["id"]: r for r in current.get("topics", [])}
+    topics.setdefault("core", dict(id="core", topic="Core result", ideaIds=[], reason=""))
+    for row in current["named"]:
+        if row["kind"] == "topic":
+            topics.setdefault(row["id"], dict(id=row["id"], topic=row["quote"], ideaIds=[],
+                                              reason=row["reason"]))
+    current["topics"] = list((topics | incoming).values())
+    return missing(incoming)
+
+
+def outstanding(current):
+    """A pass takes effect even on a local Review without a planner round."""
+    active = known_ideas(current)
+    for row in current.get("topics", []):
+        row["ideaIds"] = [ref for ref in row["ideaIds"] if ref in active]
+        if not row["ideaIds"]:
+            reason = row["reason"] or "No current proposal or assessment."
+            yield f"Deferred · {row['topic']} — {reason}"
+    for row in current.get("ideas", []):
+        if row["status"] == "editing":
+            yield f"Edit still pending · {row['title']} — {row['direction']}"
 
 
 def coverage(topics, idea_ids):
@@ -45,7 +90,8 @@ def feedback(rows):
 
 
 def known_ideas(current):
-    return {row["id"]: row["id"] for row in current.get("ideas", [])
+    return {key: row["id"] for row in current.get("ideas", [])
+            for key in (row["id"], *row.get("aliases", []))
             if row["status"] in {"proposed", "accepted"}}
 
 

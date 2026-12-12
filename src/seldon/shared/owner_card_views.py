@@ -149,9 +149,7 @@ def conversation(card):
                 lines.append(role["label"] + " · " + " → ".join(steps))
     if turn["stage"] == "lock":
         lines.extend([turn["ambition"], *turn["inScope"], *turn["quality"], *turn["risks"]])
-        lines.extend("Assumed · " + g["options"][0]["label"] for g in turn["issues"] if g.get("assumed"))
-        if turn["readiness"]:
-            lines.append(turn["readiness"]["why"])
+    lines.extend(turn["outstanding"])
     if not turn["previous"] or turn["stage"] == "lock":
         lines.extend("Out · " + row["label"] for row in mapped["outOfScope"])
         lines.extend(t["scope"].title() + " · " + t["label"] for t in mapped["tiles"]
@@ -168,7 +166,7 @@ def conversation(card):
     if turn["remaining"]:
         lines.append(f"{len(turn['remaining'])} more open. Ask to see them all.")
     actions = next(g["options"] for g in card["groups"] if g["id"] == "round")
-    required = turn["stage"] == "understand" and any(not g.get("assumed") for g in turn["issues"])
+    required = turn["stage"] == "understand" and any(g["id"] in turn["required"] for g in turn["issues"])
     if required:
         lines.append("Send a partial reply, or answer the open questions to confirm and expand.")
     else:
@@ -257,7 +255,7 @@ class Views:
                     store.records("provider_setup"))
                 if glance["layout"] == "four":
                     glance["history"] = history(store, offers, current, glance["slot"])
-                if item.get("subject", {}).get("alignment") or glance["stage"] == 1:
+                if item.get("subject", {}).get("alignStage") or glance["stage"] == 1:
                     thread = card_run.thread(store, offers)
                     for row in thread:
                         row["passage"] = passage(row)

@@ -172,10 +172,7 @@ function review(parent, turn) {
     node("strong", title, parent, "speaker");
     for (const text of rows) node("p", text, parent);
   }
-  for (const g of turn.issues) {
-    if (g.assumed) node("p", "Assumed · " + g.question + " — " + g.options[0].label, parent);
-  }
-  if (turn.readiness) node("p", turn.readiness.why, parent);
+  for (const line of turn.outstanding) node("p", line, parent);
 }
 
 function conversation(view) {
@@ -206,6 +203,7 @@ function conversation(view) {
   }
   for (const text of turn.changes) node("p", text, thread, "change");
   if (turn.stage === "lock") review(thread, turn);
+  else for (const line of turn.outstanding) node("p", line, thread, "note");
   const path = map.tiles.filter(t => turn.moves.some(m => m.focus.includes(t.id) || m.focus.includes(t.idea)));
   if (path.length) node("p", path.map(t =>
     map.roles.find(r => r.id === t.role).label + " · " + t.label).join(" → "), thread, "mobile-path");
@@ -325,13 +323,13 @@ function conversation(view) {
     const words = drafts.get("")?.trim() ? drafts.get("") : undefined;
     const ready = !picks.some(p => p.optionId === "other" && !p.text?.trim());
     const missing = turn.issues.filter(g => !g.assumed && !selected.has(g.id));
-    const pending = turn.stage === "understand" && missing.length;
+    const pending = turn.stage === "understand" && missing.find(g => turn.required.includes(g.id));
     actions.replaceChildren();
     const pass = ids.slice(start, start + 3).filter(k => ideas.has(k) && !selected.has(k));
     if (pass.length > 1) button("Pass these " + pass.length + " · " + pass.map(k => byId.get(k).question).join(", "),
       actions, () => { for (const key of pass) selected.set(key, "pass"); update(); });
     if (pending || words || picks.length) {
-      const label = "Send reply" + (pending ? " · " + missing.length + " still open" : "");
+      const label = "Send reply" + (missing.length ? " · " + missing.length + " still open" : "");
       button(label, actions, () => submit(picks, words), Boolean(pending)).disabled = !ready || (!picks.length && !words);
     }
     for (const o of byId.get("round").options) {
@@ -346,7 +344,7 @@ function conversation(view) {
       if (o.id === "approve-note") node("p", o.means, actions, "note");
     }
     if (pending)
-      button("Answer next", actions, () => browse(missing[0].id));
+      button("Answer next", actions, () => browse(pending.id));
   }
   storyMap(panes, map, {focus: turn.moves.flatMap(m => m.focus), choose:bind, receipt:earlier, question:browse,
     direction(ref) {
@@ -354,11 +352,15 @@ function conversation(view) {
       owner.classList.remove("short");
       owner.scrollIntoView({block:"center"});
     },
-    correct(row) {
-      edit("");
-      input.value += (input.value ? "\n" : "") + row.label + " · ";
-      input.oninput();
-      input.focus();
+    correct(key, row) {
+      if (!byId.has(key)) {
+        const role = map.roles.find(r => r.id === row.role);
+        const group = {id:key, question:[role?.label, row.label].filter(Boolean).join(" · "),
+          options:[{id:"other", label:"Correct this step"}]};
+        byId.set(key, group);
+        groups.push(group);
+      }
+      pick(byId.get(key), byId.get(key).options[0]);
     }});
   draw();
 }

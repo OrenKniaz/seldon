@@ -417,7 +417,7 @@ def server(setup=None):
         """Read the current run, its pending decision and its status page."""
         result = state(run, full_spec)
         waiting = result["waitingFor"]
-        if waiting and "turn" in waiting["ask"]:
+        if waiting and "alignStage" in waiting["subject"]:
             with opened(run, readonly=True) as store:
                 offers = [(ref, row) for ref, _, row in store.records("decision_request")]
                 result["thread"] = clean(card_run.thread(store, offers), store)

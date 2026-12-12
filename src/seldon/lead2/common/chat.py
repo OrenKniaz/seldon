@@ -267,7 +267,19 @@ def request(store, gate, revision, groups, *, proposal, summary, details=None, b
                            **(details or {})})
 
 
+def selection(group, optionId, text=""):
+    option = next((o for o in group["options"] if o["id"] == optionId), None)
+    return dict(group=group["id"], question=group["question"], optionId=optionId, text=text,
+                label=option["label"] if option else "Other",
+                meaning=option["means"] if option else text)
+
+
 def read_reply(store, user, ref, item):
+    if item["gate"] == "A":
+        from seldon.lead2.planning.alignment import legacy_offer
+
+        if legacy_offer(item):
+            raise decisions.Waiting()
     if user is None:
         raise decisions.Waiting()
     reply = user({"request": ref, **item})
@@ -276,22 +288,15 @@ def read_reply(store, user, ref, item):
     if reply_receipt(store, ref, reply["replyId"]):
         raise decisions.Waiting()
     ask = item["ask"]
-    groups = {g["id"]: g for g in ask["groups"]}
+    groups = {g["id"]: g for g in decisions.offered(ask)}
     words = reply.get("words")
     try:
         if words is not None and (not isinstance(words, str) or not words.strip()):
             raise ValueError("Use the person's nonempty words.")
         if reply.get("selections"):
-            picked = decisions.picked_options(ask["groups"], reply["selections"],
-                                              drop_unknown=bool(item["subject"].get("alignStage")))
+            picked = decisions.picked_options(groups.values(), reply["selections"])
             if item["gate"] == "B":
                 overrides(ask, picked)
-            if not picked:
-                if not words:
-                    store.record("user_words", {**reply, "words": "", "origin": item["origin"],
-                                                "effect": "ignored"})
-                    raise decisions.Waiting()
-                picked = {ROUND: {"optionId": "other", "text": words}}
         elif words:
             picked = {ROUND: {"optionId": "other", "text": words}}
         else:
@@ -302,14 +307,8 @@ def read_reply(store, user, ref, item):
                                         "rejected": True})
             store.cursor(replace(store.cursor(), failure=str(error)))
         raise decisions.Waiting() from error
-    choices = []
-    for key, selection in picked.items():
-        choice = selection["optionId"]
-        question = groups.get(key, {"question": "What should change?", "options": []})
-        option = next((o for o in question["options"] if o["id"] == choice), None)
-        choices.append({"group": key, "question": question["question"], **selection,
-                        "label": option["label"] if option else "Other",
-                        "meaning": option["means"] if option else selection["text"]})
+    choices = [selection(groups.get(key, {"id": key, "question": "What should change?", "options": []}),
+                         **pick) for key, pick in picked.items()]
     if item["gate"] == "A":
         # Keep the original note distinct from the nonempty display text required by the pin.
         reply = {**reply, "ownerWords": reply_text(reply, choices),

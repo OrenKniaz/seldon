@@ -6,7 +6,8 @@ from .dream_map import MAP, MAP_COLLECTIONS
 
 QUESTIONS = array(obj(id=TITLE, question=TEXT, recommended=TEXT, recommended_means=TEXT,
                       alternative=TEXT, alternative_means=TEXT))
-NAMED = array(obj(id=TEXT, kind=choice("user", "topic"), quote=TEXT, person=TITLE, reason=TITLE))
+NAMED = array(obj(id=TEXT, kind=choice("user", "topic", "step", "question"),
+                  quote=TEXT, person=TITLE, reason=TITLE))
 DIALOGUE = dict(
     turn=array(obj(kind=choice("answer", "reflect", "propose", "what-if", "challenge"),
                    text=TITLE, focus=REFS, payoff=TITLE, cost=TITLE, branches=REFS,
@@ -14,14 +15,15 @@ DIALOGUE = dict(
     note_effect=array(obj(effect=choice("handoff", "change", "uncertain", "defer"), why=TEXT)),
     quality_bar=REFS, readiness=array(obj(ready={"type": "boolean"}, why=TEXT)),
     questions=QUESTIONS, alternatives=array(obj(question=TEXT, label=TEXT, means=TEXT)),
+    selections=array(obj(group=TEXT, option=TEXT, text=TITLE)),
     matched_answers=array(obj(question=TEXT, decision=TITLE,
                               action=choice("new", "continue", "match", "reopen", "answer"), why=TEXT)),
     concerns=array(obj(question=TEXT, disposition=choice("material", "assume", "open"), why=TEXT)),
     placements=array(obj(tile=TEXT, stories=REFS, feature=TITLE, scope=choice("in", "later", "out", "open"),
                          confidence=choice("asked for", "assumed", "unresolved", "decided"), decision=TITLE, why=TEXT)),
 )
-READ = """Be the owner's domain expert. Write only the new passage in turn. If the owner's latest words
-ask a question, answer it plainly in the first move (kind answer), before reflecting or proposing.
+READ = """Be the owner's domain expert. Start with the owner's questions in named. Their answers
+will open the passage. Write only the remaining new moves in turn.
 When asked what's missing, list the 2–4 most consequential things a strong practitioner would
 expect that neither the owner's words nor the current proposal cover. For each say why it matters
 and recommend now, a later wave or out. Keep this advice separate from the owner's direction.
@@ -29,7 +31,7 @@ and recommend now, a later wave or out. Keep this advice separate from the owner
 Reflect each distinct step the owner sets in its own reflect move. In focus give its tile, story
 or idea ref. Show it on the map this turn, in (now) or later. In Understand add or update the
 tile and its linked story and placement. In Expand offer new steps as ideas with ghosts until
-accepted. If a step cannot be placed, explain why in the reflection and leave focus empty.
+accepted. If a step cannot be placed, give its id alone in focus and explain the deferral.
 Propose one move with payoff and cost. Use what-if for one to three concrete behaviours or alternatives.
 An explanatory branch needs no control. Kindly challenge a consequential misconception once, with evidence
 and a better option. Respect the owner's decision. Use the kinds that help. Focus names affected step,
@@ -46,13 +48,16 @@ placement id across edits. Use short map labels. Keep tile IDs distinct from sto
 Ask only consequential questions, recommendation first, with consequences. Add further options via
 alternatives if useful (usually 2–4 options total). In concerns mark material choices requiring an
 answer, open questions, or a specific recommended assumption with its reason. Silence never settles one.
-Use matched_answers to continue an open issue by its issue ID, answer it from the latest words with
-the resulting rule in why, match an answered equivalent by decision handle, or reopen a conflict
-between a pick and a note. Give the local question or gap ID in question. A reused number means nothing.
-Read the owner's original words and new directions before proposing changes. In named, capture
-each product user and requested topic separately with a short source quote and a distinct stable id.
-Return only additions or corrections to the reading shown. Link users by person handle and topics by
-the same id in topics during expansion. Give a reason for any deferral. Leave unused fields empty.
+In selections interpret only Latest owner direction against Offered choices and expansion idea IDs.
+Use group and option IDs, text only for other. For all remaining recommendations give one
+{"group":"questions","option":"recommended","text":""}. For a requested review use round / review.
+Use accept, pass, reject or other for ideas. Never infer approval. Ask about any conflict with a click.
+Use matched_answers for equivalence: continue the same question ID, match by decision handle or
+reopen a conflict. Use new for a distinct question even if you reuse a local number.
+In named inventory each product user, requested topic, distinct step and direct question independently
+of what you can place. Give each a short source quote and stable id. For a question give the plain
+answer in reason. For each step include its id alongside its map target in reflect focus, or explain
+a deferral in reason. Link users by person and topics by id. Return only additions or corrections.
 In reason explain the effect of this change and why another choice, exploration or Lock makes sense.
 """
 UNDERSTAND = dict(named=NAMED, product_name=TEXT, idea_headline=TEXT, owner_person=TITLE,
@@ -125,9 +130,10 @@ Check new direction and answers against the confirmed understanding. If an answe
 or materially changes who uses the product, its surfaces or scope, put a one-line reason in reopenUnderstanding
 and return no ideas this round. Otherwise use an empty reopenUnderstanding and proceed.
 
-When Latest owner direction names topics to explore, cover every one before adding other ideas.
-List each in topics with a distinct ID and a short topic description. For each topic give the
-IDs of the ideas that cover it, or a one-line reason if you cannot propose or edit a covering idea.
+Judge the core result and each requested topic in Coverage to review. In topics link core to
+improvements to the result itself or explain why no further gain is justified. Give each new
+topic a distinct ID. Cite relevant idea IDs or explain a deferral. Supporting workflow alone
+does not demonstrate that the result improved.
 When the owner asks for a focused round, stay on those topics. A missing item at Lock gets one
 expansion pass: propose or edit ideas for it and leave the decision to the owner.
 
@@ -139,9 +145,9 @@ jobs small and flag ambitious bets for later.
 Keep each option short and opt-in. Give a distinct ID, title and primary surface ID ("" if none).
 In story show what the user does and what changes. In why say how to judge the gain against the trade-off.
 In cost name the underlying engine, algorithm or domain logic work that makes it real and estimate effort.
-Use the shown person handles for people. Do not reoffer accepted or rejected ideas. For an owner-edited
-idea, return the revised proposal using its exact ID in revises. Leave passed ideas alone
-unless Latest owner direction requests reviving one, then put that existing ID in revises. For new ideas use an empty revises.
+Use shown person handles. Compare by meaning. Keep the same ID for an equivalent proposal.
+Use revises for a requested edit or as an explicit verdict that the owner asked to revive a passed
+idea. Leave it empty for new proposals. Never revive a rejection or duplicate an accepted story.
 Keep thin as an honest list of remaining uncertainties, weak spots, or unproven assumptions, especially
 those that would matter if the owner reviews the vision for lock. Do not decide whether to lock."""
 

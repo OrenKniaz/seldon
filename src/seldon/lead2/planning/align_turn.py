@@ -1,7 +1,7 @@
 """C8/C20/C29: one immutable request and its preceding reply, shared by all A readers."""
 
 from seldon.lead2.store import SpecStore
-from . import align_questions, dream_map, map_view
+from . import align_expansion, align_questions, dream_map, map_view
 
 
 def settled(current):
@@ -15,10 +15,9 @@ def attention(current):
     lines = ["Missing walk · " + r["label"] for r in current["map"]["roles"] if r["id"] not in people]
     for row in current.get("named", []):
         covered = row["person"] in people if row["kind"] == "user" else row["id"] in topics
-        if not covered and not row["reason"]:
+        if row["kind"] in {"user", "topic"} and not covered and not row["reason"]:
             lines.append(f"Uncovered {row['kind']} · {row['quote']}")
-    lines.extend(f"Uncovered topic · {r['topic']}" for r in current.get("topics", [])
-                 if not r["ideaIds"] and not r["reason"])
+    lines.extend(current.get("deferred", []))
     return lines
 
 
@@ -52,19 +51,45 @@ def proposal(current, stage):
     return "\n\n".join(sections)
 
 
+def review(current):
+    readiness = current.get("readiness")
+    issues = current["issues"]
+    blockers = [g["id"] for g in issues if g.get("material")]
+    if readiness and not readiness["ready"]:
+        blockers.append("readiness")
+    if not readiness and any(not (g.get("assumed") or g.get("carriedBy")) for g in issues):
+        blockers.append("readiness")
+    if any(i["status"] == "editing" for i in current.get("ideas", [])):
+        blockers.append("editing")
+    deferred = [*align_expansion.outstanding(current), *map_view.deferrals(current)]
+    current.update(blockers=blockers, deferred=deferred, thin=current.get("plannerRisks", current.get("thin", [])))
+
+
 def passage(current, answer, ideas, refs):
     moves = []
     known = {row["id"] for row in current["issues"] + current["map"]["tiles"] + current.get("ideas", [])}
     known.update("gap:" + gap["id"] for gap in current["map"]["gaps"])
+    steps = {row["id"]: row for row in current["named"] if row["kind"] == "step"}
+    challenged = current.setdefault("challenges", [])
     for row in answer["turn"]:
-        focus = [k if k in known else ideas.get(k, refs.get(k, k))
-                 for key in row["focus"] if (k := key.strip().lstrip("$"))]
+        targets = [k for key in row["focus"] if (k := key.strip().lstrip("$"))]
+        focus = [k if k in known else ideas.get(k, refs.get(k)) for k in targets]
         focus = [k for k in focus if k in known or k in refs.values()]
+        if row["kind"] == "reflect":
+            for key in steps.keys() & set(targets):
+                steps[key]["targets"] = focus
         if row["kind"] == "challenge":
-            if current.get("challenged"):
+            if row in challenged:
                 continue
-            current["challenged"] = True
+            challenged.append(row)
         moves.append({**row, "focus": focus})
+    for row in answer["named"]:
+        if row["kind"] == "question":
+            response = row["reason"].strip()
+            if not response:
+                response = "Still unanswered · " + row["quote"]
+                current["readiness"] = {"ready": False, "why": response}
+            moves.append(dict(kind="answer", text=response, focus=[]))
     return sorted(moves, key=lambda move: move["kind"] != "answer")
 
 
@@ -82,9 +107,8 @@ def open_items(current):
 
 def progress(current, stage, reason, attention):
     lines = [*current.get("changes", []), reason, *attention]
-    lines.extend(f"{row['quote']} · {row['reason']}" for row in current.get("named", []) if row["reason"])
-    lines.extend(f"{row['topic']} · {row['reason']}" for row in current.get("topics", [])
-                 if not row["ideaIds"] and row["reason"])
+    lines.extend(f"{row['quote']} · {row['reason']}" for row in current.get("named", [])
+                 if row["reason"] and row["kind"] != "question")
     if stage in {"expand", "lock"}:
         lines.extend(open_items(current).values())
         if attention:
@@ -127,8 +151,14 @@ def read(store, request, *, plan=None, revision=None):
                 previous=current.get("previous"), owner=owner, locked=locked, moves=current.get("moves", []),
                 pin=pin if locked else None, changes=current.get("changes", []), decisions=decisions,
                 noteEffect=current.get("noteEffect"), reason=current["reason"], quality=current.get("quality", []),
-                readiness=current.get("readiness"), risks=current.get("thin", []), issues=current["issues"],
+                readiness=current.get("readiness"), risks=[*current.get("thin", []), *current.get("deferred", [])],
+                issues=current["issues"], required=current.get("blockers", []),
                 ambition=current["ambition"], inScope=current["inScope"], settled=settled(current),
                 size=dict(value=current["size"], reason=current["sizeReason"], chosen=current.get("sizeChosen", False)),
                 visible=groups[:3], remaining=groups[3:])
+    turn["outstanding"] = current.get("deferred", [])
+    if turn["stage"] == "lock":
+        turn["outstanding"] = list(open_items(current).values())
+        turn["outstanding"].append("Readiness · " + (turn["readiness"]["why"] if turn["readiness"]
+                                                       else "No planner verdict. Review unresolved choices."))
     return {"turn": turn, "mapView": {**view, "plan": plan, "revision": revision or displayed}}

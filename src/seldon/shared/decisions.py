@@ -1,13 +1,9 @@
 """C8/C20: record the current owner decision request and validate option IDs."""
 
-import logging
 import time
 from dataclasses import replace
 
 from .states import advance
-
-
-LOG = logging.getLogger(__name__)
 
 
 class Waiting(Exception):
@@ -19,7 +15,13 @@ def stop(store, words):
                                            "reason": words})
         advance(store, "stop", outcome, decision=None, failure="")
 
-def picked_options(groups, selections, *, drop_unknown=False):
+def offered(ask):
+    """Map rows have a targeted Other action, without a ballot for every step."""
+    return [*ask["groups"], *({"id": key, "question": title, "options": []}
+                              for key, title in ask.get("corrections", {}).items())]
+
+
+def picked_options(groups, selections):
     if not selections:
         raise ValueError("Expected at least one selected option; got an empty reply.")
     options = {g["id"]: {o["id"]: o for o in g["options"]} for g in groups}
@@ -27,9 +29,6 @@ def picked_options(groups, selections, *, drop_unknown=False):
     for selection in selections:
         group, choice, text = (selection.get(k, "") for k in ("groupId", "optionId", "text"))
         known = group in options and (choice == "other" or choice in options[group])
-        if not known and drop_unknown:
-            LOG.warning("Dropped unknown choice ID %r in group %r", choice, group)
-            continue
         note = known and options[group].get(choice, {}).get("note")
         valid = (isinstance(text, str) and bool(text.strip()) if choice == "other"
                  else known and (text == "" or note and isinstance(text, str) and bool(text.strip())))

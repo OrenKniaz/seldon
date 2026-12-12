@@ -13,7 +13,7 @@ def question_id(value):
     return value if not value or value.startswith("q") else "q-" + value
 
 
-def _key(value):
+def key_for(value):
     value = value.strip()
     return value if value.startswith("gap:") else question_id(value)
 
@@ -53,7 +53,10 @@ def reconcile(current, answer, mapped, source):
     prior = decisions(current)
     old = {g["id"]: g for g in current.get("issues", [])}
     by_issue = {g["issueId"]: g for g in old.values()}
-    links = {_key(row["question"]): row for row in answer["matched_answers"] if row["why"].strip()}
+    links = {key_for(row["question"]): row for row in answer["matched_answers"] if row["why"].strip()}
+    answered = {row["group"]: row["issueId"] for _, row in prior.values()
+                if row.get("issueId") and (row["receipt"] == current.get("trigger")
+                                          or row["group"].startswith("gap:"))}
     incoming = chat.product_groups([{**q, "id": question_id(q["id"]) or f"q{i}"}
                                     for i, q in enumerate(answer["questions"], 1)])
     gaps = mapped["gaps"]
@@ -74,12 +77,19 @@ def reconcile(current, answer, mapped, source):
         key = group["id"]
         link = links.get(key, {})
         action, target = link.get("action"), link.get("decision", "").strip().lstrip("$")
-        previous = by_issue.get(target) if action == "continue" else None
-        if key.startswith("gap:") and not action:
-            previous = old.get(key)  # Map IDs, unlike question numbers, are stable.
+        if key in answered and (action in {"continue", "answer"} or not action and key.startswith("gap:")):
+            bound[key] = answered[key]
+            continue
+        previous = None
+        if action in {"continue", "answer", None} or action != "new" and target not in prior:
+            previous = old.get(key) or by_issue.get(target)
+            if previous and target and target != previous["issueId"]:
+                previous.update(material=True, assumed=False, why="Please clarify this choice.")
+                continue
         if previous:
             issues.pop(previous["id"], None)
             group = {**previous, **group}
+            group.pop("carriedBy", None)
         if action in {"match", "reopen"} and target in prior:
             receipt, choice = prior[target]
             if action == "match":
@@ -99,23 +109,23 @@ def reconcile(current, answer, mapped, source):
         bound[key] = group["issueId"]
 
     for row in answer["alternatives"]:
-        if group := issues.get(_key(row["question"])):
+        if group := issues.get(key_for(row["question"])):
             group["options"].append(dict(id=f"o{len(group['options']) + 1}", label=row["label"], means=row["means"]))
+    by_issue = {g["issueId"]: g for g in issues.values()}
+    unbound = []
     for row in answer["concerns"]:
-        if group := issues.get(_key(row["question"])):
+        ref = row["question"].strip().lstrip("$")
+        key = key_for(ref)
+        group = issues.get(key) or by_issue.get(ref)
+        if group:
+            group.pop("carriedBy", None)
             group.update(material=row["disposition"] == "material", why=row["why"],
                          assumed=row["disposition"] == "assume" and bool(group["options"]))
+        elif row["disposition"] == "material":
+            unbound.append(row["question"] + " · " + row["why"])
+    if unbound:
+        current["readiness"] = {"ready": False, "why": "\n".join(unbound)}
     current["issues"] = list(issues.values())
-    if current.get("newDirection"):
-        words = {}
-        for link in links.values():
-            old_group = by_issue.get(link["decision"].strip().lstrip("$"))
-            if link["action"] == "answer" and old_group and old_group in current["issues"]:
-                key = old_group["id"]
-                words[key] = dict(group=key, question=old_group["question"], optionId="other",
-                                  text=link["why"], label="Other", meaning=link["why"])
-        if words:
-            record(current, words, current["previous"], current["trigger"], current["revision"])
     for gap in gaps:
         if gap["id"] in fresh:
             key = gap.get("sameAs") or "gap:" + gap["id"]

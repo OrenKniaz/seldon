@@ -68,6 +68,10 @@ def release(store, subject):
 
 
 def bound(store, item):
+    from seldon.lead2.planning.alignment import legacy_offer
+
+    if legacy_offer(item):
+        return False
     subject, gate = item["subject"], item["gate"]
     if (revision := subject.get("lead2_revision")) is None:
         return True
@@ -82,26 +86,10 @@ def bound(store, item):
 def normalise(store, item, payload):
     ask, gate = item["ask"], item["gate"]
     selections = payload["selections"]
-    picked = decisions.picked_options(ask["groups"], selections,
-                                      drop_unknown=bool(item["subject"].get("alignStage")))
+    picked = decisions.picked_options(decisions.offered(ask), selections)
     if gate == "B":
         overrides(ask, picked)
     words = payload.get("words")
-    if gate == "A" and "map" in ask and "alignment" not in item["subject"]:
-        groups = {group["id"]: group for group in ask["groups"]}
-        notes = []
-        for key, pick in picked.items():
-            if key.startswith("tile:") and pick["optionId"] != "right":
-                group = groups[key]
-                option = next((option for option in group["options"] if option["id"] == pick["optionId"]), {})
-                label = option.get("label", "Other")
-                text = pick["text"] or words or option.get("means", label)
-                notes.append(f"{key} · {group['question']} · {label} · {text}")
-        if notes:
-            return {**payload, "words": "\n".join(filter(None, [words, *notes]))}
-        if picked and not words and all(key.startswith("tile:") and pick["optionId"] == "right"
-                             for key, pick in picked.items()):
-            return {**payload, "partial": True}
     if gate in {"C", "Walk decision"}:
         frames = [row for row in ask.get("frames", ())
                   if picked.get(row["id"], {}).get("optionId") == "other"]

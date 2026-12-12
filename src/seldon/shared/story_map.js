@@ -87,7 +87,8 @@ function storyMap(parent, map, {focus = [], choose, correct, receipt, direction,
     if (ghost && choose) {
       const tools = add(box, "div", "", "sm-tools");
       for (const [id, name] of [["accept","Add"], ["pass","Pass"], ["other","Other"]]) {
-        const action = add(tools, "button", name);
+        const editing = id === "accept" && map.ideas.some(i => i.id === row.idea && i.status === "editing");
+        const action = add(tools, "button", editing ? "Add original" : name);
         if (!choose(action, row.idea, id)) action.remove();
       }
     }
@@ -110,7 +111,8 @@ function storyMap(parent, map, {focus = [], choose, correct, receipt, direction,
       if (receipt && row.receipt) add(detail, "button", "Earlier reply").onclick = () => receipt(row.receipt);
       if (direction && row.ownerSource && row.ownerSource !== row.receipt)
         add(detail, "button", "Owner direction").onclick = () => direction(row.ownerSource);
-      if (correct) add(detail, "button", "Correct this step").onclick = () => correct(row);
+      if (correct && !gap)
+        add(detail, "button", "Correct this step").onclick = () => correct(btn.dataset.mapId, row);
       if (!detail.childElementCount) add(detail, "p", context);
     };
   }
@@ -137,25 +139,7 @@ function storyMap(parent, map, {focus = [], choose, correct, receipt, direction,
         const context = role.label + " · " + m.label;
         const steps = rows.filter(here), questions = gaps.filter(here);
         if (steps.length || questions.length) add(cell, "span", m.label, "sm-caption");
-        // Fold only consecutive unchanged siblings. A ghost keeps its position when it becomes a story.
-        const foldable = t => t.feature && !focused(t) && !t.pending && !change("tiles", t.id) &&
-          !t.stories.some(id => change("stories", id));
-        let start = 0;
-        while (start < steps.length) {
-          const first = steps[start];
-          let end = start + 1;
-          if (foldable(first)) {
-            while (end < steps.length && steps[end].feature === first.feature && foldable(steps[end])) end++;
-          }
-          const items = steps.slice(start, end);
-          const box = items.length > 1 ? add(cell, "details", "") : cell;
-          if (box !== cell) {
-            const count = new Set(items.flatMap(t => t.stories)).size;
-            add(box, "summary", first.feature + " · " + count + (count === 1 ? " story" : " stories"));
-          }
-          for (const t of items) tile(box, t, context);
-          start = end;
-        }
+        for (const t of steps) tile(cell, t, context);
         for (const g of questions) tile(cell, g, context, "gaps");
       }
     }

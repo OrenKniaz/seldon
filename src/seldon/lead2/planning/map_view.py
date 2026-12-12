@@ -96,6 +96,29 @@ def _frame(current, nodes):
     return {**current.get("map", {}), "tiles": steps, "stories": list(stories.values())}
 
 
+def corrections(current, nodes):
+    frame = _frame(current, nodes)
+    stories = {row["id"]: row for row in frame["stories"]}
+    unplaced = _unplaced(current, frame["tiles"], stories)
+    return {prefix + row["id"]: row["label"]
+            for prefix, rows in (("tile:", frame["tiles"]), ("unplaced:", unplaced),
+                                 ("outOfScope:", frame["outOfScope"]))
+            for row in rows}
+
+
+def deferrals(current):
+    placed = {item for t in current["map"]["tiles"] if t.get("scope") in {"in", "later"}
+              for item in (t["id"], *t.get("stories", []))}
+    active = {r["id"] for r in current.get("ideas", []) if r["status"] in {"proposed", "accepted"}}
+    placed.update(g["idea"] for g in current.get("ghosts", []) if g["idea"] in active)
+    for row in current.get("named", []):
+        if row["kind"] == "step" and not placed.intersection(row.get("targets", [])):
+            row["deferred"] = row["reason"] or "No linked step in Now or Later."
+            yield f"Deferred · {row['quote']} — {row['deferred']}"
+        else:
+            row.pop("deferred", None)
+
+
 def _unplaced(current, steps, stories):
     """Account for each story, pending idea and reflected direction once, by resolved reference."""
     covered = set()
@@ -113,6 +136,9 @@ def _unplaced(current, steps, stories):
             yield dict(id=key, label=idea["title"], idea=key, pending=True,
                        ownerSource=idea.get("ownerSource"),
                        why="This idea has no placement with a known role and moment.")
+    for row in current.get("named", []):
+        if row.get("deferred"):
+            yield dict(id="step:" + row["id"], label=row["quote"], why=row["deferred"])
     for index, move in enumerate(current.get("moves", [])):
         if move["kind"] == "reflect" and not covered.intersection(move["focus"]):
             yield dict(id=f"reflection:{index}", label=move["text"], ownerSource=current.get("trigger"),
@@ -140,13 +166,9 @@ def project(current, nodes, previous, old_nodes, plan):
     receipts = {r["issueId"]: r["receipt"] for r in current.get("choices", {}).values() if r.get("issueId")}
     gaps = [{**gap, "group": issues.get(gap.get("issueId")), "receipt": receipts.get(gap.get("issueId"))}
             for gap in mapped["gaps"]]
-    features = defaultdict(dict)
-    for step in mapped["tiles"]:
-        if label := step.get("feature"):
-            members = features[step.get("surface", "")].setdefault(label, {})
-            members.update(dict.fromkeys(step["stories"]))
+    features = [dict(id=step["id"], surface=step.get("surface", ""), label=step["feature"],
+                     stories=step["stories"]) for step in mapped["tiles"] if step.get("feature")]
     unplaced = list(_unplaced(current, mapped["tiles"], stories))
     return {**mapped, "gaps": gaps, "stories": stories, "ideas": ideas,
-            "features": [dict(surface=surface, label=label, stories=list(ids))
-                         for surface, labels in features.items() for label, ids in labels.items()],
+            "features": features,
             "unplaced": unplaced, "counts": counts, "changes": changes}
