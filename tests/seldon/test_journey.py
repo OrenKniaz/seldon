@@ -2599,7 +2599,7 @@ def test_fresh_lead_attempt_and_pause_journey(tmp_path, monkeypatch):
                       "story": [{"ref": "shelf", "story": "View the shelf"}],
                       "link": [{"source": "brief", "targets": ["shelf"]},
                                {"source": "keeper", "targets": ["shelf"]}]})
-            return json.dumps({"answer": answer}), None
+            return json.dumps({"answer": answer}) + "}\n", None  # a stray closing brace is kept, not rejected
 
     def waiting(_):
         raise decisions.Waiting()

@@ -15,6 +15,19 @@ class AnswerRejected(ValueError):
         super().__init__(message)
         self.answer = answer
 
+def _decode(text):
+    """One JSON reply. A stray closing bracket or fence after a complete object is noise, not a second answer."""
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as error:
+        if not error.msg.startswith("Extra data"):
+            raise
+        value, end = json.JSONDecoder().raw_decode(text.lstrip())
+        if text.lstrip()[end:].strip(" \t\r\n}]`"):
+            raise
+        return value
+
+
 def ask(provider, question, record, retries=2, normalise=None, *, correct_schema=False):
     original = question
     rejected = []
@@ -30,7 +43,7 @@ def ask(provider, question, record, retries=2, normalise=None, *, correct_schema
         try:
             flat = question.get("renderContext", {}).get("flatAnswer")
             try:
-                decoded = json.loads(raw_body)
+                decoded = _decode(raw_body)
             except ValueError:
                 if not flat or normalise is None:
                     raise
