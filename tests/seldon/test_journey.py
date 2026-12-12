@@ -808,8 +808,8 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
                 assert owner_reply in facts["Earlier replies"]
                 if card_case and count == 2:
                     assert any("Keep the last count while Wi-Fi is down." in row
-                               for row in facts["Owner-settled choices"])
-                assert any("Share a live list" in row for row in facts["Owner-settled choices"])
+                               for row in facts["Recorded product answers"].values())
+                assert any("Share a live list" in row for row in facts["Recorded product answers"].values())
                 sources += [block.splitlines()[0] for block in facts["Earlier replies"].split("\n\n")]
                 role_refs = []
             questions = [
@@ -1077,11 +1077,7 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
                 assert card_tool("card_layout", run=offer["run"], layout="four") == {"layout": "four"}
                 assert card_tool("state", run=offer["run"])["living"]["layout"] == "four"
                 assert run.store.records() == before_layout
-                first = reply("page", *initial_picks,
-                              ("gap:offline", "other", {"text": "Keep the last count while Wi-Fi is down."}),
-                              ("round", "next-choices", {}))
-                assert run.step() == "A"
-                tiles = card_tool("state", run=offer["run"])["card"]
+                tiles = offer
                 result = card_tool("answer", run=offer["run"], request=tiles["request"], replyId="confirmed-tile",
                                    selections=[{"groupId": "tile:check", "optionId": "right"}])
                 assert result["status"] == "submitted"
@@ -1090,7 +1086,9 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
                 renewed = card_tool("state", run=offer["run"])["card"]
                 assert renewed["request"] != tiles["request"]
                 assert renewed["retained"][0]["optionId"] == "right"
-            reply("list", ("round", "other", {"text": "Share a live list"}), words="Share a live list")
+            first = reply("list", *initial_picks,
+                          ("gap:offline", "other", {"text": "Keep the last count while Wi-Fi is down."}),
+                          ("round", "other", {"text": "Share a live list"}), words="Share a live list")
         else:
             first = reply("list", *initial_picks, words="Share a live list")
         assert first["ask"]["groups"][0]["options"][-1]["label"] == "Other"
@@ -2029,10 +2027,10 @@ def test_fresh_lead_understand_corrects_people_without_losing_walks(tmp_path, re
             expands += 1
             choices = facts.get("Newly answered product choices", {})
             if expands <= reopens:
-                assert next(iter(choices.values()))["label"] == "A floor team"
+                assert "A floor team" in facts["Recorded product answers"][choices[0]]
                 return json.dumps(dict(answer={**expansion(), "reopenUnderstanding": reopen_reason}))
             if not reopens:
-                assert next(iter(choices.values()))["label"] == "The supervisor"
+                assert "The supervisor" in facts["Recorded product answers"][choices[0]]
             else:
                 assert not choices
             return json.dumps(dict(answer=expansion()))
@@ -2049,20 +2047,27 @@ def test_fresh_lead_understand_corrects_people_without_losing_walks(tmp_path, re
         assert correction in facts["Earlier replies"]
         prior = facts["Product understanding"]["walks"]
         seen = {row["label"]: row["id"] for row in prior["roles"]}
-        receipts = {key.rpartition("/")[2]: key for key in facts["Recorded product answers"]}
+        receipts = facts["Recorded product answers"]
+
+        def match(key, label):
+            handle = next(ref for ref, value in receipts.items() if label in value)
+            return dict(question=key, decision=handle, action="match", why="Same closing policy.")
         lead = seen["Shift lead"]
         repeated_gaps = [{**signoff, "id": key, "role": lead} for key in ("signoff", "renamed-signoff")]
-        matches = [dict(question="q-renamed-report", receipt=receipts["q-report"]),
-                   dict(question="gap:renamed-signoff", receipt=receipts["gap:signoff"])]
+        matches = [match(key, "The saved report") for key in ("q-report", "q-renamed-report")]
+        matches.extend(match("gap:" + gap["id"], "Saved entry") for gap in repeated_gaps)
         questions = [policy, {**policy, "id": "q-renamed-report", "question": "What closes out the shift?"}]
         if expands:
             assert facts["Why understanding reopened"] == reopen_reason
-            assert list(facts["Newly answered product choices"]) == [receipts[f"q-monitor-{expands}"]]
-            questions.append(monitor_question(expands))
+            repeated = monitor_question(expands)
+            link = match(repeated["id"], repeated["question"])
+            assert facts["Newly answered product choices"] == [link["decision"]]
+            matches.append(link)
+            questions.append(repeated)
         if not expands or expands < reopens:
             legitimate = monitor_question(expands + 1)
             questions.append(legitimate)
-            matches.append(dict(question=legitimate["id"], receipt="unknown-receipt"))
+            matches.append(dict(question=legitimate["id"], decision="unknown", action="match", why="Uncertain"))
         edits = {} if expands else dict(
             merge_people=[dict(source=seen["Desk clerk"], target=lead)], retire=[seen["Coordinator"]])
         # Simulate the regression: the correction mentions just the affected people and omits
@@ -3302,3 +3307,130 @@ def test_fresh_lead_first_demo_and_cumulative_repair(tmp_path, monkeypatch):
         assert [r["status"] for r in final["releaseNotes"]["requiredPromises"].values()] == ["passed"] * 2
         assert "lost after restart" in final["waitingFor"]["ask"]["proposal"]
         assert checks["Note survives"]["receipt"] in final["waitingFor"]["ask"]["proposal"]
+
+
+@pytest.mark.fast
+def test_fresh_lead_alignment_history_after_partial_reply(tmp_path):
+    """A local ID collision used to hide new work. Old journeys only repeated the old meaning."""
+    from seldon.lead2.pages.status_read import status
+    from seldon.lead2.store import SpecStore
+
+    first = _align3_question(1)
+    new = dict(first, question="Who sees the audit?", recommended="Leads", alternative="Everyone")
+    named = [dict(id="audit", kind="topic", quote="weekend audit", person="", reason=""),
+             dict(id="auditor", kind="user", quote="Guest auditors", person="guest", reason="")]
+
+    def planner(question):
+        facts = question["facts"]
+        if "changes" in question["schema"]["properties"]["answer"]["properties"]:
+            assert "weekend audit" in question["prompt"]
+            return json.dumps(dict(answer=dict(changes=[], retry=[], cannot_complete=[], correction_note="")))
+        if expanding(question):
+            return json.dumps(dict(answer=expansion()))
+        if "Product understanding" not in facts:
+            answer = _align3_understanding(questions=[first, _align3_question(2)], named=named)
+        else:
+            handle = next(k for k, v in facts["Recorded product answers"].items() if "shift 1" in v)
+            assert "/" not in handle
+            conflict = "Paper is mandatory" in facts["Earlier replies"]
+            if conflict:
+                rows = [dict(first, id="q-paper", question="What should be printed?")]
+                links = [dict(question="q-paper", action="reopen", decision=handle, why="Paper is mandatory")]
+            else:
+                rows = [dict(first, id="q-close", question="How do we finish the first shift?"), new]
+                links = [dict(question="q-close", action="match", decision=handle, why="Same shift"),
+                         dict(question="q1", action="new", decision="", why="Different audience")]
+            answer = understanding(dict(product_name="Shift queue", reason="Review access", size="small",
+                                        size_reason="Local", questions=rows, matched_answers=links))
+        return json.dumps(dict(answer=answer))
+
+    run = Run(tmp_path / "desk", tmp_path / "workers", "Guest auditors need a weekend audit.", {}, planner, None)
+    try:
+        assert run.step() == "A"
+        assert _align3_reply(run, ("q1", "o1")) == "A"
+        partial = _align3_offer(run)["ask"]
+        assert {group["id"] for group in partial["groups"]} == {"q2", "size", "round"}
+        assert "Save" in partial["delta"]
+        assert _align3_reply(run, words="Also review access.") == "ALIGN"
+        assert run.step() == "A"
+        ask = _align3_offer(run)["ask"]
+        assert {g["question"] for g in ask["groups"] if g["id"].startswith("q")} == {
+            new["question"], _align3_question(2)["question"]}
+        assert ask["delta"].count("Save") == 1 and "Same shift" in ask["delta"]
+        assert _align3_reply(run, ("q1", "o2"), ("q2", "o1"), words="Paper is mandatory") == "ALIGN"
+        assert run.step() == "A"
+        ask = _align3_offer(run)["ask"]
+        assert "Save" in ask["delta"] and "Paper is mandatory" in ask["delta"]
+        assert _align3_reply(run, ("q-paper", "o2"), ("round", "confirm")) == "ALIGN"
+        assert run.step() == "A"
+        assert _align3_reply(run, ("round", "review")) == "A"
+        lock = _align3_offer(run)
+        for label in ("Guest auditors", "weekend audit"):
+            assert label in lock["ask"]["delta"]
+        settled = status(run.store)["understanding"]["settled"]
+        assert any("Everyone" in row for row in settled) and any("Print" in row for row in settled)
+        assert not any("shift 1" in row for row in settled)
+        spec = SpecStore(run.store)
+        assert not spec.pins()
+        assert _align3_reply(run, ("round", "approve")) == "L2-SPEC"
+        assert spec.pins()["A"] == lock["subject"]["lead2_revision"]
+    finally:
+        run.close()
+
+
+@pytest.mark.fast
+def test_fresh_lead_alignment_off_page_map_click(tmp_path):
+    """Exercise actual inline editors and fold their payload. Paging tests never clicked the SVG."""
+    from seldon.shared import card_run, frontdoor, owner_cards, owner_card_views
+
+    answer = _align3_understanding(questions=[_align3_question(i) for i in range(1, 6)])
+    answer["map"]["tiles"] = [dict(id=f"step{i}", role="lead", moment="normal", surface="main",
+                                   label=f"Review item {i}") for i in range(8)]
+    answer["map"]["gaps"] = [dict(id="copy", role="lead", moment="normal", label="Closing",
+                                  options=[], sameAs="q5")]
+    run = Run(tmp_path / "desk", tmp_path / "workers", "Check the shifts.", {"ownerCards": True},
+              lambda q: json.dumps(dict(answer=answer)), None)
+    try:
+        assert run.step() == "A"
+        ref = run.store.cursor().decision
+        card = owner_card_views.offer(run.store, "desk", ref, _align3_offer(run))
+        living = card_run.glance(run.store, "desk", _align3_offer(run), [(ref, _align3_offer(run))])
+        fixture = tmp_path / "card.json"
+        fixture.write_text(json.dumps(dict(html=owner_card_views.Views.html(), card=card, living=living)), encoding="utf-8")
+        browser = Path(frontdoor.__file__).with_name("kit") / "browser.cjs"
+        subprocess.run(["node", "-e", """
+const fs = require('node:fs'), file = process.argv[2], data = JSON.parse(fs.readFileSync(file, 'utf8'));
+require(process.argv[1])('about:blank', async ({page}) => {
+  await page.evaluate(({html, card, living}) => {
+    const frame = document.createElement('iframe');
+    window.addEventListener('message', ({source, data}) => {
+      const send = message => source.postMessage({jsonrpc: '2.0', ...message}, '*');
+      const state = {card, living, currentRequest: card.request, state:'A'};
+      if (data.method === 'ui/initialize') send({id:data.id, result:{hostContext:{}}});
+      if (data.method === 'ui/notifications/initialized')
+        send({method:'ui/notifications/tool-result', params:{structuredContent:state}});
+      if (data.method === 'tools/call') {
+        if (data.params.name === 'answer') window.answer = data.params.arguments;
+        else send({id:data.id, result:{structuredContent:state}});
+      }
+    });
+    frame.srcdoc = html; document.body.append(frame);
+  }, data);
+  const card = page.frameLocator('iframe');
+  await card.locator('[data-map-id="gap:copy"]').click();
+  await card.getByRole('button', {name:'Save', exact:true}).waitFor();
+  await card.locator('[data-map-id="tile:step7"]').click();
+  await card.getByRole('button', {name:'Right', exact:true}).click();
+  const payload = await page.waitForFunction(() => window.answer);
+  fs.writeFileSync(file, JSON.stringify(await payload.jsonValue()));
+}).catch(error => { console.error(error); process.exitCode = 1; });
+""", str(browser), str(fixture)], check=True)
+        payload = json.loads(fixture.read_text())
+        owner_cards.submit(run.store, payload["request"], None, payload["replyId"], payload["selections"],
+                           None, ValueError)
+        run.user = lambda request: owner_cards.deliver(run.store, request)
+        assert run.step() == "A"
+        [kept] = _align3_offer(run)["ask"]["retained"]
+        assert kept["question"] == "Review item 7" and kept["optionId"] == "right"
+    finally:
+        run.close()

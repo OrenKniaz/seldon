@@ -150,7 +150,15 @@ function viewMap(mapped) {
 
   function inspect(id) {
     if (!hostReady || busy) return;
-    const group = card.groups.find(row => row.id === id);
+    const gap = mapped.gaps.find(row => "gap:" + row.id === id);
+    const group = card.groups.find(row => row.id === (gap?.sameAs || id));
+    if (!group) {
+      const item = gap || mapped.tiles.find(row => "tile:" + row.id === id);
+      editor.replaceChildren();
+      editorFor(editor, item.label, text =>
+        submit([{groupId: "round", optionId: "other", text: item.label + " · " + text}]));
+      return;
+    }
     editor.replaceChildren();
     editor.className = "editor";
     const title = node("h3", group.question, editor);
@@ -159,7 +167,6 @@ function viewMap(mapped) {
     const row = node("div", "", editor, "editor-actions");
     const words = node("div", "", editor);
     for (const option of group.options) {
-      if (id.startsWith("tile:") && option.id === "other") continue;
       const choice = node("div", "", row);
       button(option.label, choice, () => {
         words.replaceChildren();

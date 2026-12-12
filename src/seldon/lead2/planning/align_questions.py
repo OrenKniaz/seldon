@@ -14,30 +14,58 @@ def question_id(value):
     return value if not value or value.startswith("q") else "q-" + value
 
 
-def answered_ids(current):
-    return set(current.get("answered", [])) | {receipt.rpartition("/")[2] for receipt in current.get("choices", {})}
+def decisions(current):
+    """Handles follow receipt order, including superseded answers. Never recycle one."""
+    choices = current.get("choices", {})
+    obsolete = {row.get("supersedes") for row in choices.values()}
+    return {row.get("handle", f"d{i}"): (key, row) for i, (key, row) in enumerate(choices.items(), 1)
+            if key not in obsolete}
 
 
-def suppress(current, matches):
-    receipts = current.get("choices", {})
-    matched = (row["question"].strip() for row in matches if row["receipt"].strip() in receipts)
-    return answered_ids(current) | {key if key.startswith("gap:") else question_id(key) for key in matched}
+def display(row):
+    return f"{row['question']} · {row['text'] or row['label']}"
 
 
-def groups(rows, current, answered):
-    ids = [question_id(row.get("id", "")) for row in rows]
-    # Earlier replies may omit IDs. Allocate fresh ones without mistaking a new
-    # first question for the first question on a previous offer.
-    reserved = answered | set(ids) | {row["id"] for row in current.get("questions", [])}
+def reconcile(current, answer, mapped):
+    prior = decisions(current)
+    links = {}
+    for row in answer.get("matched_answers", []):
+        ref = row["decision"].strip().lstrip("$")
+        key = row["question"].strip()
+        if row["action"] != "new" and ref in prior and row["why"].strip():
+            links[key if key.startswith("gap:") else question_id(key)] = row, prior[ref]
+
+    questions = {row["id"]: row for row in current.get("questions", [])}
+    reserved = set(questions) | {row["group"] for _, row in prior.values() if "group" in row}
+    reserved.update(question_id(row["id"]) for row in answer["questions"])
     available = (f"q{i}" for i in count(1) if f"q{i}" not in reserved)
-    seen = set(answered)
-    questions = []
-    for row, key in zip(rows, ids, strict=True):
-        key = key or next(available)
-        if key not in seen:
-            questions.append({**row, "id": key})
-            seen.add(key)
-    return chat.product_groups(questions)
+    for row in answer["questions"]:
+        key = question_id(row["id"]) or next(available)
+        for group in chat.product_groups([{**row, "id": key}]):
+            questions[key] = group
+
+    aliases = duplicate_gaps(mapped["gaps"], questions)
+    changes = {}
+    reopen = dict(current.get("reopen", {}))
+    matched = set()
+    for key in [*questions, *("gap:" + gap["id"] for gap in mapped["gaps"])]:
+        if key not in links:
+            continue
+        row, (receipt, choice) = links[key]
+        again = row["action"] == "reopen"
+        target = aliases.get(key[4:], key) if key.startswith("gap:") else key
+        if again:
+            reopen[target] = receipt
+            changes[receipt] = f"Revisit · {display(choice)} — {row['why']}"
+        else:
+            changes.setdefault(receipt, f"Already answered · {display(choice)} — {row['why']}")
+            matched.add(target)
+    matched.difference_update(reopen)
+    for key in matched:
+        questions.pop(key, None)
+    mapped["gaps"] = [{**gap, "sameAs": aliases.get(gap["id"], "")} for gap in mapped["gaps"]
+                      if "gap:" + gap["id"] not in matched and aliases.get(gap["id"]) not in matched]
+    return list(questions.values()), reopen, changes
 
 
 def duplicate_gaps(gaps, question_ids):

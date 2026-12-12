@@ -52,12 +52,15 @@ def known_ideas(current):
 def retry(store, source, draft, issues, apply):
     # Preserve the planner's original topic list if the correction omits a row.
     required = {row["id"].strip(): row for row in draft["topics"]}
+    reading = draft.get("named", [])
     for key in issues:
         rule_hits.hit(store, "align-topic-coverage", f"{source}/{key}", 1, "ask-for-exact-correction", source)
 
     def preserve(patch):
         revised = apply(patch)
         topics = {row["id"].strip(): row for row in revised["topics"]}
-        return {**revised, "topics": list((required | topics).values()), "coverageRetry": source}
+        named = {row["id"].strip(): row for row in [*reading, *revised.get("named", [])]}
+        return {**revised, "topics": list((required | topics).values()), "named": list(named.values()),
+                "coverageRetry": source}
 
     return preserve

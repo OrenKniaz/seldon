@@ -93,6 +93,16 @@ def bind(value, references, nodes, *, previous, remove):
     return mapped, [ref for ref in people if ref not in walked]
 
 
+def delta(before, after):
+    """Report changed rows from the assembled map, including implicit removals."""
+    changes = []
+    for kind in ("roles", "surfaces", "tiles", "links", "outOfScope"):
+        old, new = _by_id(before.get(kind, [])), _by_id(after[kind])
+        changes.extend("Updated · " + row["label"] for key, row in new.items() if old.get(key) != row)
+        changes.extend("Removed · " + row["label"] for key, row in old.items() if key not in new)
+    return "".join("\n" + change for change in changes)
+
+
 def journeys(mapped):
     """Group ordered role walks by surface for the chat and status page."""
     surfaces = {row["id"]: {**row, "roles": []} for row in mapped.get("surfaces", [])}

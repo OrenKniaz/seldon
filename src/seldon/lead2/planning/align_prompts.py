@@ -6,15 +6,23 @@ from .dream_map import MAP, MAP_COLLECTIONS
 
 QUESTIONS = array(obj(id=TITLE, question=TEXT, recommended=TEXT, recommended_means=TEXT,
                       alternative=TEXT, alternative_means=TEXT))
-UNDERSTAND = dict(product_name=TEXT, idea_headline=TEXT, owner_person=TITLE,
+NAMED = array(obj(id=TEXT, kind=choice("user", "topic"), quote=TEXT, person=TITLE, reason=TITLE))
+READ = """Read the owner's original words and new directions before proposing changes. In named, capture
+each product user and requested topic separately with a short source quote and a distinct stable id.
+Return only additions or corrections to the reading shown. Link users by person handle and topics by
+the same id in topics during expansion. Give a reason for any deferral. Leave unused fields empty.
+In reason explain the effect of this change and why another choice, exploration or Lock makes sense.
+"""
+UNDERSTAND = dict(named=NAMED, product_name=TEXT, idea_headline=TEXT, owner_person=TITLE,
                   size_reason=TEXT, questions=QUESTIONS, map=MAP, in_scope=REFS, settled=REFS,
                   build_work=REFS, merge_people=array(obj(source=TEXT, target=TEXT)),
                   remove_map=array(obj(collection=choice(*MAP_COLLECTIONS), id=TEXT)),
-                  matched_answers=array(obj(question=TEXT, receipt=TEXT)),
+                  matched_answers=array(obj(question=TEXT, decision=TITLE, action=choice("new", "match", "reopen"),
+                                            why=TEXT)),
                   story=SPEC_STORY,
                   **{kind: SPEC_EDITS[kind] for kind in ("person", "retire", "link", "unlink")})
 IDEA = obj(id=TITLE, title=TEXT, story=TEXT, why=TEXT, cost=TEXT, people=REFS, surface=TITLE, revises=TITLE)
-EXPAND = dict(ideas=array(IDEA), thin=REFS, reopenUnderstanding=TITLE,
+EXPAND = dict(named=NAMED, ideas=array(IDEA), thin=REFS, reopenUnderstanding=TITLE,
               topics=array(obj(id=TEXT, topic=TEXT, ideaIds=REFS, reason=TITLE)))
 
 STATE_BACK = """First read the whole brief, source materials and owner replies for the scale of the ambition
@@ -41,8 +49,8 @@ Walk their job on each relevant surface: use its id in each tile's
 surface, with an action and result per step, from first setup through use, handoff, evidence or recovery as relevant.
 Order steps within each moment; link real handoffs. Explain uncertainty in a gap where the documents leave a job unclear.
 
-On a correction, return the complete product map with every unaffected person, surface and walk. Reuse their
-IDs and keep existing tile IDs when changing who carries out a step. Omission keeps existing map entries.
+Return only new or changed map rows. Use [] for unchanged collections. Reuse IDs for moves and edits.
+Omission preserves the existing rows and order.
 Use remove_map with the collection and existing ID to remove obsolete surfaces, steps, links, gaps or
 exclusions. Use merge_people with shown person IDs, one source per row and the final surviving user as
 target. Seldon carries over the source's walks and trace links. Use retire for a person who should leave
@@ -56,16 +64,18 @@ job from useful supporting work and niceties. Edit shown refs, give new items di
 only changed graph records and links. For example {"source":"brief","targets":["observe-result"]}.
 Keep the previously accepted expansion stories unless the owner explicitly changes them.
 
-Show explicit decisions from the owner's words in settled and rely on the provided recorded choices.
+Put only newly settled facts from free text in settled. Never restate structured picks.
+Return only new questions or changes to open IDs. Preserve unrelated open questions by omission.
 Ask about your biggest remaining uncertainties about who, what, why or what counts as success. Prefer
 concrete alternatives about the experience, capability, priorities and evidence. Put a question in either
 questions or a role-specific map gap. Order questions and gaps by importance. If a map gap
 represents a question in questions, set its sameAs to that question ID so only one group is asked.
 Otherwise leave sameAs empty. Give a recommendation first and a practical consequence for each
-option. Give each question a stable q-prefixed ID and reuse it for the same question. Use gap:<id> to refer
-to a map gap. Compare proposed questions with Recorded product answers by meaning. Omit answered questions.
-If you return a question or gap already answered under another ID, identify the new question ID and the
-exact recorded receipt ID in matched_answers so Seldon can suppress it. Leave design mechanics until material.
+option. Use a local q-prefixed ID or gap:<id>. Compare each question and gap by meaning with the
+recorded decisions. In matched_answers declare new (empty decision), match (already answered) or
+reopen (a conflict). Give the short decision handle and why, e.g.
+{"question":"q-file","decision":"d2","action":"reopen","why":"The owner now requires offline signing."}.
+Leave design mechanics until material.
 Size by builder effort. Honor the owner's chosen size. The owner can confirm or correct this understanding."""
 
 GROW = """Check Latest owner direction and Newly answered product choices against the confirmed understanding. If an answer contradicts
@@ -105,5 +115,5 @@ the interpretation. Distinguish observed existing evidence from new product scop
 
 def framing(phase, sizes):
     if phase == "understand":
-        return {**UNDERSTAND, "size": choice(*sizes)}, STATE_BACK
-    return EXPAND, GROW
+        return {**UNDERSTAND, "size": choice(*sizes)}, READ + STATE_BACK
+    return EXPAND, READ + GROW
