@@ -64,6 +64,24 @@ def _rows(ledger, key):
     return (row for row in rows if isinstance(row, dict)) if isinstance(rows, list) else ()
 
 
+def everyday_conditions(graph, stories):
+    # Plan surfaces are opaque IDs, not device types. A story can span several interfaces.
+    return {
+        "storySurfaces": {ref: graph.nodes[ref].get("surface") or None for ref in stories},
+        "all": [
+            "I come back after a busy week with enough records to fill a screen, several needing attention.",
+            "I save and look up a long name with emoji and accents, typing it with different capitalization.",
+            "I enter unusual but valid values, such as dates far from today and very large exact numbers. "
+            "I compare what I entered with what I see after saving and reopening, exactly.",
+        ],
+        "phone": "I open the busy view at 390 × 844. What can I see and reach before scrolling? "
+                 "I use the main action, refresh and check the result.",
+        "web": "Using only Tab and Enter I act on a row, then continue to the next. "
+               "Where is focus after the view updates and what does the next key do?",
+        "cli": "I run the command again in a new terminal and use its output or saved file in my next task.",
+    }
+
+
 def _context(store, graph, plan, stories, scope, dispositions, last, guide, prior, workspace):
     cursor = store.cursor()
     previous = {}
@@ -77,6 +95,7 @@ def _context(store, graph, plan, stories, scope, dispositions, last, guide, prio
         "Approved plan": {"delivery": plan, "stories": stories, "nodes": graph.nodes,
                           "links": sorted(graph.links)},
         "Evidence steps": scope,
+        "Everyday conditions": everyday_conditions(graph, stories),
         "Earlier findings (reuse the local ID if the same finding still occurs)": previous,
         "Owner and environment dispositions": dispositions,
         "Local runner": {

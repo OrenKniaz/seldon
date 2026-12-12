@@ -3307,6 +3307,9 @@ def test_fresh_lead_first_demo_and_cumulative_repair(tmp_path, monkeypatch):
                         dependencies=[dict(access="field-channel", promises=share)] if share else [])
         assert kind == "LEAD2-W3"
         walker = Walker(question)
+        # Earlier journeys check receipts but would miss advice leaking from a later demo.
+        plan = facts["Approved plan"]
+        assert set(facts["Everyday conditions"]["storySurfaces"]) == set(plan["stories"])
         walks.append(facts["Candidate"])
         assert facts["Candidate"] == gitwork.git(walker.product, "rev-parse", "HEAD")
         assert len(walker.nodes) == (1 if len(builds) == 1 else 2)
