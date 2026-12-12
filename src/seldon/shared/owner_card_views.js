@@ -199,12 +199,12 @@ function conversation(view) {
       e.currentTarget.remove();
     });
   }
-  for (const text of turn.changes) node("p", text, thread, "change");
   for (const [label, text] of card.passage) {
     const line = node("p", "", thread);
     if (label) node("strong", label + " · ", line, "speaker");
     line.append(text);
   }
+  for (const text of turn.changes) node("p", text, thread, "change");
   if (turn.stage === "lock") review(thread, turn);
   const path = map.tiles.filter(t => turn.moves.some(m => m.focus.includes(t.id) || m.focus.includes(t.idea)));
   if (path.length) node("p", path.map(t =>
@@ -349,6 +349,11 @@ function conversation(view) {
       button("Answer next", actions, () => browse(missing[0].id));
   }
   storyMap(panes, map, {focus: turn.moves.flatMap(m => m.focus), choose:bind, receipt:earlier, question:browse,
+    direction(ref) {
+      if (ref !== turn.owner.receipt) return earlier(ref);
+      owner.classList.remove("short");
+      owner.scrollIntoView({block:"center"});
+    },
     correct(row) {
       edit("");
       input.value += (input.value ? "\n" : "") + row.label + " · ";

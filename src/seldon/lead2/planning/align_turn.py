@@ -57,14 +57,15 @@ def passage(current, answer, ideas, refs):
     known = {row["id"] for row in current["issues"] + current["map"]["tiles"] + current.get("ideas", [])}
     known.update("gap:" + gap["id"] for gap in current["map"]["gaps"])
     for row in answer["turn"]:
-        focus = [ideas.get(k, refs.get(k, k)) for key in row["focus"] if (k := key.strip().lstrip("$"))]
+        focus = [k if k in known else ideas.get(k, refs.get(k, k))
+                 for key in row["focus"] if (k := key.strip().lstrip("$"))]
         focus = [k for k in focus if k in known or k in refs.values()]
         if row["kind"] == "challenge":
             if current.get("challenged"):
                 continue
             current["challenged"] = True
         moves.append({**row, "focus": focus})
-    return moves
+    return sorted(moves, key=lambda move: move["kind"] != "answer")
 
 
 def open_items(current):

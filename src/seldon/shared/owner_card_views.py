@@ -97,8 +97,8 @@ def passage(turn):
     lines = []
     for move in turn["moves"]:
         kind = move["kind"]
-        label = {"reflect": "I understood", "propose": "My proposal", "what-if": "What if…",
-                 "challenge": "One concern"}[kind]
+        label = {"answer": "Answer", "reflect": "I understood", "propose": "My proposal",
+                 "what-if": "What if…", "challenge": "One concern"}[kind]
         lines.append((label, move["text"]))
         if kind == "propose":
             lines.extend([("Benefit", move["payoff"]), ("Cost", move["cost"])])
@@ -107,7 +107,7 @@ def passage(turn):
         if kind == "challenge":
             lines.extend([("Evidence", move["evidence"]), ("Instead", move["alternative"])])
     if turn.get("noteEffect"):
-        lines.insert(0, ("Your note", turn["noteEffect"]["why"]))
+        lines.append(("Your note", turn["noteEffect"]["why"]))
     lines.append(("Why" if lines else STAGES[turn["stage"]], turn["reason"]))
     return [(label, text) for label, text in lines if text]
 
@@ -137,12 +137,14 @@ def acknowledgement(receipt):
 def conversation(card):
     turn, mapped = card["turn"], card["mapView"]
     lines = ["You · " + owner_line(turn["owner"]), "Seldon · " + STAGES[turn["stage"]]]
-    lines.extend(turn["changes"])
     lines.extend(" · ".join(filter(None, pair)) for pair in card["passage"])
+    lines.extend(turn["changes"])
+    lines.extend(f"Needs placement · {row['label']} — {row['why']}" for row in mapped["unplaced"])
     if not turn["previous"]:
         for role in mapped["roles"]:
             steps = [t["label"] for m in mapped["moments"] for t in mapped["tiles"]
-                     if t["role"] == role["id"] and t["moment"] == m["id"] and t["scope"] not in {"later", "out", "idea"}]
+                     if t["role"] == role["id"] and t["moment"] == m["id"]
+                     and t["scope"] not in {"later", "out"} and not t.get("pending")]
             if steps:
                 lines.append(role["label"] + " · " + " → ".join(steps))
     if turn["stage"] == "lock":
@@ -152,7 +154,8 @@ def conversation(card):
             lines.append(turn["readiness"]["why"])
     if not turn["previous"] or turn["stage"] == "lock":
         lines.extend("Out · " + row["label"] for row in mapped["outOfScope"])
-        lines.extend(t["scope"].title() + " · " + t["label"] for t in mapped["tiles"] if t["scope"] in {"later", "out"})
+        lines.extend(t["scope"].title() + " · " + t["label"] for t in mapped["tiles"]
+                     if t["scope"] in {"later", "out"} and not t.get("pending"))
     for g in card["groups"]:
         if g["id"] in turn["visible"]:
             lines.append(g["question"])

@@ -3626,7 +3626,7 @@ assert not folder.exists()
 
 @pytest.mark.fast
 def test_fresh_lead_card_correction_survives_loss_and_follows_the_approved_story(tmp_path, monkeypatch):
-    """Separate stage tests miss duplicated mixed replies, stale alias joins and future waves on old frames."""
+    """Follow a mixed reply through loss and Lock. Separate stages miss buried answers and lost map steps."""
     import asyncio
 
     from seldon.lead2.pages.status_read import status
@@ -3635,7 +3635,9 @@ def test_fresh_lead_card_correction_survives_loss_and_follows_the_approved_story
     from seldon.shared import frontdoor, owner_cards
 
     product = tmp_path / "register"
-    note = "  Include the audit in this release.  "
+    note = "  Include the audit now. Export it later, then archive it. What am I missing?  "
+    advice = ("Now, log who opens the audit so misuse is traceable. "
+              "Later, test a restore before deleting originals or the archive could be unreadable.")
     condition = "Only if the reviewer can inspect history."
     quality = "Reopening a shift preserves every signed entry."
     initial = _align3_understanding(questions=[_align3_question(i) for i in range(1, 6)])
@@ -3669,7 +3671,7 @@ def test_fresh_lead_card_correction_survives_loss_and_follows_the_approved_story
             people = facts["Product understanding"]["walks"]["roles"]
             answer = {**expansion(), "ideas": [_align3_idea("history", people=[r["id"] for r in people])],
                       "ghosts": [dict(id="inspect-" + r["id"], role=r["id"], idea="history",
-                                      moment="normal", label="Inspect history") for r in people],
+                                      moment="normal", label="Inspect history", scope="in") for r in people],
                       "turn": [dict(challenge, kind="propose", focus=["history"], text="Link signed changes.",
                                     payoff="One audit trail.", cost="Store immutable entries."),
                                dict(challenge, kind="what-if", text="One signature might change.", focus=["history"], branches=["What if a shift reopens?"])],
@@ -3678,19 +3680,30 @@ def test_fresh_lead_card_correction_survives_loss_and_follows_the_approved_story
             answer = initial
         elif facts["Latest owner direction"] == [note]:
             [handle] = facts["Recorded product answers"]
+            lead = facts["Product understanding"]["walks"]["roles"][0]["id"]
             answer = understanding(dict(reason="Include the audit now.", product_name="Queue", size="small",
                 size_reason="One queue", questions=[dict(_align3_question(1), question="Who reads history?"),
                                                     _align3_question("renamed")],
                 matched_answers=[dict(question="qrenamed", action="match", decision=handle, why="Same closing rule.")],
                 concerns=[dict(question="q1", disposition="material", why="Controls visibility.")],
-                turn=[dict(challenge, kind="reflect", focus=["lead"], text="The audit moved into this release."), challenge],
+                turn=[dict(challenge, kind="reflect", focus=["lead"],
+                           text="The audit moved into this release."),
+                      dict(challenge, kind="answer", focus=[], text=advice),
+                      dict(challenge, kind="reflect", focus=["export"], text="Export later."),
+                      dict(challenge, kind="reflect", focus=["archive"], text="Archive afterwards."),
+                      challenge],
                 note_effect=[dict(effect="change", why="Audit now included.")],
                 remove_map=[dict(collection="outOfScope", id="audit")],
-                story=[dict(ref="audit", title="Audit", story="Read the shift audit.", surface="main")],
-                link=[dict(source="brief", targets=["audit"])],
+                story=[dict(ref="audit", title="Audit", story="Read the shift audit.", surface="main"),
+                       dict(ref="file", title="Export", story="Save a copy of the audit.", surface="main")],
+                link=[dict(source="brief", targets=["audit", "file"])],
                 placements=[dict(tile="lead", stories=["audit"], feature="Records", scope="in",
-                                 confidence="decided", decision="unknown", why="Owner requested it.")]),
-                mapped=dict(surfaces=[], roles=[], moments=[], tiles=[], gaps=[], links=[], outOfScope=[]))
+                                 confidence="decided", decision="unknown", why="Owner requested it."),
+                            dict(tile="export", stories=["file"], feature="Records", scope="later",
+                                 confidence="asked for", decision="", why="After the first release.")]),
+                mapped=dict(surfaces=[], roles=[], moments=[], gaps=[], links=[], outOfScope=[],
+                            tiles=[dict(id="export", role=lead, moment="growth",
+                                        label="Export audit", surface="main")]))
         else:
             ids = facts["Open issue IDs by question"]
             answer = understanding(dict(reason="Only leads read history.", product_name="Queue", size="small",
@@ -3738,10 +3751,14 @@ def test_fresh_lead_card_correction_survives_loss_and_follows_the_approved_story
   await capture("first");
   await card.locator('[data-map-id="gap:close"]').click();
   await card.locator('fieldset').filter({hasText:"shift 1"}).getByRole('button',{name:/Save/}).click();
-  await card.getByRole('textbox').fill("  Include the audit in this release.  ");
+  await card.getByRole('textbox').fill(""" + json.dumps(note) + """);
   await button(/Send reply/).click();
   await text("You · Recorded").first().waitFor();
   await card.getByText(/The audit moved into this release/).first().waitFor();
+  assert.match(await card.locator(".exchange > p").first().innerText(), /log who opens the audit/);
+  await button(/Later · Export audit · .*New/).waitFor();
+  await text("Needs placement").waitFor();
+  await card.locator(".sm-edge").filter({hasText:"Archive afterwards."}).waitFor();
   await card.locator('[data-map-id="gap:close"]').click();
   await card.locator('details[open]').getByText("How should shift 1 close?",{exact:true}).waitFor();
   await card.locator('details[open] summary').click();
@@ -3757,7 +3774,13 @@ def test_fresh_lead_card_correction_survives_loss_and_follows_the_approved_story
         corrected = current()
         turn, view = corrected["turn"], corrected["mapView"]
         assert turn["owner"]["words"] == note and [p["label"] for p in turn["owner"]["picks"]] == ["Save"]
-        assert [move["kind"] for move in turn["moves"]] == ["reflect"]
+        first_move, *rest = turn["moves"]
+        assert first_move["kind"] == "answer" and first_move["text"] == advice
+        assert [move["kind"] for move in rest] == ["reflect"] * 3
+        [export] = [t for t in view["tiles"] if t["label"] == "Export audit"]
+        assert export["ownerSource"] == turn["owner"]["receipt"] and export["scope"] == "later"
+        assert view["counts"]["later"] == 1
+        assert any(row["label"] == "Archive afterwards." and row["why"] for row in view["unplaced"])
         assert turn["noteEffect"]["why"] == "Audit now included."
         assert {g["id"] for g in turn["issues"]} == {"q1", "q2", "q3", "q4", "q5"}
         assert view["gaps"][0]["receipt"] == turn["owner"]["receipt"] and not view["gaps"][0]["group"]
@@ -3769,6 +3792,7 @@ def test_fresh_lead_card_correction_survives_loss_and_follows_the_approved_story
             assert plain_state.structured_content["thread"][0]["words"] == note
             text = plain_state.content[0].text
             assert text == shown.content[0].text and note in text and "Audit now included." in text
+            assert text.index(advice) < text.index("Audit now included.")
         card = shown.structured_content["card"]
         assert card["mapView"]["gaps"][0]["receipt"] == turn["owner"]["receipt"]
         assert any(g["question"] == "Who reads history?" for g in card["groups"])

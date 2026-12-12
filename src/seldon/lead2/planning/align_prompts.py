@@ -8,8 +8,9 @@ QUESTIONS = array(obj(id=TITLE, question=TEXT, recommended=TEXT, recommended_mea
                       alternative=TEXT, alternative_means=TEXT))
 NAMED = array(obj(id=TEXT, kind=choice("user", "topic"), quote=TEXT, person=TITLE, reason=TITLE))
 DIALOGUE = dict(
-    turn=array(obj(kind=choice("reflect", "propose", "what-if", "challenge"), text=TITLE, focus=REFS,
-                   payoff=TITLE, cost=TITLE, branches=REFS, evidence=TITLE, alternative=TITLE)),
+    turn=array(obj(kind=choice("answer", "reflect", "propose", "what-if", "challenge"),
+                   text=TITLE, focus=REFS, payoff=TITLE, cost=TITLE, branches=REFS,
+                   evidence=TITLE, alternative=TITLE)),
     note_effect=array(obj(effect=choice("handoff", "change", "uncertain", "defer"), why=TEXT)),
     quality_bar=REFS, readiness=array(obj(ready={"type": "boolean"}, why=TEXT)),
     questions=QUESTIONS, alternatives=array(obj(question=TEXT, label=TEXT, means=TEXT)),
@@ -19,9 +20,17 @@ DIALOGUE = dict(
     placements=array(obj(tile=TEXT, stories=REFS, feature=TITLE, scope=choice("in", "later", "out", "open"),
                          confidence=choice("asked for", "assumed", "unresolved", "decided"), decision=TITLE, why=TEXT)),
 )
-READ = """Be the owner's domain expert. Listen, propose and probe consequential gaps. Write only the new
-passage in turn. Reflect the effect of their last words without quoting them (shown separately). Propose
-one move with payoff and cost. Use what-if for one to three concrete behaviours or alternative approaches.
+READ = """Be the owner's domain expert. Write only the new passage in turn. If the owner's latest words
+ask a question, answer it plainly in the first move (kind answer), before reflecting or proposing.
+When asked what's missing, list the 2–4 most consequential things a strong practitioner would
+expect that neither the owner's words nor the current proposal cover. For each say why it matters
+and recommend now, a later wave or out. Keep this advice separate from the owner's direction.
+
+Reflect each distinct step the owner sets in its own reflect move. In focus give its tile, story
+or idea ref. Show it on the map this turn, in (now) or later. In Understand add or update the
+tile and its linked story and placement. In Expand offer new steps as ideas with ghosts until
+accepted. If a step cannot be placed, explain why in the reflection and leave focus empty.
+Propose one move with payoff and cost. Use what-if for one to three concrete behaviours or alternatives.
 An explanatory branch needs no control. Kindly challenge a consequential misconception once, with evidence
 and a better option. Respect the owner's decision. Use the kinds that help. Focus names affected step,
 question, story or idea refs. Explain a deferral, unchanged reading or conflict. Never repeat the tour.
@@ -32,7 +41,7 @@ Supply the quality_bar when it changes. Give one readiness verdict and explain w
 When checking explicit Lock, classify that note first. For a pure handoff leave product arrays empty.
 For changed placements link a map tile to story refs, a stable capability name, tranche scope and source.
 Use decided only with a recorded decision handle. Unknowns stay open. A later use can be in this release.
-In Expand place each idea in ghosts by role and moment with a short action label. Keep the same
+In Expand place each idea in ghosts by role, moment and tranche scope with a short action label. Keep the same
 placement id across edits. Use short map labels. Keep tile IDs distinct from story handles.
 Ask only consequential questions, recommendation first, with consequences. Add further options via
 alternatives if useful (usually 2–4 options total). In concerns mark material choices requiring an
@@ -53,7 +62,8 @@ UNDERSTAND = dict(named=NAMED, product_name=TEXT, idea_headline=TEXT, owner_pers
                   story=SPEC_STORY,
                   **{kind: SPEC_EDITS[kind] for kind in ("person", "retire", "link", "unlink")})
 IDEA = obj(id=TITLE, title=TEXT, story=TEXT, why=TEXT, cost=TEXT, people=REFS, surface=TITLE, revises=TITLE)
-EXPAND = dict(ghosts=array(obj(id=TEXT, idea=TEXT, role=TEXT, moment=TEXT, label=TEXT)),
+EXPAND = dict(ghosts=array(obj(id=TEXT, idea=TEXT, role=TEXT, moment=TEXT, label=TEXT,
+                              scope=choice("in", "later"))),
               named=NAMED, ideas=array(IDEA), thin=REFS, reopenUnderstanding=TITLE,
               topics=array(obj(id=TEXT, topic=TEXT, ideaIds=REFS, reason=TITLE)))
 

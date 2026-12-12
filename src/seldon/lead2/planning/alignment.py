@@ -52,11 +52,13 @@ def facts(current, references):
             "roles": [{**r, "id": handles.get(r["id"], r["id"])} for r in mapped["roles"]],
             "surfaces": mapped["surfaces"],
             "steps": [{"id": t["id"], "label": t["label"], "moment": t["moment"],
-                       "role": handles.get(t["role"]), "surface": t.get("surface"),
+                       "role": handles.get(t["role"]), "surface": t.get("surface"), "scope": t.get("scope"),
                        "stories": [handles[s] for s in t.get("stories", []) if s in handles]}
                       for t in mapped["tiles"]],
             "moments": mapped["moments"],
-            "idea placements": [{**g, "role": handles.get(g["role"])} for g in current.get("ghosts", [])],
+            "idea placements": [{**{k: g[k] for k in ("id", "idea", "moment", "label")},
+                                 "role": handles.get(g["role"]), "scope": g.get("scope")}
+                                for g in current.get("ghosts", [])],
             "gaps": {g["id"]: g["label"] for g in mapped["gaps"] if not g.get("sameAs")},
             "links": [r["id"] for r in mapped["links"]],
             "outOfScope": {r["id"]: r["label"] for r in mapped["outOfScope"]},
@@ -84,7 +86,8 @@ def facts(current, references):
         "Already challenged, respect the decision": current.get("challenged"),
         "Quality bar": current.get("quality"),
         "Expansion ideas and dispositions": [
-            {**{key: value for key, value in row.items() if key not in {"storyId", "ownerReply"}},
+            {**{key: value for key, value in row.items()
+                if key not in {"storyId", "ownerReply", "ownerSource"}},
              "people": [handles[ref] for ref in row["people"] if ref in handles]}
             for row in current.get("ideas", [])
         ],
@@ -160,8 +163,8 @@ def offer(store, snapshot, source, answer, references, chosen_size, current):
         phase = "lock" if current.get("returnToLock") else "expand"
         current.update(ideas=list(ideas.values()), thin=answer["thin"], returnToLock=False, topics=list(topics.values()))
     changes = align_questions.reconcile(current, answer, current["map"], source)
-    map_view.bind(current, answer, references, snapshot.graph.nodes, idea_ids, source)
     current.update(newChoices=[], newDirection=[], moves=align_turn.passage(current, answer, idea_ids, references))
+    map_view.bind(current, answer, references, snapshot.graph.nodes, idea_ids, source)
     summary = "\n".join([summary, *changes.values()])
     advance(store, "aligned", source, **({"vision": source} if phase == "understand" else {}))
     request = _request(store, current, phase, summary)

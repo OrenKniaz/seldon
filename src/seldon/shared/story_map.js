@@ -1,5 +1,5 @@
 /* One revision-bound picture. With no callbacks it is a read-only inspector. */
-function storyMap(parent, map, {focus = [], choose, correct, receipt, question, openStory} = {}) {
+function storyMap(parent, map, {focus = [], choose, correct, receipt, direction, question, openStory} = {}) {
   const add = (parent, tag, text, cls = "") => {
     const el = document.createElement(tag);
     el.className = cls;
@@ -57,8 +57,8 @@ function storyMap(parent, map, {focus = [], choose, correct, receipt, question, 
     idea:"M12 4v16M4 12h16", gap:"M8 8a4 4 0 1 1 6 3.5q-2 1-2 4M12 19v1"
   };
   function tile(parent, row, context, kind = "tiles") {
-    const gap = kind === "gaps", ghost = row.scope === "idea";
-    const stories = kind === "stories" ? [row] : (row.stories || []).map(id => map.stories[id]);
+    const gap = kind === "gaps", ghost = row.pending;
+    const stories = (row.stories || []).map(id => map.stories[id]);
     const delta = change(kind, row.id) || stories.map(s => change("stories", s.id)).find(Boolean);
     const box = add(parent, "div", "", "sm-step");
     const btn = add(box, "button", "", "sm-tile" + (ghost ? " sm-idea" : "") + (focused(row) ? " sm-focus" : ""));
@@ -74,8 +74,10 @@ function storyMap(parent, map, {focus = [], choose, correct, receipt, question, 
     icon.append(path);
     btn.append(icon, row.label);
     const state = gap ? (row.receipt ? "Answered" : "? Open") : ghost ? "+ Idea" : row.scope === "open" ? "Open" : "";
-    const badge = [state, labels[delta?.change]].filter(Boolean).join(" · ");
+    const tranche = row.scope === "in" && (ghost || row.ownerSource) ? "Now" : "";
+    const badge = [tranche, state, labels[delta?.change]].filter(Boolean).join(" · ");
     if (badge) add(btn, "small", badge, "sm-badge");
+    if (kind === "unplaced") add(box, "small", row.why);
     if (map.plan) for (const wave of new Set(stories.map(s => s.wave))) {
       const number = Number.isInteger(wave);
       add(btn, "small", number ? "W" + wave : wave, "sm-wave").style.setProperty("--hue", (number ? wave * 137 : 0) + "deg");
@@ -98,14 +100,16 @@ function storyMap(parent, map, {focus = [], choose, correct, receipt, question, 
       detail.replaceChildren();
       btn.setAttribute("aria-expanded", String(!close));
       if (close) return;
-      for (const line of [row.feature, row.confidence, row.why, row.story,
+      for (const line of [row.feature, row.confidence, kind !== "unplaced" && row.why, row.story,
                            delta?.before && "Previously · " + delta.before.label]) if (line) add(detail, "p", line);
       for (const story of stories) {
-        if (story !== row) add(detail, "p", story.story);
+        add(detail, "p", story.story);
         if (openStory) add(detail, "button", story.label).onclick = () => openStory(story.id);
       }
       for (const link of map.links) if ([link.source, link.target].includes(row.id)) add(detail, "p", "↳ " + link.label);
       if (receipt && row.receipt) add(detail, "button", "Earlier reply").onclick = () => receipt(row.receipt);
+      if (direction && row.ownerSource && row.ownerSource !== row.receipt)
+        add(detail, "button", "Owner direction").onclick = () => direction(row.ownerSource);
       if (correct) add(detail, "button", "Correct this step").onclick = () => correct(row);
       if (!detail.childElementCount) add(detail, "p", context);
     };
@@ -134,7 +138,7 @@ function storyMap(parent, map, {focus = [], choose, correct, receipt, question, 
         const steps = rows.filter(here), questions = gaps.filter(here);
         if (steps.length || questions.length) add(cell, "span", m.label, "sm-caption");
         // Fold only consecutive unchanged siblings. A ghost keeps its position when it becomes a story.
-        const foldable = t => t.feature && !focused(t) && t.scope !== "idea" && !change("tiles", t.id) &&
+        const foldable = t => t.feature && !focused(t) && !t.pending && !change("tiles", t.id) &&
           !t.stories.some(id => change("stories", id));
         let start = 0;
         while (start < steps.length) {
@@ -157,12 +161,12 @@ function storyMap(parent, map, {focus = [], choose, correct, receipt, question, 
     }
   }
   for (const [key, label] of [["later","Later"], ["out","Out"], ["unplaced","Needs placement"]]) {
-    const rows = key === "unplaced" ? map.unplaced.map(id => map.stories[id]) : map.tiles.filter(t => t.scope === key);
+    const rows = key === "unplaced" ? map.unplaced : map.tiles.filter(t => t.scope === key);
     const outside = key === "out" ? map.outOfScope : [];
     if (!rows.length && !outside.length) continue;
     const edge = add(root, "div", "", "sm-edge");
     add(edge, "strong", label);
-    for (const row of rows) tile(edge, row, label, key === "unplaced" ? "stories" : "tiles");
+    for (const row of rows) tile(edge, row, label, key === "unplaced" ? key : "tiles");
     for (const row of outside) tile(edge, row, label, "outOfScope");
   }
   for (const c of map.changes.filter(c => c.change === "dropped")) {

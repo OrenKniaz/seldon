@@ -15,7 +15,8 @@ def bind(current, answer, refs, nodes, idea_ids, source):
         key = label.strip().lstrip("$")
         return refs.get(key, key)
 
-    placements = {row["tile"].strip(): row for row in answer["placements"]}
+    reflected = {key for move in current["moves"] if move["kind"] == "reflect" for key in move["focus"]}
+    placements = {row["tile"].strip().lstrip("$"): row for row in answer["placements"]}
     for tile in mapped["tiles"]:
         if row := placements.get(tile["id"]):
             stories = [key for label in row["stories"] if nodes.get(key := resolve(label), {}).get("kind") == "story"]
@@ -25,13 +26,19 @@ def bind(current, answer, refs, nodes, idea_ids, source):
                 confidence = "unresolved"
             tile.update(stories=list(dict.fromkeys(stories)), scope=row["scope"], feature=row["feature"],
                         confidence=confidence, why=row["why"], receipt=receipt, reading=source)
+        if reflected.intersection([tile["id"], *tile.get("stories", [])]):
+            tile["ownerSource"] = current.get("trigger")
     ghosts = {g["id"]: {**g, "role": resolve(g["role"])} for g in current.get("ghosts", [])
               if resolve(g["role"]) in roles}
     for row in answer.get("ghosts", []):
-        key, role = idea_ids.get(row["idea"].strip()), resolve(row["role"])
-        if key and role in roles and row["moment"] in moments:
+        key, role = idea_ids.get(row["idea"].strip().lstrip("$")), resolve(row["role"])
+        moment = row["moment"].strip()
+        if key and role in roles and moment in moments:
             placement = row["id"].strip()
-            ghosts[placement] = {**row, "id": placement, "role": role, "idea": key, "reading": source}
+            ghosts[placement] = dict(row, id=placement, role=role, moment=moment, idea=key, reading=source)
+    for idea in current.get("ideas", []):
+        if idea["id"] in reflected:
+            idea["ownerSource"] = current.get("trigger")
     current["ghosts"] = list(ghosts.values())
 
 
@@ -49,7 +56,8 @@ def _steps(current, stories):
             continue
         rows.append({**ghost, "id": "idea:" + ghost["id"], "stories": [story] if accepted else [],
                      "surface": stories[story].get("surface", "") if accepted else idea.get("surface", ""),
-                     "scope": "in" if accepted else "idea", "receipt": idea.get("ownerReply"),
+                     "scope": ghost.get("scope", "in"), "pending": not accepted,
+                     "receipt": idea.get("ownerReply"), "ownerSource": idea.get("ownerSource"),
                      "confidence": "decided" if accepted else "unresolved", "why": idea["why"]})
     return rows
 
@@ -88,6 +96,29 @@ def _frame(current, nodes):
     return {**current.get("map", {}), "tiles": steps, "stories": list(stories.values())}
 
 
+def _unplaced(current, steps, stories):
+    """Account for each story, pending idea and reflected direction once, by resolved reference."""
+    covered = set()
+    for step in steps:
+        if step["scope"] in {"in", "later"}:
+            covered.update([step["id"], step.get("idea"), *step["stories"]])
+    for key, story in stories.items():
+        if not story["steps"]:
+            covered.add(key)
+            yield dict(id=key, label=story["label"], stories=[key], why="No map step links to this story.")
+    for idea in current.get("ideas", []):
+        key = idea["id"]
+        if idea["status"] in {"proposed", "editing"} and key not in covered:
+            covered.add(key)
+            yield dict(id=key, label=idea["title"], idea=key, pending=True,
+                       ownerSource=idea.get("ownerSource"),
+                       why="This idea has no placement with a known role and moment.")
+    for index, move in enumerate(current.get("moves", [])):
+        if move["kind"] == "reflect" and not covered.intersection(move["focus"]):
+            yield dict(id=f"reflection:{index}", label=move["text"], ownerSource=current.get("trigger"),
+                       why="No linked step in Now or Later.")
+
+
 def project(current, nodes, previous, old_nodes, plan):
     """Plain ordered data. A delivery is placement only, never evidence of completion."""
     mapped = _frame(current, nodes)
@@ -114,7 +145,8 @@ def project(current, nodes, previous, old_nodes, plan):
         if label := step.get("feature"):
             members = features[step.get("surface", "")].setdefault(label, {})
             members.update(dict.fromkeys(step["stories"]))
+    unplaced = list(_unplaced(current, mapped["tiles"], stories))
     return {**mapped, "gaps": gaps, "stories": stories, "ideas": ideas,
             "features": [dict(surface=surface, label=label, stories=list(ids))
                          for surface, labels in features.items() for label, ids in labels.items()],
-            "unplaced": [key for key, row in stories.items() if not row["steps"]], "counts": counts, "changes": changes}
+            "unplaced": unplaced, "counts": counts, "changes": changes}
