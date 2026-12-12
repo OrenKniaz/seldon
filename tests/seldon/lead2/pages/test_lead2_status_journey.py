@@ -3,7 +3,6 @@
 import asyncio
 import io
 import json
-import os
 import subprocess
 import sys
 import zipfile
@@ -18,7 +17,6 @@ import pytest
 
 from seldon.shared import frontdoor
 from seldon.lead2.store import SpecStore
-from seldon.lead2.pages import status_page
 from seldon.shared.run import Run
 from seldon.shared.store import Store
 
@@ -26,33 +24,6 @@ pytestmark = pytest.mark.fast
 
 
 from shared.align_fixture import approve_alignment, expanding, expansion, understanding
-
-
-@pytest.fixture
-def status_process(tmp_path, monkeypatch):
-    monkeypatch.setenv("SELDON_HOME", str(tmp_path / "home"))
-    root = Path(frontdoor.__file__).resolve().parents[2]
-    monkeypatch.setenv("PYTHONPATH", str(root))
-    monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "1")
-    children = []
-
-    def launch(registry):
-        # Run the interpreter directly so the fixture owns the listening PID even on Windows.
-        child = subprocess.Popen([sys._base_executable, "-m", "seldon.lead2.pages.status_server", str(registry)],
-                                 creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
-        children.append(child)
-        return child
-
-    def stop():
-        child = children[-1]
-        if child.poll() is None:
-            child.terminate()
-        child.wait(timeout=5)
-
-    monkeypatch.setattr(status_page, "_launch", launch)
-    yield stop
-    if children:
-        stop()
 
 
 def test_status_page_before_any_walk(tmp_path, monkeypatch, status_process):
@@ -66,7 +37,9 @@ def test_status_page_before_any_walk(tmp_path, monkeypatch, status_process):
     with urlopen(page + "walk", timeout=5) as response:
         assert "The independent walk has yet to start." in response.read().decode()
     with urlopen(page + "state.json", timeout=5) as response:
-        assert json.load(response)["releaseNotes"] is None
+        initial = json.load(response)
+        assert initial["releaseNotes"] is None
+        assert initial["idea"]["label"] == "New plan"
 
     with closing(Store(product)) as store, store.transaction():
         store.record("transition", {"input": store.cursor().state, "next": "L2-FUTURE", "unit": None})
@@ -275,19 +248,21 @@ def test_kickoff_page_follows_the_plan_and_keeps_a_replay(tmp_path, monkeypatch,
         subprocess.run(["node", "-e", """
 require(process.argv[1])(process.argv[2], async ({page}) => {
   await page.setViewportSize({width: 390, height: 844});
-  const panel = page.locator('#understanding');
-  await panel.getByText('What Seldon understands', {exact:true}).waitFor();
-  await panel.getByText('Read the full understanding').click();
-  await panel.getByRole('heading', {name: 'Door count', exact: true}).waitFor();
-  await panel.getByRole('heading', {name: 'Door lead', exact: true}).waitFor();
-  await panel.getByText('Take over from the other door and read the shared count', {exact:true}).waitFor();
-  await panel.getByText('Who can close the shift?').waitFor();
+  const panel = page.getByRole('region', {name:'Story map'});
+  await page.getByRole('heading', {name:'Door count', level:1}).waitFor();
+  await panel.getByRole('heading', {name:'Door count', exact:true}).waitFor();
+  await panel.getByText('Door lead', {exact:true}).waitFor();
+  await panel.getByRole('button', {name:/Take over from the other door and read the shared count/}).waitFor();
+  await page.getByRole('button', {name:/Who can close the shift/}).waitFor();
   await panel.getByRole('button', {name: /Take over the live count/}).click();
+  await panel.getByRole('button', {name: 'Take over the live count', exact:true}).click();
   await page.locator('#insp').getByText('Drafted', {exact:true}).waitFor();
 }).catch(error => { console.error(error); process.exitCode = 1; });
 """, str(browser), page], check=True)
         reply("q1", "o2")
         assert run.step() == "ALIGN"
+        working = read_status()
+        assert not working["waiting"] and working["frames"][-1]["activity"].startswith("Planning round")
         assert run.step() == "A"
         approve_alignment(run, lambda option: reply(option=option))
         run.step()
@@ -374,7 +349,10 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
         assert 'class="chip build">Building<' in now and "Build · Safe handoff" in now
         assert 'class="seg done" title="You approve"' in now and 'class="seg cur" title="Build"' in now
 
+    # Checking links alone misses a disabled Missing card still occupying the sidebar.
     (tmp_path / "other").rename(tmp_path / "moved")
+    with urlopen(page, timeout=5) as response:
+        assert "Another venue" not in response.read().decode()
     status_process()
     reopened = tool("state", run=str(product))
     assert reopened["statusPage"] == page and reopened["statusHome"] == home
@@ -522,3 +500,6 @@ require(process.argv[1])(base + 'walk', async ({page}) => {
             frontdoor.side(product) / "answer.json"))) as run:
         assert run.run().state == "ACCEPTED"
     assert tool("state", run=str(product))["outcome"]["acceptedByPerson"] is True
+    neighbor = tool("start", dream="# Next venue", folder=str(tmp_path / "next"))
+    assert all("Door count" not in label for _, label, _ in sidebar_links(neighbor["statusPage"]))
+    assert "Door count" in read_home().split('id="earlier"', 1)[1]

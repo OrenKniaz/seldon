@@ -58,7 +58,7 @@ button.att{cursor:pointer}.att.bug{border-color:#d9a39d;background:var(--redbg)}
 .jline.done{background:var(--green)}
 .jstep.cur{background:var(--glowbg);box-shadow:0 0 0 1px var(--goldline),0 0 24px #e8b23a40}
 .jstep.cur .jdot{border-color:var(--glow);color:var(--amber);background:var(--glowbg);animation:beat 1.8s infinite}
-.waitpill{flex-shrink:0;display:inline-flex;align-items:center;gap:8px;border:1px solid var(--line);background:var(--soft);color:var(--green);font-size:12px;font-weight:600;padding:6px 13px;border-radius:20px;white-space:nowrap}
+.waitpill{flex-wrap:wrap;max-width:100%;display:inline-flex;align-items:center;gap:8px;border:1px solid var(--line);background:var(--soft);color:var(--green);font-size:12px;font-weight:600;padding:6px 13px;border-radius:20px;overflow-wrap:anywhere}
 .waitpill i{width:8px;height:8px;border-radius:50%;background:var(--green)}.waitpill em{font-style:normal;font-weight:400;color:var(--muted)}
 .waitpill.on{background:var(--glowbg);border-color:var(--goldline);color:var(--amber)}.waitpill.on i{background:var(--glow);animation:beat 1.8s infinite}
 /* work */
@@ -87,7 +87,9 @@ h1{font:400 34px/1.1 Georgia,serif;margin:4px 0 2px;letter-spacing:-.3px;overflo
 .idea,.radiant-node{display:block;width:100%;min-width:0;text-align:left;cursor:pointer;background:var(--card);border:1px solid var(--line);border-radius:12px;overflow-wrap:anywhere}
 .idea{border-color:var(--goldline);padding:11px 14px;box-shadow:0 0 18px #e8b23a20}
 .idea small,.idea .who,.radiant-kicker{color:var(--muted);font-size:12px}
-.idea q{display:block;font:400 18px/1.3 Georgia,serif;quotes:"“" "”"}
+.idea .who{display:block}
+.stage:has(#reading:not([hidden])) .idea q{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+.idea q{display:block;white-space:pre-wrap;font:400 18px/1.3 Georgia,serif;quotes:"“" "”"}
 .radiant-list{display:grid;gap:8px;list-style:none;margin:0;padding:0}
 .stage{container-type:inline-size}
 @container (min-width:520px){.radiant-branch{grid-template-columns:repeat(2,minmax(0,1fr))}}
@@ -182,6 +184,7 @@ h1{font:400 34px/1.1 Georgia,serif;margin:4px 0 2px;letter-spacing:-.3px;overflo
 @media (max-width:640px){
  header{padding:11px 16px}#identity,#nowText{display:none}.all-plans{margin-left:8px}
  aside.side{display:none}main{padding:14px 16px 40px}
+ .jsteps{flex-basis:auto}
  .journey{flex-direction:column;align-items:stretch;gap:10px;padding:10px}
  .jstep{flex-direction:column;gap:5px;padding:7px 2px;text-align:center}.jtxt b{font-size:13px}.jtxt small{display:none}.jline{width:10px;margin-top:-18px}.waitpill{justify-content:center}
  .jsteps .align-stage{flex:2.55}.align-steps{justify-content:center;font-size:10px;gap:2px 3px}
@@ -288,13 +291,20 @@ body[data-view=walk] .panels{display:flex;flex-direction:column}
 #dreamMapPanel text{fill:currentColor;font:14px system-ui,sans-serif}
 #dreamMapPanel .map-label{font-weight:650}
 #dreamMapPanel .map-arrow{fill:none;stroke:#b67b2b}
-#understanding{margin:12px 0}
-#understanding summary{cursor:pointer;font-weight:650;color:var(--green);margin-top:8px}
-.understanding-summary p{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
-#understanding h3{font-size:14px;margin:16px 0 5px}
-#understanding p,#understanding li{margin:5px 0;overflow-wrap:anywhere}
-#understanding ol,#understanding ul{padding-inline-start:21px}
-#understanding .role-walk,#understanding .expansion-idea{border-top:1px solid var(--line);padding-top:4px;margin-top:12px}
+#growth{display:flex;flex-wrap:wrap;gap:5px;align-items:center;margin:12px 0}
+#growth button{min-height:44px;padding:6px 10px;border-radius:10px;border:1px solid var(--line);background:var(--card);cursor:pointer;font-size:13px}
+#growth button:hover{border-color:var(--green)}
+#growth [aria-current]{background:var(--btn);color:white}
+#reading{--sd-line:var(--wire);--sd-accent:var(--green);--sd-secondary:var(--muted);--sd-muted:var(--muted);--sd-raised:var(--stagebg);overflow-wrap:anywhere}
+#reading p{margin:5px 0;white-space:pre-wrap}
+#reading summary{cursor:pointer;font-weight:600;color:var(--green);padding:10px 0}
+#reading .eyebrow{margin-bottom:8px}
+#reading .sm-tile{color:var(--ink)}
+#reading .sm-role{color:var(--green)}
+#reading .sm-detail button{width:100%}
+#reading .sm-edge s{color:var(--red)}
+.stage>.panel{margin-bottom:10px}
+#reading .sm-counts span{background:var(--soft);border-radius:5px;padding:3px 7px}
 </style></head><body>
 <header>
   <div class="brand"><a class="brand-link" href="../"><span class="mark" aria-hidden="true">S</span>seldon</a><a class="all-plans" href="../">← All plans</a><small id="identity"></small></div>
@@ -329,8 +339,8 @@ body[data-view=walk] .panels{display:flex;flex-direction:column}
   <input type="range" class="runbar" id="t" min="0" max="0" value="0" aria-label="Replay position">
   <details class="panel" id="dreamMapPanel" hidden><summary>Dream map</summary>
     <div class="dream-scroll"></div><p class="dream-shelf"></p></details>
-  <section class="panel" id="understanding" hidden><h2></h2><div class="understanding-summary"></div>
-    <details><summary>Read the full understanding</summary><div class="understanding-full"></div></details></section>
+  <nav id="growth" aria-label="Map growth" hidden></nav>
+  <section class="panel" id="reading" hidden></section>
   <details class="panel" id="wavePlan" hidden><summary>Build waves</summary><ol></ol></details>
   <details class="panel" id="priorities" hidden><summary>Story priorities</summary>
     <div class="priority-table"><table aria-label="Story priorities">
@@ -360,6 +370,7 @@ body[data-view=walk] .panels{display:flex;flex-direction:column}
 <div class="scrim" id="scrim"></div>
 <dialog id="mockZoom" aria-labelledby="mockZoomTitle"><header><strong id="mockZoomTitle"></strong>
   <form method="dialog"><button>Close preview</button></form></header><div id="mockZoomBody"></div></dialog>
+<!-- story map -->
 <script>
 const $ = s => document.querySelector(s);
 const RM = matchMedia("(prefers-reduced-motion: reduce)");
@@ -401,7 +412,7 @@ const JOURNEY = [["Understand", ""], ["Shape", "the plan"], ["Build", "one plain
 const ALIGN_STEPS = [
   ["understand", "Understand", "what you want"],
   ["expand", "Expand", "ideas to add"],
-  ["lock", "Lock", "agree the dream"],
+  ["lock", "Align", "agree the dream"],
 ];
 const JSTEP = [0, 0, 0, 1, 1, 1, 2, 3, 3];
 const prio = p => (p || "must").toLowerCase();
@@ -434,13 +445,14 @@ const stateOf = s => s.bug ? ["Failing", "red"] : s.need ? ["Waiting on you", "g
 function mapAt(i) {
   if (mapMemo[i]) return mapMemo[i];
   const frame = data.frames[i], rows = rowsAt(i), stories = new Map(), groups = new Map();
-  const saved = data.capabilityMaps?.[frame.alignment];
+  const saved = data.views[frame.view]?.map;
   for (const surface of saved?.surfaces || []) {
     groups.set("a:" + surface.id, {id: "a:" + surface.id, title: surface.label, text: surface.outcome, stories: []});
   }
   const unplaced = {id: "unplaced", title: "Not yet placed", text: "These stories have no recorded link to a capability.", stories: []};
+  const placements = new Map(saved?.ideas.map(idea => [idea.storyId, idea.surface?.trim()]));
   for (const story of storiesAt(i)) {
-    const group = groups.get("a:" + (story.surface ?? saved?.placements[story.id])) || unplaced;
+    const group = groups.get("a:" + (story.surface ?? placements.get(story.id))) || unplaced;
     const node = {...story, group, rows: [], work: []};
     stories.set(story.id, node);
     group.stories.push(node);
@@ -467,14 +479,10 @@ function mapAt(i) {
   return mapMemo[i] = {groups, stories, rows, work};
 }
 
-function attention(frame, i, rows) {
+function attention(frame, rows) {
   const out = [];
   if (frame.ruleHit) {
     out.push({kind: "wait", tag: "Limits Seldon hit", text: frame.detail});
-  } else if (frame.activity === "Waiting on you") {
-    const w = i === data.frames.length - 1 && data.waiting;
-    out.push({kind: "wait", tag: "Waiting on you", text: w && w.gate === "C" ? `Review the release notes for ${data.idea.label} in chat`
-      : w?.title || frame.detail || "Answer in chat"});
   } else if (["Paused", "Stopped"].includes(frame.activity)) {
     out.push({kind: "stop", tag: frame.activity, text: frame.detail || "Ask in chat to continue"});
   }
@@ -485,13 +493,16 @@ function attention(frame, i, rows) {
   return out;
 }
 
-const ideaLine = () => data.idea.line;
-const ideaCard = () => `<button type="button" class="idea" id="idea" data-node="idea"><small>Your idea</small><q${ideaLine() ? "" : " hidden"}>${esc(ideaLine())}</q><span class="who">${esc(ownerName())}</span></button>`;
+const ideaCard = () => `<button type="button" class="idea" id="idea" data-node="idea"><small>Your idea</small>
+  <q>${esc(data.idea.text)}</q><span class="who">${esc(ownerName())}</span></button>`;
 const ownerName = () => data.idea.owner;
-const ownerShort = ownerName;
+const activityAt = frame => !following && frame.activity === "Waiting on you"
+  ? "Earlier request" + (frame.view && frame.stage === 1 ? " · " + data.views[frame.view].stage : "")
+  : frame.activity;
 // Open questions count only while the run is actually waiting on the owner, never while Seldon is still writing.
-const questionNodes = i => i === data.frames.length - 1 && data.waiting ? data.understanding?.questionNodes || [] : [];
-function showJourney(frame, m) {
+const questionNodes = i => following && i === data.frames.length - 1 && data.waiting?.gate === "A"
+  ? data.views[data.frames[i].view]?.issues || [] : [];
+function showJourney(frame) {
   const cur = JSTEP[frame.stage] ?? 0;
   const active = cur === 0 ? ALIGN_STEPS.find(([id]) => id === frame.alignStep) || ALIGN_STEPS[0] : null;
   const align = `<span class="align-steps" role="group" aria-label="Understand sub-steps">${ALIGN_STEPS.map(step =>
@@ -500,10 +511,12 @@ function showJourney(frame, m) {
   $("#jsteps").innerHTML = JOURNEY.map(([name, hint], k) => (k ? `<span class="jline ${k <= cur ? "done" : ""}"></span>` : "") +
     `<div class="jstep ${k === 0 ? "align-stage " : ""}${k < cur ? "done" : k === cur ? "cur" : ""}"><span class="jdot">${k < cur ? "✓" : k + 1}</span>` +
     `<span class="jtxt">${k === 0 ? align : `<b>${name}</b><small>${hint}</small>`}</span></div>`).join("");
-  const waits = Math.max(questionNodes(+timeline.value).length, m.attn.filter(a => a.kind === "wait").length);
+  const live = following && +timeline.value === data.frames.length - 1;
+  const waits = live && data.waiting ? questionNodes(+timeline.value).length || 1 : 0;
   $("#waitpill").classList.toggle("on", waits > 0);
-  $("#waitText").textContent = `Waiting on you (${waits})`;
-  $("#waitNote").textContent = waits ? "· answer in chat" : "· nothing needs you";
+  $("#waitText").textContent = waits ? `Waiting on you (${waits})` : live ? frame.activity : "Replay";
+  $("#waitNote").textContent = waits ? "· Answer in chat" : !live ? "· Read only" :
+    frame.activity === "Paused" ? "· Resume in chat" : "· nothing needs you";
 }
 
 function say(i, m) {
@@ -515,7 +528,8 @@ function say(i, m) {
     if (r.lvl < 0 && (!old || old.lvl >= 0)) bugs.push(r); else if (r.lvl >= 3 && (!old || old.lvl < 3)) won.push(r);
   }
   if (frame.ruleHit) return frame.detail;
-  let line = frame.activity === "Waiting on you" ? "Waiting on you · " + (frame.detail || "answer in chat") : frame.activity;
+  let line = activityAt(frame);
+  if (following && data.waiting && frame.detail) line += " · " + frame.detail;
   if (frame.chunk && frame.stage === 6) line += " · " + frame.chunk;
   if (bugs.length) line = `Bug found: “${bugs[0].feature.label}”. It goes back to the builder.`;
   else if (won.length) line = `Walker: “${won[0].feature.label}” works${won.length > 1 ? ` and ${won.length - 1} more` : ""}.`;
@@ -548,7 +562,7 @@ function renderRadiant(m, i) {
     : group ? group.stories.map(s => node("s:" + s.id, s.label, stateOf(s), "", "", "View checks and work"))
     : [...m.groups.values()].map(g => node(g.id, g.title, null, ladder(g), `${g.pct}% proven`,
       `${g.stories.length} ${g.stories.length === 1 ? "story" : "stories"}`))
-      .concat(questionNodes(i).map(q => node("q:" + q.id, q.label, ["Waiting on you", "gold"])));
+      .concat(questionNodes(i).map(q => node("q:" + q.id, q.question, ["Waiting on you", "gold"])));
   // Paging changes only the view. The graph and Inspector retain the full trace.
   const perPage = 32;
   mapPage = Math.min(mapPage, Math.max(0, Math.ceil(entries.length / perPage) - 1));
@@ -575,7 +589,6 @@ function renderRadiant(m, i) {
 }
 
 function renderAttention(items) {
-  items = items.filter(item => item.target || item.tag !== "Waiting on you");
   $("#glance").hidden = !items.length;
   $("#attn").innerHTML = items.map(a => {
     const tag = a.target ? "button" : "div";
@@ -709,7 +722,7 @@ function showMocks(mocks) {
     }
     const device = document.createElement("figure"); device.className = "device mock";
     const label = document.createElement("figcaption"); label.textContent = "Mock · approved look, not the app"; device.append(label, box);
-    const owner = ownerShort(), cap = document.createElement("div"); cap.className = "lookcap";
+    const owner = ownerName(), cap = document.createElement("div"); cap.className = "lookcap";
     cap.innerHTML = `<b>${esc(mocks[0].label)}</b><small>The look chosen while shaping the plan.</small><br><span class="mara">✓ Approved by ${esc(owner)}</span>`;
     $("#look").replaceChildren(device, cap);
   }
@@ -750,7 +763,7 @@ function inspect(id) {
     if (fix) down += `<p>Repair in <code>${esc(fix.candidate?.slice(0,8))}</code><br>Cause · ${esc(fix.cause || "Link missing")}<br>
       Modules · ${esc(fix.modules?.join(", ") || "Link missing")}<br>Tests · ${esc(fix.tests?.join(", ") || "Link missing")}</p>`;
   } else if (k === "idea") {
-    kind = "Your idea"; title = ideaLine() || data.idea.label; plain = data.idea.text;
+    kind = "Your idea"; title = data.idea.label; plain = data.idea.text;
     state = data.idea.agreed && data.frames[i].stage >= 2 ? ["Vision locked", "gold"] : ["Vision in progress", "grey"];
     down = [...map.groups.values()].map(group => chip(group.id, "Capability", group.title)).join("") +
       map.rows.filter(row => !row.stories.length).map(row => chip("p:" + row.promise, "Promise", row.feature.label)).join("");
@@ -762,7 +775,7 @@ function inspect(id) {
     down = group.stories.map(story => chip("s:" + story.id, "Story", story.label)).join("");
   } else if (k === "q") {
     const question = questionNodes(i).find(q => q.id === id.slice(2)); if (!question) return;
-    kind = "Open question"; title = question.label; plain = "Answer in chat."; state = ["Waiting on you", "gold"];
+    kind = "Open question"; title = question.question; plain = "Answer in chat."; state = ["Waiting on you", "gold"];
     up = chip("idea", "Idea", data.idea.label);
   } else if (k === "s") {
     const story = map.stories.get(a); if (!story) return;
@@ -1122,62 +1135,59 @@ function showWalk() {
   pane.dataset.walk = signature;
   showRelease(proof.notes);
 }
-let fullUnderstanding, fullRevision;
-$("#understanding details").ontoggle = () => data && showUnderstanding(+timeline.value);
-function showUnderstanding(i) {
-  const panel = $("#understanding"), view = data.understanding;
-  panel.hidden = !view || !following || data.frames[i].stage > 5;
-  if (panel.hidden) return;
-  const stories = storiesAt(i);
-  const title = data.idea.agreed ? "Agreed vision" : view.stage === "lock" ? "Vision for lock" :
-    view.phase === "expand" ? "Expand the dream" : "What Seldon understands";
-  panel.querySelector("h2").textContent = title;
-  const scope = (label, items) => items.length ? `<p><b>${label}</b> · ${esc(items[0])}${
-    items.length > 1 ? ` · +${items.length - 1} more` : ""}</p>` : "";
-  panel.querySelector(".understanding-summary").innerHTML =
-    `<p><b>What I heard</b> · ${esc(view.ambition || ideaLine())}</p>` +
-    scope("In scope", view.inScope) + scope("Outside this tranche", view.outOfScope) +
-    scope("First use", view.firstUse ? [view.firstUse] : []);
-  const revision = data.frames[i].revision;
-  if (!panel.querySelector("details").open || (fullUnderstanding === view && fullRevision === revision)) return;
-  fullUnderstanding = view;
-  fullRevision = revision;
-  const list = (heading, items) => items.length ? `<h3>${heading}</h3><ul>${items.map(item =>
-    `<li>${esc(item)}</li>`).join("")}</ul>` : "";
-  const statuses = {proposed: "Proposed", accepted: "Accepted", rejected: "Rejected", editing: "Editing"};
-  const surfaceLabels = new Map(view.surfaces.map(surface => [surface.id, surface.label]));
-  const walk = role => `<section class="role-walk">
-    <h4>${esc(role.label)}</h4>${role.steps.length ? `<ol>${role.steps.map(step => `<li>${esc(step)}</li>`).join("")}</ol>` : ""}
-    <div class="traces">${stories.filter(story => story.people.includes(role.id))
-      .map(story => chip("s:" + story.id, "Story", story.label)).join("")}</div></section>`;
-  const content = `<p><strong>${esc(view.ambition || ideaLine())}</strong></p>${view.surfaces.map(surface => `<section>
-    ${surface.label ? `<h3>${esc(surface.label)}</h3><p>${esc(surface.outcome)}</p>` : ""}
-    ${surface.roles.map(walk).join("")}</section>`).join("")}
-    ${list("Next tranche", view.inScope)}${list("Outside this tranche", view.outOfScope)}
-    ${list("Settled choices", view.settled)}${list("Open questions", view.questions)}${list("Walks to complete", view.missingWalks)}
-    ${view.ideas.length ? '<h3>Expansion ideas</h3>' : ""}${view.ideas.map(idea => `<section class="expansion-idea">
-      <h3>${esc(idea.title)} · ${statuses[idea.status]}</h3>
-      ${surfaceLabels.has(idea.surface?.trim()) ? `<p>${esc(surfaceLabels.get(idea.surface.trim()))}</p>` : ""}
-      <p>${esc(idea.story)}</p><p>${esc(idea.why)}</p>
-      <p>${esc(idea.cost)}</p>${idea.direction ? `<p>Your edit · ${esc(idea.direction)}</p>` : ""}</section>`).join("")}
-    ${list("Still thin", view.thin)}`;
-  panel.querySelector(".understanding-full").innerHTML = content;
+function showReading(i) {
+  const frame = data.frames[i], view = data.views[frame.view], strip = $("#growth"), panel = $("#reading");
+  const seen = new Set();
+  strip.hidden = !Object.keys(data.views).length;
+  const stops = data.frames.flatMap((step, index) => {
+    const key = step.plan || step.request;
+    if (seen.has(key) || (index && !step.view)) return [];
+    seen.add(key);
+    const title = !index ? "First words" : step.plan ? "Plan" : data.views[step.view].stage;
+    const active = key === (frame.plan || frame.request);
+    return [`<button data-step="${index}"${active ? ' aria-current="step"' : ""}>${seen.size} · ${title}</button>`];
+  });
+  const html = stops.join("");
+  if (strip.innerHTML !== html) strip.innerHTML = html;
+  if (panel.dataset.view === frame.view) return;
+  panel.hidden = !view;
+  panel.replaceChildren();
+  if (!view) { delete panel.dataset.view; return; }
+  panel.dataset.view = frame.view;
+  const {map} = view;
+  const list = (heading, items) => items.length ? `<p><b>${heading}</b> · ${items.map(esc).join("<br>")}</p>` : "";
+  panel.innerHTML = `<div class="eyebrow">${map.plan ? "Plan" : view.stage} · Revision ${map.revision}</div>` +
+    (map.plan ? "<p>Waves show delivery order. Open a story to see its proof.</p>" :
+      list("You", [view.owner]) + view.passage.map(([label, text]) => label ? list(esc(label), [text]) : `<p>${esc(text)}</p>`).join(""));
+  storyMap(panel, map, {focus:view.focus, openStory:id => inspect("s:" + id)});
+  const more = list("Ambition", [view.ambition]) + list("Changes", view.changes) + list("In scope", view.scope) +
+    list("Settled choices", view.settled) + list("Open questions", view.issues.map(g => g.question + (g.assumption ? " · Assumed · " + g.assumption : ""))) +
+    list("Quality bar", view.quality) + list("Still thin", view.risks) +
+    map.ideas.map(idea => list(esc(idea.title), [idea.status, idea.story, idea.why, idea.cost, idea.direction].filter(Boolean))).join("");
+  if (more) panel.insertAdjacentHTML("beforeend", `<details><summary>Scope and decisions</summary>${more}</details>`);
 }
+$("#growth").onclick = event => {
+  const button = event.target.closest("[data-step]");
+  if (!button) return;
+  timeline.value = button.dataset.step;
+  timeline.oninput();
+  $("#growth [aria-current]")?.focus({preventScroll:true});
+};
 function render() {
   if (!data) return;
   const i = +timeline.value, frame = data.frames[i], map = mapAt(i);
-  const m = {...map, attn: attention(frame, i, map.rows)};
-  const idea = data.idea, owner = ownerShort();
-  $("#nowText").textContent = reachable ? (frame.chunk && frame.stage === 6 ? `${frame.activity} “${frame.chunk}”` : frame.activity) : "Live status unavailable";
+  const m = {...map, attn: attention(frame, map.rows)};
+  const idea = data.idea, owner = ownerName();
+  $("#nowText").textContent = reachable ? (frame.chunk && frame.stage === 6 ? `${frame.activity} “${frame.chunk}”` : activityAt(frame)) : "Live status unavailable";
   $("#title").textContent = idea.label;
   const person = `For ${ownerName()} · `;
   $("#sub").textContent = m.stories.size ? `${person}${m.stories.size} ${m.stories.size === 1 ? "story" : "stories"}` : person + "The plan is still being shaped";
   $("#identity").textContent = $("#identity").title = `${idea.label} · ${owner}`;
-  showMocks(data.mockups);
+  showMocks(following && i === +timeline.max && (data.waiting || data.mockups?.[0]?.approved) ? data.mockups : []);
   if (walkView) { showWalk(); showTime(data.timeCost); return; }
   showProof();
   if (proofView) return;
-  showUnderstanding(i);
+  showReading(i);
   const waves = $("#wavePlan"), priorities = $("#priorities");
   waves.hidden = !m.work.length;
   waves.querySelector("ol").innerHTML = m.work.map(item =>
@@ -1201,10 +1211,10 @@ function render() {
   $("#say").textContent = reachable ? say(i, m) : "Live status unavailable";
   $("#live").hidden = following;
   $("#t").style.setProperty("--p", timeline.max ? i / timeline.max : 1);
-  showJourney(frame, m);
+  showJourney(frame);
   renderAttention(m.attn);
   renderRadiant(m, i);
-  showTime(data.timeCost); showRelease(i === +timeline.max ? data.releaseNotes : null);
+  showTime(data.timeCost); showRelease(following ? data.releaseNotes : null);
 }
 
 /* ---- replay: the recorded frames, one by one ---- */
@@ -1212,8 +1222,8 @@ function stopReplay() {
   clearInterval(timer); timer = undefined;
   $("#playText").textContent = "Replay this run";
 }
-timeline.oninput = () => { stopReplay(); following = +timeline.value === +timeline.max; render(); };
-$("#live").onclick = () => { stopReplay(); following = true; timeline.value = timeline.max; render(); };
+timeline.oninput = () => { stopReplay(); closeInsp(); following = +timeline.value === +timeline.max; render(); };
+$("#live").onclick = () => { stopReplay(); closeInsp(); following = true; timeline.value = timeline.max; render(); };
 function playFrom(start) {
   if (!data) return;
   if (timer) { stopReplay(); following = true; timeline.value = timeline.max; render(); return; }

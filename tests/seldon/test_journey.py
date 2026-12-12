@@ -2318,7 +2318,7 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
   for (const [path, current, subtitle] of [
     ['understand', 'Understand', 'what you want'],
     ['expand', 'Expand', 'ideas to add'],
-    ['lock', 'Lock', 'agree the dream'],
+    ['lock', 'Align', 'agree the dream'],
   ]) {
     await page.goto(process.argv[2] + path + '/');
     const steps = journey.getByRole('group', {name: 'Understand sub-steps'});
@@ -2329,26 +2329,31 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
     await journey.getByText(subtitle, {exact:true}).waitFor();
     for (const later of ['Shape', 'Build', 'Prove']) await journey.getByText(later, {exact:true}).waitFor();
   }
-  await page.goto(process.argv[2]);
+  await page.goto(process.argv[2] + 'understand/');
   await page.setViewportSize({width: 1280, height: 800});
   const map = page.locator('#body');
   const groups = map.getByRole('list', {name: 'Capabilities and open questions'});
   await groups.waitFor();
   const visibleNodes = await map.locator('[data-node]:visible').count();
-  assert.ok(visibleNodes >= 9 && visibleNodes <= 40);
+  assert.equal(visibleNodes, 8);  // Idea, five capabilities and two issues.
   const questions = groups.getByRole('button', {name: /Waiting on you/});
   assert.equal(await questions.count(), 2);
   assert.equal(await questions.first().evaluate(node => getComputedStyle(node).borderStyle), 'dashed');
   await questions.first().click();
   await page.locator('#insp').getByText('Answer in chat.', {exact:true}).waitFor();
   await page.keyboard.press('Escape');
-  const panel = page.locator('#understanding');
-  await panel.getByText('Outside this tranche · Postal delivery', {exact:true}).waitFor();
-  const full = panel.getByText('Record step 8 for returns in the branch log.', {exact:true});
-  assert.equal(await full.isVisible(), false);
-  await panel.getByText('Read the full understanding').click();
-  await full.waitFor();
-  await panel.getByText('Read the full understanding').click();
+  await page.goto(process.argv[2]);
+  await groups.waitFor();
+  // A questions stay inspectable at their turn. They must not be asked again at B.
+  assert.equal(await questions.count(), 0);
+  assert.equal(await map.locator('[data-node]:visible').count(), 7);  // Idea and six trace groups at B.
+  const panel = page.getByRole('region', {name:'Story map'});
+  await panel.getByRole('button', {name:/Out · Postal delivery/}).waitFor();
+  await panel.getByRole('button', {name:/Record step 8 for returns in the branch log/}).waitFor();
+  await page.getByRole('navigation', {name:'Map growth'}).getByRole('button', {name:/Plan/}).first().click();
+  await panel.getByRole('button', {name:/Find a returned packet.*W1/}).waitFor();
+  await panel.getByRole('button', {name:/Ask for help.*W1/}).waitFor();
+  await page.getByRole('button', {name:'Live', exact:true}).click();
   await page.setViewportSize({width: 375, height: 812});
   const boxes = await groups.locator('li').evaluateAll(items => items.map(item => item.getBoundingClientRect().x));
   assert.equal(new Set(boxes).size, 1);
@@ -2563,6 +2568,7 @@ def test_fresh_lead_attempt_and_pause_journey(tmp_path, monkeypatch):
 
     from seldon.shared import decisions, frontdoor
     from seldon.lead2.common import chat
+    from seldon.lead2.pages.status_read import status
 
     warning = '{"type":"warning","message":"private diagnostic"}'
     clock = time.time
@@ -2611,6 +2617,8 @@ def test_fresh_lead_attempt_and_pause_journey(tmp_path, monkeypatch):
         assert run.run().state == "A" and planner.calls == 3
         paused = frontdoor.pause(str(product))
         assert paused["status"] == "PAUSED" and frontdoor.state(product)["status"] == "PAUSED"
+        pane = status(run.store)
+        assert not pane["waiting"] and pane["frames"][-1]["activity"] == "Paused"
         request = paused["waitingFor"]["request"]
     finally:
         run.close()
@@ -3625,10 +3633,11 @@ assert not folder.exists()
 
 
 @pytest.mark.fast
-def test_fresh_lead_card_correction_survives_loss_and_follows_the_approved_story(tmp_path, monkeypatch):
+def test_fresh_lead_card_correction_survives_loss_and_follows_the_approved_story(tmp_path, monkeypatch, status_process):
     """Follow a mixed reply through loss and Lock. Separate stages miss buried answers and lost map steps."""
     import asyncio
 
+    from seldon.lead2.pages import status_page
     from seldon.lead2.pages.status_read import status
     from seldon.lead2.planning import align_turn
     from seldon.lead2.store import SpecStore
@@ -3739,6 +3748,8 @@ def test_fresh_lead_card_correction_survives_loss_and_follows_the_approved_story
                 return result
             assert not envelope and result["status"] == "submitted"
             envelope.update(values)
+            pending = status(run.store)
+            assert not pending["waiting"] and pending["frames"][-1]["activity"] == "Recording reply"
             run.close()
             run = Run.reopen(product, provider, lambda item: frontdoor.delivery(product, item))
             assert call("answer", **envelope)["status"] == "submitted"
@@ -3877,5 +3888,59 @@ def test_fresh_lead_card_correction_survives_loss_and_follows_the_approved_story
         mapped = align_turn.read(run.store, lock["request"], plan=plan, revision=frame["revision"])
         assert mapped["turn"]["locked"] and mapped["mapView"]["stories"][story]["wave"] == 1
         assert align_turn.read(run.store, turn["request"], plan=plan)["mapView"] == view
+        before = run.store.records()
+        url = status_page.links(product)["statusPage"]
+        browser = Path(frontdoor.__file__).with_name("kit") / "browser.cjs"
+        subprocess.run(["node", "-e", """
+const assert = require("node:assert/strict");
+require(process.argv[1])(process.argv[2], async ({page, errors}) => {
+  page.setDefaultTimeout(5000);
+  const growth = page.getByRole("navigation", {name:"Map growth"});
+  const map = page.getByRole("region", {name:"Story map"});
+  const inspect = map.getByRole("button", {name:/Inspect history/});
+  async function capture(name) {
+    for (const width of [390, 1440]) {
+      await page.setViewportSize({width, height:960});
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+      assert.ok(await map.evaluate(el => el.scrollWidth <= el.clientWidth));
+      await page.evaluate(() => scrollTo(0, 0));
+      await page.screenshot({path:process.argv[3] + name + width + ".png", fullPage:true, animations:"disabled"});
+    }
+  }
+  await map.getByText("In 2").waitFor();
+  assert.equal(await inspect.filter({hasText:"W1"}).count(), 2);
+  await capture("plan");
+  await inspect.first().click();
+  await map.locator(".sm-detail button").click();
+  await page.locator("#insp").getByRole("button", {name:/Delivery.*Inspect history/}).waitFor();
+  await page.keyboard.press("Escape");
+  await growth.getByRole("button", {name:/Expand/}).first().click();
+  await map.getByText("In 1").waitFor();
+  assert.equal(await inspect.filter({hasText:"+ Idea"}).count(), 2);
+  assert.equal(await map.getByRole("button", {name:/^(Add|Pass|Other|Correct this step)$/}).count(), 0);
+  await growth.getByRole("button", {name:/Align/}).first().click();
+  await map.getByText("In 2").waitFor();
+  assert.equal(await map.getByText("W1").count(), 0);
+  await growth.getByRole("button", {name:/Understand/}).nth(1).click();
+  await page.getByText(/Audit now included/).first().waitFor();
+  await map.getByRole("button", {name:/Read queue/}).waitFor();
+  assert.deepEqual(await map.locator("s").allTextContents(), ["Audit"]);
+  assert.equal(await map.getByText("W1").count(), 0);
+  assert.equal(await page.getByText(/Answer in chat/i).filter({visible:true}).count(), 0);
+  await page.getByText("Keep shifts accurate.", {exact:true}).waitFor();
+  assert.doesNotMatch(await page.locator("#say").innerText(), /Waiting on you/);
+  await capture("correction");
+  await page.getByText("Scope and decisions").click();
+  await page.getByText(/Who reads history/).first().waitFor();
+  await page.getByText(/How should shift 1 close.*Save/).first().waitFor();
+  await growth.getByRole("button", {name:/Understand/}).first().click();
+  await map.getByRole("button", {name:/Out · Audit/}).waitFor();
+  await growth.getByRole("button", {name:/First words/}).click();
+  await page.getByText("Keep shifts accurate.", {exact:true}).waitFor();
+  assert.equal(await map.count(), 0);
+  assert.deepEqual(errors, []);
+}).catch(error => {console.error(error); process.exitCode=1;});
+""", str(browser), url, str(tmp_path / "status-")], check=True)
+        assert run.store.records() == before
     finally:
         run.close()

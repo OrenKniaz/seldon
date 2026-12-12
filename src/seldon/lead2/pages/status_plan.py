@@ -3,7 +3,8 @@
 from collections import deque
 from datetime import datetime
 
-from seldon.shared import rule_hits
+from seldon.shared import owner_cards, rule_hits
+from seldon.lead2.common.chat import manually_paused
 from seldon.shared.states import LEAD2_BUILT, LEAD2_READY, LEAD2_WALK
 from seldon.lead2.common.delivery_plan import _deliveries, delivery_progress, demonstrations
 from seldon.lead2.store.evidence import promise_status
@@ -12,7 +13,7 @@ from .status_walk import judgment_rows, walk_rows
 
 ACTIVITY = [
     "Your idea",
-    "Asking round {round}",
+    "Planning round {round}",
     "Agreeing the stack",
     "Writing the plan",
     "Review round {review}",
@@ -32,8 +33,19 @@ EVENTS = (
     "lead2_walk",
     "lead2_walk_repair",
     "lead2_alignment",
+    "lead2_plan",
     rule_hits.RECORD,
 )
+
+
+def interruption(store, cursor):
+    if cursor.state == "STOPPED":
+        return "Stopped"
+    if manually_paused(store) or cursor.failure:
+        return "Paused"
+    if cursor.decision and owner_cards.pending(store, cursor.decision):
+        return "Recording reply"
+    return ""
 
 
 def _frame(state, revision, rounds, reviews, gate="", detail=""):
@@ -48,7 +60,7 @@ def _frame(state, revision, rounds, reviews, gate="", detail=""):
         detail = {
             "A": detail or f"Align · round {rounds}",
             "B": "Approve the plan at B",
-            "C": "Try this build and answer in chat",
+            "C": "Try this build",
         }.get(gate, gate)
     return dict(
         stage=stage,
@@ -87,7 +99,7 @@ def _delivery_stems(order, plan, graph):
 
 def _timeline(store, spec, revisions):
     state, gate, revision, rounds, reviews = "NEW", "", 0, 1, 0
-    alignment = plan_ref = None
+    request = alignment = plan_ref = None
     demos = []
     align_phase, align_offer = "understand", None
     history = deque((ref, datetime.fromisoformat(when).timestamp()) for ref, when in revisions)
@@ -105,7 +117,7 @@ def _timeline(store, spec, revisions):
     def frame(detail=""):
         projected = _frame(state, revision, rounds, reviews, gate, detail)
         if alignment:
-            projected["alignment"] = alignment
+            projected.update(request=request, alignment=alignment)
         if projected["stage"] <= 1:
             projected["alignStep"] = align_offer or align_phase
         if plan_ref:
@@ -133,7 +145,8 @@ def _timeline(store, spec, revisions):
     for number, kind, event in records:
         detail = ""
         # A revision written by the answer belongs before the transition it caused.
-        before = finished.get(event.get("cause"), event.get("startedAt", event.get("finishedAt", 0)))
+        cause = event.get("source") if kind == "lead2_plan" else event.get("cause")
+        before = finished.get(cause, event.get("startedAt", event.get("finishedAt", 0)))
         subject = event.get("subject", {}).get("lead2_revision", 0) or 0
         while history and (history[0][1] <= before or history[0][0] <= subject):
             revision, _ = history.popleft()
@@ -148,6 +161,8 @@ def _timeline(store, spec, revisions):
             if event["next"] not in (state, "STOPPED"):
                 align_offer = None
             state = state if event["next"] == "STOPPED" else event["next"]
+            if state == "ALIGN":
+                plan_ref = None
             if state == LEAD2_WALK and event["input"] == LEAD2_READY:
                 repair = False
             if state == LEAD2_READY and event["input"] == "B":
@@ -157,25 +172,25 @@ def _timeline(store, spec, revisions):
                 plan, order, demos = _deliveries(store, store.read(event["cause"]))
                 graph = spec.snapshot(revision).graph
                 stems = _delivery_stems(order, plan, graph)
-                frames.append(
-                    {
-                        **_frame("B", revision, rounds, reviews),
-                        "activity": "Plan approved at B",
-                        "approved": True, "plan": plan_ref, "demos": demos,
-                    }
-                )
+                frames.append({**_frame("B", revision, rounds, reviews), "activity": "Plan approved at B",
+                               "approved": True, "plan": plan_ref, "demos": demos,
+                               "request": request, "alignment": alignment})
         elif kind == "decision_request":
             gate = event["gate"]
             if gate == "A":
                 align_offer = event["subject"].get("alignStage")
+                if alignment := event["subject"].get("alignment"):
+                    request = f"r{number}"
+                    revision = subject
             elif gate == "B":
                 plan_ref = event["subject"]["plan"]
                 ask = event["ask"]
                 demos = demonstrations(store.read(plan_ref), ask["groups"],
                                        {row["group"]: row for row in ask["retained"]})
         elif kind == "lead2_alignment":
-            alignment = f"r{number}"
             align_phase = event.get("phase", align_phase)
+        elif kind == "lead2_plan":
+            plan_ref, demos = f"r{number}", []
         elif kind == "user_words" and not event.get("rejected"):
             gate = ""
         elif kind == "attempt" and event["operation"] == "REVIEW" and not event.get("retryOf"):
@@ -202,7 +217,7 @@ def _timeline(store, spec, revisions):
         if kind == "answer" and state == "L2-STACK" and (choices := event["answer"].get("stack")):
             frames.append(
                 {
-                    **_frame("L2-STACK", revision, rounds, reviews),
+                    **projected,
                     "activity": "Stack recommendations recorded",
                     "detail": " · ".join(choice["decision"] for choice in choices),
                 }

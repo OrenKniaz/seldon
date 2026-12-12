@@ -12,6 +12,7 @@ from time import time
 
 from seldon.shared.store import Store, state_path, encode
 from .status_common import HOME_STAGES
+from .status_plan import interruption
 from .status_summary import HomeSummary, last_activity, summary
 
 PAGE_SIZE = 20
@@ -23,6 +24,9 @@ def status_template(name):
     folder = Path(__file__).parent
     theme = folder.joinpath("status_theme.js").read_text("utf-8")
     template = folder.joinpath(name).read_text("utf-8")
+    if "<!-- story map -->" in template:
+        renderer = folder.parents[1].joinpath("shared/story_map.js").read_text("utf-8")
+        template = template.replace("<!-- story map -->", f"<script>{renderer}</script>")
     shared = folder.joinpath("status_shell.css").read_text("utf-8")
     return template.replace("<!-- theme script -->", f"<script>{theme}</script>").replace("</head>", f"<style>{shared}</style></head>")
 
@@ -31,7 +35,13 @@ def read_summary(project):
     when = last_activity(state_path(project))
     with closing(Store(project, readonly=True)) as store, store.db:
         store.db.execute("BEGIN")
-        return summary(store, when)
+        plan = summary(store, when)
+        cursor = store.cursor()
+        if not cursor.vision and not store.read(cursor.kickoff)["words"].strip().startswith("# "):
+            plan = replace(plan, name="New plan")
+        if cursor.decision and (activity := interruption(store, cursor)):
+            plan = replace(plan, chip=activity, label=HOME_STAGES[plan.stage])
+        return plan
 
 
 def _time(when, now):
@@ -108,12 +118,17 @@ class Home:
     def sidebar(self, current):
         with self.db:
             rows = self.db.execute("""
-                SELECT home.run, folder, summary, earlier FROM home JOIN run ON run.id = home.run
-                ORDER BY activity DESC, home.run DESC LIMIT 5
-            """).fetchall()
-            plans = [(run, self._saved_summary(folder, body) if earlier else
-                      self.refresh(run, folder, HomeSummary(**json.loads(body))))
-                     for run, folder, body, earlier in rows]
+                SELECT home.run, folder, summary FROM home JOIN run ON run.id = home.run
+                WHERE earlier = 0 OR home.run = ?
+                ORDER BY activity DESC, home.run DESC
+            """, (current,)).fetchall()
+            plans = []
+            for run, folder, body in rows:
+                plan = self.refresh(run, folder, HomeSummary(**json.loads(body)))
+                if run == current or not plan.earlier:
+                    plans.append((run, plan))
+                if len(plans) == 5:
+                    break
         links = []
         for run, plan in plans:
             active = ' aria-current="page"' if run == current else ""

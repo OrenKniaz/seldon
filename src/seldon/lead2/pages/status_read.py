@@ -1,13 +1,14 @@
 """C20: assemble the read-only status payload for the Plan, Walk and Proof tabs."""
 
 from seldon.lead2.planning.prompts import idea_sentences
-from seldon.lead2.planning import alignment, dream_map
+from seldon.lead2.planning import align_turn, alignment, dream_map
 from seldon.lead2.common.delivery_plan import delivery_name
 from seldon.shared.owner_card_text import clean
+from seldon.shared.owner_card_views import STAGES, owner_line, passage
 from .status_common import BUILD_STATES, _idea, _name
 from .status_common import HOME_STAGES as HOME_STAGES
 from .status_look import read_look
-from .status_plan import _frame, _rows, _timeline, story_cards
+from .status_plan import _frame, _rows, _timeline, interruption, story_cards
 from .status_proof import read_proof
 from .status_summary import HomeSummary as HomeSummary
 from .status_summary import last_activity as last_activity
@@ -17,13 +18,29 @@ from .timing import time_and_cost
 from seldon.lead2.walk.walk_record import current_walk
 
 
-def _capability_map(current, store):
-    # Retained expansion records supply placement for stories saved before the spec stored it.
-    return {
-        "surfaces": clean(current.get("map", {}).get("surfaces", []), store),
-        "placements": {row["storyId"]: row.get("surface", "").strip()
-                       for row in current.get("ideas", []) if row.get("storyId") and "surface" in row},
-    }
+def _views(store, frames):
+    """One reading per displayed offer, with delivery only on that plan's revisions."""
+    views = {}
+    for frame in frames:
+        request, plan = frame.get("request"), frame.get("plan")
+        if not request:
+            continue
+        key = f"{request}/{plan}/{frame['revision']}" if plan else request
+        frame["view"] = key
+        if key in views:
+            continue
+        view = align_turn.read(store, request, plan=plan, revision=frame["revision"])
+        turn = view["turn"]
+        issues = [dict(id=g["id"], question=g["question"],
+                       assumption=g["options"][0]["label"] if g.get("assumed") else "") for g in turn["issues"]]
+        views[key] = clean({
+            "map": view["mapView"], "stage": STAGES[turn["stage"]], "owner": owner_line(turn["owner"]),
+            "passage": [list(line) for line in passage(turn)], "ambition": turn["ambition"],
+            "focus": [ref for move in turn["moves"] for ref in move["focus"]],
+            "issues": issues, "settled": turn["settled"], "changes": turn["changes"],
+            "quality": turn["quality"], "risks": turn["risks"], "scope": turn["inScope"],
+        }, store)
+    return views
 
 
 def status(store):
@@ -44,18 +61,11 @@ def status(store):
         detail = {"understand": "Confirm the understanding", "expand": "Review expansion ideas",
                   "lock": "Review the vision for lock"}.get(stage, "")
         live = _frame(phase, revision, latest["rounds"], latest["reviews"], decision.get("gate", ""), detail)
-        live.update({key: latest[key] for key in ("alignment", "plan", "demos") if key in latest})
+        live.update({key: latest[key] for key in ("request", "alignment", "plan", "demos") if key in latest})
         if live["stage"] <= 1:
             live["alignStep"] = stage or latest.get("alignStep", "understand")
-    if (
-        cursor.state == "STOPPED"
-        or not decision
-        and (cursor.failure or ((pauses := store.records("lead2_pause")) and pauses[-1][2]["paused"]))
-    ):
-        live.update(
-            activity="Stopped" if cursor.state == "STOPPED" else "Paused",
-            detail=cursor.failure.partition(";")[0] or live["detail"],
-        )
+    if activity := interruption(store, cursor):
+        live.update(activity=activity, detail=cursor.failure.partition(";")[0])
     elif live["stage"] == 4 and not decision and latest["revision"] == revision:
         live = latest
     if live != latest:
@@ -63,7 +73,7 @@ def status(store):
     words = store.read(cursor.kickoff)["words"].strip()
     idea = _idea(store, words, spec.snapshot(revision).graph)
     run = current_walk(store, revision)
-    idea["label"] = _name(store, idea["label"])
+    idea["label"] = _name(store, idea["label"] if words.startswith("# ") else "New plan")
     answer = store.read(cursor.vision)["answer"] if cursor.vision else {}
     idea["line"] = _idea_line(words, answer)
     idea["agreed"] = bool(cursor.A)
@@ -75,32 +85,19 @@ def status(store):
     )
     proof = read_proof(store, spec, revision, run)
     expanded = clean(dream_map.latest(store), store) if "map" not in current else None
+    # Keep the compact current walk for state.json readers. Replay always selects a bound view.
     understanding = None
     if mapped := current.get("map"):
-        answered = set(current.get("answered", []))
-        questions = [{"id": row["id"], "label": row["question"]} for row in current["questions"]
-                     if row["id"] not in answered]
-        questions += [{"id": "gap:" + row["id"], "label": row["label"]} for row in mapped["gaps"]
-                      if "gap:" + row["id"] not in answered]
-        first_use = next((tile["label"] for moment in ("setup", "normal") for tile in mapped["tiles"]
-                          if tile["moment"] == moment), "")
         understanding = clean({
-            "phase": current["phase"], "stage": decision.get("subject", {}).get("alignStage"),
-            "ambition": current.get("ambition", ""),
-            "firstUse": first_use,
+            "stage": decision.get("subject", {}).get("alignStage"),
             "surfaces": dream_map.journeys(mapped),
             "missingWalks": [role["label"] for role in mapped["roles"]
                              if role["id"] in current.get("missingWalks", [])],
-            "inScope": current["inScope"],
             "outOfScope": [row["label"] for row in mapped["outOfScope"]],
-            "settled": alignment.settled(current),
-            "questions": [row["label"] for row in questions],
-            "questionNodes": questions,
-            "ideas": current.get("ideas", []),
+            "settled": alignment.settled(current), "ideas": current.get("ideas", []),
             "thin": current.get("thin", []),
         }, store)
     frame_revisions = {f["revision"] for f in frames}
-    alignment_refs = {f["alignment"] for f in frames if "alignment" in f}
     plan_refs = {f["plan"] for f in frames if "plan" in f}
     agreed = spec.snapshot(spec.pins().get("A", 0)).graph.nodes if revisions else {}
     return {
@@ -112,7 +109,7 @@ def status(store):
         "releaseNotes": proof["notes"] if proof and run else None,
         "proof": proof,
         "understanding": understanding,
-        "capabilityMaps": {ref: _capability_map(store.read(ref), store) for ref in alignment_refs},
+        "views": _views(store, frames),
         "planWork": {ref: [{"id": f"delivery-{i}", "label": delivery_name(row),
                            "demo": row.get("demo") or delivery_name(row), "stories": row["stories"]}
                            for i, row in enumerate(store.read(ref)["build_order"], 1)] for ref in plan_refs},
