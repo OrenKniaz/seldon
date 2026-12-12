@@ -5,7 +5,9 @@ from dataclasses import replace
 from seldon.shared import decisions, desktop
 from seldon.lead2.common import chat
 from . import alignment, brownfield, release_change, review_options
-from seldon.lead2.store.contracts import PRIORITY, normalise_edits
+from seldon.lead2.common.delivery_plan import demonstrations
+from seldon.lead2.common.priorities import overrides
+from seldon.lead2.store.contracts import normalise_edits
 from .planning_edits import _add_words, _finish_plan
 from .planning_look import _approve_look
 from .planning_review import _finish_review
@@ -27,8 +29,11 @@ def _answer(store, spec, user, cursor):
     explicit = picked.get(chat.ROUND, {}).get("optionId") == chat.APPROVE
     review = gate == "Review choices"
     notes = _reply_notes(gate, ask, reply, choices, picked)
-    changes = bool(notes)
-    approve = explicit and not changes
+    split = gate == "B" and picked.get("waves", {}).get("optionId") == "split" and not notes
+    changes = bool(notes) or split
+    needs_choice = (gate == "B" and any(g["id"] == "acceptance" for g in ask["groups"])
+                    and picked.get("acceptance", {}).get("optionId") != "keep")
+    approve = explicit and not changes and not needs_choice
     effect = "approve" if approve or review else "direct"
     with store.transaction():
         expected = spec.snapshot(revision).parent if gate == "scope" else revision
@@ -48,11 +53,13 @@ def _answer(store, spec, user, cursor):
             store.record("lead2_owner", {"preference": words, "reply": raw})
             return
         if not changes and (
-            (gate == "B" or reply.get("partial")) and chat.ROUND not in picked
+            needs_choice or (gate == "B" or reply.get("partial")) and chat.ROUND not in picked
             or review
             and any(group["id"] not in picked for group in ask["groups"])
         ):
             if gate == "B":
+                if needs_choice:
+                    picked.pop(chat.ROUND, None)
                 delta = ask["delta"] if ask["delta"] != "Reviewed spec" else ""
                 ask = {
                     **ask,
@@ -74,15 +81,11 @@ def _answer(store, spec, user, cursor):
             "scripted": store.read(cursor.kickoff)["setup"].get("scriptedUser", False),
             "effect": effect,
         }
+        if split:
+            receipt["splitWaves"] = True
         if approve and gate == "B":
-            receipt["demonstrations"] = [
-                g["id"] for g in ask["groups"] if picked.get(g["id"], {}).get("optionId") == "show"
-            ]
-            receipt["priorities"] = {
-                key.removeprefix("priority-"): selection["optionId"]
-                for key, selection in picked.items()
-                if key.startswith("priority-") and selection["optionId"] in PRIORITY["enum"]
-            }
+            receipt["demonstrations"] = demonstrations(store.read(subject["plan"]), ask["groups"], picked)
+            receipt["priorities"] = overrides(ask, picked)
         approval = store.record("approval", receipt)
         if review:
             if subject.get("options"):
@@ -164,12 +167,12 @@ def _answer(store, spec, user, cursor):
             else:
                 advance(store, "approve", approval, B=approval)
         else:
-            if notes:
+            if notes and gate != "B":
                 _add_words(spec, expected, "\n".join(notes), "Record the owner's reply")
             if gate == "scope" and cursor.requestedChange:
                 _finish_plan(store, expected, approval)
             else:
-                requested = approval if gate == "B" and notes else None
+                requested = approval if gate == "B" and changes else None
                 advance(store, "revise", approval, requestedChange=requested)
 
 
@@ -177,7 +180,8 @@ def _reply_notes(gate, ask, reply, choices, picked):
     written = [reply.get("words")]
     for choice in choices:
         text = choice["text"]
-        written.append(text)
+        if not (gate == "B" and choice["group"] == "priorities" and choice["optionId"] == "change"):
+            written.append(text)
     notes = list(dict.fromkeys(filter(None, written)))
     if gate == "Review choices":
         for group in ask["groups"]:

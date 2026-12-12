@@ -2,7 +2,7 @@
 
 from seldon.shared.store import encode
 from seldon.lead2.store.contracts import NODE_BODIES
-from .delivery_plan import delivery_name
+from .delivery_plan import delivery_name, demonstrations
 from seldon.lead2.store.evidence import promise_status
 from .field_access import access_fields
 from seldon.lead2.store.graph import Delta, review_issues
@@ -92,8 +92,9 @@ def b_summary(graph, plan, groups, picked, *, changes=""):
         if refs := children & results.keys():
             headings = sorted(results.pop(ref)["result"] for ref in refs)
             promises += ["", f"#### {story.split('. ', 1)[0]}", *(f"- {line}" for line in headings)]
-    demos = [f"- Delivery {g['id'].removeprefix('delivery-')}" for g in groups
-             if picked.get(g["id"], {}).get("optionId", g["default"]) == "show"]
+    selected = set(demonstrations(plan, groups, picked))
+    demos = [f"- Delivery {i} · {item.get('demo') or delivery_name(item)}"
+             for i, item in enumerate(order, 1) if f"delivery-{i}" in selected]
     defaults = [f"- {node['decision']} — {node['words']}" for node in graph.nodes.values()
                 if node.get("owner_choice") is False]
     gaps = review_issues(graph)
@@ -120,6 +121,8 @@ def b_summary(graph, plan, groups, picked, *, changes=""):
     return "\n".join(["### Promises", *promises,
                       *(["", "### Evidence required before recommending acceptance",
                          *(f"- {line}" for line in required)] if required else []),
+                      *(["", "### Build order issues", *(f"- {issue}" for issue in plan["delivery_issues"])]
+                        if plan.get("delivery_issues") else []),
                       "", "### Build order",
                       *(f"{i}. {delivery_name(item)}" for i, item in enumerate(order, 1)),
                       *(["", "### Development work", *(f"- {row}" for row in plan["build_work"])]

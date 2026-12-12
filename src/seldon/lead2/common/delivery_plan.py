@@ -10,6 +10,13 @@ def delivery_name(delivery):
     return re.sub(r"^\d+[.)]\s+", "", outcome)
 
 
+def demonstrations(plan, groups, picked):
+    defaults = {g["id"]: g["default"] for g in groups if g["id"].startswith("delivery-")}
+    refs = (f"delivery-{i}" for i in range(1, len(plan["build_order"]) + 1))
+    return [ref for ref in refs
+            if picked.get(ref, {}).get("optionId", defaults.get(ref, "show")) == "show"]
+
+
 def _deliveries(store, approval):
     plan = store.read(approval["subject"]["plan"])
     order = {f"delivery-{i}": delivery_name(item) for i, item in enumerate(plan["build_order"], 1)}

@@ -57,6 +57,8 @@ def offer(store, run, request, item):
                             "citation": clean(citations.get(row["observation"], row["observation"]), store),
                             "uri": f"{FRAME}/{run}/{request}/{quote(row['id'], safe='')}"}
                            for row in frames]
+    if priorities := ask.get("priorities"):
+        value["priorities"] = clean(priorities, store)
     if prices := ask.get("prices"):
         graph = SpecStore(store, readonly=True).snapshot(subject["lead2_revision"]).graph
         order = store.read(subject["plan"])["build_order"]
@@ -100,6 +102,10 @@ def describe(card):
             lines.append(f"- {roles[row['role']]} · {moments[row['moment']]} · {row['label']}")
         lines.extend(f"- Handoff · {row['label']}" for row in mapped["links"])
         lines.extend(f"- {mapped['scopeLabel']} · {row['label']}" for row in mapped["outOfScope"])
+    if priorities := card.get("priorities"):
+        lines += ["Story | Priority | Reason", "--- | --- | ---",
+                  *(f"{row['story']} ({row['id']}) | {row['priority'].capitalize()} | {row['reason']}"
+                    for row in priorities)]
     for price in card.get("prices", []):
         lines.append(f"- {price['title']} · {'Estimate · ' if price['estimated'] else ''}{price['text']}")
     return "\n".join(filter(None, lines))

@@ -307,7 +307,7 @@ def resume_run(run: str, cards=False):
     pause(run)
     value = available(run)
     waiting = value["waitingFor"]
-    if waiting and not alignment.legacy_offer(waiting):
+    if waiting and not (alignment.legacy_offer(waiting) or chat.legacy_b(waiting)):
         response = read_answer(side(run) / "answer.json")
         with opened(run) as store:
             if not (cards and owner_cards.pending(store, waiting["request"])) and (

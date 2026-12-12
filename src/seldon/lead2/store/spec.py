@@ -173,8 +173,9 @@ class SpecStore:
             if gate == "B":
                 nodes = snapshot.graph.nodes
                 priorities = self._store.read(approval).get("priorities", {})
-                edits = [dict(op="amend", id=ref, node={**nodes[ref], "priority": priority})
-                         for ref, priority in priorities.items() if nodes[ref].get("priority", "must") != priority]
+                edits = [dict(op="amend", id=ref, node={**nodes[ref], "priority": priority, "planner_priority": pick})
+                         for ref, priority in priorities.items()
+                         if (pick := nodes[ref].get("priority", "must")) != priority]
                 if edits:
                     revision = self.apply(dict(revision=revision, reason="Record the owner's story priorities",
                                                edits=edits, mode="substantive"), author="owner").revision

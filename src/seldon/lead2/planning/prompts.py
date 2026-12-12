@@ -18,7 +18,12 @@ QUESTIONS = array(obj(**QUESTION_FIELDS))
 MOCKUPS = array(obj(id=TEXT, label=TEXT, means=TEXT, css=TEXT))
 SCREENS = array(obj(id=TEXT, stories=REFS, html=TITLE))
 PICK = obj(id={"type": "string"}, reason={"type": "string"})
-DELIVERY = array(obj(outcome=TEXT, stories=REFS))
+DELIVERY = array(obj(outcome=TEXT, stories=REFS, after=REFS, access=REFS, demo=TITLE))
+WAVES = """Name build stages at meaningful handoffs and changes in real access (equipment, services, people).
+For each stage, give its outcome, the story refs delivered, any access IDs it needs, and one observable demo.
+In after, give prerequisite story refs or access IDs from earlier stages. An access setup stage can deliver
+no stories directly. Use [] for no stories, prerequisites or access.
+For micro and small, give one delivery. If a larger product has no meaningful boundary, give one delivery."""
 ACCESS = array(obj(id=TITLE, need=TEXT, supplier=TITLE, stand_in=TITLE, deferred=YES_NO))
 STACK = obj(stack=SPEC_EDITS["design"], questions=QUESTIONS)
 LINKS = "\n".join(f"{kind} → {', '.join(sorted(b for a, b in LINEAGE | CONTEXT if a == kind))}"
@@ -33,8 +38,8 @@ Offer alternatives only when the answer changes the build. Incorporate the lates
     "LEAD2-SPEC": """Use the fewest stories covering the owner's words; keep connected jobs and recovery together.
 Use Development work as build constraints and sequencing. Write stories for the resulting product behavior.
 Give a core_job why then boolean for each story. Saving bakery orders is core; icons are nice, search is should.
-For core use nice_why "" and nice false. Give a named delivery with story refs. Split only independently useful
-outcomes, and include every story exactly once, e.g. {"outcome":"Run the bakery order list","stories":["save"]}.
+For core use nice_why "" and nice false. Keep the reason for the chosen priority to one line.
+""" + WAVES + """
 For a visual product, draw one key screen for every confirmed Product surface ID (main if no map).
 Choose what each screen shows from its placed stories. Return screens with the surface id, the story refs
 it serves, and a populated HTML fragment. Use representative records, controls, charts or other views the
@@ -89,17 +94,22 @@ Report changed access rows only, or [] to keep them."""
 
 def question(kind, words, current, *, nodes, references, qualification=None, owner_cards=False,
              align_phase="understand", **facts):
-    if qualification:
+    if "Split into waves" in facts:
+        fields = dict(build_order=DELIVERY)
+        prompt = WAVES + "\nThe owner chose to split the displayed plan. Return its stage boundaries."
+    elif qualification:
         fields = dict(amendments=array(obj(ref=TEXT, result=TEXT, not_met_if=TEXT)),
                       assumptions=array(obj(ref=TEXT, decision=TEXT)), retire=REFS, owner_answer=TITLE,
-                      access=ACCESS)
-        prompt = ("Use shown refs for promises and assumptions changed by the B condition. Put the change "
+                      access=ACCESS, build_order=DELIVERY)
+        prompt = (WAVES + "\nFor a request about sequence, splitting or demonstrations, return the revised "
+                  "build_order for the existing stories. Keep amendments, assumptions, retire and access empty. "
+                  "When the order is unchanged return build_order []. Propose separate acceptance changes only "
+                  "if explicitly requested. Use shown refs for changed promises and assumptions. Put the change "
                   "in their result and failure condition or revised decision. For an explicit removal, give its "
                   "ref in retire and cite the Owner answer ID. Keep unrelated clauses verbatim. "
                   "If the reply changes field access, update only those shown access IDs, naming "
                   "the prerequisites of any setup the owner elects now.")
-        facts = {"B condition": qualification, "Owner answer ID": facts.get("Owner answer ID"),
-                 "Proposed access needs": facts.get("Proposed access needs")}
+        facts["B condition"] = qualification
     elif "Release change" in facts:
         fields = {**SPEC_EDITS, "owner_answer": TITLE}
         prompt = ("Propose the smallest spec edit that delivers the owner's change against this release. "

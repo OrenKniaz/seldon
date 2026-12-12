@@ -217,6 +217,12 @@ h1{font:400 34px/1.1 Georgia,serif;margin:4px 0 2px;letter-spacing:-.3px;overflo
 .proof-chain{display:flex;flex-wrap:wrap;align-items:baseline;gap:5px 9px;padding:8px 0;border-top:1px solid var(--line)}
 .proof-chain .finding{color:var(--red)}.proof-chain .fixed{color:var(--green)}
 .proof-v .tchip,.proof-tests .tchip{max-width:100%;white-space:normal;text-align:left;overflow-wrap:anywhere;margin:2px}
+.priority-table{max-height:25rem;overflow:auto}
+.priority-table table{border-collapse:collapse;width:100%;table-layout:fixed;font-size:12px}
+.priority-table th,.priority-table td{text-align:left;vertical-align:top;padding:6px;overflow-wrap:anywhere}
+.priority-table thead{position:sticky;top:0;background:var(--paper)}
+.priority-table th:nth-child(2),.priority-table td:nth-child(2){width:5rem}
+.priority-table small{display:block;color:var(--muted)}
 .proof-tests table{width:100%;table-layout:fixed;border-collapse:collapse;font-size:12px}
 .proof-tests th,.proof-tests td{padding:8px;text-align:left;border-bottom:1px solid var(--line);vertical-align:top;overflow-wrap:anywhere}
 .proof-tests summary{cursor:pointer}.proof-history{margin-top:12px}.proof-history p{margin:7px 0}
@@ -325,6 +331,13 @@ body[data-view=walk] .panels{display:flex;flex-direction:column}
     <div class="dream-scroll"></div><p class="dream-shelf"></p></details>
   <section class="panel" id="understanding" hidden><h2></h2><div class="understanding-summary"></div>
     <details><summary>Read the full understanding</summary><div class="understanding-full"></div></details></section>
+  <details class="panel" id="wavePlan" hidden><summary>Build waves</summary><ol></ol></details>
+  <details class="panel" id="priorities" hidden><summary>Story priorities</summary>
+    <div class="priority-table"><table aria-label="Story priorities">
+      <thead><tr><th scope="col">Story</th><th scope="col">Priority</th><th scope="col">Planner reason</th></tr></thead>
+      <tbody></tbody>
+    </table></div>
+  </details>
   <div id="body"></div>
 </section>
 <div class="rcol" id="rcol">
@@ -1155,6 +1168,17 @@ function render() {
   showProof();
   if (proofView) return;
   showUnderstanding(i);
+  const waves = $("#wavePlan"), priorities = $("#priorities");
+  waves.hidden = !m.work.length;
+  waves.querySelector("ol").innerHTML = m.work.map(item =>
+    `<li><strong>${esc(item.label)}</strong>${frame.demos?.includes(item.id)
+      ? `<div>Demo · ${esc(item.demo)}</div>` : ""}</li>`).join("");
+  priorities.hidden = !m.work.length || !m.stories.size;
+  priorities.querySelector("summary").textContent = `Story priorities (${m.stories.size})`;
+  priorities.querySelector("tbody").innerHTML = [...m.stories.values()].map(story =>
+    `<tr><th scope="row">${esc(story.label)}</th><td>${esc(cap(prio(story.priority)))}
+    ${story.plannerPriority ? `<small>Planner · ${esc(cap(story.plannerPriority))}</small>` : ""}</td>
+    <td>${esc(story.priorityReason || "—")}</td></tr>`).join("");
   const dream = $("#dreamMapPanel");
   dream.hidden = !data.dreamMap;
   if (data.dreamMap) {

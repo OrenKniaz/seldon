@@ -112,7 +112,10 @@ def step(store, spec, provider, user):
     }
     facts = {"Approved spec": {"outcomes": nodes, "links": [
         (left, right) for left, right in graph.links if left in nodes and right in nodes]}}
-    if cursor.leadPlan and (build_work := store.read(cursor.leadPlan).get("build_work")):
+    plan = store.read(store.read(cursor.B)["subject"]["plan"])
+    if len(plan["build_order"]) > 1:
+        facts["Approved waves and demonstrations"] = plan["build_order"]
+    if build_work := plan.get("build_work"):
         facts["Development work"] = build_work
     if repairs:
         facts["Repair records"] = findings

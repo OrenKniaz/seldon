@@ -38,7 +38,7 @@ for kind, contract in zip(NODE_BODIES, NODE["anyOf"], strict=True):
     if kind in TITLED:
         contract["properties"][TITLED[kind]] = TITLE
     if kind == "story":
-        contract["properties"].update(priority=PRIORITY, surface=TITLE)
+        contract["properties"].update(priority=PRIORITY, planner_priority=PRIORITY, priority_reason=TITLE, surface=TITLE)
     if kind == "design":
         contract["properties"]["owner_choice"] = YES_NO
 
@@ -113,6 +113,11 @@ def typed_reply(body, schema):
                 {"id": "", "stand_in": "", **row} if isinstance(row, dict) else row
                 for row in answer["access"]
             ]
+        if isinstance(answer.get("build_order"), list):
+            answer["build_order"] = [
+                {"after": [], "access": [], "demo": "", **row} if isinstance(row, dict) else row
+                for row in answer["build_order"]
+            ]
         for key in ("story", "option_story"):
             if (isinstance(answer.get(key), list)
                     and "surface" in fields.get(key, {}).get("items", {}).get("properties", {})):
@@ -170,6 +175,11 @@ def normalise_edits(graph, answer, references, *, prefix=""):
                     node["surface"] = graph.nodes[ref]["surface"]
                 if "core_job" in row:
                     node["priority"] = "must" if row["core_job"] else "nice" if row["nice"] else "should"
+                    reason = row["nice_why"] if node["priority"] == "nice" else row["core_job_why"]
+                    node["priority_reason"] = " ".join(reason.split())
+                else:
+                    node.update({k: v for k, v in graph.nodes.get(ref, {}).items()
+                                 if k in {"priority_reason", "planner_priority"}})
             if (key := TITLED.get(kind)) and (value := row.get(key, "").strip() or graph.nodes.get(ref, {}).get(key)):
                 node[key] = value
             edits.append(dict(op="amend", id=ref, node=node) if ref in kinds else

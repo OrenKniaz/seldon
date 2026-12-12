@@ -4,7 +4,6 @@ import json
 import os
 import shlex
 import sys
-from collections import Counter
 from pathlib import Path
 
 from seldon.shared.answers import Mismatch
@@ -25,6 +24,14 @@ def check_context(spec, snapshot, references, owner_answer, align):
                 owner_answer=owner_answer, surfaces=sorted(dream_map.surface_ids(align.get("map", {}))),
                 align=dict(ideas=[{"id": row["id"], "status": row["status"]} for row in align.get("ideas", [])],
                            newDirection=bool(align.get("newDirection")), newChoices=bool(align.get("newChoices"))))
+
+
+def resolve(rows, references):
+    def ids(labels):
+        keys = (label.strip().lstrip("$") for label in labels)
+        return list(dict.fromkeys(references.get(key, key) for key in keys))
+
+    return [{**row, "stories": ids(row["stories"]), "after": ids(row.get("after", ()))} for row in rows]
 
 
 def validate(answer, snapshot, apply=None):
@@ -67,8 +74,8 @@ def validate(answer, snapshot, apply=None):
         if node.get("kind") != "person" or not node.get("name"):
             errors.append("Use the named owner's person ID, or leave owner_person empty.")
     groups = review_options.offer(graph, answer, references, errors) if "findings" in answer else []
-    order, issues = delivery_plan(answer["build_order"], graph, references) if answer.get("build_order") else ([], [])
-    return references, groups, order, issues, errors + issues
+    order = resolve(answer.get("build_order", ()), references)
+    return references, groups, order, errors
 
 
 def people_merges(graph, answer, references):
@@ -93,18 +100,6 @@ def people_merges(graph, answer, references):
         else:
             merges[source] = target
     return merges, errors
-
-
-def delivery_plan(rows, graph, references):
-    stories = {ref: node["story"] for ref, node in graph.nodes.items() if node["kind"] == "story"}
-    order = [dict(outcome=row["outcome"], stories=[references.get(label.lstrip("$"), label)
-                  for label in row.get("stories", ())]) for row in rows]
-    assigned = Counter(ref for row in order for ref in row["stories"])
-    issues = [f"{ref!r}: use an exact story ref once." for ref, n in assigned.items() if ref not in stories or n != 1]
-    issues += [f"Delivery {row['outcome']!r} needs its story refs." for row in order if not row["stories"]]
-    if missing := stories.keys() - assigned:
-        issues.append("Include these stories once in build_order: " + "; ".join(stories[ref] for ref in sorted(missing)))
-    return ([dict(outcome="Complete product", stories=list(stories))] if issues else order), issues
 
 
 def check(draft, question):

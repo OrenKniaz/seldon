@@ -5,6 +5,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from seldon.lead2.common import chat
+from seldon.lead2.common.priorities import overrides
 from seldon.lead2.store import SpecStore
 
 from . import decisions, desktop
@@ -81,6 +82,8 @@ def normalise(store, item, payload):
     selections = payload["selections"]
     picked = decisions.picked_options(ask["groups"], selections,
                                       drop_unknown=bool(item["subject"].get("alignStage")))
+    if gate == "B":
+        overrides(ask, picked)
     words = payload.get("words")
     if gate == "A" and "map" in ask:
         groups = {group["id"]: group for group in ask["groups"]}

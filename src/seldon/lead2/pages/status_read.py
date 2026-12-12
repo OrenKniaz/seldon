@@ -44,7 +44,7 @@ def status(store):
         detail = {"understand": "Confirm the understanding", "expand": "Review expansion ideas",
                   "lock": "Review the vision for lock"}.get(stage, "")
         live = _frame(phase, revision, latest["rounds"], latest["reviews"], decision.get("gate", ""), detail)
-        live.update({key: latest[key] for key in ("alignment", "plan") if key in latest})
+        live.update({key: latest[key] for key in ("alignment", "plan", "demos") if key in latest})
         if live["stage"] <= 1:
             live["alignStep"] = stage or latest.get("alignStep", "understand")
     if (
@@ -113,7 +113,8 @@ def status(store):
         "proof": proof,
         "understanding": understanding,
         "capabilityMaps": {ref: _capability_map(store.read(ref), store) for ref in alignment_refs},
-        "planWork": {ref: [{"id": f"delivery-{i}", "label": delivery_name(row), "stories": row["stories"]}
+        "planWork": {ref: [{"id": f"delivery-{i}", "label": delivery_name(row),
+                           "demo": row.get("demo") or delivery_name(row), "stories": row["stories"]}
                            for i, row in enumerate(store.read(ref)["build_order"], 1)] for ref in plan_refs},
         "stories": {ref: [{**story, "agreed": story["id"] in agreed}
                           for story in story_cards(spec.snapshot(ref).graph)] for ref in frame_revisions},

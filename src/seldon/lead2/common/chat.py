@@ -13,8 +13,10 @@ from seldon.shared.states import LEAD2_MODE as MODE
 from seldon.shared.states import LEAD2_READY as READY
 from seldon.shared.states import LEAD2_WALK as WALK
 from seldon.lead2.store import SpecStore
+from .priorities import overrides
 from .views import render_person
 
+QUESTION_GROUP_LIMIT = 4
 ROUND = "round"
 SIZE = "size"
 APPROVE = "approve"
@@ -22,6 +24,10 @@ REVISE = "revise"
 CHANGE = "change"
 RELAY = ("Show the proposal and options. Relay exact choices and words with a fresh replyId reused on retry. "
          "Relay approval as Approve, with the exact condition if qualified.")
+
+
+def legacy_b(item):
+    return item["gate"] == "B" and "priorities" not in item["ask"]
 
 
 def visible_groups(groups):
@@ -105,11 +111,14 @@ def state(store, cursor, run, active, submitted=False, full_spec=False):
                 waiting["recordedProposal"] = ask["proposal"]
                 waiting["ask"]["proposal"] = release_proposal(store, walk, notes)
         more = (" Use state with full_spec=true for the full spec." if item["gate"] in {"scope", "B"} else "")
+        if ask.get("priorities"):
+            more += " Show the story priority table with its IDs, picks and reasons."
         if not active and not manually_paused(store):
             result["status"] = "WAITING"
         from seldon.lead2.planning.alignment import legacy_offer
 
-        result["next"] = ("Use resume to refresh this earlier alignment offer." if legacy_offer(item) else
+        result["next"] = ("Use resume to refresh the earlier plan at B." if legacy_b(item) else
+                          "Use resume to refresh this earlier alignment offer." if legacy_offer(item) else
                           f"{RELAY} Use answer with request {cursor.decision}.{more}")
     else:
         if active:
@@ -203,6 +212,11 @@ def answer(request, words, reply_id, selections, refusal):
             **({"selections": selections} if selections else {})}
 
 
+def group_page(groups):
+    slots = QUESTION_GROUP_LIMIT - 1  # Leave one slot for the round action.
+    return groups[:slots], groups[slots:]
+
+
 def group(ref, question, options):
     return {"id": ref, "question": question, "options": options, "default": options[0]["id"]}
 
@@ -266,6 +280,8 @@ def read_reply(store, user, ref, item):
         if reply.get("selections"):
             picked = decisions.picked_options(ask["groups"], reply["selections"],
                                               drop_unknown=bool(item["subject"].get("alignStage")))
+            if item["gate"] == "B":
+                overrides(ask, picked)
             if not picked:
                 if not words:
                     store.record("user_words", {**reply, "words": "", "origin": item["origin"],

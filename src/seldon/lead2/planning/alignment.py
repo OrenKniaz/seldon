@@ -203,7 +203,8 @@ def _request(store, revision, current, stage, summary, *, ask_size=False, remain
     order = (remaining if remaining is not None else
              list(dict.fromkeys([*current.get("carry", []), *groups])))
     ordered = [groups[key] for key in order if key in groups]
-    visible, deferred = ordered[:3], [group["id"] for group in ordered[3:]]
+    visible, overflow = chat.group_page(ordered)
+    deferred = [group["id"] for group in overflow]
     if deferred:
         options = ((NEXT_CHOICES, "See the next choices", "Carry the rest to the next card."), *options)
     if any(group["id"].startswith("idea:") for group in visible):

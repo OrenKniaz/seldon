@@ -2,50 +2,70 @@
 
 from dataclasses import replace
 
-from .planner_check import delivery_plan
+from .waves import delivery_plan
 from seldon.lead2.common import chat
-from seldon.lead2.store.contracts import PRIORITY
-from seldon.lead2.common.views import b_changes, b_summary, delivery_name
+from seldon.lead2.common.priorities import priority_rows
+from seldon.lead2.common.views import b_changes, b_summary, changed_promises
 
 
-def _offer_b(store, spec, cursor, provider):
-    snapshot = spec.snapshot()
-    plan_ref = cursor.leadPlan
-    plan = store.read(plan_ref)
-    active = [
-        dict(row, stories=stories)
-        for row in plan["build_order"]
-        if (stories := [ref for ref in row["stories"] if ref in snapshot.graph.nodes])
-    ]
-    order, issues = delivery_plan(active, snapshot.graph, {})
-    original = plan
-    if issues or order != plan["build_order"]:
-        plan = {**plan, "build_order": order, "delivery_issues": issues}
+def _recover(store, spec, cursor, plan):
+    """Follow the last reviewed B lineage back through a legacy collapse."""
+    history = [row for ref, _, row in store.records("lead2_plan") if int(ref[1:]) > int(cursor.A[1:])]
+    for i in range(len(history) - 1, 0, -1):
+        current, previous = history[i], history[i - 1]
+        if current["build_order"] != plan["build_order"]:
+            break
+        if current.get("delivery_issues") and len(previous["build_order"]) > 1:
+            plan = {**plan, "build_order": previous["build_order"], "delivery_issues": []}
+            break
+    first = next((item["subject"] for _, _, item in store.records("decision_request")
+                  if item["gate"] == "B" and item["subject"].get("review") == cursor.review), None)
+    if first:
+        before = spec.snapshot(first["lead2_revision"])
+        if list(changed_promises(before.graph, spec.snapshot().graph)):
+            plan = {**plan, "acceptance_base": before.revision}
+    return plan
+
+
+def _offer_b(store, spec, cursor, provider, *, refresh=False):
     from . import required_proof
 
+    snapshot = spec.snapshot()
+    plan_ref = cursor.leadPlan
+    original = store.read(plan_ref)
+    compact = store.read(cursor.A)["size"] in {"micro", "small"}
+    plan = _recover(store, spec, cursor, original) if refresh else original
+    plan = delivery_plan(store, provider, plan, snapshot.graph, compact)
     plan = required_proof.add_to_plan(store, provider, snapshot, plan)
-    if plan != original:
-        plan_ref = store.record("lead2_plan", plan)
-        store.cursor(replace(cursor, leadPlan=plan_ref))
-    skip, show = chat.options(
-        ("skip", "Skip demonstration", "Keep this in the build order."),
-        ("show", "Show me this working", "Demonstrate this delivery."),
-    )
-    groups = [
-        chat.group(f"delivery-{i}", f"Demonstrate this delivery? {delivery_name(delivery)}", [skip, show])
-        for i, delivery in enumerate(plan["build_order"], 1)
-    ]
-    for ref, node in snapshot.graph.nodes.items():
-        if node["kind"] == "story":
-            current = node.get("priority", "must")
-            tags = [current, *(p for p in PRIORITY["enum"] if p != current)]
-            groups.append(
-                chat.group(
-                    f"priority-{ref}",
-                    node.get("title") or node["story"],
-                    chat.options(*((p, p.capitalize(), "") for p in tags)),
-                )
-            )
+    order = plan["build_order"]
+    priorities = priority_rows(snapshot.graph)
+    groups = []
+    if base := plan.get("acceptance_base"):
+        keep, revise = chat.options(
+            ("keep", "Keep the displayed changes", "Confirm the earlier acceptance edits separately."),
+            ("revise", "Change acceptance", "Describe what should count as working."),
+        )
+        groups.append(chat.group("acceptance", "Earlier acceptance changes need your decision",
+                                 [keep, {**revise, "note": True}]))
+    if len(order) == 1:
+        skip, show = chat.options(
+            ("skip", "Skip demonstration", "Keep this in the build order."),
+            ("show", "Show me this working", "Demonstrate this delivery."),
+        )
+        if compact or not base:
+            groups.append(chat.group("delivery-1", "Demonstrate this wave?",
+                                     [show, skip] if order[0].get("demo") else [skip, show]))
+        if not compact:
+            groups.append(chat.group("waves", "How should we stage the work?", chat.options(
+                ("split", "Split into waves", "Ask the planner for working stages and their demos."),
+                ("single", "Keep a single wave", "Approve the build order shown."))))
+    if priorities:
+        accept, change = chat.options(
+            ("accept", "Accept priorities as shown", "Use the planner's picks."),
+            ("change", "Change some", 'Relay only overrides as story IDs and priorities, e.g. {"s1":"should"}.'),
+        )
+        groups.append(chat.group("priorities", "Story priorities", [accept, {**change, "note": True}]))
+    groups, _ = chat.group_page(groups)
     offers = reversed(store.records("decision_request"))
     prior = next((r["subject"] for _, _, r in offers if r["gate"] == "B"), None)
     changes = (
@@ -53,16 +73,25 @@ def _offer_b(store, spec, cursor, provider):
         if prior
         else ""
     )
+    if base:
+        changes = "\n".join([changes, "### Earlier acceptance changes — decide separately",
+                             *changed_promises(spec.snapshot(base).graph, snapshot.graph, detailed=True)])
     note = next((row["reason"] for _, _, row in reversed(store.records("lead2_planning_note"))
                  if row["review"] == cursor.review), "")
-    chat.request(
-        store,
-        "B",
-        snapshot.revision,
-        [*groups, chat.gate_group("B")],
-        proposal=b_summary(snapshot.graph, plan, groups, {}, changes=changes),
-        summary=changes or note or "Reviewed spec",
-        plan=plan_ref,
-        review=cursor.review,
-        details={"prices": plan["prices"]} if plan.get("prices") else None,
-    )
+    retained = []
+    if refresh:
+        old = store.read(cursor.decision)["ask"]
+        retained = [row for row in old["retained"] if row["group"].startswith("priority-")]
+    with store.transaction():
+        if store.cursor() != cursor or spec.snapshot().revision != snapshot.revision:
+            return
+        if plan != original:
+            plan_ref = store.record("lead2_plan", plan)
+        store.cursor(replace(cursor, leadPlan=plan_ref, decision=None, failure=""))
+        chat.request(
+            store, "B", snapshot.revision, [*groups, chat.gate_group("B")],
+            proposal=b_summary(snapshot.graph, plan, groups, {}, changes=changes),
+            summary=changes or note or "Reviewed spec", plan=plan_ref, review=cursor.review,
+            details={"priorities": priorities, "retained": retained,
+                     **({"prices": plan["prices"]} if plan.get("prices") else {})},
+        )

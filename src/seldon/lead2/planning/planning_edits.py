@@ -3,7 +3,6 @@
 from dataclasses import replace
 
 from seldon.shared import inference
-from seldon.shared.answers import Mismatch
 from . import alignment
 from .planner_check import validate
 from seldon.lead2.common import chat
@@ -48,18 +47,25 @@ def _propose(store, spec, snapshot, answer_ref, answer, size, context, look, ali
         return
     reviewing = cursor.state == "L2-REVIEW" and not cursor.requestedChange
 
+    proposed = snapshot
+
     def apply(edits, owner_answer):
+        nonlocal proposed
         batch = {
             "revision": snapshot.revision,
             "reason": answer["reason"].strip() or "Plan the product",
-            "mode": "substantive",
+            "mode": "scope-proposal" if "amendments" in answer else "substantive",
             "edits": edits,
         }
+        if "amendments" in answer:
+            reply = store.read(store.read(cursor.requestedChange)["userWords"])
+            batch["edits"] = [*edits, dict(op="add", name=None, node=dict(kind="dream", words=reply["words"]))]
         result = spec.apply(batch, author="reviewer" if reviewing else "planner", owner_answer=owner_answer)
-        return spec.snapshot(result.revision).graph, result.names
+        proposed = spec.snapshot(result.revision)
+        return proposed.graph, result.names
 
-    references, groups, order, issues, errors = validate(answer, context, apply)
-    updated = spec.snapshot()
+    references, groups, order, errors = validate(answer, context, apply)
+    updated = proposed
     if cursor.state == "ALIGN":
         owner = references.get(answer.get("owner_person", "").strip().lstrip("$"))
         if updated.graph.nodes.get(owner, {}).get("kind") == "person":
@@ -73,23 +79,27 @@ def _propose(store, spec, snapshot, answer_ref, answer, size, context, look, ali
         "build_order": previous.get("build_order", []),
         "access": merge_access(previous, answer.get("access", [])),
     }
+    if previous.get("required_proof_revision") == updated.revision:
+        plan.update((key, value) for key, value in previous.items() if key.startswith("required_proof"))
+    if "acceptance_base" in previous:
+        plan["acceptance_base"] = previous["acceptance_base"]
     if align.get("build_work") or "build_work" in previous:
         plan["build_work"] = align.get("build_work", [])
     if order:
-        plan.update(build_order=order, delivery_issues=issues)
+        plan["build_order"] = order
+    elif not plan_ref:
+        stories = [ref for ref, node in updated.graph.nodes.items() if node["kind"] == "story"]
+        plan["build_order"] = [dict(outcome="Complete product", stories=stories)]
     plan.update(for_plan(previous, answer, references, updated.graph))
     screens = (prepare_screens(store, answer_ref, answer, align, updated.graph, references)
                if cursor.state == "L2-SPEC" and not cursor.requestedChange else [])
     inference.correct(store, answer_ref, answer, errors)
     if plan["build_order"] and any(value != previous.get(key) for key, value in plan.items()):
         plan_ref = store.record("lead2_plan", {**plan, "source": answer_ref})
-    if not plan_ref and cursor.state == "L2-SPEC" and not cursor.requestedChange:
-        raise Mismatch("build_order", "Give the plan a delivery and link the approved stories to it.")
     store.cursor(replace(cursor, leadPlan=plan_ref, failure=""))
     if not updated.accepted:
-        pending = (
-            {"review": answer_ref, "review_groups": groups} if reviewing else {"plan_answer": answer_ref, "mock_screens": screens}
-        )
+        pending = ({"review": answer_ref, "review_groups": groups} if reviewing else
+                   {"plan_answer": answer_ref, "mock_screens": screens})
         chat.request(
             store,
             "scope",

@@ -717,7 +717,7 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
     other = ("A volunteer can also hand off to the next shift while a coat is still out. "
              "I'll check the physical label printer later.")
     calls = []
-    delivery = "Complete product" if loose_answer else "Check in and recover a coat"
+    delivery = "Check in and recover a coat"
     card_case = not loose_answer and review_reply == "button"
     build_order = [delivery]
     demos = ["delivery-1"]
@@ -841,7 +841,6 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
             assert "Use a separate list" not in proposal
             if condition := facts.get("B condition"):
                 assert condition == qualification
-                assert "build_order" not in q["schema"]["properties"]["answer"]["properties"]
                 export = next(line.split("]")[0][1:] for line in proposal.splitlines()
                               if "An export lists each outstanding claim" in line)
                 patch = dict(ref=export,
@@ -1200,6 +1199,11 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
             original_graph = spec.snapshot().graph
             original = reply("condition", ("round", "approve", {}), words=qualification)
             assert run.step() == "L2-SPEC" and "B" not in spec.pins()
+            assert run.step() == "L2-SPEC"
+            scope = frontdoor.state(product)["waitingFor"]
+            assert scope["gate"] == "scope" and "The CSV omits any correction reason" in scope["ask"]["proposal"]
+            assert spec.snapshot().graph == original_graph
+            reply("confirm acceptance", ("round", "approve", {}))
             assert run.step() == "B" and run.step() == "B"
             revised = frontdoor.state(product)["waitingFor"]
             assert revised["request"] != original["request"]
@@ -1229,8 +1233,10 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
         assert delivery in b["ask"]["proposal"]
         assert run.step() == "B"
         assert "B" not in spec.pins()
-        story = next(key for key in groups if key.startswith("priority-"))
-        assert groups[story]["default"] == "must"
+        priority = b["ask"]["priorities"][0]
+        story = priority["id"]
+        override = json.dumps({story: "should"})
+        assert priority["priority"] == "must" and groups["priorities"]["default"] == "accept"
         if card_case:
             from seldon.shared import owner_cards
 
@@ -1255,7 +1261,7 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
             assert [[o["id"] for o in g["options"]] for g in shown["groups"]] == [
                 [o["id"] for o in g["options"]] for g in waiting["ask"]["groups"]]
             args = dict(run=shown["run"], request=shown["request"], replyId="spec lock", selections=[
-                {"groupId": "round", "optionId": "approve"}, {"groupId": story, "optionId": "should"}])
+                {"groupId": "round", "optionId": "approve"}, {"groupId": "priorities", "optionId": "change", "text": override}])
             submitted = call("answer", **args)
             assert submitted["status"] == "submitted"
             assert call("answer", **args) == submitted
@@ -1264,7 +1270,7 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
             assert competing["id"] == submitted["id"] and competing["status"] == "occupied"
             run.user = lambda request: owner_cards.deliver(run.store, request)
         else:
-            waiting = reply("spec lock", ("round", "approve", {}), (story, "should", {}))
+            waiting = reply("spec lock", ("round", "approve", {}), ("priorities", "change", {"text": override}))
         assert expected_result in waiting["ask"]["proposal"]
         assert waiting["ask"]["retained"][0]["label"] == "Show me this working"
         assert "### Demonstrations\n- Delivery 1" in waiting["ask"]["proposal"]
@@ -1285,9 +1291,9 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
         assert receipt["demonstrations"] == demos
         assert receipt["scripted"] is True and receipt["request"] == waiting["request"]
         assert spec.pins()["B"] > b["subject"]["lead2_revision"] > spec.pins()["A"]
-        assert spec.snapshot(spec.pins()["B"]).graph.nodes[story.removeprefix("priority-")]["priority"] == "should"
+        assert spec.snapshot(spec.pins()["B"]).graph.nodes[story]["priority"] == "should"
         assert run.store.read(receipt["userWords"])["selections"] == [
-            {"groupId": "round", "optionId": "approve"}, {"groupId": story, "optionId": "should"}]
+            {"groupId": "round", "optionId": "approve"}, {"groupId": "priorities", "optionId": "change", "text": override}]
         status = frontdoor.state(product)
         assert status["status"] == "PAUSED"
         assert status["build"]["stage"] == "building"
@@ -1309,13 +1315,341 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer, r
             expected_calls += ([] if review_reply == "limit" else ["REVIEW"]) + ["LEAD2-SPEC"]
         if review_reply == "other":
             expected_calls.append("LEAD2-SPEC")
-        if loose_answer:
-            assert any("unknown-story" in reason for _, _, row in run.store.records("lead2_correction")
-                       for reason in row["remaining"])
         assert not any("editable design ID" in reason for _, _, row in run.store.records("lead2_correction")
                        for reason in row["remaining"])
         assert calls == ["LEAD2-ALIGN"] * 4 + ["LEAD2-STACK"] * (2 if loose_answer else 0) + [
             "LEAD2-SPEC", "LEAD2-SPEC", *expected_calls]  # The second picks the look for her.
+    finally:
+        run.close()
+
+
+@pytest.mark.fast
+@pytest.mark.parametrize("case", ["staged", "micro", "no-boundaries"])
+def test_fresh_lead_b23_wave_and_priority_journey(tmp_path, case):
+    """Existing stage dependencies, default demos and exceptions survive B and reach the status page."""
+    from seldon.lead2.pages.status_home import status_template
+    from seldon.lead2.pages.status_read import status
+    from seldon.lead2.store import SpecStore
+    from seldon.shared import frontdoor, owner_card_views
+
+    size = "micro" if case == "micro" else "big"
+    count = 3 if size == "micro" else 42
+    refs = [f"task-{i}" for i in range(count)]
+    titles = ["Draft handoff", "Shared review", "Confirmed delivery"]
+    demos = ["Save a draft and reopen it.", "Review the submitted draft.", "Confirm the published entry."]
+    boundaries = [
+        dict(outcome=titles[2], stories=refs[2::3], after=[refs[1]], access=[], demo=demos[2]),
+        dict(outcome=titles[0], stories=[*refs[::3], refs[0], "$unknown"], after=[],
+             access=[], demo=demos[0]),
+        dict(outcome=titles[1], stories=refs[1::3], after=[refs[0]], access=["field-review"], demo=demos[1]),
+    ]
+
+    def provider(question):
+        kind = question["kind"]
+        if kind == "LEAD2-ALIGN":
+            answer = expansion() if expanding(question) else understanding(dict(
+                reason="Prepare and confirm submissions", product_name="Submission desk",
+                size=size, size_reason="One local form" if size == "micro" else "Many submission workflows"))
+        elif kind == "LEAD2-STACK":
+            answer = dict(reason="Use a shared submission store")
+        elif kind == "LEAD2-SPEC":
+            fields = question["schema"]["properties"]["answer"]["properties"]
+            splitting = question["facts"].get("Split into waves")
+            answer = dict(reason="Plan the submission outcomes")
+            if splitting:
+                current = (line[1:].split("] ", 1) for line in question["facts"]["Current proposal"].splitlines()
+                           if line.startswith("[s"))
+                handles = {refs[int(json.loads(node)["title"].split()[-1]) - 1]: ref for ref, node in current}
+                final, draft, review = boundaries
+                draft_refs = refs[::3]
+                order = [
+                    dict(final, stories=[handles[ref] for ref in refs if ref not in draft_refs],
+                         after=["field-review"]),
+                    dict(draft, stories=[handles[ref] for ref in draft_refs]),
+                    dict(review, stories=[], after=[handles[refs[0]]]),
+                ]
+            else:
+                answer.update(story=[
+                    dict(ref=ref, title=f"Submission task {i + 1}", story=f"Finish submission task {i + 1}.",
+                         core_job=(i % 3 == 0), core_job_why="Needed to process submissions." if i % 3 == 0
+                         else "Helps a reviewer find the right submission.",
+                         nice=i % 3 == 2, nice_why="Adds a shortcut for repeat users." if i % 3 == 2 else "")
+                    for i, ref in enumerate(refs)
+                ], access=[dict(id="field-review", need="Review an entry with a colleague.",
+                               supplier="A reviewer", stand_in="Use a disposable reviewer account.", deferred=True)])
+                order = ([dict(outcome="Manage submissions", stories=refs)]
+                         if case == "no-boundaries" else boundaries)
+            keys = fields["build_order"]["items"]["properties"]
+            answer["build_order"] = [{key: row[key] for key in keys if key in row} for row in order]
+        elif kind == "REVIEW":
+            answer = dict(reason="Review the submission workflows", findings="Ready for your decision.")
+        else:
+            return json.dumps(dict(required=list(question["facts"]["Promises"])))
+        return json.dumps(dict(answer=answer))
+
+    product = tmp_path / "submission-desk"
+    run = Run(product, tmp_path / "workers", "Prepare submissions and get them confirmed.", {}, provider, None)
+
+    def reply(option, *extra):
+        ref = run.store.cursor().decision
+        run.user = lambda _: dict(request=ref, replyId=ref, selections=[
+            dict(groupId="round", optionId=option), *extra])
+
+    try:
+        assert run.step() == "A"
+        approve_alignment(run, reply)
+        assert run.step() == ("L2-SPEC" if size == "micro" else "L2-STACK")
+        if size != "micro":
+            assert run.step() == "L2-STACK"
+            reply("approve")
+            assert run.step() == "L2-SPEC"
+        assert run.step() == "L2-REVIEW"
+        assert run.step() == run.step() == "B"
+        waiting = frontdoor.state(product)["waitingFor"]
+        groups = {row["id"]: row for row in waiting["ask"]["groups"]}
+        assert len(groups) == {"staged": 2, "micro": 3, "no-boundaries": 4}[case]
+        assert "priorities" in groups
+        if case == "no-boundaries":
+            wave_choice = groups["waves"]
+            assert wave_choice["default"] == "split"
+            assert [o["id"] for o in wave_choice["options"]] == ["split", "single", "other"]
+            reply("approve", dict(groupId="waves", optionId="split"))
+            assert run.step() == "L2-SPEC"
+            assert run.store.cursor().B is None
+            assert run.step() == run.step() == "B"
+            revised = frontdoor.state(product)["waitingFor"]
+            assert revised["request"] != waiting["request"]
+            assert len(revised["ask"]["groups"]) == 2
+            waiting = revised
+
+        shown = owner_card_views.offer(run.store, "fixture", waiting["request"], run.store.read(waiting["request"]))
+        picks = shown["priorities"]
+        assert len(picks) == count
+        assert {row["priority"] for row in picks} == {"must", "should", "nice"}
+        assert all(row["reason"] for row in picks)
+        if size == "big":
+            proposal = shown["proposal"]
+            assert [line for line in proposal.splitlines() if re.match(r"^[123]\. ", line)] == [
+                f"{i}. {title}" for i, title in enumerate(titles, 1)]
+            for demo in demos:
+                assert demo in proposal
+        before = {row["id"]: row["priority"] for row in picks}
+        changed = next(row["id"] for row in picks if row["story"] == "Submission task 1")
+        reply("approve", dict(groupId="priorities", optionId="change", text=json.dumps({changed: "should"})))
+        assert run.step() == "L2-READY"
+        spec = SpecStore(run.store)
+        approved = frontdoor.state(product)["approvedSpec"]
+        after = spec.snapshot(approved["revision"]).graph.nodes
+        assert {key: after[key]["priority"] for key in before} == {**before, changed: "should"}
+        order = approved["buildOrder"]
+        assert len(order) == (1 if size == "micro" else 3)
+        assert sorted(ref for wave in order for ref in wave["stories"]) == sorted(before)
+        if size == "big":
+            assert order[1]["access"] == ["field-review"]
+            if case == "no-boundaries":
+                assert order[1]["stories"] == []
+            assert approved["demonstrations"] == ["delivery-1", "delivery-2", "delivery-3"]
+
+        if case == "staged":
+            from functools import partial
+            from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+            from threading import Thread
+
+            web = tmp_path / "web"
+            web.mkdir()
+            (web / "index.html").write_text(status_template("status_page.html"), encoding="utf-8")
+            (web / "state.json").write_text(json.dumps(status(run.store)), encoding="utf-8")
+            (web / "revision").write_text("fixture", encoding="utf-8")
+            browser = Path(frontdoor.__file__).with_name("kit") / "browser.cjs"
+            with ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=web)) as server:
+                thread = Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    subprocess.run(["node", "-e", r"""
+const assert = require('node:assert/strict');
+require(process.argv[1])(process.argv[2], async ({page}) => {
+  await page.setViewportSize({width: 375, height: 812});
+  await page.getByText('Build waves', {exact:true}).click();
+  await page.getByText('Demo · Review the submitted draft.', {exact:true}).waitFor();
+  assert.equal(await page.locator('#wavePlan li').count(), 3);
+  await page.getByText('Story priorities (42)', {exact:true}).click();
+  const table = page.getByRole('table', {name:'Story priorities'});
+  assert.equal(await table.getByRole('row').count(), 43);
+  await table.getByText('Submission task 42', {exact:true}).waitFor();
+  const revised = table.getByRole('rowheader', {name:'Submission task 1', exact:true}).locator('..');
+  assert.match(await revised.textContent(), /Should\s+Planner · Must/);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375);
+}).catch(error => { console.error(error); process.exitCode = 1; });
+""", str(browser), f"http://127.0.0.1:{server.server_port}/"], check=True)
+                finally:
+                    server.shutdown()
+                    thread.join()
+    finally:
+        run.close()
+
+
+@pytest.mark.fast
+@pytest.mark.parametrize("case", ["placement", "fallback", "parked"])
+def test_fresh_lead_b23_review_placement_and_resume(tmp_path, monkeypatch, case):
+    """Review adds a story after Spec. Repair its placement without losing the reviewed order or promises."""
+    from dataclasses import replace
+
+    from seldon.lead2.common import chat
+    from seldon.lead2.store import SpecStore
+    from seldon.shared import frontdoor
+    from seldon.shared.states import advance
+
+    product = tmp_path / "desk"
+    titles = ["Draft", "Check", "Publish", "Archive"]
+    direction = "Show each wave working. Put Archive before Publish."
+    calls = []
+
+    def provider(question):
+        kind, facts = question["kind"], question["facts"]
+        if kind == "LEAD2-ALIGN":
+            answer = expansion() if expanding(question) else understanding(dict(
+                reason="Publish reviewed entries", product_name="Entry desk", size="big",
+                size_reason="Separate teams", in_scope=["Keep approved entries"]))
+        elif kind == "LEAD2-STACK":
+            answer = dict(reason="Use a shared store")
+        elif kind == "LEAD2-SPEC" and "B condition" not in facts:
+            stages = [dict(outcome=name, stories=[name], demo=f"Show {name} working.") for name in titles]
+            if case == "parked":
+                for stage in stages:
+                    del stage["demo"]
+            else:
+                stages[0]["stories"].append("Check")
+            answer = dict(reason="Plan the entry desk", build_order=stages,
+                          story=[dict(ref=name, story=name, core_job=True, core_job_why="Part of publication.")
+                                 for name in titles],
+                          promise=[dict(ref="saved", action="Save", result="The entry survives restart",
+                                        not_met_if="The entry disappears")],
+                          link=[dict(source="brief", targets=titles), dict(source="Draft", targets=["saved"])])
+        elif kind == "REVIEW":
+            answer = dict(reason="Add independent review", findings="Add a second reviewer",
+                          story=[dict(ref="second", story="Second review")])
+        elif kind == "LEAD2-REQUIRED-PROOF":
+            return json.dumps(dict(required=list(facts["Promises"])))
+        elif kind == "LEAD2-PLACEMENT":
+            pending = facts["Stories to place"]
+            calls.append({item["story"] for item in pending.values()})
+            if case == "fallback":
+                return json.dumps(dict(placements=[], reason="Unable to place these."))
+            return json.dumps(dict(placements=[dict(story=key, delivery="delivery-2") for key in pending],
+                                   reason="Both reviews belong at Check."))
+        else:
+            assert kind == "LEAD2-SPEC" and facts["B condition"] == direction
+            stages = facts["Proposed build order"]
+            answer = dict(reason="Move archive earlier",
+                          build_order=[dict(stages[i], demo=f"Watch {stages[i]['outcome']} live.")
+                                       for i in (0, 1, 3, 2)])
+        return json.dumps(dict(answer=answer))
+
+    run = Run(product, tmp_path / "workers", "Publish reviewed entries.", {}, provider, None)
+
+    def reply(option):
+        ref = run.store.cursor().decision
+        run.user = lambda _: dict(request=ref, replyId=ref, selections=[dict(groupId="round", optionId=option)])
+
+    try:
+        assert run.step() == "A"
+        approve_alignment(run, reply)
+        assert run.step() == run.step() == "L2-STACK"
+        reply("approve")
+        assert run.step() == "L2-SPEC"
+        assert run.step() == "L2-REVIEW"
+        assert run.step() == "B"
+        spec = SpecStore(run.store)
+        snapshot = spec.snapshot()
+        ids = {node["story"]: key for key, node in snapshot.graph.nodes.items() if node["kind"] == "story"}
+        promise = next(key for key, node in snapshot.graph.nodes.items() if node["kind"] == "promise")
+        if case == "parked":
+            # Write the old B wire format through the ordinary decision and revision stores.
+            store = run.store
+            cursor = store.cursor()
+            old_plan = dict(store.read(cursor.leadPlan), build_order=[
+                dict(outcome="Complete product", stories=list(ids.values()))],
+                delivery_issues=["Missing Second review"], required_proof=[promise])
+            groups = [chat.group("priority-" + key, story, chat.options(
+                ("must", "Must", ""), ("should", "Should", ""))) for story, key in ids.items()]
+
+            def park(revision, **details):
+                ref = store.record("lead2_plan", dict(old_plan, required_proof_revision=revision))
+                store.cursor(replace(store.cursor(), leadPlan=ref))
+                return chat.request(store, "B", revision, [*groups, chat.gate_group("B")], plan=ref,
+                                    review=cursor.review, proposal="Complete product", summary="Reviewed spec",
+                                    details=details)
+
+            first = park(snapshot.revision)
+            run.user = lambda _: dict(request=first, replyId="earlier", words=direction)
+            assert run.step() == "L2-SPEC"
+            change = store.cursor().requestedChange
+            revised = dict(snapshot.graph.nodes[promise], result="The entry survives the final stage",
+                           not_met_if="The final stage loses the entry")
+            result = spec.apply(dict(revision=snapshot.revision, reason="Earlier restricted amendment",
+                                mode="substantive", edits=[dict(op="amend", id=promise, node=revised)]),
+                                author="planner", owner_answer=change)
+            advance(store, "resolved", change, requestedChange=None)
+            old = park(result.revision, retained=[dict(group="priority-" + ids["Publish"], optionId="should",
+                                                       label="Should", text="")])
+            original_a = store.cursor().A
+            run.close()
+
+            def drive(_):
+                nonlocal run
+                run = Run.reopen(product, provider, None)
+                assert run.run().state == "B"
+                return frontdoor.state(product)
+
+            monkeypatch.setattr(frontdoor, "spawn", drive)
+            assert "resume" in frontdoor.state(product)["next"]
+            waiting = frontdoor.resume_run(product)["waitingFor"]
+            assert waiting["request"] != old and waiting["gate"] == "B"
+            assert run.store.cursor().A == original_a and run.store.cursor().B is None
+            assert run.store.read(run.store.read(change)["userWords"])["words"] == direction
+            assert calls == [{"Second review"}]
+            spec = SpecStore(run.store)
+            assert spec.snapshot().graph.nodes[promise] == revised
+            assert "The entry disappears" in waiting["ask"]["proposal"]
+            assert "The final stage loses the entry" in waiting["ask"]["proposal"]
+            assert [g["id"] for g in waiting["ask"]["groups"]] == ["acceptance", "priorities", "round"]
+        else:
+            assert run.step() == "B"
+            waiting = frontdoor.state(product)["waitingFor"]
+            assert calls == [{"Second review", "Check"}]
+            assert "Duplicate assignment" in waiting["ask"]["proposal"]
+        assert "Missing assignment" in waiting["ask"]["proposal"]
+        order = frontdoor.state(product, full_spec=True)["buildOrder"]
+        assert [row["outcome"] for row in order[:4]] == titles
+        assert sorted(ref for row in order for ref in row["stories"]) == sorted(ids.values())
+        for i in (0, 2, 3):
+            assert order[i]["stories"] == [ids[titles[i]]]
+        if case == "fallback":
+            assert set(order[4]["stories"]) == {ids["Second review"], ids["Check"]}
+            assert "Placement unresolved" in waiting["ask"]["proposal"]
+            return
+        assert set(order[1]["stories"]) == {ids["Second review"], ids["Check"]}
+        assert len(order) == 4
+        if case == "parked":
+            assert [row["demo"] for row in order] == titles
+            reply("approve")
+            assert run.step() == "B" and run.store.cursor().B is None
+            ref = run.store.cursor().decision
+            run.user = lambda _: dict(request=ref, replyId=ref, selections=[
+                dict(groupId="acceptance", optionId="keep"), dict(groupId="round", optionId="approve")])
+            assert run.step() == "L2-READY"
+            assert spec.snapshot().graph.nodes[ids["Publish"]]["priority"] == "should"
+            assert len(run.store.read(run.store.cursor().B)["demonstrations"]) == 4
+            assert calls == [{"Second review"}]
+        else:
+            run.user = lambda _: dict(request=waiting["request"], replyId="move", words=direction)
+            assert run.step() == "L2-SPEC"
+            assert run.step() == run.step() == "B"
+            current = frontdoor.state(product, full_spec=True)
+            assert [row["outcome"] for row in current["buildOrder"]] == ["Draft", "Check", "Archive", "Publish"]
+            assert "Watch Archive live." in current["waitingFor"]["ask"]["proposal"]
+            assert spec.snapshot() == snapshot
+            assert len(calls) == 1
     finally:
         run.close()
 
@@ -1343,11 +1677,11 @@ def test_spec_correction_addresses_journey(tmp_path, monkeypatch, unknown):
     correction_retries = []
 
     def story(ref, behavior):
-        return dict(ref=ref, story=behavior, title="", core_job=True, core_job_why="Part of the rotation",
+        return dict(ref=ref, story=behavior, title="", surface="", core_job=True, core_job_why="Part of the rotation",
                     nice=False, nice_why="")
 
     def delivery(refs):
-        return dict(outcome="Run the household rotation", stories=refs)
+        return dict(outcome="Run the household rotation", stories=refs, after=[], access=[], demo="")
 
     class Planner:
         def invoke(self, question, _):
@@ -1432,7 +1766,9 @@ def test_spec_correction_addresses_journey(tmp_path, monkeypatch, unknown):
             assert run.step() == "B"
             assert run.step() == "L2-READY"
             graph = spec.snapshot(spec.pins()["B"]).graph
-            assert all(graph.nodes[ref] == node for ref, node in approved.graph.nodes.items()
+            assert all({k: v for k, v in graph.nodes[ref].items() if k != "priority_reason"}
+                       == {k: v for k, v in node.items() if k != "priority_reason"}
+                       for ref, node in approved.graph.nodes.items()
                        if node["kind"] == "story")
             assert {node["story"] for node in graph.nodes.values() if node["kind"] == "story"} == {
                 absent, amended, added, *(body for ref, body in draft_stories.items() if ref != "s6"),

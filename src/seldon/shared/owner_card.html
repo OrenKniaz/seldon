@@ -98,6 +98,11 @@ fieldset,details.proposal { border:1px solid var(--sd-line); border-radius:var(-
 details.proposal h3{font:.95rem var(--sd-serif);margin:10px 0 3px}
 details.proposal p,details.proposal li{font-size:var(--sd-small);margin:4px 0}
 details.proposal ul { padding-left:20px; }
+.priority-scroll { max-height:22rem; overflow:auto; }
+.priority-scroll table { border-collapse:collapse; width:100%; font-size:var(--sd-small); }
+.priority-scroll th,.priority-scroll td { text-align:left; vertical-align:top; padding:5px; overflow-wrap:anywhere; }
+.priority-scroll td:nth-child(2),.priority-scroll select { text-transform:capitalize; }
+.priority-scroll thead { position:sticky; top:0; background:var(--sd-surface); }
 label { display:block; padding:4px 0; }
 .note { color:var(--sd-muted); font-size:var(--sd-small); }
 textarea,select { display:block; width:100%; background:var(--sd-inset); color:var(--sd-ink);
@@ -240,12 +245,38 @@ textarea,select { display:block; width:100%; background:var(--sd-inset); color:v
     }
   }
 
+  function priorityTable(parent) {
+    const scroll = node("div", "", parent, "priority-scroll");
+    const table = node("table", "", scroll);
+    table.setAttribute("aria-label", "Story priorities");
+    const head = node("tr", "", node("thead", "", table));
+    for (const title of ["Story", "Planner pick", "Reason", "Override"]) node("th", title, head).scope = "col";
+    const body = node("tbody", "", table);
+    const controls = card.priorities.map(row => {
+      const tr = node("tr", "", body);
+      node("th", row.story, tr).scope = "row";
+      node("td", row.priority, tr);
+      node("td", row.reason || "—", tr);
+      const input = node("select", "", node("td", "", tr));
+      input.setAttribute("aria-label", "Override priority for " + row.story);
+      node("option", "Keep", input).value = "";
+      for (const priority of ["must", "should", "nice"]) node("option", priority, input).value = priority;
+      const retained = card.retained.find(pick => pick.groupId === "priority-" + row.id);
+      if (retained) input.value = retained.optionId;
+      return [row.id, input];
+    });
+    return () => JSON.stringify(Object.fromEntries(controls.filter(([, input]) => input.value)
+      .map(([id, input]) => [id, input.value])));
+  }
+
   function picks(groups, parent) {
     const selected = new Map();
     const recommendations = [];
     for (const group of groups) {
       const field = node("fieldset", "", parent);
       node("legend", group.question, field);
+      const priority = group.id === "priorities" && card.priorities;
+      const readOverrides = priority && priorityTable(field);
       const other = node("div");
       const input = node("textarea", "", other);
       input.setAttribute("aria-label", group.question + " — Other");
@@ -260,9 +291,12 @@ textarea,select { display:block; width:100%; background:var(--sd-inset); color:v
         recommendations.push({node: recommendation, group, option: o});
         recommendation.hidden = o.id !== group.recommended;
         if (price(o)) node("small", " — " + price(o), label, "note");
+        if (priority && o.id === "change")
+          field.querySelectorAll("select").forEach(input => input.addEventListener("change", () => radio.click()));
         radio.addEventListener("change", () => {
-          selected.set(group.id, { groupId: group.id, optionId: o.id, input, note: o.note });
-          other.hidden = o.id !== "other" && !o.note;
+          const read = priority && o.id === "change" ? readOverrides : () => input.value;
+          selected.set(group.id, { groupId: group.id, optionId: o.id, read, note: o.note });
+          other.hidden = o.id !== "other" && (!o.note || priority);
           const reviewed = [...selected.keys()].some(id => id.startsWith("idea:"));
           for (const {node, group, option} of recommendations) {
             const preferred = reviewed && group.options.find(item => item.recommendAfterReview);
@@ -272,8 +306,11 @@ textarea,select { display:block; width:100%; background:var(--sd-inset); color:v
       }
       field.append(other);
     }
-    return () => [...selected.values()].map(({ input, note, ...pick }) =>
-      pick.optionId === "other" || note ? { ...pick, text: input.value } : pick);
+    return () => [...selected.values()].flatMap(({ read, note, ...pick }) => {
+      const text = read();
+      if (pick.groupId === "priorities" && pick.optionId === "change" && text === "{}") return [];
+      return [pick.optionId === "other" || note ? { ...pick, text } : pick];
+    });
   }
 
   function explicit(group, option, text) {
@@ -440,7 +477,8 @@ textarea,select { display:block; width:100%; background:var(--sd-inset); color:v
       const extras = card.groups.filter(g => !["round"].includes(g.id) &&
         !/^(tile|gap|frame):/.test(g.id));
       const details = extras.length ? node("details", "", body, "proposal") : body;
-      if (extras.length) node("summary", card.map ? "Other alignment choices" : "Demonstrations and priorities", details);
+      if (extras.length) node("summary", card.map ? "Other alignment choices" : "Plan choices and priorities", details);
+      details.open = card.kind === "plan" && Boolean(card.priorities);
       actions(card.groups.find(g => g.id === "round"), body, picks(extras, details));
     } else {
       const selected = picks(card.groups, body);

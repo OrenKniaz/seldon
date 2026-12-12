@@ -42,9 +42,13 @@ def step(store, provider, user):
             try:
                 _answer(store, spec, user, cursor)
             except Waiting:
-                if not alignment.legacy_offer(item):
+                if chat.legacy_b(item):
+                    reconcile_call(store)
+                    _offer_b(store, spec, cursor, provider, refresh=True)
+                elif alignment.legacy_offer(item):
+                    alignment.refresh_legacy_offer(store, cursor)
+                else:
                     raise
-                alignment.refresh_legacy_offer(store, cursor)
     elif cursor.state == "B":
         _offer_b(store, spec, cursor, provider)
     else:
@@ -95,12 +99,15 @@ def _plan(store, spec, provider, cursor):
         handles = {ref: label for label, ref in refs.items()}
         facts["Proposed build order"] = [
             {
-                "outcome": row["outcome"],
+                **row,
                 "stories": [handles[ref] for ref in row.get("stories", ()) if ref in handles],
+                "after": [handles.get(ref, ref) for ref in row.get("after", ())],
             }
             for row in plan["build_order"]
         ]
         facts["Proposed access needs"] = plan.get("access")
+        if requested and store.read(requested).get("splitWaves"):
+            facts["Split into waves"] = True
     if kind == "REVIEW":
         facts["Missing proof links"] = review_issues(snapshot.graph)
         if cursor.review:

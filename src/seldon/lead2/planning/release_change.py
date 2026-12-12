@@ -68,7 +68,7 @@ def propose(store, spec, before, source, answer, context):
         proposed = spec.snapshot(result.revision)
         return proposed.graph, result.names
 
-    _, _, _, _, errors = validate(answer, context, apply)
+    _, _, _, errors = validate(answer, context, apply)
     if proposed is None:
         apply([], change)
     inference.correct(store, source, answer, errors)

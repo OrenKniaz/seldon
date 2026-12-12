@@ -5,7 +5,7 @@ from datetime import datetime
 
 from seldon.shared import rule_hits
 from seldon.shared.states import LEAD2_BUILT, LEAD2_READY, LEAD2_WALK
-from seldon.lead2.common.delivery_plan import _deliveries, delivery_progress
+from seldon.lead2.common.delivery_plan import _deliveries, delivery_progress, demonstrations
 from seldon.lead2.store.evidence import promise_status
 from .status_common import BUILD_STATES, HOME_STAGES, STAGE, _cell, _chunk, record_number
 from .status_walk import judgment_rows, walk_rows
@@ -88,6 +88,7 @@ def _delivery_stems(order, plan, graph):
 def _timeline(store, spec, revisions):
     state, gate, revision, rounds, reviews = "NEW", "", 0, 1, 0
     alignment = plan_ref = None
+    demos = []
     align_phase, align_offer = "understand", None
     history = deque((ref, datetime.fromisoformat(when).timestamp()) for ref, when in revisions)
     records = sorted(
@@ -108,7 +109,7 @@ def _timeline(store, spec, revisions):
         if projected["stage"] <= 1:
             projected["alignStep"] = align_offer or align_phase
         if plan_ref:
-            projected["plan"] = plan_ref
+            projected.update(plan=plan_ref, demos=demos)
         if state in BUILD_STATES:
             progress = delivery_progress(order, last, shown, state, started)
             complete = state == LEAD2_BUILT
@@ -153,14 +154,14 @@ def _timeline(store, spec, revisions):
                 revision = spec.pins()["B"]
                 while history and history[0][0] <= revision:
                     history.popleft()
-                plan, order, _ = _deliveries(store, store.read(event["cause"]))
+                plan, order, demos = _deliveries(store, store.read(event["cause"]))
                 graph = spec.snapshot(revision).graph
                 stems = _delivery_stems(order, plan, graph)
                 frames.append(
                     {
                         **_frame("B", revision, rounds, reviews),
                         "activity": "Plan approved at B",
-                        "approved": True,
+                        "approved": True, "plan": plan_ref, "demos": demos,
                     }
                 )
         elif kind == "decision_request":
@@ -168,7 +169,10 @@ def _timeline(store, spec, revisions):
             if gate == "A":
                 align_offer = event["subject"].get("alignStage")
             elif gate == "B":
-                plan_ref = event["subject"].get("plan")
+                plan_ref = event["subject"]["plan"]
+                ask = event["ask"]
+                demos = demonstrations(store.read(plan_ref), ask["groups"],
+                                       {row["group"]: row for row in ask["retained"]})
         elif kind == "lead2_alignment":
             alignment = f"r{number}"
             align_phase = event.get("phase", align_phase)
@@ -248,6 +252,7 @@ def _rows(spec, revision, commit, checker_states=None):
 
 def story_cards(graph):
     return [{"id": ref, **_cell(node, "story"), "priority": node.get("priority", "must"),
+             "plannerPriority": node.get("planner_priority"), "priorityReason": node.get("priority_reason", ""),
              **({"surface": node["surface"]} if "surface" in node else {}),
              "people": [source for source, target in graph.links
                         if target == ref and graph.nodes[source]["kind"] == "person"]}
