@@ -26,6 +26,12 @@ WRITE_RULE = ("The person is using this computer, so never open files or pages i
               "(start, Invoke-Item, explorer, notepad, or a desktop browser); check pages with the "
               "headless kit at {helper} and save screenshots as evidence.")
 
+DESKTOP_CHECK = """For an embedded web UI, launch only the product's own test window with a private
+localhost debugging port (Qt WebEngine QTWEBENGINE_REMOTE_DEBUGGING=<port>, Electron
+--remote-debugging-port=<port>, WebView2 WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=<port>).
+Once ready, use browser(null, check, {cdpEndpoint: 'http://127.0.0.1:<port>'}) from browser.cjs
+to drive that window. Pass its exact page URL instead of null if there are multiple pages."""
+
 
 MOCK = Path("design/approved-mock.html")
 SHOT = MOCK.with_name("approved-mock-390.png")

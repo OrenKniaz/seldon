@@ -9,7 +9,7 @@ from seldon.lead2.build import build_brief, environment
 from seldon.lead2.build.build_exit import owner_items
 from seldon.lead2.common import repeated_work as loop
 from seldon.lead2.planning import required_proof
-from seldon.shared import gitwork, inference, rule_hits
+from seldon.shared import desktop, gitwork, inference, rule_hits
 from seldon.shared.processes import UncertainCleanup, reconcile_call
 from seldon.shared.schema import obj
 from seldon.shared.walk_activity import WalkStalled
@@ -91,13 +91,13 @@ def _context(store, graph, plan, stories, scope, dispositions, last, guide, prio
             previous[key.removeprefix("w3:")] = row["reason"]
     return {
         "Local runner": {
-            "startRecipe": last.get("launch_recipe") or guide,
+            "startRecipe": last.get("launch_recipe", ""),
             "freshCopyGuide": guide, "demoUsers": last.get("demo_users", ""),
             "restart": "Run a script from SELDON_EVIDENCE_DIR with SELDON_PRODUCT_DIR as the app’s cwd. "
                        "Keep the original child handle, command, environment and data path for restart. "
                        "Use the supplied run-local temporary directory for disposable state.",
-            "browser": "Run headless with Seldon’s browser.cjs "
-                       "from SELDON_WALK_KIT. If launch is verified, save a preview recipe to "
+            "browser": "Use SELDON_WALK_KIT/browser.cjs headlessly for web pages. "
+                       + desktop.DESKTOP_CHECK + " If web launch is verified, save a preview recipe to "
                        "SELDON_PREVIEW_RECIPE with argv bound to 127.0.0.1 and a {port} placeholder, "
                        "and ready set to its localhost readiness path.",
         },
@@ -161,6 +161,7 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
     settings = dict.fromkeys(("TMP", "TEMP", "TMPDIR"), runtime)
     browser = walk_kit.browser(store, revision, last.get("browser_checks"), folder, settings)
     settings.update(SELDON_WALK_KIT=str(walk_kit.HELPER.parent), PYTHONDONTWRITEBYTECODE="1",
+                    SELDON_PREPARED_DIR=last.get("prepared", ""),
                     SELDON_PRODUCT_DIR=str(workspace), SELDON_EVIDENCE_DIR=str(folder / "findings"),
                     SELDON_PREVIEW_RECIPE=str(folder / "preview-launch.json"))
     question = build_brief.question(KIND, obj(note=build_brief.STRING), PROMPT.read_text(encoding="utf-8"),

@@ -30,13 +30,21 @@ WORK = obj(outcome=choice("done", "blocked"), deviations=array(build_brief.STRIN
            browser_checks={"type": "boolean"})
 
 
+RUNNABLE = """Done means QA can run this delivery from a clean checkout. Run the project's own setup and
+build steps yourself. Stage any ignored runtime files QA needs in this turn's SELDON_PREPARED_DIR
+(create it as needed, no secrets or caches). Test the exact launch_recipe with that directory
+and a clean copy, without installs or builds. Include the startup commands, any local debugging
+port and how to read or copy the staged files from SELDON_PREPARED_DIR. Report the result in outcomes.
+Resolve setup needs now or report the affected outcomes as unfinished. Keep fresh-copy setup
+in the tracked guide.
+Set browser_checks only if QA needs a separate browser. Seldon supplies Node and Playwright.
+""" + desktop.DESKTOP_CHECK
+
 GUIDE = """Build only the assigned delivery and run it yourself. Follow the order in Mission, preserve earlier
 behavior and stop at the requested demonstration. Future outcomes are context only.
 The approved stack and design decisions in the spec are commitments. Follow them wherever this
 delivery uses them. Never silently substitute an alternative. In deviations report each departure
 from the approved plan in one line with what was agreed, what you delivered and why. Use [] if none.
-Set browser_checks when QA needs a browser. Use the supplied headless helper for local checks.
-Seldon supplies Node and Playwright. No install is needed.
 Before reporting a missing tool or runtime, check PATH, standard install directories (including
 versioned folders), and the OS registry or package manager. Report the exact commands, paths
 and results in environment_check or --check. Use standard path variables in commands so local
@@ -45,9 +53,8 @@ Only run a real check when listed as granted, within the owner's limits. Never i
 to open connections, change devices or reboot. Leave access setup to the owner.
 Build to the approved mock when supplied.
 For a web app, keep the approved first screen intact and make 390px screens clean and usable,
-with clear headers, empty states and comfortable touch targets. Document one launch recipe and seeded
-demo users for QA. Return the exact startup commands in launch_recipe, the tracked guide path in
-fresh_copy_guide and disposable demo identities in demo_users (no secrets). Say done when ready for QA.
+with clear headers, empty states and comfortable touch targets. Return the tracked guide path in
+fresh_copy_guide and disposable demo identities in demo_users (no secrets).
 Leave Git commits to Seldon. In summary write a short commit
 subject describing what this change actually delivers, including partial work or repairs."""
 TESTS = """
@@ -180,7 +187,8 @@ def step(store, spec, provider, user):
         facts["Owner's change"] = owner_words(store, store.read(change))[-1]
     if direction.get("words"):
         facts["Planner direction" if direction.get("planner") else "Owner's direction"] = direction["words"]
-    prompt = GUIDE + "\n\n" + outcomes.GUIDE + (TESTS if tests else "")
+    finish = RUNNABLE + "\n\n" + outcomes.GUIDE
+    prompt = GUIDE + "\n\n" + finish + (TESTS if tests else "")
     if existing:
         facts["Existing project documents"] = brownfield.citations(existing)
         prompt += (
@@ -200,15 +208,16 @@ def step(store, spec, provider, user):
                    "saved in SELDON_EVIDENCE_DIR. Leave unavailable checks out. Never report a stand-in here.")
     question = build_brief.question("WORK", schema, prompt, **facts)
     if session:
-        question["renderContext"]["resumePrompt"] = "Continue.\n" + outcomes.GUIDE if continuation and not grants else prompt
+        question["renderContext"]["resumePrompt"] = "Continue.\n" + finish if continuation and not grants else prompt
     access = fields.keys() | owed.keys()
     work_marks.attach(store, question, revision, facts["Plan references"], access)
     turn = question["execution"]["markTool"]["turn"]
+    output = Path(cursor.scratch) / "build-evidence" / turn
     question["execution"].update(
         cwd=str(workspace), lead=cursor.B, mission=job, session=session, revision=revision, feedback=repairs,
         continued=continuation, repairIds=repair_ids, planIds=sorted(references.keys() | held),
         accessIds=sorted(access),
-        evidence=str(Path(cursor.scratch) / "build-evidence" / turn / "findings"))
+        evidence=str(output / "findings"), prepared=str(output / "ready"))
     if existing:
         question["execution"]["projectRules"] = True
     inference.call(store, provider, question, normalise=_normalise,
@@ -283,12 +292,17 @@ def _returned(store, spec, source, answer, session=None):
     state = "done" if job["final"] else "demo"
     if pending or blocked:
         state = "not_yet" if pending else "blocked"
+    # A verification-only return can leave the same candidate and its runtime in place.
+    prepared = execution.get("prepared")
+    if not prepared or not Path(prepared).is_dir():
+        prepared = last.get("prepared", "") if last.get("candidate") == candidate else ""
     ref = store.record("lead2_return", dict(
         candidate=candidate, branch=branch, workspace=workspace, revision=revision, acknowledged=revision,
         session=returned_session(store, attempt, session or execution.get("session")),
         mission=job, attempt=attempt, deviations=answer.get("deviations", []),
         outcome=state, outcomes=progress, marks=marks,
         launch_recipe=answer["launch_recipe"] or last.get("launch_recipe", ""),
+        prepared=prepared,
         fresh_copy_guide=answer.get("fresh_copy_guide") or last.get("fresh_copy_guide", ""),
         demo_users=answer.get("demo_users") or last.get("demo_users", ""),
         browser_checks=answer.get("browser_checks", False),
@@ -318,7 +332,7 @@ def _ask(store, revision, stalled):
     source = store.cursor().leadReturn
     group = chat.group(chat.ROUND, "How should we continue?", options)
     proposal = "No new progress on these outcomes:\n" + "\n".join(
-        f"- {row['label']} ({key}) · {row['stalls']} attempts" for key, row in stalled.items())
+        f"- {row['label']} ({key}) Â· {row['stalls']} attempts" for key, row in stalled.items())
     with store.transaction():
         request = chat.request(store, GATE, revision, [group], proposal=proposal,
                                summary="Build progress", source=source, threshold=sorted(stalled))

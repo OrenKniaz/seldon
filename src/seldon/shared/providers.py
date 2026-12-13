@@ -436,6 +436,8 @@ class Provider:
         if question["kind"] == "WORK" and (evidence := question["execution"].get("evidence")):
             Path(evidence).mkdir(parents=True, exist_ok=True)
             temp["SELDON_EVIDENCE_DIR"] = evidence
+            if prepared := question["execution"].get("prepared"):
+                temp["SELDON_PREPARED_DIR"] = prepared
         previous = question["execution"].get("session")
         baseline = codex_total(previous) if name == "codex" and previous else {}
         def launch(command):

@@ -1,16 +1,20 @@
-// C14/C26: browser(url, async ({page, shot, errors}) => ..., {viewports, deadline}).
+// C14/C26: browser(url, async ({page, shot, errors}) => ..., {viewports, deadline, cdpEndpoint}).
 const fs = require('node:fs'), path = require('node:path'), os = require('node:os');
 const {randomUUID} = require('node:crypto');
 const activity = require('./activity.cjs');
 
-async function observe(page) {
+async function observe(page, attached) {
   const visits = [];
   const requests = new WeakMap();
   let visit;
+  const begin = url => {
+    visit = {url, console: [], failedRequests: []};
+    visits.push(visit);
+  };
+  if (attached) begin(page.url());
   page.on('request', request => {
     if (request.isNavigationRequest() && request.frame() === page.mainFrame() && !request.redirectedFrom()) {
-      visit = {url: request.url(), console: [], failedRequests: []};
-      visits.push(visit);
+      begin(request.url());
     }
     if (visit) requests.set(request, visit);
   });
@@ -58,8 +62,9 @@ function driver() {
   return require(root);
 }
 
-async function launch(timeout) {
+async function launch(timeout, cdpEndpoint) {
   const {chromium} = driver();
+  if (cdpEndpoint) return chromium.connectOverCDP(cdpEndpoint, {timeout, noDefaults: true});
   const errors = [];
   for (const channel of ['msedge', 'chrome']) {
     try {
@@ -73,7 +78,7 @@ async function launch(timeout) {
 }
 
 module.exports = async function browser(url, check, {viewports = [{width: 1280, height: 800}],
-                                                       deadline = 30000} = {}) {
+                                                       deadline = 30000, cdpEndpoint} = {}) {
   const supervised = activity.active();
   let instance, timer, failed = false;
   let operation = 'starting the browser', page;
@@ -81,7 +86,7 @@ module.exports = async function browser(url, check, {viewports = [{width: 1280, 
   const errors = [], tracked = new WeakSet();
   const step = activity.step;
   try {
-    instance = await launch(supervised ? 0 : deadline);
+    instance = await launch(supervised ? 0 : deadline, cdpEndpoint);
     step('@browser-ready');
     const track = view => {
       if (tracked.has(view)) return;
@@ -107,11 +112,20 @@ module.exports = async function browser(url, check, {viewports = [{width: 1280, 
       };
     }
     const proof = async () => {
-      page = await instance.newPage({viewport: viewports[0]});
+      if (cdpEndpoint) {
+        const pages = instance.contexts().flatMap(context => context.pages())
+          .filter(view => !url || view.url() === url);
+        if (pages.length !== 1) throw new Error(`Expected one desktop page for ${url || cdpEndpoint}, found ${pages.length}`);
+        [page] = pages;
+      } else {
+        page = await instance.newPage({viewport: viewports[0]});
+      }
       track(page);
-      visits = await observe(page);
-      operation = `navigating to ${url}`;
-      await page.goto(url);
+      visits = await observe(page, cdpEndpoint);
+      if (!cdpEndpoint) {
+        operation = `navigating to ${url}`;
+        await page.goto(url);
+      }
       step('@initial-page-loaded');
       operation = 'running the check callback';
       return check({page, shot, errors, step});
@@ -119,6 +133,10 @@ module.exports = async function browser(url, check, {viewports = [{width: 1280, 
     const shot = async (name, view = page) => {
       const folder = process.env.SELDON_EVIDENCE_DIR;
       fs.mkdirSync(folder, {recursive: true});
+      if (cdpEndpoint) {
+        const width = await view.evaluate(() => window.innerWidth);
+        return view.screenshot({path: path.join(folder, `${name}-${width}.png`)});
+      }
       const original = view.viewportSize();
       for (const viewport of supervised && original ? [original] : viewports) {
         await view.setViewportSize(viewport);

@@ -199,7 +199,8 @@ def render(question):
                                                  "Access and local substitutes", "Granted checks",
                                                  "Verification on hold")})
             return "\n\n".join(filter(None, (prompt, facts))), (
-                "Work here. Keep checks headless and generated files out of Git. Do not commit.")
+                "Work here. Keep checks headless except for the product's own desktop window. "
+                "Keep generated files out of Git. Do not commit.")
         if question["kind"] == "LEAD2-W3":
             return prompt + "\n\n" + facts, prompt
         return prompt + "\n\n" + facts, "Read the supplied facts and return one typed decision."

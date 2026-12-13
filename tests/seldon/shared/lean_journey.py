@@ -2,16 +2,46 @@
 
 import json
 import shlex
+import shutil
 import subprocess
 from contextlib import closing
 from pathlib import Path
 
-from seldon.shared import frontdoor, gitwork
+from seldon.shared import desktop, frontdoor, gitwork
 from seldon.shared.decisions import Waiting
 from seldon.shared.run import Run
 
 
 from shared.align_fixture import expanding, expansion, understanding, met
+
+
+def _build_board(workspace, ready):
+    """The old data URL still worked when a clean checkout lost the entire UI."""
+    (workspace / ".gitignore").write_text("dist/\n")
+    (workspace / "build.cjs").write_text("""
+        const fs = require('node:fs');
+        const read = name => fs.readFileSync(name + '.txt', 'utf8');
+        fs.mkdirSync('dist');
+        fs.writeFileSync('dist/index.html', `<button>${read('board')}</button> <span>${read('export')}</span>`);
+    """)
+    (workspace / "board.cjs").write_text("""
+        const file = require('node:path').join(process.env.SELDON_PREPARED_DIR, 'index.html');
+        console.log(require('node:url').pathToFileURL(file).href);
+    """)
+    subprocess.run([desktop.NODE, "build.cjs"], cwd=workspace, check=True)
+    shutil.copytree(workspace / "dist", ready)
+
+
+def _read_board(workspace, recipe, env):
+    url = subprocess.check_output(shlex.split(recipe), cwd=workspace, env=env, text=True).strip()
+    script = """require(process.env.SELDON_WALK_KIT + '/browser.cjs')(process.argv[1], async ({page}) => {
+        const read = async () => console.log(await page.getByRole('button').innerText(),
+                                             await page.locator('span').innerText());
+        await read();
+        await page.reload();
+        await read();
+    })"""
+    return subprocess.check_output(["node", "-e", script, url], env=env, text=True).splitlines()
 
 
 def lean_journey(tmp_path, monkeypatch, case):
@@ -27,7 +57,7 @@ def lean_journey(tmp_path, monkeypatch, case):
     required = []
     product = tmp_path / "product"
     env_step = "Read the count on the venue display."
-    recipe = "Run node board.cjs. Seeded demo: staff@example.test."
+    recipe = "node board.cjs" if kit else "Run node board.cjs. Seeded demo: staff@example.test."
     counts = {"Current count": ("board", "15"), "Export readiness": ("export", "ready")}
     environment_need = "Read the shared count to check the display."
     probe = 'Get-Command board-reader; winget list board-reader; Test-Path "$env:ProgramFiles\\Board Reader"'
@@ -103,25 +133,28 @@ def lean_journey(tmp_path, monkeypatch, case):
                 walks.append(question)
                 if fault:
                     return native.invoke(question, _started)
+                walker = Walker(question)
                 if kit:
                     handoff = facts["Local runner"]
                     assert handoff["startRecipe"] == recipe and "fresh board" in handoff["freshCopyGuide"]
                     assert handoff["demoUsers"] == "Demo staff"
                     assert ("Skip UI" in handoff["browser"]) == (case == "kit-skip")
                     if case != "kit-skip":
-                        from seldon.shared import desktop
-
-                        env = desktop.environment(execution["runtimeEnvironment"])
-                        script = """require(process.env.SELDON_WALK_KIT + '/browser.cjs')(
-                            'data:text/html,<button>15</button>', async ({page}) =>
-                            console.log(await page.getByRole('button').innerText()))"""
-                        count = subprocess.check_output(["node", "-e", script], env=env, text=True)
-                        assert count.strip() == "15"
-                walker = Walker(question)
+                        assert walker.product != builds[-1] and not (walker.product / "dist").exists()
+                        readings = _read_board(walker.product, handoff["startRecipe"],
+                                               desktop.environment(execution["runtimeEnvironment"]))
+                        scenarios = list(walker.nodes)
+                        for phase, observed in zip(("ordinary", "recovery"), readings, strict=True):
+                            walker.record(phase, scenarios, phase=phase, observed=observed, expected="15 ready")
+                        return json.dumps(walker.save()), None
                 (promise,) = required
                 scenarios = walker.scenarios(promise)
                 main = [ref for ref in scenarios if walker.nodes[ref]["kind"] == "walk"]
                 board = (walker.product / "board.txt").read_text(encoding="utf-8")
+                if ready:
+                    # A granted check adds evidence without rebuilding the candidate.
+                    staged = Path(execution["runtimeEnvironment"]["SELDON_PREPARED_DIR"])
+                    assert (staged / "export.txt").read_text() == board
                 if legacy:
                     main = []
                 script = "findings/read-count.cjs"
@@ -211,6 +244,10 @@ def lean_journey(tmp_path, monkeypatch, case):
                         assert "Export started" in prompt and environment_need in prompt
                         assert not frontdoor.state(product)["pendingRequests"] and not shared_count.exists()
                         (workspace / "export.txt").write_text((workspace / "board.txt").read_text())
+                        if ready:
+                            staged = Path(execution["prepared"])
+                            staged.mkdir(parents=True)
+                            shutil.copyfile(workspace / "export.txt", staged / "export.txt")
                         reports[0].update(status="blocked", owner_need="The export needs the same source.")
                         return json.dumps(dict(answer, dependencies=[
                             dict(access="$source", promises=[export])])), "builder"
@@ -239,6 +276,11 @@ def lean_journey(tmp_path, monkeypatch, case):
                 (workspace / "saved.txt").write_text("15", encoding="utf-8")
                 export = "offline" if case == "repeat" and turn == 4 else "ready"
                 (workspace / "export.txt").write_text(export, encoding="utf-8")
+                if kit and case != "kit-skip":
+                    _build_board(workspace, execution["prepared"])
+                    env = desktop.environment(dict(SELDON_PREPARED_DIR=execution["prepared"],
+                                                   SELDON_WALK_KIT=str(Path(facts["Headless helper"]).parent)))
+                    assert _read_board(workspace, recipe, env) == ["15 ready", "15 ready"]
                 (workspace / f"return-{turn}.txt").write_text("Candidate return", encoding="utf-8")
                 return json.dumps(answer), f"builder-{turn}"
             else:
@@ -361,6 +403,9 @@ def lean_journey(tmp_path, monkeypatch, case):
             assert len(walks) == 1 and not state["pendingRequests"]
             assert "Setup is incomplete" not in str(notes)
             assert ("Skip UI" in str(notes)) == (case == "kit-skip")
+            if case != "kit-skip":
+                checks = notes["requiredPromises"].values()
+                assert len(checks) == 2 and all(c["status"] == "passed" and c["receipt"] for c in checks)
             return
         if legacy:
             assert end.candidate == candidate and len(walks) == len(builds) == 1
