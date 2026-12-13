@@ -1,5 +1,7 @@
 # Seldon
 
+[![gate](https://github.com/OrenKniaz/seldon/actions/workflows/gate.yml/badge.svg)](https://github.com/OrenKniaz/seldon/actions/workflows/gate.yml)
+
 **Describe the app you want in plain words. Seldon has AI coding agents plan and build it, then checks that it works before calling it done.**\
 It’s for people with an idea and no engineering team, and for developers who want to verify what their agents build.\
 Code owns the structure (the plan, decisions and evidence). The language model owns the meaning (what you want, how to build it and whether it meets your goals).
@@ -12,7 +14,7 @@ can't silently break earlier ones.
 
 ## What it looks like
 
-A real run (DoorCount, Nov 30 2026, Terra 6.1), shown on Seldon's own read-only pages. You see the idea in the
+A real run (DoorCount, Nov 30 2026, built with a mid-size Codex model, Terra 6.1), shown on Seldon's own read-only pages. You see the idea in the
 owner's words, the plan growing, the approved look, the independent walk through the real app, the release notes
 with the owner's choice, and the proof trace. Labels mark what is Seldon and what is the app Seldon built.
 
@@ -20,21 +22,15 @@ with the owner's choice, and the proof trace. Labels mark what is Seldon and wha
 
 [Watch the full 53-second video](docs/media/seldon-demo.mp4)
 
-## What a real run gives you
+## Results so far
 
-Real run, DoorCount, Nov 29 2026, Terra 6.1: an app that lets venue door staff share a live headcount.
-Seldon planned it with the owner, had one coding agent build it, walked every story through the real app,
-and then offered the build with honest release notes. This excerpt is from that offer:
+Seldon is also a research project on one question: can an AI agent independently verify an AI-built app?
 
-> **What works**
->
-> A manager can close a night and see its peak and first-full time; canceling leaves it open, and a door tap that lost the race with closing was rejected.
->
-> **What’s weaker**
->
-> Door staff can use the main screen, but it omits the approved Friday night label next to Connected, making the night context less clear.
->
-> Staff can resolve a simulated lost response and share the last place across two browser sessions, but real restarts, Wi-Fi loss and reconnection, account switching with a pending action, and internet-disconnected operation still need venue testing.
+- In 8 repair loops, every simulated owner stopped "satisfied" with a plain coding agent, yet an independent judge still found gaps (final scores 3/8 to 10/12). "Done" from an agent is not evidence.
+- A leaner handoff to the builder cut DoorCount's build time from about 24 to under 5 minutes, with some loss of quality.
+- An independent judge-style walk finds real defects, and 2 of 3 of its findings led to verified repairs. Recall on subtle faults is still low: about a quarter of known defects per walk.
+
+Full methods and verdicts: [research](docs/research/README.md).
 
 ## Why
 
@@ -55,12 +51,30 @@ Design principle: **code owns structure, the LLM owns meaning.** Every decision 
 schema-bound LLM call. Code handles state, identity and execution, and never pretends to understand
 semantics.
 
-## Status
+## How I built it
 
-Research-grade and moving fast. Seldon is measured against plain Codex on a ladder of real
-"dreams" (from a hello-world CLI to small full-stack apps), with blind oracle scoring and real
-provider runs as the primary signal. The current work is making Lead's cost and wall time come
-close to a plain agent while keeping its proof and memory advantages.
+I'm the product owner of Seldon. I wrote and ratified its charter and blueprint, set the acceptance rules agents must meet, designed the experiments and decided what ships. AI coding agents (Codex and Claude Code) wrote most of the code under those rules, which is itself what Seldon is about. [AGENTS.md](AGENTS.md) shows the rules they work under.
+
+## What a real run gives you
+
+Real run, DoorCount, Nov 29 2026, Terra 6.1: an app that lets venue door staff share a live headcount.
+Seldon planned it with the owner, had one coding agent build it, walked every story through the real app,
+and then offered the build with honest release notes. This excerpt is from that offer:
+
+> **What works**
+>
+> A manager can close a night and see its peak and first-full time; canceling leaves it open, and a door tap that lost the race with closing was rejected.
+>
+> **What’s weaker**
+>
+> Door staff can use the main screen, but it omits the approved Friday night label next to Connected, making the night context less clear.
+>
+> Staff can resolve a simulated lost response and share the last place across two browser sessions, but real restarts, Wi-Fi loss and reconnection, account switching with a pending action, and internet-disconnected operation still need venue testing.
+
+## Status and what's next
+
+Research-grade and moving fast: small apps run end to end and are measured against a plain coding agent on a series of real ideas (from a hello-world CLI to small full-stack apps), with blind scoring.\
+Next milestone: plan a large, months-scale project end to end with the owner, then confirm it on a second, held-out project in a different domain.
 
 ## Setup
 
@@ -98,17 +112,22 @@ seldon --help
 Expected output
 
 ```text
-usage: seldon [-h] {mcp,status} ...
+usage: seldon [-h]
+              {mcp,status,resume,state,start,answer,models,drive,check-answer}
+              ...
 
-Seldon chat front door
+Seldon front door
 
 positional arguments:
-  {mcp,status}
-    mcp         serve chat tools over stdio
-    status      show run state
+  {mcp,status,resume,state,start,answer,models,drive,check-answer}
+    mcp                 serve chat tools over stdio
+    status              show run state
+    state               show run state and its read-only status page
+    models              view or change the role setup
+    check-answer        check a planner draft without changing it
 
 options:
-  -h, --help    show this help message and exit
+  -h, --help            show this help message and exit
 ```
 
 ### Connect your coding agent
@@ -138,7 +157,7 @@ output directory.
 
 - [Verification research](docs/research/README.md)
 - [CHARTER.md](docs/design/CHARTER.md): the binding goal and core pieces
-- [CHARTER-LEAD.md](docs/design/CHARTER-LEAD.md) and [BLUEPRINT-LEAD.md](docs/design/BLUEPRINT-LEAD.md): the Lead shape
+- [CHARTER-LEAD.md](docs/design/CHARTER-LEAD.md) and [BLUEPRINT-LEAD.md](docs/design/BLUEPRINT-LEAD.md): Seldon Lead, the current shape, where one strong coding agent builds each milestone
 - [BLUEPRINT.md](docs/design/BLUEPRINT.md): the design for large dreams
 
 ## License
