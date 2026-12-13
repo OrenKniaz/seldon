@@ -236,6 +236,8 @@ def normalise_edits(graph, answer, references, *, prefix=""):
                     story_design.append((op, story, design))
                 elif op == "unlink" and (source, target) in graph.links and (source not in kinds or target not in kinds):
                     errors.append(f"Unlink {row['source']!r} from {label!r}: retiring the node already removes this link.")
+                elif pair[0] is None and pair[1] is not None and source not in graph.nodes:
+                    continue  # A source outside the plan (a message or document) pointing at a plan node is provenance.
                 elif source != target or source not in kinds:
                     errors.append(f"{op} {row['source']!r} to {label!r}: use declared IDs of compatible kinds.")
     if story_design:

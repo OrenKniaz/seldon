@@ -950,15 +950,17 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer):
         def invoke(self, question, _):
             if question["execution"]["session"]:
                 assert question["execution"]["session"] == "coat-planner"
-                assert "unknown-claim" in question["prompt"] and "declared IDs" in question["prompt"]
+                # A link from a non-plan source is provenance and is normalised away; only the owner is asked about.
+                assert "owner_person" in question["prompt"] and "unknown-claim" not in question["prompt"]
                 return json.dumps({"answer": {
-                    "changes": [{"field": "link", "id": f"link:{len(self.previous['link'])}", "value": None}],
-                    "correction_note": "Removed a duplicate role link with a mistyped ID.",
+                    "changes": [{"field": "owner_person", "id": "owner_person", "value": None}],
+                    "correction_note": "Left the owner empty: they are not a named person.",
                 }}), "coat-planner"
             raw = provider(question)
             if loose_answer and calls == ["LEAD2-ALIGN"]:
                 self.previous = json.loads(raw)
-                self.previous["link"].append({"source": "desk", "targets": ["unknown-claim"]})
+                self.previous["owner_person"] = "nobody-named"
+                self.previous["link"].append({"source": "unknown-claim", "targets": ["desk"]})
                 return json.dumps(self.previous), "coat-planner"
             return raw, "coat-planner"
 
@@ -1048,7 +1050,7 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer):
         assert "build_order" not in run.store.read(run.store.cursor().vision)["answer"]
         if loose_answer:
             assert run.store.records("lead2_correction")[-1][2]["note"] == (
-                "Removed a duplicate role link with a mistyped ID.")
+                "Left the owner empty: they are not a named person.")
         assert run.step() == "ALIGN"
         assert run.step() == "A"
         second = reply("handoff", ("round", "other", {"text": other}))

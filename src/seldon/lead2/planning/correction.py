@@ -137,8 +137,8 @@ def _apply(draft, addresses, patch):
             if ref in addresses[field]:
                 replacements[field][addresses[field][ref]] = value
                 continue
-        elif ref in addresses[field] and value is not None and field not in scalars:
-            answer[field] = value
+        elif ref in addresses[field] and field not in scalars and (value is not None or isinstance(draft[field], str)):
+            answer[field] = "" if value is None else value  # A cleared text field is empty, not missing.
             scalars.add(field)
             continue
         raise Mismatch(field, f"Use an ID from the rejected draft for {field}: {ref!r}.")
