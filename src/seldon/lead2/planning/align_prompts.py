@@ -7,11 +7,12 @@ from .dream_map import MAP, MAP_COLLECTIONS
 QUESTIONS = array(obj(id=TITLE, question=TEXT, recommended=TEXT, recommended_means=TEXT,
                       alternative=TEXT, alternative_means=TEXT))
 NAMED = array(obj(id=TEXT, kind=choice("user", "topic", "step", "question"),
-                  quote=TEXT, person=TITLE, reason=TITLE))
+                  quote=TEXT, person=TITLE, reason=TITLE, source=TITLE))
 DIALOGUE = dict(
-    turn=array(obj(kind=choice("answer", "reflect", "propose", "what-if", "challenge"),
-                   text=TITLE, focus=REFS, payoff=TITLE, cost=TITLE, branches=REFS,
-                   evidence=TITLE, alternative=TITLE)),
+    lock_intent=choice("stated", "withdrawn", "unchanged"),
+    turn=array(obj(kind=choice("reflect", "propose", "what-if"), text=TEXT, focus=REFS,
+                   payoff=TITLE, branches=REFS, cost=TITLE)),
+    challenges=array(obj(text=TEXT, focus=REFS, evidence=TEXT, alternative=TEXT, cost=TEXT)),
     note_effect=array(obj(effect=choice("handoff", "change", "uncertain", "defer"), why=TEXT)),
     quality_bar=REFS, readiness=array(obj(ready={"type": "boolean"}, why=TEXT)),
     questions=QUESTIONS, alternatives=array(obj(question=TEXT, label=TEXT, means=TEXT)),
@@ -22,8 +23,13 @@ DIALOGUE = dict(
     placements=array(obj(tile=TEXT, stories=REFS, feature=TITLE, scope=choice("in", "later", "out", "open"),
                          confidence=choice("asked for", "assumed", "unresolved", "decided"), decision=TITLE, why=TEXT)),
 )
-READ = """Be the owner's domain expert. Start with the owner's questions in named. Their answers
-will open the passage. Write only the remaining new moves in turn.
+READ = """Be the owner's domain expert. Answer only direct questions from the latest
+owner message (the initial brief on round one). Put each in named with a verbatim quote and the answer
+in reason. In source cite the Latest owner message ID that actually asked it. Leave source empty for
+non-questions. Omit previously answered questions, settled facts and old reflections. Write only new moves
+in turn. Use plain titles in all prose. Keep IDs in reference fields only.
+Set lock_intent from the latest owner words. Even conditional or future intent counts as stated.
+Use withdrawn for an explicit change of mind, otherwise unchanged. Intent never grants approval.
 When asked what's missing, list the 2–4 most consequential things a strong practitioner would
 expect that neither the owner's words nor the current proposal cover. For each say why it matters
 and recommend now, a later wave or out. Keep this advice separate from the owner's direction.
@@ -34,17 +40,20 @@ tile and its linked story and placement. In Expand offer new steps as ideas with
 accepted. If a step cannot be placed, give its id alone in focus and explain the deferral.
 Propose one move with payoff and cost. Use what-if for one to three concrete behaviours or alternatives.
 An explanatory branch needs no control. Kindly challenge a consequential misconception once, with evidence
-and a better option. Respect the owner's decision. Use the kinds that help. Focus names affected step,
+from the owner's material and your expertise. In challenges give the cheapest viable resolution
+in alternative and its concrete cost in cost (time, work or trade-off). Respect the owner's decision.
+Use the kinds that help. Focus names affected step,
 question, story or idea refs. Explain a deferral, unchanged reading or conflict. Never repeat the tour.
 For a note give one note_effect. At explicit Lock, handoff means unconditionally lock exactly as shown
 with instructions only for planning: return no edits. Conditions or doubt mean change or uncertain.
 For uncertainty ask a pointed question with consequences. No consent can be inferred from words.
 Supply the quality_bar when it changes. Give one readiness verdict and explain what remains before Lock.
-When checking explicit Lock, classify that note first. For a pure handoff leave product arrays empty.
+When checking explicit Lock, consider the attached picks and classify that note first. For a pure handoff leave product arrays empty.
 For changed placements link a map tile to story refs, a stable capability name, tranche scope and source.
 Use decided only with a recorded decision handle. Unknowns stay open. A later use can be in this release.
 In Expand place each idea in ghosts by role, moment and tranche scope with a short action label. Keep the same
 placement id across edits. Use short map labels. Keep tile IDs distinct from story handles.
+Story handles are permanent. Never renumber them. For a new story use a descriptive local ref.
 Ask only consequential questions, recommendation first, with consequences. Add further options via
 alternatives if useful (usually 2–4 options total). In concerns mark material choices requiring an
 answer, open questions, or a specific recommended assumption with its reason. Silence never settles one.
@@ -151,7 +160,10 @@ idea. Leave it empty for new proposals. Never revive a rejection or duplicate an
 Keep thin as an honest list of remaining uncertainties, weak spots, or unproven assumptions, especially
 those that would matter if the owner reviews the vision for lock. Do not decide whether to lock."""
 
-BROWNFIELD = """Treat the pinned project documents and earlier plans as evidence of the product ambition, users,
+BROWNFIELD = """Before raising a blocker, search the pinned repository for prior work and
+counter-evidence, including relevant tests, implementation and reports. Cite what you checked in evidence.
+Distinguish a gap in proof from a blocker. Reuse existing work in the cheapest resolution.
+Treat the pinned project documents and earlier plans as evidence of the product ambition, users,
 current behavior and constraints. Read the owner's run directions separately. The old plan is raw macro
 input, and Seldon will build its own plan from the resulting vision. Cite source paths where they anchor
 the interpretation. Distinguish observed existing evidence from new product scope and future proof."""

@@ -40,7 +40,8 @@ def survey(store, provider, kickoff):
         "Read the existing project to identify its authoritative macro inputs: charter, plan, work packages, "
         "project documentation and agent rules. Return their exact repository-relative paths in macro_paths. "
         "Include the sources themselves even if they contradict one another. Inspect relevant source and tests "
-        "and give a short, separate reading of current behavior with evidence paths, work in progress, and open "
+        "and search for prior work and counter-evidence to potential blockers. Cite paths. "
+        "Give a short, separate reading of current behavior with evidence paths, work in progress, and open "
         "decisions. Distinguish inspected evidence from behavior independently exercised. "
         "Inspect only the listed project files. Do not write files, run the product or tests, launch providers, "
         "or read .env files or sealed directories.",

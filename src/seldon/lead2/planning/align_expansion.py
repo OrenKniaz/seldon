@@ -21,7 +21,7 @@ def proposals(answer, current):
             # Only an explicit revival can bring a passed idea back onto the ballot.
             if prior["status"] == "passed" and not (ref and current.get("newDirection")):
                 continue
-            if prior["status"] in {"accepted", "rejected"}:
+            if prior["status"] in {"accepted", "rejected", "later"}:
                 continue
             ref = prior["id"]
         if (ref or handle) and (ref or handle) in seen:
@@ -33,13 +33,15 @@ def proposals(answer, current):
 def expand(current, answer, source, references, nodes):
     ideas = {row["id"]: row for row in current.get("ideas", [])}
     for number, idea in enumerate(proposals(answer, current), 1):
-        key = idea.pop("revises") or f"idea:{source}-{number}"
+        previous = idea.pop("revises")
+        key = previous or f"idea:{source}-{number}"
+        status = "later" if current.get("lockIntent") and not previous else "proposed"
         aliases = ideas.get(key, {}).get("aliases", [])
         if handle := idea.pop("id"):
             aliases = list(dict.fromkeys([*aliases, handle]))
         people = [ref for label in idea["people"] if nodes.get(
             ref := references.get(label.strip().lstrip("$")), {}).get("kind") == "person"]
-        ideas[key] = {**idea, "id": key, "aliases": aliases, "status": "proposed",
+        ideas[key] = {**idea, "id": key, "aliases": aliases, "status": status,
                       "people": list(dict.fromkeys(people))}
     current.update(ideas=list(ideas.values()), plannerRisks=answer["thin"])
     ids = known_ideas(current)
@@ -92,7 +94,7 @@ def feedback(rows):
 def known_ideas(current):
     return {key: row["id"] for row in current.get("ideas", [])
             for key in (row["id"], *row.get("aliases", []))
-            if row["status"] in {"proposed", "accepted"}}
+            if row["status"] in {"proposed", "accepted", "later"}}
 
 
 def retry(store, source, draft, issues, apply):

@@ -65,26 +65,31 @@ def review(current):
     current.update(blockers=blockers, deferred=deferred, thin=current.get("plannerRisks", current.get("thin", [])))
 
 
-def passage(current, answer, ideas, refs):
+def passage(current, answer, ideas, refs, prior_ids):
     moves = []
     known = {row["id"] for row in current["issues"] + current["map"]["tiles"] + current.get("ideas", [])}
     known.update("gap:" + gap["id"] for gap in current["map"]["gaps"])
     steps = {row["id"]: row for row in current["named"] if row["kind"] == "step"}
     challenged = current.setdefault("challenges", [])
-    for row in answer["turn"]:
+    latest = not current.get("previous") or bool(current.get("newDirection"))
+    for row in [*answer["turn"], *(dict(c, kind="challenge") for c in answer["challenges"])]:
         targets = [k for key in row["focus"] if (k := key.strip().lstrip("$"))]
         focus = [k if k in known else ideas.get(k, refs.get(k)) for k in targets]
         focus = [k for k in focus if k in known or k in refs.values()]
         if row["kind"] == "reflect":
-            for key in steps.keys() & set(targets):
-                steps[key]["targets"] = focus
+            reflected = steps.keys() & set(targets)
+            if not latest or (reflected and reflected <= prior_ids):
+                continue
+            for key in reflected:
+                if focus:
+                    steps[key]["targets"] = focus
         if row["kind"] == "challenge":
             if row in challenged:
                 continue
             challenged.append(row)
         moves.append({**row, "focus": focus})
-    for row in answer["named"]:
-        if row["kind"] == "question":
+    for row in current["named"]:
+        if row["kind"] == "question" and row["id"] not in prior_ids:
             response = row["reason"].strip()
             if not response:
                 response = "Still unanswered · " + row["quote"]
@@ -135,8 +140,11 @@ def read(store, request, *, plan=None, revision=None):
     pin = spec.pins().get("A")
     approval = spec.decision("A", pin) if pin else None
     locked = bool(approval and store.read(approval)["request"] == request)
+    if locked:
+        current = next((row for _, _, row in reversed(store.records("lead2_alignment"))
+                        if row.get("lockedBy") == request), current)
     if not locked or not plan:
-        plan, revision = None, displayed
+        plan, revision = None, pin if locked else displayed
     nodes = spec.snapshot(revision or displayed).graph.nodes
     view = map_view.project(current, nodes, previous, old_nodes, store.read(plan) if plan else {})
     raw = current.get("trigger")
@@ -144,6 +152,17 @@ def read(store, request, *, plan=None, revision=None):
     owner = dict(receipt=raw, words=reply.get("ownerWords", ""), picks=reply.get("picks", []),
                  replyId=reply.get("replyId")) if raw else dict(words=store.read(store.cursor().kickoff)["words"], picks=[])
     groups = [g["id"] for g in ask["groups"] if g["id"] not in {"size", "round"}]
+    old = {g["issueId"] for g in previous.get("issues", [])}
+    carried = {g["id"] for g in current["issues"] if g["issueId"] in old}
+    carried.update(i["id"] for i in previous.get("ideas", []) if i in current.get("ideas", []))
+    fresh = [key for key in groups if key not in carried]
+    groups = fresh + [key for key in groups if key in carried]
+    shown = min(3, len(fresh))
+    ledger = list(dict.fromkeys([*settled(current), *current.get("deferred", []),
+                                 *(q["quote"] + " · " + q["reason"] for q in previous.get("named", [])
+                                   if q["kind"] == "question" and q["reason"]),
+                                 *(i["title"] + " · " + i["status"] for i in current.get("ideas", [])
+                                   if i["status"] in {"accepted", "passed", "rejected"})]))
     superseded = {r.get("supersedes") for r in current.get("choices", {}).values()}
     decisions = [{**row, "id": key, "status": "superseded" if key in superseded else "answered"}
                  for key, row in current.get("choices", {}).items()]
@@ -155,10 +174,15 @@ def read(store, request, *, plan=None, revision=None):
                 issues=current["issues"], required=current.get("blockers", []),
                 ambition=current["ambition"], inScope=current["inScope"], settled=settled(current),
                 size=dict(value=current["size"], reason=current["sizeReason"], chosen=current.get("sizeChosen", False)),
-                visible=groups[:3], remaining=groups[3:])
-    turn["outstanding"] = current.get("deferred", [])
+                round=current.get("round", 1), ledger=ledger,
+                later=[f"{i['title']} · {i['story']} · {i['cost']}" for i in current.get("ideas", [])
+                       if i["status"] == "later"],
+                visible=groups[:shown], remaining=groups[shown:])
+    turn["outstanding"] = []
     if turn["stage"] == "lock":
-        turn["outstanding"] = list(open_items(current).values())
+        turn["outstanding"] = [
+            ("Open at lock · " if locked else "") + ("Material · " if g.get("material") else "") + text
+            for g, text in zip(current["issues"], open_items(current).values(), strict=True)]
         turn["outstanding"].append("Readiness · " + (turn["readiness"]["why"] if turn["readiness"]
                                                        else "No planner verdict. Review unresolved choices."))
     return {"turn": turn, "mapView": {**view, "plan": plan, "revision": revision or displayed}}

@@ -150,6 +150,16 @@ def question(kind, words, current, *, nodes, references, qualification=None, own
     if kind != "LEAD2-ALIGN" and ("story" in fields or "option_story" in fields):
         prompt += ("\nFor each story you add or edit, set surface to its one primary ID from Product surfaces. "
                    "Keep the current ID if it still applies, or use an empty string if no surface applies.")
+    if "build_order" in fields or kind == "REVIEW":
+        hours = {"type": "integer", "minimum": 0}
+        fields.update(story_effort=array(obj(story=TEXT, low=hours, high=hours)),
+                      owner_first=array(obj(story=TEXT, why=TEXT, start_now=TEXT)))
+        prompt += """
+In story_effort give each story's low and high effort in person-hours, once per story, including
+its share of common work. On revisions send only changed estimates. Keep estimates out of price text.
+If the owner explicitly named a step to do first, link its story in owner_first. Explain any required
+prerequisites in why and offer the smallest useful slice that can start immediately in start_now.
+Otherwise use []. Use titles in prose, never internal references."""
     fields = bind_edit_references(fields, nodes, references)
     return {"kind": kind, "execution": {}, "schema": obj(answer=obj(reason=TEXT, **fields)),
             "renderContext": {"lead2": True},

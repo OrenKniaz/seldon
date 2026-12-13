@@ -297,7 +297,6 @@ textarea,select { display:block; width:100%; background:var(--sd-inset); color:v
 
   function picks(groups, parent) {
     const selected = new Map();
-    const recommendations = [];
     for (const group of groups) {
       const field = node("fieldset", "", parent);
       node("legend", group.question, field);
@@ -313,9 +312,7 @@ textarea,select { display:block; width:100%; background:var(--sd-inset); color:v
         radio.type = "radio";
         radio.name = group.id;
         label.append(" " + o.label);
-        const recommendation = node("span", " · Recommended", label);
-        recommendations.push({node: recommendation, group, option: o});
-        recommendation.hidden = o.id !== group.recommended;
+        if (o.id === group.recommended) node("span", " · Recommended", label);
         if (price(o)) node("small", " — " + price(o), label, "note");
         if (priority && o.id === "change")
           field.querySelectorAll("select").forEach(input => input.addEventListener("change", () => radio.click()));
@@ -323,11 +320,6 @@ textarea,select { display:block; width:100%; background:var(--sd-inset); color:v
           const read = priority && o.id === "change" ? readOverrides : () => input.value;
           selected.set(group.id, { groupId: group.id, optionId: o.id, read, note: o.note });
           other.hidden = o.id !== "other" && (!o.note || priority);
-          const reviewed = [...selected.keys()].some(id => id.startsWith("idea:"));
-          for (const {node, group, option} of recommendations) {
-            const preferred = reviewed && group.options.find(item => item.recommendAfterReview);
-            node.hidden = option.id !== (preferred?.id || group.recommended);
-          }
         });
       }
       field.append(other);
@@ -480,6 +472,7 @@ textarea,select { display:block; width:100%; background:var(--sd-inset); color:v
     const detail = [card.gate, revision != null ? "Spec revision " + revision : "",
       candidate ? "Build " + candidate.slice(0, 12) : ""].filter(Boolean).join(" · ");
     heading(titles[card.kind], detail);
+    if (card.overview) showText(body, card.overview);
     if (card.delta && card.kind !== "release") {
       node("p", card.delta, body, "note");
     }
@@ -487,7 +480,7 @@ textarea,select { display:block; width:100%; background:var(--sd-inset); color:v
     if (card.frames) filmstrip(card.frames);
     if (card.proposal && !card.previews) {
       const proposal = node("details", "", body, "proposal");
-      proposal.open = !card.prices;
+      proposal.open = !card.prices && !card.overview;
       node("summary", card.kind === "release" ? "Release notes" : "Proposal", proposal);
       showText(proposal, card.proposal);
     }

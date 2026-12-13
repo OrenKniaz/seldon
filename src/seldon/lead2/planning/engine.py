@@ -86,11 +86,16 @@ def _plan(store, spec, provider, cursor):
     phase = align.get("phase", "understand")
     if kind == "LEAD2-ALIGN":
         facts.update(alignment.facts(align, refs))
+        if pending_lock := align.get("pendingLock"):
+            facts["Attached lock picks"] = store.read(pending_lock["userWords"]).get("picks", [])
         if cursor.vision and "ambition" not in align:
             facts["Previous questions and options"] = store.read(cursor.vision)["answer"].get("questions")
     else:
         if cursor.A and (note := store.read(cursor.A).get("visionNote")):
             facts["Owner direction at Vision Lock"] = note
+        facts["Open at lock"] = [
+            dict(question=g["question"], material=bool(g.get("material")), why=g.get("why", ""))
+            for g in align.get("openAtLock", [])]
         facts["Vision quality bar"] = align.get("quality")
         facts["Vision limits still to address"] = align.get("thin")
         facts["Owner-settled choices"] = alignment.settled(align)

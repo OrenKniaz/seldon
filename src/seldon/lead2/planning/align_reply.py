@@ -70,6 +70,23 @@ def interpret(store, current, snapshot, answer):
     return spec.snapshot()
 
 
+def apply_picks(spec, current, words):
+    picked = {row["group"]: row for row in words.get("picks", [])}
+    apply(spec, current, picked, words["words"], current["revision"], [])
+
+
+def lock_picks(spec, store, request, words, approval):
+    """Materialize only selections from the checked offer inside the pin transaction."""
+    current = store.read(request["subject"]["alignment"])
+    current.update(previous=approval["request"], trigger=approval["userWords"], changes=[], replySource=None)
+    apply_picks(spec, current, words)
+    current["openAtLock"] = [g for g in current["issues"] if not g.get("assumed")]
+    current["thin"] = [*current.get("thin", []), *current.pop("deferred", [])]
+    current["lockedBy"] = approval["request"]
+    store.record("lead2_alignment", current)
+    return current["revision"]
+
+
 def apply(spec, current, picked, words, revision, directions, offered_revision=None):
     request, raw = current["previous"], current["trigger"]
     ideas = current.get("ideas", [])

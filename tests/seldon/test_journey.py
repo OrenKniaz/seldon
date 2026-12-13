@@ -3467,7 +3467,7 @@ def test_fresh_lead_card_correction_survives_loss_and_follows_the_approved_story
     initial["map"]["gaps"] = [dict(id="close", role="lead", moment="normal", label="Closing", sameAs="q1", options=[])]
     initial["map"]["outOfScope"] = [dict(id="audit", label="Audit")]
     challenge = dict(kind="challenge", text="A printout can be lost.", evidence="Only paper survives closing.",
-                     alternative="Keep a signed copy.", focus=["q1"], branches=[], cost="", payoff="")
+                     alternative="Keep a signed copy.", focus=["q1"], branches=[], cost="One signature.", payoff="")
     initial["turn"] = [challenge]
 
     def provider(question):
@@ -3503,10 +3503,11 @@ def test_fresh_lead_card_correction_survives_loss_and_follows_the_approved_story
                 concerns=[dict(question="q1", disposition="material", why="Controls visibility.")],
                 turn=[dict(challenge, kind="reflect", focus=["lead"],
                            text="The audit moved into this release."),
-                      dict(challenge, kind="answer", focus=[], text=advice),
                       dict(challenge, kind="reflect", focus=["export"], text="Export later."),
                       dict(challenge, kind="reflect", focus=["archive"], text="Archive afterwards."),
                       challenge],
+                named=[dict(id="advice", kind="question", quote="What am I missing?", person="", reason=advice,
+                            source=facts["Latest owner message ID"])],
                 note_effect=[dict(effect="change", why="Audit now included.")],
                 remove_map=[dict(collection="outOfScope", id="audit")],
                 story=[dict(ref="audit", title="Audit", story="Read the shift audit.", surface="main"),

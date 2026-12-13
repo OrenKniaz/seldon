@@ -137,29 +137,29 @@ function ownerBubble(parent, owner, label) {
   return box;
 }
 
-function earlierTurns(parent, rows, active) {
-  const history = node("div", "", parent, "turns");
+function earlierTurns(parent, rows) {
   const receipts = new Map();
+  const history = node("details", "", parent, "turns");
+  history.hidden = !rows?.length;
+  node("summary", "Full history", history);
   for (const row of rows || []) {
-    const details = node("details", "", history);
-    receipts.set(row.receipt, details);
-    const picks = row.picks.map(p => p.group.startsWith("idea:") ? p.question + " · " + p.label : p.text || p.label).join(" · ");
-    const current = row.receipt === active;
-    const label = current ? "Earlier · " + row.reason : "You · " + (picks || row.words);
-    node("summary", stageNames[row.stage] + " · " + label, details);
-    for (const [, text] of row.passage) node("p", text, details);
+    const section = node("section", "", history);
+    receipts.set(row.receipt, section);
+    node("h3", stageNames[row.stage], section);
+    if (row.brief) node("p", row.brief, section, "verbatim");
+    for (const [label, text] of row.passage) node("p", label ? label + " · " + text : text, section);
     for (const g of row.groups) {
-      node("strong", g.question, details);
-      for (const o of g.options) node("p", o.label + " — " + o.means, details);
+      node("strong", g.question, section);
+      for (const o of g.options) node("p", o.label + " — " + o.means, section);
     }
-    if (!current) ownerBubble(details, row, "You · Recorded");
-    for (const line of row.result) node("p", line, details);
+    ownerBubble(section, row, "You · Recorded");
+    for (const line of row.result) node("p", line, section);
   }
   return ref => {
     const section = receipts.get(ref);
     if (!section) return;
-    section.open = true;
-    section.querySelector("summary").focus();
+    history.open = true;
+    history.querySelector("summary").focus();
     section.scrollIntoView({block:"center"});
   };
 }
@@ -188,8 +188,11 @@ function conversation(view) {
     const active = turn.stage === id || (id === "understand" && turn.stage === "reopen");
     node("span", stageNames[id], stages, active ? "current" : "");
   }
-  const owner = ownerBubble(thread, turn.owner, turn.owner.receipt ? "You · Recorded" : "You said");
-  if (turn.owner.words.length > 240) {
+  node("div", "Round " + turn.round + " · " + turn.issues.length + " open · " +
+    turn.settled.length + " settled", thread, "note");
+  if (turn.owner.receipt) node("div", "You · Recorded", thread, "speaker");
+  const owner = turn.owner.receipt ? null : ownerBubble(thread, turn.owner, "You said");
+  if (owner && turn.owner.words.length > 240) {
     owner.classList.add("short");
     button("Read full message", owner, e => {
       owner.classList.remove("short");
@@ -201,9 +204,24 @@ function conversation(view) {
     if (label) node("strong", label + " · ", line, "speaker");
     line.append(text);
   }
-  for (const text of turn.changes) node("p", text, thread, "change");
-  if (turn.stage === "lock") review(thread, turn);
-  else for (const line of turn.outstanding) node("p", line, thread, "note");
+  function fold(title, rows) {
+    const section = node("details", "", thread);
+    node("summary", title + " (" + rows.length + ")", section);
+    for (const text of rows) node("p", text, section);
+  }
+  if (turn.ledger.length) fold("Agreed so far", turn.ledger);
+  if (turn.later.length) fold("Ideas for later", turn.later);
+  const lock = node("div", "", thread, "reply-actions");
+  if (turn.stage === "lock") {
+    const vision = node("details", "", thread);
+    node("summary", "Review vision and open items", vision);
+    review(vision, turn);
+    const material = turn.issues.filter(g => g.material);
+    if (material.length) node("p", material.length + " material questions will stay open unless answered.",
+      thread, "note");
+    if (!turn.readiness?.ready) node("p", turn.outstanding.at(-1), thread, "note");
+  }
+  const earlier = earlierTurns(thread, view.thread);
   const path = map.tiles.filter(t => turn.moves.some(m => m.focus.includes(t.id) || m.focus.includes(t.idea)));
   if (path.length) node("p", path.map(t =>
     map.roles.find(r => r.id === t.role).label + " · " + t.label).join(" → "), thread, "mobile-path");
@@ -220,8 +238,7 @@ function conversation(view) {
   caption.htmlFor = input.id;
   input.placeholder = "Add a note or tell me what to change…";
   const actions = node("div", "", reply, "reply-actions");
-  const earlier = earlierTurns(thread, view.thread, turn.owner.receipt);
-  let editing = "", start = 0;
+  let editing = "", start = null;
   draftWords = () => [...drafts.values()].filter(Boolean).join("\n");
   function edit(key) {
     editing = key;
@@ -256,7 +273,8 @@ function conversation(view) {
     field.dataset.question = g.id;
     node("legend", g.question, field);
     const issue = turn.issues.find(i => i.id === g.id);
-    if (issue?.why) node("p", (issue.assumed ? "Assumption · " : "") + issue.why, field, "note");
+    if (issue?.why) node("p", (issue.material ? "Material · " : issue.assumed ? "Assumption · " : "") +
+      issue.why, field, "note");
     const options = node("div", "", field, "options");
     for (const o of g.options) {
       const choice = node("button", "", options, "option");
@@ -276,7 +294,7 @@ function conversation(view) {
   }
   function draw() {
     questions.replaceChildren();
-    const visible = ids.slice(start, start + 3).map(id => byId.get(id));
+    const visible = (start === null ? turn.visible : ids.slice(start, start + 3)).map(id => byId.get(id));
     for (const g of visible) choices(questions, g);
     const product = visible.filter(g => !ideas.has(g.id) && g.recommended !== "other");
     if (product.length > 1) button("Use these recommendations", questions, () => {
@@ -325,7 +343,15 @@ function conversation(view) {
     const missing = turn.issues.filter(g => !g.assumed && !selected.has(g.id));
     const pending = turn.stage === "understand" && missing.find(g => turn.required.includes(g.id));
     actions.replaceChildren();
-    const pass = ids.slice(start, start + 3).filter(k => ideas.has(k) && !selected.has(k));
+    lock.replaceChildren();
+    const pass = (start === null ? turn.visible : ids.slice(start, start + 3))
+      .filter(k => ideas.has(k) && !selected.has(k));
+    if (turn.stage === "lock" && ready && !words && !picks.length) {
+      for (const key of ids.filter(key => ideas.has(key))) {
+        button("Add and lock · " + byId.get(key).question, actions, () => submit([
+          {groupId:key, optionId:"accept"}, {groupId:"round", optionId:"approve"}]));
+      }
+    }
     if (pass.length > 1) button("Pass these " + pass.length + " · " + pass.map(k => byId.get(k).question).join(", "),
       actions, () => { for (const key of pass) selected.set(key, "pass"); update(); });
     if (pending || words || picks.length) {
@@ -335,23 +361,22 @@ function conversation(view) {
     for (const o of byId.get("round").options) {
       if (["other","confirm-note"].includes(o.id) || pending && o.id === "confirm") continue;
       if (turn.stage === "understand" && o.id === "revise") continue;
-      if (o.id === "approve" && (words || picks.length) || o.id === "approve-note" && (!words || picks.length)) continue;
+      if (o.id === "approve" && words || o.id === "approve-note" && !words) continue;
       const id = o.id === "confirm" && words ? "confirm-note" : o.id;
-      const label = id === "confirm-note" ? "Confirm and expand with note" : o.label;
-      const action = button(label, actions, () => submit([...picks, {groupId:"round", optionId:id}], words),
+      const adding = picks.some(p => ideas.has(p.groupId) && p.optionId === "accept");
+      const label = id === "confirm-note" ? "Confirm and expand with note" :
+        id === "approve" && adding ? "Add and lock" : o.label;
+      const target = ["approve", "approve-note"].includes(id) ? lock : actions;
+      const action = button(label, target, () => submit([...picks, {groupId:"round", optionId:id}], words),
         ["confirm", "review", "approve", "approve-note"].includes(o.id));
       action.disabled = !ready;
-      if (o.id === "approve-note") node("p", o.means, actions, "note");
+      if (o.id === "approve-note") node("p", o.means, lock, "note");
     }
     if (pending)
       button("Answer next", actions, () => browse(pending.id));
   }
   storyMap(panes, map, {focus: turn.moves.flatMap(m => m.focus), choose:bind, receipt:earlier, question:browse,
-    direction(ref) {
-      if (ref !== turn.owner.receipt) return earlier(ref);
-      owner.classList.remove("short");
-      owner.scrollIntoView({block:"center"});
-    },
+    direction:earlier,
     correct(key, row) {
       if (!byId.has(key)) {
         const role = map.roles.find(r => r.id === row.role);
@@ -424,8 +449,10 @@ function filmstrip(frames) {
 }
 
 function showPrices(prices) {
+  const list = node("details", "", body, "proposal");
+  node("summary", "Story estimates and trade-offs", list);
   for (const item of prices) {
-    const row = node("div", "", body, "plan-row");
+    const row = node("div", "", list, "plan-row");
     node("span", item.title, row);
     const detail = node("span", "", row);
     node("strong", item.delivery, detail);

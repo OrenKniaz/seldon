@@ -106,6 +106,21 @@ def people_merges(graph, answer, references):
 def planning_reply(draft, schema):
     reply = typed_reply(draft, schema)
     answer = reply["answer"]
+    if isinstance(answer, dict) and "lock_intent" in answer:
+        answer["lock_intent"] = answer["lock_intent"] or "unchanged"
+        if isinstance(answer.get("named"), list):
+            answer["named"] = [{"source": "", **row} if isinstance(row, dict) else row for row in answer["named"]]
+        moves = answer["turn"]
+        if isinstance(moves, list) and all(isinstance(m, dict) for m in moves):
+            fields = schema["properties"]["answer"]["properties"]
+            answer["turn"] = []
+            for move in moves:
+                if move.get("kind") == "answer":
+                    continue  # Answers belong to named owner questions only.
+                target = "challenges" if move.get("kind") == "challenge" else "turn"
+                keys = fields[target]["items"]["properties"]
+                if isinstance(answer[target], list):
+                    answer[target].append({k: move[k] for k in keys if k in move})
     if isinstance(answer, dict) and "pick" in answer and answer["pick"] is None:
         answer["pick"] = {"id": "", "reason": ""}
     return reply

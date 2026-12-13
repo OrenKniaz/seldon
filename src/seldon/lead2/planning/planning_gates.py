@@ -2,6 +2,7 @@
 
 from dataclasses import replace
 
+from .prices import overview
 from .waves import delivery_plan
 from seldon.lead2.common import chat
 from seldon.lead2.common.priorities import priority_rows
@@ -65,7 +66,7 @@ def _offer_b(store, spec, cursor, provider, *, refresh=False):
     if priorities:
         accept, change = chat.options(
             ("accept", "Accept priorities as shown", "Use the planner's picks."),
-            ("change", "Change some", 'Relay only overrides as story IDs and priorities, e.g. {"s1":"should"}.'),
+            ("change", "Change some", "Choose a priority beside each story you want to change."),
         )
         groups.append(chat.group("priorities", "Story priorities", [accept, {**change, "note": True}]))
     offers = reversed(store.records("decision_request"))
@@ -94,6 +95,6 @@ def _offer_b(store, spec, cursor, provider, *, refresh=False):
             store, "B", snapshot.revision, [*groups, chat.gate_group("B")],
             proposal=b_summary(snapshot.graph, plan, groups, {}, changes=changes),
             summary=changes or note or "Reviewed spec", plan=plan_ref, review=cursor.review,
-            details={"priorities": priorities, "retained": retained,
+            details={"overview": overview(snapshot.graph, plan), "priorities": priorities, "retained": retained,
                      **({"prices": plan["prices"]} if plan.get("prices") else {})},
         )

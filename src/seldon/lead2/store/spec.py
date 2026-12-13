@@ -86,7 +86,8 @@ class SpecStore:
             raise ValueError(f"Unknown spec revision {revision}. Read the current spec before editing.")
         parent, body, mode, author, reason, time, accepted = row
         graph = json.loads(body)
-        return Snapshot(revision, parent, Graph(graph["nodes"], tuple(map(tuple, graph["links"]))),
+        return Snapshot(revision, parent, Graph(graph["nodes"], tuple(map(tuple, graph["links"])),
+                                               graph.get("story_keys", {})),
                         mode, author, reason, time, bool(accepted))
 
     def read_slice(self, node: str, revision: int | None = None) -> tuple[int, Graph]:
@@ -149,7 +150,7 @@ class SpecStore:
         with self._store.transaction():
             if approval and self.decision(gate, revision) == approval:
                 return
-            request, _ = self._check_approval(gate, revision, approval)
+            request, words = self._check_approval(gate, revision, approval)
             if self._store.db.execute(
                 "SELECT 1 FROM lead2_spec_decision WHERE gate = ? AND approval = ?", (gate, approval),
             ).fetchone():
@@ -165,6 +166,10 @@ class SpecStore:
                 if revision == 0 or gate in pins or (gate == "B" and "A" not in pins):
                     raise ValueError("Pin A then B, each once, on a saved spec.")
                 self._require_head(snapshot, current)
+            if gate == "A" and "alignment" in request["subject"]:
+                from seldon.lead2.planning.align_reply import lock_picks
+
+                revision = lock_picks(self, self._store, request, words, self._store.read(approval))
             if gate == "A" and (edits := _accepted_defaults(request, self._store.read(approval))):
                 revision = self.apply(dict(revision=revision, mode="substantive", edits=edits,
                                            reason="Record defaults accepted at A"), author="owner").revision
@@ -275,9 +280,11 @@ class SpecStore:
 def _accepted_defaults(request, approval):
     offered, edits = request.get("ask", {}).get("groups", []), []
     for group in [*offered, *request["subject"].get("assumed", [])]:
-        if not group["id"].startswith("q"):
+        if not group["id"].startswith(("q", "gap:")):
             continue
         picked = approval.get("choices", {}).get(group["id"], {}) if group in offered else {}
+        if "alignment" in request["subject"] and group in offered and not (picked or group.get("assumed")):
+            continue
         option_id = picked.get("optionId", group["default"])
         option = next((item for item in group["options"] if item["id"] == option_id), None)
         edits.append(dict(op="add", name=None, node=dict(

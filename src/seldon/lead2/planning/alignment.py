@@ -79,6 +79,7 @@ def facts(current, references):
                                            if receipt in current.get("newChoices", [])],
         "Named by the owner": [{**{k: r[k] for k in ("id", "kind", "quote", "reason")},
                                 "person": handles.get(r["person"], "")} for r in current.get("named", [])],
+        "Latest owner message ID": current.get("trigger", "brief"),
         "Latest owner direction": current.get("newDirection"),
         "Why understanding reopened": current.get("reopenReason"),
         "Open product questions from the previous offer": align_turn.open_items(current),
@@ -105,16 +106,24 @@ def offer(store, snapshot, source, answer, references, chosen_size, current):
     summary = answer["reason"]
     effects = answer["note_effect"]
     pending = current.pop("pendingLock", None)
+    intent = answer.get("lock_intent")
+    if current.get("newDirection") and intent in {"stated", "withdrawn"}:
+        current["lockIntent"] = intent == "stated"
+        if current["lockIntent"] and phase == "expand":
+            current["returnToLock"] = True
     readiness = answer["readiness"]
     if (pending and len(effects) == 1 and effects[0]["effect"] == "handoff"
             and (len(readiness) == 1 and readiness[0]["ready"] or not readiness and not current["readiness"])
             and (not answer["thin"] or answer["thin"] == current.get("plannerRisks"))
             and not any(value for key, value in answer.items()
-                        if key not in {"reason", "note_effect", "readiness", "thin"})):
+                        if key not in {"reason", "note_effect", "readiness", "thin", "lock_intent"})):
         advance(store, "aligned", source)
         return _lock(store, SpecStore(store), current, pending, source)
     if pending:
         store.record("approval", {**pending, "effect": "direct", "interpretedBy": source})
+        spec = SpecStore(store)
+        align_reply.apply_picks(spec, current, store.read(pending["userWords"]))
+        snapshot = spec.snapshot()
     if current.get("newDirection") and current.get("trigger") and not pending:
         snapshot = align_reply.interpret(store, current, snapshot, answer)
     current["noteEffect"] = effects[0] if effects else None
@@ -123,10 +132,14 @@ def offer(store, snapshot, source, answer, references, chosen_size, current):
     if effects and effects[0]["effect"] == "uncertain":
         current["readiness"] = {"ready": False, "why": effects[0]["why"]}
     named = {row["id"]: row for row in current.get("named", [])}
+    prior_ids = set(named)
+    latest = current.get("trigger", "brief") if current.get("newDirection") or not current.get("previous") else None
     for row in answer.get("named", []):
         key = row["id"].strip()
         person = row["person"].strip().lstrip("$")
-        named[key] = {**row, "id": key, "person": references.get(person, "")}
+        if row["kind"] == "question" and (key in named or row["source"] != latest):
+            continue
+        named[key] = {**named.get(key, {}), **row, "id": key, "person": references.get(person, "")}
     current = {**current, "revision": snapshot.revision,
                "named": [{**r, "person": references.get(r["person"], r["person"])} for r in named.values()]}
     if phase == "understand":
@@ -157,11 +170,10 @@ def offer(store, snapshot, source, answer, references, chosen_size, current):
     idea_ids = align_expansion.known_ideas(current)
     current.pop("replySource", None)
     current.update(newChoices=[], newDirection=[], corrections={},
-                   moves=align_turn.passage(current, answer, idea_ids, references))
+                   moves=align_turn.passage(current, answer, idea_ids, references, prior_ids))
     map_view.bind(current, answer, references, snapshot.graph.nodes, idea_ids, source)
-    summary = "\n".join([summary, *changes.values()])
     advance(store, "aligned", source, **({"vision": source} if phase == "understand" else {}))
-    request = _request(store, current, phase, summary)
+    request = _request(store, current, phase, summary, changes.values())
     for key in (missing if phase != "understand" else ()):
         rule_hits.hit(store, "align-topic-coverage", f"{answer['coverageRetry']}/{key}", 2,
                       "ask-owner", source, request=request)
@@ -180,16 +192,14 @@ def _reopen(store, revision, source, current, reason):
         advance(store, "reopen-understanding", source)
 
 
-def _request(store, current, stage, summary):
+def _request(store, current, stage, summary, changes=()):
     from .prompts import SIZES
 
     mapped = current["map"]
     align_turn.review(current)
     attention = align_turn.attention(current)
     issues = current["issues"]
-    # The store accepts offered question defaults at Lock. Only declared assumptions may bind there.
-    ballots = stage in {"understand", "expand"} or stage == "lock" and current["blockers"]
-    groups = list(issues) if ballots else []
+    groups = [g for g in issues if stage != "reopen" and not (stage == "lock" and g.get("assumed"))]
     nodes = SpecStore(store, readonly=True).snapshot(current["revision"]).graph.nodes
     details = {"corrections": map_view.corrections(current, nodes)}
     if stage == "understand":
@@ -236,9 +246,12 @@ def _request(store, current, stage, summary):
                 ready = current["readiness"]
                 lock = "Lock this vision at A" if ready else "I confirm readiness and lock this vision at A"
                 note = "Lock as shown" if ready else "Confirm readiness and lock"
-                options = ((chat.APPROVE, lock, "Accept the displayed scope and risks."),
-                           (APPROVE_NOTE, note + " + planning note", "Changes need a fresh agreement."),
-                           *options)
+            else:
+                lock = "Lock with open items"
+                note = lock
+            options = ((chat.APPROVE, lock, "Keep unanswered questions open and include only chosen ideas."),
+                       (APPROVE_NOTE, note + " + planning note", "Changes need a fresh agreement."),
+                       *options)
             if any(g["id"].startswith("idea:") for g in groups):
                 options = (*options, ("review", "Review with changes", "Apply your picks before Lock."))
     actions = chat.options(*options)
@@ -247,13 +260,14 @@ def _request(store, current, stage, summary):
             option["note"] = True
     assumed = [{**g, "id": align_questions.question_id(g["id"])}
                for g in issues if g.get("assumed")] if stage == "lock" else []
+    current["round"] = current.get("round", 0) + 1
     current["reason"] = summary
     current.pop("questions", None)
     alignment = store.record(RECORD, current)
     return chat.request(store, "A", current["revision"],
                         [*groups, chat.group(chat.ROUND, "How should we continue?", actions)],
                         proposal=align_turn.proposal(current, stage),
-                        summary=align_turn.progress(current, stage, summary, attention),
+                        summary=align_turn.progress(current, stage, summary, [*attention, *changes]),
                         size=current["size"], alignStage=stage, alignment=alignment,
                         details=details, assumed=assumed)
 
@@ -262,10 +276,8 @@ def _lock(store, spec, current, receipt, source=None):
     revision = receipt["subject"]["lead2_revision"]
     if source:
         receipt.update(visionNote=current["newDirection"], interpretedBy=source)
-    current["thin"] = [*current.get("thin", []), *current.pop("deferred", [])]
     approval = store.record("approval", {**receipt, "effect": "approve"})
     spec.bind_decision("A", revision, approval)
-    store.record(RECORD, current)
     event = "approve-small" if current["size"] in {"micro", "small"} else "approve"
     advance(store, event, approval, A=approval, leadPlan=None)
     if event == "approve-small":
@@ -291,10 +303,8 @@ def reply(store, spec, cursor, item, envelope, words, picked):
     receipts = [align_questions.display(row) + ("" if row["text"] else f" — {row['meaning']}")
                 for row in choices.values()]
     ideas = current.get("ideas", [])
-    editing = any(picked.get(row["id"], {}).get("optionId") == "other"
-                  or row["status"] == "editing" and row["id"] not in picked for row in ideas)
-    explicit = (stage == "lock" and action in {chat.APPROVE, APPROVE_NOTE} and not editing
-                and set(picked) == {chat.ROUND})
+    editing = any(picked.get(row["id"], {}).get("optionId") == "other" for row in ideas)
+    explicit = stage == "lock" and action in {chat.APPROVE, APPROVE_NOTE} and not editing
     revision = subject["lead2_revision"]
     with store.transaction():
         if store.cursor().decision != ref or spec.snapshot().revision != revision:
@@ -311,7 +321,8 @@ def reply(store, spec, cursor, item, envelope, words, picked):
         if explicit:
             if not notes:
                 return _lock(store, spec, current, receipt)
-            current.update(pendingLock=receipt, newDirection=notes, phase="expand", returnToLock=True)
+            current.update(pendingLock=receipt, newDirection=notes, phase="expand", returnToLock=True,
+                           lockIntent=True)
             store.record(RECORD, current)
             return advance(store, "revise", raw)
         approval = store.record("approval", {**receipt, "effect": "direct"})

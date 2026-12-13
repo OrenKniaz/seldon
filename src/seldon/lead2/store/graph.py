@@ -19,6 +19,14 @@ class Graph:
     nodes: dict[str, dict] = field(default_factory=dict)
     links: tuple[tuple[str, str], ...] = ()
 
+    # Keep retired numbers reserved. JSON key order must never assign planner handles.
+    story_keys: dict[str, str] = field(default_factory=dict)
+
+    def __post_init__(self):
+        for ref, node in self.nodes.items():
+            if node["kind"] == "story" and ref not in self.story_keys:
+                self.story_keys[ref] = f"s{len(self.story_keys) + 1}"
+
     def kinds(self, link: tuple[str, str]) -> tuple[str, str]:
         source, target = link
         return self.nodes[source]["kind"], self.nodes[target]["kind"]
@@ -54,7 +62,7 @@ class Graph:
                 people.add(target)
         refs |= people
         return Graph({ref: self.nodes[ref] for ref in sorted(refs)},
-                     tuple(link for link in self.links if set(link) <= refs))
+                     tuple(link for link in self.links if set(link) <= refs), self.story_keys.copy())
 
 
 def review_issues(graph):
@@ -126,7 +134,8 @@ def edited(graph: Graph, batch: dict) -> tuple[Graph, dict[str, str]]:
                 links.add((source, target))
             else:
                 links.discard((source, target))
-    return Graph(nodes, tuple(sorted(link for link in links if set(link) <= nodes.keys()))), names
+    return Graph(nodes, tuple(sorted(link for link in links if set(link) <= nodes.keys())),
+                 graph.story_keys.copy()), names
 
 
 @dataclass(frozen=True)

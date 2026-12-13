@@ -194,6 +194,7 @@ def test_ordinary_turns_keep_pinned_source_access(tmp_path):
     """The small-project fixture cannot expose a large unchanged source sent to interpret a short reply."""
     questions, source, direction, blob = existing_journey(tmp_path)
     assert source.strip().splitlines()[0] in render_question(questions[1])[0]
+    assert "counter-evidence" in render_question(questions[1])[0]
     for question in questions[2:]:
         prompt = render_question(question)[0]
         assert direction in prompt and blob in prompt and "Choices are stored." in prompt

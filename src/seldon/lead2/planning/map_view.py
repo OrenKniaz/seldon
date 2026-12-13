@@ -20,6 +20,8 @@ def bind(current, answer, refs, nodes, idea_ids, source):
     for tile in mapped["tiles"]:
         if row := placements.get(tile["id"]):
             stories = [key for label in row["stories"] if nodes.get(key := resolve(label), {}).get("kind") == "story"]
+            if not stories and row["scope"] in {"in", "later"}:
+                stories = [ref for ref in tile.get("stories", []) if ref in nodes]
             receipt = decisions.get(row["decision"].strip(), (None, {}))[1].get("receipt")
             confidence = row["confidence"]
             if confidence == "decided" and not receipt:
@@ -52,7 +54,7 @@ def _steps(current, stories):
         idea = ideas[ghost["idea"]]
         story = idea.get("storyId")
         accepted = story in stories
-        if idea["status"] in {"rejected", "passed"} or (idea["status"] == "accepted" and not accepted):
+        if idea["status"] in {"rejected", "passed", "later"} or (idea["status"] == "accepted" and not accepted):
             continue
         rows.append({**ghost, "id": "idea:" + ghost["id"], "stories": [story] if accepted else [],
                      "surface": stories[story].get("surface", "") if accepted else idea.get("surface", ""),

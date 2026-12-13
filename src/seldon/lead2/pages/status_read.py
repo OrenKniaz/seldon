@@ -3,7 +3,7 @@
 from seldon.lead2.planning.prompts import idea_sentences
 from seldon.lead2.planning import align_turn, alignment, dream_map
 from seldon.lead2.common.delivery_plan import delivery_name
-from seldon.shared.owner_card_text import clean
+from seldon.shared.owner_card_text import clean, titled
 from seldon.shared.owner_card_views import STAGES, owner_line, passage
 from .status_common import BUILD_STATES, _idea, _name
 from .status_common import HOME_STAGES as HOME_STAGES
@@ -40,7 +40,7 @@ def _views(store, frames):
             "issues": issues, "settled": turn["settled"], "changes": turn["changes"],
             "quality": turn["quality"], "risks": turn["risks"], "scope": turn["inScope"],
         }, store)
-    return views
+    return titled(views, store) if views else views
 
 
 def status(store):
@@ -103,7 +103,7 @@ def status(store):
     return {
         "idea": idea,
         "frames": frames,
-        "waiting": waiting,
+        "waiting": titled(waiting, store, revision) if waiting else None,
         "timeCost": time_and_cost(store),
         "mockups": read_look(store, cursor, decision),
         "releaseNotes": proof["notes"] if proof and run else None,

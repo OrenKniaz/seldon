@@ -13,7 +13,7 @@ from seldon.lead2.walk.engine import release_proposal
 
 from .store import state_path
 from . import card_run, model_settings
-from .owner_card_text import clean
+from .owner_card_text import clean, titled
 from .owner_cards import bound, mock, receipt, release, submission
 from .states import TERMINAL
 
@@ -35,7 +35,7 @@ def offer(store, run, request, item):
                "options": [{"id": o["id"], "label": clean(o["label"], store),
                             "means": clean(o["means"], store),
                             "estimated": o.get("estimated", False),
-                            **{key: o[key] for key in ("note", "recommendAfterReview") if key in o}}
+                            **{key: o[key] for key in ("note",) if key in o}}
                            for o in g["options"]]
                + ([] if any(o["id"] == "other" for o in g["options"]) else
                   [{"id": "other", "label": "Other", "means": "Your own words"}])} for g in ask["groups"]]
@@ -57,6 +57,8 @@ def offer(store, run, request, item):
                             "citation": clean(citations.get(row["observation"], row["observation"]), store),
                             "uri": f"{FRAME}/{run}/{request}/{quote(row['id'], safe='')}"}
                            for row in frames]
+    if overview := ask.get("overview"):
+        value["overview"] = clean(overview, store)
     if priorities := ask.get("priorities"):
         value["priorities"] = clean(priorities, store)
     if prices := ask.get("prices"):
@@ -87,6 +89,8 @@ def offer(store, run, request, item):
     if kind == "models":
         setup = store.read(store.cursor().kickoff)["setup"]
         value["modelSetup"] = model_settings.view(store, setup.get("providerCatalog"), refresh=True)
+    if gate in {"A", "Stack", "scope", "B", "Review choices"}:
+        return titled(value, store, subject.get("lead2_revision"))
     return value
 
 
@@ -105,7 +109,7 @@ def passage(turn):
         if kind == "what-if":
             lines.extend(("", branch) for branch in move["branches"])
         if kind == "challenge":
-            lines.extend([("Evidence", move["evidence"]), ("Instead", move["alternative"])])
+            lines.extend([("Evidence", move["evidence"]), ("Instead", move["alternative"]), ("Cost", move["cost"])])
     if turn.get("noteEffect"):
         lines.append(("Your note", turn["noteEffect"]["why"]))
     lines.append(("Why" if lines else STAGES[turn["stage"]], turn["reason"]))
@@ -136,10 +140,14 @@ def acknowledgement(receipt):
 
 def conversation(card):
     turn, mapped = card["turn"], card["mapView"]
-    lines = ["You · " + owner_line(turn["owner"]), "Seldon · " + STAGES[turn["stage"]]]
+    lines = ["Seldon · " + STAGES[turn["stage"]]]
     lines.extend(" · ".join(filter(None, pair)) for pair in card["passage"])
-    lines.extend(turn["changes"])
-    lines.extend(f"Needs placement · {row['label']} — {row['why']}" for row in mapped["unplaced"])
+    if turn["owner"]["words"]:
+        lines.append("You · " + turn["owner"]["words"])
+    lines.append(f"Round {turn['round']} · {len(turn['issues'])} open · {len(turn['settled'])} settled")
+    lines.append(f"Agreed so far ({len(turn['ledger'])}) · Ask for the full history.")
+    if turn["later"]:
+        lines.append(f"Ideas for later ({len(turn['later'])})")
     if not turn["previous"]:
         for role in mapped["roles"]:
             steps = [t["label"] for m in mapped["moments"] for t in mapped["tiles"]
@@ -148,7 +156,7 @@ def conversation(card):
             if steps:
                 lines.append(role["label"] + " · " + " → ".join(steps))
     if turn["stage"] == "lock":
-        lines.extend([turn["ambition"], *turn["inScope"], *turn["quality"], *turn["risks"]])
+        lines.extend([turn["ambition"], *turn["inScope"], *turn["quality"]])
     lines.extend(turn["outstanding"])
     if not turn["previous"] or turn["stage"] == "lock":
         lines.extend("Out · " + row["label"] for row in mapped["outOfScope"])
@@ -182,15 +190,15 @@ def describe(card):
         choices = card["modelSetup"]["recommended"]
         return "\n".join([card["delta"], *(f"{role.title()} · {r['provider']} · {r['model']} · {r['effort']}"
                                           for role, r in choices.items()), "Use these models or change them?"])
-    lines = [f"{card['gate']} · request {card['request']}", card["proposal"], card["delta"]]
+    lines = [card["gate"], card.get("overview", ""), card["proposal"], card["delta"]]
     for group in card["groups"]:
         lines.append(group["question"])
-        lines.extend(f"- {row['label']} ({group['id']}/{row['id']}): "
+        lines.extend(f"- {row['label']}{' · Recommended' if row['id'] == group['recommended'] else ''} — "
                      f"{'Estimate · ' if row.get('estimated') else ''}{row['means']}"
                      for row in group["options"])
     if priorities := card.get("priorities"):
         lines += ["Story | Priority | Reason", "--- | --- | ---",
-                  *(f"{row['story']} ({row['id']}) | {row['priority'].capitalize()} | {row['reason']}"
+                  *(f"{row['story']} | {row['priority'].capitalize()} | {row['reason']}"
                     for row in priorities)]
     for price in card.get("prices", []):
         lines.append(f"- {price['title']} · {'Estimate · ' if price['estimated'] else ''}{price['text']}")
@@ -268,7 +276,7 @@ class Views:
                             revision = item.get("subject", {}).get("lead2_revision") or spec.snapshot().revision
                             frame = align_turn.read(store, ref, plan=cursor.leadPlan, revision=revision)
                             glance["planMap"] = clean(frame["mapView"], store)
-                result["living"] = glance
+                result["living"] = titled(glance, store) if glance["stage"] <= 1 else glance
             if entry:
                 result["receipt"] = clean(receipt(store, entry), store)
             if target and target == current:

@@ -176,7 +176,7 @@ def render_prompt(spec: SpecStore, *, revision: int | None = None, node: str | N
 
 
 def planning_facts(graph, kickoff):
-    """Render call-local handles. The corresponding IDs never leave the store."""
+    """Render durable story handles and call-local context. The corresponding IDs never leave the store."""
     prefixes = {"person": "p", "story": "s", "dream": "reply-", "promise": "v",
                 "design": "d", "interface": "i", "check": "c", "walk": "w"}
     counts, aliases, replies, proposal, locked = {}, {}, [], [], []
@@ -185,8 +185,12 @@ def planning_facts(graph, kickoff):
         if node.get("words") == kickoff and prefix == "reply-":
             aliases[ref] = "brief"
             continue
-        counts[prefix] = counts.get(prefix, 0) + 1
-        handle = aliases[ref] = f"{prefix}{counts[prefix]}"
+        if prefix == "s":
+            handle = graph.story_keys[ref]
+        else:
+            counts[prefix] = counts.get(prefix, 0) + 1
+            handle = f"{prefix}{counts[prefix]}"
+        aliases[ref] = handle
         if prefix == "reply-":
             replies.append(f"{handle}\n{node['words']}")
         else:

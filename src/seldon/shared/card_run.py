@@ -100,6 +100,7 @@ def thread(store, offers):
             continue
         receipt, reply = replies[request]
         rows.append(dict(request=request, result=[], stage=subject["alignStage"], receipt=receipt,
+                         brief="" if rows else store.read(store.cursor().kickoff)["words"],
                          words=reply.get("ownerWords", reply["words"]), picks=reply.get("picks", []), reason=alignment["reason"],
                          moves=alignment.get("moves", []), changes=alignment.get("changes", []),
                          noteEffect=alignment.get("noteEffect"), groups=item["ask"]["groups"]))

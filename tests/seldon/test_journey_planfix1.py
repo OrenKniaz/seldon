@@ -26,7 +26,7 @@ def card(run):
 
 
 def move(kind, text, *focus):
-    return dict(kind=kind, focus=list(focus), text=text, payoff="", cost="", branches=[],
+    return dict(kind=kind, focus=list(focus), text=text, payoff="", cost="One extra entry.", branches=[],
                 evidence="A missing record.", alternative="Keep a copy.")
 
 
@@ -56,7 +56,8 @@ def test_mixed_reply_survives_bad_references_and_reaches_the_pinned_plan(tmp_pat
                                 dict(group=ideas["Review reminders"], option="pass", text=""),
                                 dict(group="round", option="review", text="")],
                     ideas=[_align3_idea("history")],
-                    named=[dict(id=k, kind=kind, quote=quote, person="", reason=reason)
+                    named=[dict(id=k, kind=kind, quote=quote, person="", reason=reason,
+                                source=facts["Latest owner message ID"])
                            for k, kind, quote, reason in [
                                ("copy", "step", "Keep a copy", ""), ("restore", "step", "restore it", ""),
                                ("advice", "question", "What else is missing?", advice),
@@ -158,7 +159,7 @@ def test_review_shows_unbound_concerns_and_recovers_a_stalled_edit(tmp_path):
         assert review["turn"]["stage"] == "lock"
         text = owner_card_views.describe(review)
         assert "A record could be lost." in text and "How should shift 1 close?" in text
-        assert "Lock this vision" not in text and "readiness" in text.lower()
+        assert "Lock with open items" in text and "readiness" in text.lower()
         assert any(o["id"] == "accept" for g in review["groups"] if g["id"] == idea for o in g["options"])
         assert _align3_reply(run, (idea, "accept"), ("q1", "o2"), ("round", "review")) == "ALIGN"
         assert run.step() == "A" and card(run)["turn"]["stage"] == "lock"
@@ -186,7 +187,7 @@ def test_words_only_resolve_missing_readiness_without_accepting_open_defaults(tm
     with closing(_align3_run(tmp_path, _align3_understanding(), grow)) as run:
         _align3_enter_expand(run)
         assert _align3_reply(run, ("round", "review")) == "A"
-        assert not any(o["id"] == "approve" for g in card(run)["groups"] for o in g["options"])
+        assert "Lock with open items" in owner_card_views.describe(card(run))
         assert _align3_reply(run, words=note) == "ALIGN" and run.step() == "A"
         offer = card(run)
         assert offer["turn"]["stage"] == "lock"
