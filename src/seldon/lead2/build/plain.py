@@ -3,10 +3,11 @@
 from dataclasses import replace
 from pathlib import Path
 
-from seldon.lead2.common import chat, repeated_work as loop, work_marks
+from seldon.lead2.common import chat, inbox, repeated_work as loop, work_marks
 from seldon.lead2.common.delivery_plan import mission, scope
 from seldon.lead2.common.views import _details, scope_text
 from seldon.lead2.planning.release_change import approved_change, owner_words
+from seldon.lead2 import planning
 from seldon.lead2.planning import brownfield
 from seldon.shared import desktop, gitwork, inference, rule_hits
 from seldon.shared.schema import REFS, array, choice, obj
@@ -57,6 +58,8 @@ def step(store, spec, provider, user):
     cursor = store.cursor()
     if cursor.decision:
         item = store.read(cursor.decision)
+        if item["gate"] == loop.GATE:
+            return planning.step(store, provider, user)
         if item["gate"] == GATE:
             return _reply(store, spec, provider, user, cursor.decision, item)
         return _answer(store, spec, user, cursor.decision)
@@ -70,6 +73,9 @@ def step(store, spec, provider, user):
     session, recovered = _recover(store, spec, last, _returned, _normalise)
     if recovered:
         return
+    notes = inbox.unread(store)
+    if inbox.urgent(notes) or notes.keys() & last.get("needs_scope", ()):
+        return planning.step(store, provider, user)
     fresh = {ref for ref, _, _ in store.records("lead2_walk_repair") if ref not in last.get("feedback", ())}
     job = mission(store, revision)
     same_scope = (last.get("revision") == revision and last.get("candidate") == cursor.candidate and not fresh
@@ -82,14 +88,15 @@ def step(store, spec, provider, user):
         environment_blocked and not last.get("environment_need"))
     change = approved_change(store, spec, snapshot)
     grants = environment.grants(store, revision)
-    if same_scope and handoff and not grants:
+    directed = bool(notes or direction.get("planner"))
+    if same_scope and handoff and not grants and not directed:
         if last["outcome"] == "blocked" and last.get("repairs"):
             with store.transaction():
                 _record_repair(store, cursor.leadReturn, revision, last["repair_ids"], last["repair_changed"])
                 return _walk(store, cursor.leadReturn, last["repairs"], change, qa_now=True)
         return _walk(store, cursor.leadReturn, last.get("repairs", ()), change,
                      qa_now=last["outcome"] == "blocked")
-    if same_scope and blocker and not environment_blocked and not direction and not grants:
+    if same_scope and blocker and not environment_blocked and not direction and not grants and not notes:
         history, due, _ = loop.work_guard(store, revision, [blocker])
         if blocker in due:
             return _ask(store, revision, last, len(history[blocker]))
@@ -114,7 +121,7 @@ def step(store, spec, provider, user):
     repair_ids = {key: row["reason"] for repair in findings.values()
                   for key, row in repair["findings"].items()}
     held |= loop.limits(store, revision).keys() - repair_ids.keys()
-    if repairs and not repair_ids and not grants and not last.get("environment_need"):
+    if repairs and not repair_ids and not grants and not last.get("environment_need") and not directed:
         return _walk(store, cursor.leadReturn, repairs, change, qa_now=True)
     nodes = {
         ref: row
@@ -159,7 +166,7 @@ def step(store, spec, provider, user):
     if change:
         facts["Owner's change"] = owner_words(store, store.read(change))[-1]
     if direction.get("words"):
-        facts["Owner's direction"] = direction["words"]
+        facts["Planner direction" if direction.get("planner") else "Owner's direction"] = direction["words"]
     kickoff = store.read(cursor.kickoff)["words"]
     accepted_words = [row["words"] for row in graph.nodes.values() if row["kind"] == "dream"]
     words = list(dict.fromkeys(filter(None, [kickoff, *accepted_words])))
@@ -188,6 +195,7 @@ def step(store, spec, provider, user):
     question = build_brief.question("WORK", schema, prompt, **facts)
     if session:
         question["renderContext"]["resumePrompt"] = "Continue." if continuation and not grants else prompt
+    inbox.attach(question, notes, building=True)
     work_marks.attach(store, question, revision, facts["Plan references"])
     turn = question["execution"]["markTool"]["turn"]
     question["execution"].update(
@@ -205,6 +213,9 @@ def _returned(store, spec, source, answer, session=None):
     attempt = store.read(source)["attempt"]
     question = store.read(store.read(attempt)["question"])
     execution = question["execution"]
+    notes = question["facts"].get(inbox.INPUT, {})
+    if not answer.get("needs_scope"):
+        inbox.record(store, source, notes, answer)
     workspace, revision = execution["cwd"], execution["revision"]
     job = execution.get("mission")
     if job and (job != mission(store, spec.snapshot().revision) or
@@ -237,6 +248,7 @@ def _returned(store, spec, source, answer, session=None):
     unavailable = bool(need or blocker in environment.held(store, revision))
     ref = store.record("lead2_return", dict(
         candidate=candidate, workspace=workspace, revision=revision, acknowledged=revision,
+        needs_scope=list(notes) if answer.get("needs_scope") else [],
         session=returned_session(store, attempt, session or execution.get("session")),
         mission=job or {}, attempt=attempt,
         outcome="demo" if job and not job["final"] and answer["outcome"] == "done" else answer["outcome"],

@@ -5,7 +5,7 @@ from hashlib import sha256
 from pathlib import Path
 from urllib.parse import quote, unquote
 
-from seldon.lead2.common import chat
+from seldon.lead2.common import chat, inbox
 from seldon.lead2.common.views import scope_text
 from seldon.lead2.pages.walk_page import shot
 from seldon.lead2.planning import align_turn
@@ -147,6 +147,8 @@ def acknowledgement(receipt):
 def conversation(card):
     turn, mapped = card["turn"], card["mapView"]
     lines = ["Seldon · " + STAGES[turn["stage"]], card["overview"]]
+    if rows := card.get("changes", {}).get(inbox.HEADING):
+        lines.extend([inbox.HEADING, *(r["title"] + " · " + r["summary"] for r in rows)])
     lines.extend(" · ".join(filter(None, pair)) for pair in card["passage"])
     if turn["owner"]["words"]:
         lines.append("You · " + turn["owner"]["words"])
@@ -237,6 +239,10 @@ def short_description(card):
 
 
 def describe(card):
+    return _description(card) + "\n" + inbox.HINT
+
+
+def _description(card):
     if card.get("compact"):
         return short_description(card)
     if "turn" in card:

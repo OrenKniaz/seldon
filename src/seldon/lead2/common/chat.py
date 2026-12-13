@@ -13,6 +13,7 @@ from seldon.shared.states import LEAD2_MODE as MODE
 from seldon.shared.states import LEAD2_READY as READY
 from seldon.shared.states import LEAD2_WALK as WALK
 from seldon.lead2.store import SpecStore
+from . import inbox
 from .priorities import overrides
 from .views import render_person
 
@@ -140,6 +141,8 @@ def state(store, cursor, run, active, submitted=False, full_spec=False):
         result["spec"] = render_person(SpecStore(store), revision=revision, detailed=True)
         if cursor.leadPlan:
             result["buildOrder"] = store.read(cursor.leadPlan)["build_order"]
+    if cursor.state not in {"STOPPED", "ACCEPTED", "SCRIPTED_C", BUILT}:
+        result["next"] += " " + inbox.HINT
     return result
 
 
@@ -264,6 +267,9 @@ def gate_group(gate, *, recommend=True):
 
 
 def request(store, gate, revision, groups, *, proposal, summary, details=None, background=False, **subject):
+    if rows := inbox.since_card(store):
+        details = {**(details or {})}
+        details["changes"] = {**details.get("changes", {}), inbox.HEADING: rows}
     return decisions.request(store, gate, {"lead2_revision": revision, **subject}, background=background,
                       ask={"proposal": proposal, "delta": summary, "groups": groups, "retained": [],
                            **(details or {})})

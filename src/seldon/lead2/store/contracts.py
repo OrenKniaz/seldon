@@ -83,6 +83,11 @@ def typed_reply(body, schema):
         fields = schema["properties"]["answer"]["properties"]
         answer = {key: answer.get(key, []) if field.get("type") == "array" else answer.get(key)
                   for key, field in fields.items()}
+        if "inbox_effects" in fields:
+            effects = answer["inbox_effects"]
+            effects = effects if isinstance(effects, dict) else {}
+            answer["inbox_effects"] = {ref: effects[ref] if isinstance(effects.get(ref), str) else ""
+                                      for ref in fields["inbox_effects"]["properties"]}
         if "findings" in fields and isinstance(answer["questions"], list):
             # An unqualified option reference is usable only when one question owns it.
             owners = {}

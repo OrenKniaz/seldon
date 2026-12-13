@@ -122,6 +122,11 @@ def question(kind, words, current, *, nodes, references, qualification=None, own
                   "If the reply changes field access, update only those shown access IDs, naming "
                   "the prerequisites of any setup the owner elects now.")
         facts["B condition"] = qualification
+    elif "Build in progress" in facts:
+        fields = SPEC_EDITS
+        prompt = ("Replan from the owner notes. For a change to the agreement, propose the smallest "
+                  "spec edits for approval. Otherwise leave edits empty and give the builder precise "
+                  "direction within the agreed plan in reason.\n\n" + PROMISE_GUIDE + "\n" + EDIT_GUIDE)
     elif "Release change" in facts:
         fields = {**SPEC_EDITS, "owner_answer": TITLE}
         prompt = ("Propose the smallest spec edit that delivers the owner's change against this release. "
@@ -185,7 +190,8 @@ def render(question):
                 prompt = question["renderContext"].get("resumePrompt", "Continue.")
                 if question["execution"].get("continued"):
                     facts = labelled({key: value for key, value in question["facts"].items()
-                                      if key in ("Owner's direction", "Finish the remaining work",
+                                      if key in ("Owner's direction", "Owner notes", "Planner direction",
+                                                 "Finish the remaining work",
                                                  "Granted checks", "Verification on hold")})
             rule = "" if resumed else WRITE_RULE
             return "\n\n".join(filter(None, (prompt, facts, rule))), (

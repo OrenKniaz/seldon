@@ -10,8 +10,8 @@ from .planner_check import check_context, planning_reply
 from seldon.shared.processes import reconcile_call
 from seldon.shared.questions import AnswerRejected
 from seldon.shared.schema import obj
-from seldon.shared.states import TERMINAL
-from seldon.lead2.common import chat
+from seldon.shared.states import LEAD2_READY, TERMINAL, advance
+from seldon.lead2.common import chat, inbox
 from seldon.lead2.common import repeated_work as loop
 from . import align_expansion, align_prompts, alignment, brownfield, correction, planning_review, prompts, release_change, revisions
 from seldon.lead2.store.graph import review_issues
@@ -50,7 +50,10 @@ def step(store, provider, user):
                 else:
                     raise
     elif cursor.state == "B":
-        _offer_b(store, spec, cursor, provider)
+        if notes := inbox.unread(store):
+            advance(store, "revise", next(iter(notes)), review=None)
+        else:
+            _offer_b(store, spec, cursor, provider)
     else:
         _plan(store, spec, provider, cursor)
     return store.cursor().state
@@ -72,6 +75,7 @@ def _plan(store, spec, provider, cursor):
         "ALIGN": "LEAD2-ALIGN",
         "L2-STACK": "LEAD2-STACK",
         "L2-SPEC": "LEAD2-SPEC",
+        LEAD2_READY: "LEAD2-SPEC",
         "L2-REVIEW": "REVIEW",
     }[cursor.state]
     requested = cursor.requestedChange
@@ -130,7 +134,11 @@ def _plan(store, spec, provider, cursor):
             if direction := planning_review.direction(store):
                 facts["Owner direction"] = direction
     look = None
-    if change:
+    if cursor.state == LEAD2_READY:
+        facts["Build in progress"] = True
+        context = check_context(spec, snapshot, refs, None, align)
+        consume = partial(release_change.build_proposal, store, spec, snapshot, context=context)
+    elif change:
         facts.update(release_change.facts(store, change, refs, requested))
         refs |= {ref: ref for ref in refs.values()}
         context = check_context(spec, snapshot, refs, requested, align) | {"agreed": sorted(snapshot.graph.nodes)}
@@ -180,8 +188,26 @@ def _plan(store, spec, provider, cursor):
         question["prompt"], question["facts"] = loop.brief(
             store, planning_review.scope(store), focused_findings(store), question["prompt"], question["facts"])
     question["renderContext"]["answerCheck"] = context
+    notes = inbox.unread(store)
+    inbox.attach(question, notes)
+    if notes and kind == "LEAD2-ALIGN":
+        context["align"]["newDirection"] = True
+    if notes and not inbox.urgent(notes):
+        drafts = store.records("owner_note_draft")
+        if drafts and drafts[-1][2]["note"] in notes:
+            question["facts"]["Draft before the latest notes"] = store.read(drafts[-1][2]["answer"])["answer"]
 
     def accept(source, answer):
+        # The call has finished, but no edits or offer have been published yet.
+        arrived = {ref: row for ref, row in inbox.unread(store).items() if ref not in notes}
+        if inbox.urgent(arrived):
+            chat.set_paused(store, True)
+            return
+        if arrived and kind in {"LEAD2-ALIGN", "LEAD2-STACK"}:
+            # These turns go straight to a card. Fold late input into the draft first.
+            store.record("owner_note_draft", dict(note=next(iter(arrived)), answer=source))
+            return
+        inbox.record(store, source, notes, answer)
         consume(source, answer)
         correction.accepted(store, cycle, source)
         if store.cursor().failure:
@@ -211,7 +237,7 @@ def _plan(store, spec, provider, cursor):
             provider,
             question,
             normalise=planning_reply,
-            repair=repair, rejected=pending.get("draft"),
+            repair=repair, rejected=None if notes else pending.get("draft"),
             consume=accept,
         )
     except (AnswerRejected, ConsumptionFailure) as error:

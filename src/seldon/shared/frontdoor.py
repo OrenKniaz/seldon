@@ -25,7 +25,9 @@ from .version import code_version
 
 WAIT_SECONDS = 8 * 60
 RELAY = ("Show the question and options as written, recommendation first, using your own ask-user tool "
-         "when you have one; relay the picked label or the user's own words through answer; "
+         "when you have one. Relay independent ideas and corrections through note, even while working. "
+         "Use now only when the owner wants to replan immediately. "
+         "Relay the picked label or the user's own words through answer; "
          "never pick for the user. For a conversation, relay the passage first. Use structured IDs for "
          "explicit picks and Lock, preserve exact words and reuse the same replyId on retry. "
          "Relay a card code verbatim as words with its displayed request. If unsure, ask again. "
@@ -523,6 +525,22 @@ def server(setup=None, *, paths=None):
         app.tool(name="state")(guarded(show_state))
 
     tool(pause)
+
+    @tool
+    def note(run: str, words: str, now: bool = False):
+        """Save the owner's exact words without answering a card. Set now to replan at the next safe point."""
+        if not words.strip():
+            raise Refusal("Give the idea or correction in the owner's words.")
+        with opened(views.path(run) if views else run) as store, store.transaction():
+            cursor = store.cursor()
+            if cursor.state in TERMINAL or store.read(cursor.kickoff).get("mode") != chat.MODE:
+                raise Refusal("Open an ongoing run to add a note.")
+            ref = store.record("owner_note", dict(words=words, now=now))
+            message = ("Saved for replanning at the next safe point." if now else
+                       "Saved for the next planning or build turn.")
+            if cursor.decision:
+                message += " The current question still needs your answer."
+            return result(dict(note=ref, now=now, saved=True, request=cursor.decision), message)
 
     @tool
     def start(folder: str, dream: str = "", existing: bool = False):

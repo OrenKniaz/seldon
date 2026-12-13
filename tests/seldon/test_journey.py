@@ -3500,6 +3500,132 @@ def test_fresh_lead_alignment_history_after_partial_reply(tmp_path):
 
 
 @pytest.mark.fast
+def test_fresh_lead_owner_inbox(tmp_path, monkeypatch):
+    """Card replies miss input arriving inside a call, stale offers and a done builder skipping new work."""
+    import asyncio
+    from seldon.shared import frontdoor
+    from seldon.shared.decisions import Waiting
+    from seldon.shared.providers import render_question
+    from seldon.lead2.store import SpecStore
+
+    monkeypatch.setenv("SELDON_ON", "cards")
+    monkeypatch.setenv("SELDON_HOME", str(tmp_path / "settings"))
+    monkeypatch.setattr(frontdoor, "WAIT_SECONDS", 0)
+    app = frontdoor.server()
+    product = tmp_path / "desk"
+    address = str(product)
+    urgent = "Correct the audience to shift leads."
+    idea = "Call it a shift log."
+    ordinary = ["Keep the date.", "Show the time too."]
+    detail = "Use a 24-hour clock."
+    correction = "Switch to local time."
+    change = "Send a copy to the next shift."
+    builds = []
+
+    def call(tool, **args):
+        result = asyncio.run(app.call_tool(tool, dict(run=address, **args)))
+        assert not result.is_error, result
+        return result
+
+    def reply(option):
+        ref = run.store.cursor().decision
+        run.user = lambda _: dict(request=ref, replyId=ref, selections=[dict(groupId="round", optionId=option)])
+
+    class Provider:
+        def invoke(self, q, started):
+            kind, facts = q["kind"], q["facts"]
+            prompt = render_question(q)[0]
+            notes = facts.get("Owner notes", {})
+            if kind == "LEAD2-ALIGN" and not expanding(q):
+                if not notes:
+                    call("note", words=idea)
+                    answer = understanding(dict(reason="Initial draft", product_name="Desk",
+                                                size="small", size_reason="One desk"))
+                elif urgent not in prompt:
+                    assert idea in prompt and "Initial draft" in prompt
+                    assert call("note", words=urgent, now=True).structured_content["saved"]
+                    answer = understanding(dict(reason="Obsolete audience", product_name="Desk",
+                                                size="small", size_reason="One desk"))
+                else:
+                    assert idea in prompt and "Obsolete audience" not in prompt
+                    answer = understanding(dict(reason="Keep shift records", product_name="Desk",
+                                                size="small", size_reason="One desk",
+                                                in_scope=["Shift leads save a log"],
+                                                inbox_effects=dict(zip(notes, ["Named the shift log.",
+                                                                             "Changed the audience to leads."], strict=True))))
+            elif kind == "LEAD2-ALIGN":
+                assert urgent not in prompt
+                answer = expansion()
+            elif kind == "LEAD2-SPEC" and not builds:
+                for words in ordinary:
+                    call("note", words=words)
+                answer = dict(reason="One log", story=[dict(ref="save", story="Save a log", core_job=True,
+                              core_job_why="Main task", nice=False, nice_why="")],
+                              promise=[dict(ref="entry", action="Save", result="Log retained", not_met_if="Lost")],
+                              link=[dict(source="save", targets=["entry"])])
+            elif kind == "REVIEW":
+                assert all(words in prompt for words in ordinary)
+                answer = dict(reason="Check timestamps", findings="Ready.",
+                              inbox_effects=dict(zip(notes, ["Checked date retention.", "Included the time."], strict=True)))
+            elif kind == "WORK":
+                folder = Path(q["execution"]["cwd"])
+                if not builds:
+                    call("note", words=detail)
+                    answer = dict(outcome="done")
+                elif len(builds) == 1:
+                    assert detail in prompt and q["execution"]["session"] == "desk-builder"
+                    (folder / "format.txt").write_text("HH:mm")
+                    call("note", words=correction, now=True)
+                    answer = dict(outcome="done", inbox_effects={next(iter(notes)): "Used HH:mm."})
+                else:
+                    assert "Format in the local zone." in prompt and change in prompt
+                    answer = dict(outcome="blocked", needs_scope=True)
+                builds.append(folder)
+                return json.dumps(answer), "desk-builder"
+            elif kind == "LEAD2-SPEC" and correction in prompt:
+                call("note", words=change)
+                answer = dict(reason="Format in the local zone.",
+                              inbox_effects={next(iter(notes)): "Directed the builder to use local time."})
+            else:
+                assert kind == "LEAD2-SPEC" and change in prompt and detail not in prompt
+                assert (builds[-1] / "format.txt").read_text() == "HH:mm"
+                ref = next(line[1:].split("]")[0] for line in facts["Current proposal"].splitlines()
+                           if line.startswith("[v"))
+                answer = dict(reason="Ask before sharing", inbox_effects={next(iter(notes)): "Proposed a shared copy."},
+                              promise=[dict(ref=ref, action="Save", result="Copy sent", not_met_if="Copy missing")])
+            return json.dumps(answer), None
+
+    with closing(Run(product, tmp_path / "work", "Save a log.", {"ownerCards": True}, Provider(), None)) as run:
+        assert run.step() == "ALIGN" and not run.store.cursor().decision
+        assert run.step() == "ALIGN" and not run.store.cursor().decision
+        assert run.step() == "A"
+        first = call("state")
+        address = first.structured_content["card"]["run"]
+        assert "Shift leads save a log" in first.content[0].text and "Obsolete" not in first.content[0].text
+        assert "Add a note any time: say 'note: ...'" in first.content[0].text
+        assert "Changed the audience to leads." in first.content[0].text
+        approve_alignment(run, reply)
+        assert run.step() == "L2-SPEC"
+        assert run.step() == "L2-REVIEW"
+        assert run.step() == run.step() == "B"
+        text = call("state").content[0].text
+        assert "Your notes since the last card" in text and urgent not in text
+        assert all(line in text for line in [*ordinary, "Checked date retention.", "Included the time."])
+        reply("approve")
+        assert run.step() == "L2-READY"
+        before = SpecStore(run.store).snapshot()
+
+        def wait(item):
+            raise Waiting()
+
+        run.user = wait
+        assert not run.run().failure, run.store.records("lead2_fault")
+        card = call("state").structured_content["card"]
+        assert card["gate"] == "scope" and SpecStore(run.store).snapshot() == before
+        assert all(line in str(card["changes"]) for line in [detail, "Used HH:mm.", change, "Proposed a shared copy."])
+
+
+@pytest.mark.fast
 def test_fresh_lead_qualified_pick_and_proposed_reversal(tmp_path):
     """Prior journeys used separate notes. A note on a listed pick failed before the planner saw it."""
     from seldon.shared import owner_cards, owner_card_views

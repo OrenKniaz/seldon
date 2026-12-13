@@ -10,9 +10,9 @@ from seldon.shared.processes import UncertainCleanup
 from seldon.shared.providers import Deadline, Frozen, ProviderFailure
 from seldon.shared.questions import AnswerRejected
 from seldon.shared.run import Run
-from seldon.shared.states import ACCEPTED_RELEASE, LEAD2_READY, LEAD2_WALK, TERMINAL
+from seldon.shared.states import ACCEPTED_RELEASE, LEAD2_READY, LEAD2_WALK, TERMINAL, advance
 from . import build, planning, walk
-from .common import chat
+from .common import chat, inbox
 from .store import SpecStore
 
 
@@ -22,6 +22,13 @@ class FreshRun(Run):
         from seldon.lead2.build import environment
 
         cursor = self.store.cursor()
+        if not cursor.decision and (notes := inbox.unread(self.store)):
+            # Resume under the same lease. Never interrupt a provider or a candidate write.
+            chat.set_paused(self.store, False)
+            if cursor.state == "L2-REVIEW" and not cursor.requestedChange and (urgent := inbox.urgent(notes)):
+                return advance(self.store, "revise", urgent, review=None).state
+            if cursor.state in {LEAD2_WALK, "C"}:
+                return advance(self.store, "repair", next(iter(notes))).state
         if not cursor.decision and cursor.state in {LEAD2_READY, LEAD2_WALK, "C"}:
             if environment.consume(self.store, SpecStore(self.store).snapshot().revision, self.provider):
                 return cursor.state

@@ -171,7 +171,7 @@ def offer(store, snapshot, source, answer, references, chosen_size, current):
         advance(store, "aligned", source)
         return _request(store, current, phase, summary)
     latest = current.get("trigger", "brief")
-    if answer["synthesis"] and current.get("synthesisThrough") != latest:
+    if answer["synthesis"] and (current.get("synthesisThrough") != latest or answer.get("inbox_effects")):
         intent = answer["synthesis"][0]
         current.update(ambition=intent["outcome"], quality=intent["quality"], settled=intent["priorities"],
                        openDecisions=intent["open_decisions"], synthesisBy=source,
@@ -195,7 +195,7 @@ def offer(store, snapshot, source, answer, references, chosen_size, current):
                       "person": references.get(row["person"].strip().lstrip("$"), "")}
     current = {**current, "revision": snapshot.revision,
                "named": [{**r, "person": references.get(r["person"], r["person"])} for r in named.values()]}
-    changed = current.get("newChoices") or current.get("newDirection")
+    changed = current.get("newChoices") or current.get("newDirection") or answer.get("inbox_effects")
     reopen = answer.get("reopenUnderstanding", "").strip() if changed else ""
     if phase == "understand":
         nodes = snapshot.graph.nodes

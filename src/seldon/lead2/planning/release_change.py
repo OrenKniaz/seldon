@@ -20,6 +20,23 @@ def approved_change(store, spec, snapshot):
     return store.read(ref)["subject"].get("change") if ref else None
 
 
+def build_proposal(store, spec, before, source, answer, context):
+    """Leave changed commitments for the build's existing scope question."""
+    proposed = None
+
+    def apply(edits, owner_answer):
+        nonlocal proposed
+        proposed = spec.apply(dict(revision=before.revision, mode="scope-proposal",
+                                   reason=answer["reason"], edits=edits), author="planner")
+        return spec.snapshot(proposed.revision).graph, proposed.names
+
+    _, _, _, errors = validate(answer, context, apply)
+    inference.correct(store, source, answer, errors)
+    if not proposed or proposed.accepted:
+        store.record("lead2_build_direction", dict(source=store.cursor().leadReturn, revision=before.revision,
+                                                   option="keep", words=answer["reason"], planner=source))
+
+
 def owner_words(store, receipt):
     words = []
     while receipt:
