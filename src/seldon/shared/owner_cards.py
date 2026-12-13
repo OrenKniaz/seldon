@@ -69,8 +69,11 @@ def release(store, subject):
 
 
 def bound(store, item):
+    from seldon.lead2.build import environment
     from seldon.lead2.planning.alignment import legacy_offer
 
+    if item["gate"] == environment.GATE:
+        return item in chat.background_requests(store).values()
     if legacy_offer(item):
         return False
     subject, gate = item["subject"], item["gate"]

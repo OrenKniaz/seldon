@@ -53,7 +53,8 @@ module.exports = async function browser(url, check, {viewports = [{width: 1280, 
   if (fs.existsSync(links)) roots.push(...fs.readdirSync(links).sort().map(name =>
     fs.readFileSync(path.join(links, name), 'utf8').trim()));
   const root = roots.find(root => fs.existsSync(path.join(root, 'package.json')));
-  if (!root) throw new Error('Install Playwright locally before running browser checks');
+  if (!root) throw Object.assign(new Error('Install Playwright locally before running browser checks'),
+                                 {code: 'DRIVER_MISSING'});
   let instance, timer, failed = false;
   let operation = 'starting the browser', page;
   let visits = [];

@@ -52,7 +52,7 @@ Set recommend_demo from the owner's priorities and milestones, including any req
 In after, give prerequisite story refs or access IDs from earlier stages. An access setup stage can deliver
 no stories directly. Use [] for no stories, prerequisites or access.
 Honor the owner's milestones at every size. Use one delivery when there is no meaningful boundary."""
-ACCESS = array(obj(id=TITLE, need=TEXT, supplier=TITLE, stand_in=TITLE, deferred=YES_NO))
+ACCESS = array(obj(id=TITLE, need=TEXT, supplier=TITLE, stand_in=TITLE, deferred=YES_NO, promises=REFS))
 STACK = obj(stack=SPEC_EDITS["design"], questions=QUESTIONS, revisions=align_prompts.REVISIONS)
 LINKS = "\n".join(f"{kind} → {', '.join(sorted(b for a, b in LINEAGE | CONTEXT if a == kind))}"
                   for kind in sorted({a for a, _ in LINEAGE | CONTEXT}))
@@ -110,7 +110,8 @@ Separate investigation from success. Give each promise the action, observable re
 A missing or different result fails even when documented. Write a check that exposes the difference.
 For real access give a stable ID. In need say what to enable, why, the exact check and limits, and
 the estimated time needed (say if unknown). Give who supplies it in supplier and exactly
-what stand_in proves locally. Link prerequisites in build_order.access. Defer only follow-up observations
+what stand_in proves locally. In promises list the refs that need this input, including shared refs.
+Link prerequisites in build_order.access. Defer only follow-up observations
 outside the offered result. Return only changed access rows."""
 
 
@@ -194,7 +195,8 @@ def render(question):
                     facts = labelled({key: value for key, value in question["facts"].items()
                                       if key in ("Owner's direction", "Owner notes", "Planner direction",
                                                  "Remaining outcomes", "Previous progress",
-                                                 "Granted checks", "Verification on hold")})
+                                                 "Access and local substitutes", "Granted checks",
+                                                 "Verification on hold")})
             return "\n\n".join(filter(None, (prompt, facts))), (
                 "Work here. Keep checks headless and generated files out of Git. Do not commit.")
         if question["kind"] == "LEAD2-W3":

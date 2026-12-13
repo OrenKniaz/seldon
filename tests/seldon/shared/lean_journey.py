@@ -31,8 +31,9 @@ def lean_journey(tmp_path, monkeypatch, case):
     counts = {"Current count": ("board", "15"), "Export readiness": ("export", "ready")}
     environment_need = "Read the shared count to check the display."
     probe = 'Get-Command board-reader; winget list board-reader; Test-Path "$env:ProgramFiles\\Board Reader"'
-    environment_case = case in {"environment-across-ids", "environment-ready"}
-    ready = case == "environment-ready"
+    environment_case = case.startswith("environment-")
+    partial = case == "environment-partial"
+    ready = case == "environment-ready" or partial
     shared_count = tmp_path / "shared-count.txt"
     limits = "Read only the shared count once."
     plan_blocker_case = case == "design-id-repeat"
@@ -64,6 +65,13 @@ def lean_journey(tmp_path, monkeypatch, case):
                   for label, (file, _) in counts.items()],
             link=[entry for file, _ in counts.values() for entry in
                   (dict(source=story[file], targets=[file]), dict(source=file, targets=[f"walk-{file}"]))])
+        if environment_case:
+            answer["access"] = [dict(id="source", need=environment_need, supplier="Owner",
+                                     deferred=False, promises=["board"])]
+            if partial:
+                answer["access"].append(dict(id="reference", need="Supply a reference reading.",
+                                             supplier="Owner", deferred=False, promises=["board"]))
+            answer["build_order"][0]["access"] = [item["id"] for item in answer["access"]]
         if case == "one-read":
             answer["link"].append(dict(source="export", targets=["walk-board"]))
         if plan_blocker_case:
@@ -164,14 +172,17 @@ def lean_journey(tmp_path, monkeypatch, case):
                     assert not frontdoor.state(product)["pendingRequests"]
                     (workspace / "docs").mkdir()
                     (workspace / "docs/start.md").write_text("Start a fresh board.")
-                    answer.update(fresh_copy_guide="docs/start.md", demo_users="Demo staff", missing_walk_kit=True)
+                    answer.update(fresh_copy_guide="docs/start.md", demo_users="Demo staff", browser_checks=True)
                 if environment_case and turn == 3:
                     assert ready and limits in prompt and environment_need in prompt
+                    if partial:
+                        assert count_id in facts["Verification on hold"]
+                        assert count_id not in facts["Remaining outcomes"]
                     actual = shared_count.read_text()
                     path = Path(execution["evidence"]) / "reading.txt"
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.write_text(actual)
-                    answer["real_checks"] = [dict(id=count_id, passed=actual == (workspace / "board.txt").read_text(),
+                    answer["real_checks"] = [dict(id="source", passed=actual == (workspace / "board.txt").read_text(),
                                                   observed=actual, file=path.name)]
                     return json.dumps(answer), "builder"
                 if environment_case or plan_blocker_case:
@@ -197,7 +208,7 @@ def lean_journey(tmp_path, monkeypatch, case):
                         (workspace / "export.txt").write_text((workspace / "board.txt").read_text())
                         reports[0].update(status="blocked", owner_need="The export needs the same source.")
                         return json.dumps(dict(answer, dependencies=[
-                            dict(access="$" + count_id, promises=[export])])), "builder"
+                            dict(access="$source", promises=[export])])), "builder"
                     # Changing files must not reset the count for an unrelated stalled outcome.
                     assert turn <= 5
                     for row in reports:
@@ -298,7 +309,10 @@ def lean_journey(tmp_path, monkeypatch, case):
             assert view["living"]["needsOwner"] and view["card"]["request"] == access["request"]
             assert [o["label"] for o in view["card"]["groups"][0]["options"]] == [
                 "Make it available", "Skip for now", "Other"]
-            if environment_case:
+            if partial:
+                assert set(state["releaseNotes"]["ownerFieldChecks"]) == {"source", "reference"}
+            elif environment_case:
+                assert access["subject"]["id"] == "source"
                 assert access["subject"]["environment_check"] == probe and probe in access["ask"]["proposal"]
                 assert environment_need in view["card"]["proposal"] and probe in view["card"]["proposal"]
                 assert gitwork.git(product, "show", f"{run.store.cursor().candidate}:export.txt") == "15"
@@ -307,11 +321,15 @@ def lean_journey(tmp_path, monkeypatch, case):
                 assert "node board.cjs" in view["card"]["proposal"]
         if ready:
             shared_count.write_text("15")
+        needs = access["subject"].get("needs") or {"round": access["subject"]}
+        picks = [dict(groupId=group, optionId="enabled" if ready and need["id"] == "source" else "field")
+                 for group, need in needs.items()]
         frontdoor.relay_answer(product, access["request"], limits if ready else None, replyId="access",
-                               selections=[dict(groupId="round", optionId="enabled" if ready else "field")])
+                               selections=picks)
         run = Run.reopen(product, provider, user)
         run.step()
-        assert access["subject"]["id"] in frontdoor.state(product)["releaseNotes"]["ownerFieldChecks"]
+        owed = frontdoor.state(product)["releaseNotes"]["ownerFieldChecks"]
+        assert ("source" if partial else access["subject"]["id"]) in owed
     with closing(run):
         end = run.run()
         assert not end.failure, run.store.records("lead2_fault")
@@ -367,13 +385,17 @@ def lean_journey(tmp_path, monkeypatch, case):
             assert not any(item["attempted"] for _, _, row in run.store.records("lead2_loop_attempt")
                            for key, item in row["items"].items() if key in notes["requiredPromises"])
             if ready:
-                proof = notes["environmentChecks"][required[0]]
+                proof = notes["environmentChecks"]["source"]
                 assert proof["request"] == access["request"] and proof["revision"] == notes["revision"]
                 assert proof["candidate"] == end.candidate and Path(proof["file"]).read_text() == "15"
+                if partial:
+                    assert set(notes["ownerFieldChecks"]) == {"reference"}
+                    assert check["status"] == "unexercised" and not check["receipt"]
+                    return
                 assert not notes["ownerFieldChecks"] and len(walks) == 2
                 assert check["status"] == "passed" and check["receipt"]
                 return
-            field = notes["ownerFieldChecks"][required[0]]
+            field = notes["ownerFieldChecks"]["source"]
             assert field["observable"] == environment_need
             assert offer["ask"]["proposal"].count(environment_need) == 1
             assert (check["status"], check["receipt"]) == ("unexercised", None)

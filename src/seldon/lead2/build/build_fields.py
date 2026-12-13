@@ -14,9 +14,9 @@ def field_checks(delivery):
                 "why": "The builder needs access to the real place or device.",
             }
     for key, row in delivery.get("outcomes", {}).items():
-        if row["status"] != "met":
-            fields[row.get("access", key)] = dict(check=row["label"],
-                                                  why=row.get("need") or "Unfinished by the builder.")
+        # Access debts and verified checks are already accounted for by environment.release.
+        if row["status"] == "not_yet":
+            fields[key] = dict(check=row["label"], why="Unfinished by the builder.")
     return fields
 
 

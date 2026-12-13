@@ -92,7 +92,7 @@ def _propose(store, spec, snapshot, answer_ref, answer, size, context, look, ali
         "choices": [*(display(row) for _, row in decisions(align).values()), *stack.get("stack_direction", [])],
         **{key: align[key] for key in ("build_work", "inScope", "uses") if align.get(key)},
         "build_order": previous.get("build_order", []),
-        "access": merge_access(previous, answer.get("access", [])),
+        "access": merge_access(previous, answer.get("access", []), references),
     }
     if reviewing:
         plan["investigations"] = required_proof.reviewed(answer, references, updated.graph)

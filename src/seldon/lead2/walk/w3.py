@@ -9,7 +9,7 @@ from seldon.lead2.build import build_brief, environment
 from seldon.lead2.build.build_exit import owner_items
 from seldon.lead2.common import repeated_work as loop
 from seldon.lead2.planning import required_proof
-from seldon.shared import desktop, gitwork, inference, rule_hits
+from seldon.shared import gitwork, inference, rule_hits
 from seldon.shared.processes import UncertainCleanup, reconcile_call
 from seldon.shared.schema import obj
 from seldon.shared.walk_activity import WalkStalled
@@ -148,7 +148,6 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
             finish_walk(store, target, snapshot, last, stories, prior, request, folder, stamp,
                         [note], [], guide, lean=None, tier="unchecked")
         return
-    modules, browser = walk_kit.browser(store, revision, last.get("missing_walk_kit"))
     failed = {row["workspace"] for _, row in stopped}
     workspace = next((Path(row["workspace"]) for _, _, row in reversed(store.records("lead2_w3_attempt"))
                       if row["target"] == target and row["workspace"] not in failed
@@ -160,7 +159,8 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
         (folder / name).mkdir(exist_ok=True)
     runtime = str(folder / "runtime")
     settings = dict.fromkeys(("TMP", "TEMP", "TMPDIR"), runtime)
-    settings.update(**modules, SELDON_WALK_KIT=str(Path(desktop.__file__).with_name("kit")), PYTHONDONTWRITEBYTECODE="1",
+    modules, browser = walk_kit.browser(store, revision, last.get("browser_checks"), folder, settings)
+    settings.update(**modules, SELDON_WALK_KIT=str(walk_kit.HELPER.parent), PYTHONDONTWRITEBYTECODE="1",
                     SELDON_PRODUCT_DIR=str(workspace), SELDON_EVIDENCE_DIR=str(folder / "findings"),
                     SELDON_PREVIEW_RECIPE=str(folder / "preview-launch.json"))
     question = build_brief.question(KIND, obj(note=build_brief.STRING), PROMPT.read_text(encoding="utf-8"),

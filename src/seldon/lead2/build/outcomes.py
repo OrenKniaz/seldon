@@ -6,7 +6,7 @@ from .items import catalog
 
 REPORT = array(obj(id=STRING, status=choice("met", "not_yet", "blocked"), evidence=STRING,
                    advanced={"type": "boolean"}, progress=STRING, owner_need=STRING,
-                   environment_check=STRING, access_change=STRING))
+                   environment_check=STRING))
 
 GUIDE = """Remaining outcomes define done, including approved changes. Report each listed ID in outcomes.
 Use met with evidence (tests or commands you ran and what happened), not_yet for unfinished
@@ -15,8 +15,9 @@ owner_need with action, limits and duration. Leave unused fields empty. Set adva
 only for material progress on that ID this turn. Summarize progress and what remains.
 Preserve completed work and report any regression by ID. Finish all independent work around
 a clearly labelled local stand-in within the approved limits. Keep the real outcome open.
-In dependencies group shared needs by access ID with affected IDs in promises. Respect prior
-answers. Only fill access_change if new facts change the need."""
+Respect earlier answers. In dependencies report only new links from a listed access ID to
+affected promises, or give that input's revised need in access_change. A promise can require
+several inputs. Leave unplanned needs unlinked."""
 
 
 def assigned(store, spec, graph, job):
@@ -35,20 +36,17 @@ def assigned(store, spec, graph, job):
     return catalog(graph, due)
 
 
-def attach(facts, due, previous, grants):
+def attach(facts, due, previous, grants, held):
     if previous:
-        if grants:
-            for row in previous.values():
-                row.pop("change", None)
         facts["Previous progress"] = previous
     facts["Remaining outcomes"] = {
         key: label for key, label in due.items()
         if previous.get(key, {}).get("status", "not_yet") == "not_yet"
-        or previous[key].get("access") in grants
+        or key not in held and grants.keys() & set(previous[key].get("inputs", ()))
     }
 
 
-def collect(facts, answer, aliases):
+def collect(facts, answer, inputs):
     previous = facts.get("Previous progress", {})
     reports = {row["id"].lstrip("$"): row for row in answer["outcomes"]}
     requested = facts["Remaining outcomes"]
@@ -61,8 +59,7 @@ def collect(facts, answer, aliases):
         old = previous.get(key, {})
         item = dict(label=requested.get(key, old.get("label")), status=status)
         if status == "blocked":
-            item.update(need=row["owner_need"],
-                        probe=row["environment_check"], change=row["access_change"])
+            item.update(need=row["owner_need"], probe=row["environment_check"])
         if status == "not_yet":
             item["stalls"] = 0 if row.get("advanced") else old.get("stalls", 0) + 1
         if progress := row.get("progress") or old.get("progress"):
@@ -72,5 +69,5 @@ def collect(facts, answer, aliases):
         result[key] = item
     for key, row in result.items():
         if row["status"] == "blocked":
-            row["access"] = aliases.get(key, key)
+            row["inputs"] = inputs(key)
     return result

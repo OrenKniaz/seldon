@@ -2,9 +2,11 @@
 
 from dataclasses import replace
 from pathlib import Path
+from uuid import uuid4
 
 from seldon.lead2.common import chat, inbox, repeated_work as loop, work_marks
 from seldon.lead2.common.delivery_plan import mission, scope
+from seldon.lead2.common.field_access import access_fields
 from seldon.lead2.common.views import _details, scope_text
 from seldon.lead2.planning.release_change import approved_change, owner_words
 from seldon.lead2 import planning
@@ -21,10 +23,11 @@ GATE = "Build progress"
 STALL = "plain-build-stall"
 DIRECTION = "lead2_build_direction"
 WORK = obj(outcome=choice("done", "blocked"), deviations=array(build_brief.STRING),
-           outcomes=outcomes.REPORT, dependencies=array(obj(access=build_brief.STRING, promises=REFS)),
+           outcomes=outcomes.REPORT,
+           dependencies=array(obj(access=build_brief.STRING, promises=REFS, access_change=build_brief.STRING)),
            launch_recipe=build_brief.STRING, summary=build_brief.STRING,
            fresh_copy_guide=build_brief.STRING, demo_users=build_brief.STRING,
-           missing_walk_kit={"type": "boolean"})
+           browser_checks={"type": "boolean"})
 
 
 GUIDE = """Build only the assigned delivery and run it yourself. Follow the order in Mission, preserve earlier
@@ -32,13 +35,12 @@ behavior and stop at the requested demonstration. Future outcomes are context on
 The approved stack and design decisions in the spec are commitments. Follow them wherever this
 delivery uses them. Never silently substitute an alternative. In deviations report each departure
 from the approved plan in one line with what was agreed, what you delivered and why. Use [] if none.
-Use the supplied headless helper for browser checks. If its Playwright dependency is missing,
-set missing_walk_kit true instead of marking env. Do not install it.
+Set browser_checks when QA needs a browser. Use the supplied headless helper for local checks.
+Leave missing driver setup to Seldon. Do not install it.
 Before reporting a missing tool or runtime, check PATH, standard install directories (including
 versioned folders), and the OS registry or package manager. Report the exact commands, paths
 and results in environment_check or --check. Use standard path variables in commands so local
-addresses stay private. Omit secrets. Distinguish missing from untested.
-Use the listed access ID in dependencies, otherwise the affected outcome ID. Never ask for secrets.
+addresses stay private. Never request or include secrets. Distinguish missing from untested.
 Only run a real check when listed as granted, within the owner's limits. Never infer permission
 to open connections, change devices or reboot. Leave access setup to the owner.
 Build to the approved mock when supplied.
@@ -94,12 +96,13 @@ def step(store, spec, provider, user):
     pending = {key: row for key, row in progress.items() if row["status"] == "not_yet"}
     handoff = direction.get("option") == "qa" or ("outcomes" in last and not pending)
     change = approved_change(store, spec, snapshot)
-    environment.carry(store, revision, {key for wave in job["build"] for key in wave.get("access", ())})
     grants = environment.grants(store, revision)
     directed = bool(direction.get("planner"))
     if same_scope and handoff and not grants and not directed:
+        batch = environment.requests(store, provider, revision, last, store.read(job["plan"]))
         with store.transaction():
-            environment.request_needs(store, revision, last, store.read(job["plan"]))
+            if batch:
+                environment.offer(store, revision, batch)
             incomplete = last["outcome"] in {"blocked", "not_yet"}
             if incomplete and last["repairs"]:
                 _record_repair(store, cursor.leadReturn, revision, last["repair_ids"], last["repair_changed"])
@@ -143,12 +146,13 @@ def step(store, spec, provider, user):
     facts["Headless helper"] = str(Path(desktop.__file__).with_name("kit") / "browser.cjs")
     facts["Mission"] = job
     due = outcomes.assigned(store, spec, graph, job)
-    outcomes.attach(facts, due, progress if pending or grants else {}, grants)
+    outcomes.attach(facts, due, progress if pending or grants else {}, grants, held)
     facts["Agreed scope"] = scope_text(plan)
     if cursor.checkin:
         facts["Last demonstration"] = store.read(cursor.checkin)
-    if plan.get("access"):
-        facts["Access and local substitutes"] = plan["access"]
+    fields = access_fields(plan)
+    if fields:
+        facts["Access and local substitutes"] = fields
 
     if build_work := plan.get("build_work"):
         facts["Development work"] = build_work
@@ -165,7 +169,7 @@ def step(store, spec, provider, user):
     )):
         facts["Approved look"] = look
     references = items.catalog(graph, nodes.keys() | tests.keys()) | repair_ids
-    references.update({row["id"]: row["need"] for row in plan.get("access", ()) if row.get("id")})
+    references.update({key: row["need"] for key, row in fields.items()})
     facts["Plan references"] = {key: value for key, value in references.items() if key not in held}
     owed, _ = environment.release(store, revision)
     if held:
@@ -197,17 +201,61 @@ def step(store, spec, provider, user):
     question = build_brief.question("WORK", schema, prompt, **facts)
     if session:
         question["renderContext"]["resumePrompt"] = "Continue.\n" + outcomes.GUIDE if continuation and not grants else prompt
-    access = {row["id"] for row in plan.get("access", ()) if row.get("id")} | owed.keys()
+    access = fields.keys() | owed.keys()
     work_marks.attach(store, question, revision, facts["Plan references"], access)
     turn = question["execution"]["markTool"]["turn"]
     question["execution"].update(
         cwd=str(workspace), lead=cursor.B, mission=job, session=session, revision=revision, feedback=repairs,
         continued=continuation, repairIds=repair_ids, planIds=sorted(references.keys() | held),
+        accessIds=sorted(access),
         evidence=str(Path(cursor.scratch) / "build-evidence" / turn / "findings"))
     if existing:
         question["execution"]["projectRules"] = True
     inference.call(store, provider, question, normalise=_normalise,
                    consume=lambda ref, answer: _returned(store, spec, ref, answer))
+
+
+def _access(store, attempt, question, answer, last):
+    """Join reports and marks to every assigned input before the next turn or handoff."""
+    execution = question["execution"]
+    facts = question["facts"]
+    access = set(execution["accessIds"])
+    ids = set(execution["planIds"]) - access
+    dependencies = {key: set(refs) & ids for key, refs in last.get("dependencies", {}).items()
+                    if key not in ids and ids.intersection(refs)}
+    for key, row in facts.get("Access and local substitutes", {}).items():
+        if refs := ids.intersection(row.get("promises", ())):
+            dependencies.setdefault(key, set()).update(refs)
+    continuing = facts.get("Previous progress")
+    changes = dict(last.get("access_changes", {})) if continuing else {}
+    for link in answer.get("dependencies", ()):
+        key = link["access"].lstrip("$")
+        if key in access:
+            linked = {ref.lstrip("$") for ref in link["promises"]} & ids
+            dependencies.setdefault(key, set()).update(linked)
+            if link["access_change"]:
+                changes[key] = link["access_change"]
+
+    def inputs(ref, *, assign=True):
+        if ref in access:
+            return [ref]
+        keys = [key for key, refs in dependencies.items() if ref in refs]
+        if not keys and assign:  # A newly discovered need gets its own ID once.
+            keys = ["access-" + uuid4().hex]
+            dependencies[keys[0]] = {ref}
+        return keys
+
+    progress = outcomes.collect(facts, answer, inputs)
+    marks = dict(last["marks"]) if continuing else {}
+    for _, _, mark in store.records(work_marks.RECORD):
+        if mark["attempt"] == attempt:
+            for key in inputs(mark["id"], assign=mark["status"] == "env"):
+                if mark["status"] == "env":
+                    marks[key] = mark
+                else:
+                    marks.pop(key, None)
+    dependencies = {key: sorted(refs) for key, refs in dependencies.items()}
+    return progress, marks, dependencies, changes
 
 
 def _returned(store, spec, source, answer, session=None):
@@ -229,25 +277,7 @@ def _returned(store, spec, source, answer, session=None):
     repair_changed = changed or bool(question["facts"].get("Previous progress") and last.get("repair_changed"))
     plan = store.read(store.read(cursor.B)["subject"]["plan"])
     fields = deferred_fields(plan) if job["final"] else {}
-    ids = set(execution["planIds"])
-    dependencies = {key: sorted(set(refs) & ids) for key, refs in last.get("dependencies", {}).items()
-                    if key in ids}
-    for link in answer.get("dependencies", ()):
-        key = link["access"].lstrip("$")
-        if key in ids:
-            linked = {ref.lstrip("$") for ref in link["promises"]} & ids
-            dependencies[key] = sorted(set(dependencies.get(key, ())) | linked)
-    aliases = {ref: key for key, refs in dependencies.items() for ref in refs if ref not in dependencies}
-    facts = question["facts"]
-    progress = outcomes.collect(facts, answer, aliases)
-    marks = dict(last["marks"]) if question["facts"].get("Previous progress") else {}
-    for _, _, mark in store.records(work_marks.RECORD):
-        if mark["attempt"] == attempt:
-            key = aliases.get(mark["id"], mark["id"])
-            if mark["status"] == "env":
-                marks[key] = mark
-            else:
-                marks.pop(key, None)
+    progress, marks, dependencies, changes = _access(store, attempt, question, answer, last)
     pending = any(row["status"] == "not_yet" for row in progress.values())
     blocked = any(row["status"] == "blocked" for row in progress.values())
     state = "done" if job["final"] else "demo"
@@ -261,8 +291,9 @@ def _returned(store, spec, source, answer, session=None):
         launch_recipe=answer["launch_recipe"] or last.get("launch_recipe", ""),
         fresh_copy_guide=answer.get("fresh_copy_guide") or last.get("fresh_copy_guide", ""),
         demo_users=answer.get("demo_users") or last.get("demo_users", ""),
-        missing_walk_kit=answer.get("missing_walk_kit", False),
-        dependencies=dependencies, field_checks=[dict(id=key, **row) for key, row in fields.items()],
+        browser_checks=answer.get("browser_checks", False),
+        dependencies=dependencies, access_changes=changes,
+        field_checks=[dict(id=key, **row) for key, row in fields.items()],
         repairs=repairs, feedback=sorted(set(last.get("feedback", ())) | set(repairs)),
         repair_ids=execution["repairIds"], repair_changed=repair_changed,
         code_map=last.get("code_map", []), fixes=last.get("fixes", {})))

@@ -10,6 +10,9 @@ from seldon.lead2.common import chat
 from seldon.shared import desktop, processes, rule_hits
 
 
+HELPER = Path(desktop.__file__).with_name("kit") / "browser.cjs"
+
+
 def _npm():
     if os.name != "nt":
         return ["npm"]
@@ -17,9 +20,18 @@ def _npm():
     return [node, str(Path(node).parent / "node_modules/npm/bin/npm-cli.js")] if node else []
 
 
-def browser(store, revision, missing):
-    if not missing:
+def browser(store, revision, needed, folder, settings):
+    if not needed:
         return {}, ""
+    probe = ("require(process.argv[1])('about:blank', () => {})"
+             ".catch(e => process.exitCode = e.code === 'DRIVER_MISSING' ? 2 : 1)")
+    result = processes.execute(["node", "-e", probe, str(HELPER)], folder, env=desktop.environment(settings))
+    if result["executionStarted"] and not result["cleanupVerified"]:
+        raise processes.UncertainCleanup(f"Verify browser probe cleanup in {folder} before resuming.")
+    if result["exitCode"] == 0:
+        return {}, ""
+    if result["exitCode"] != 2:
+        return {}, "Browser launch unverified. Try existing tools only. Report any UI checks left untested."
     choice = environment.walk_choice(store, revision, "walk:browser",
         "The walk needs Playwright for headless UI checks. Install playwright-core for this run only? "
         "It uses the existing Edge browser.", chat.options(

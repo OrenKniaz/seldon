@@ -51,7 +51,8 @@ def test_fresh_lead_brownfield_keeps_project_sources_and_reaches_c(tmp_path, mon
 
 
 @pytest.mark.fast
-@pytest.mark.parametrize("case", ["one-read", "repeat", "environment-across-ids", "environment-ready"])
+@pytest.mark.parametrize("case", ["one-read", "repeat", "environment-across-ids", "environment-ready",
+                                  "environment-partial"])
 def test_fresh_lead_w3_reaches_c_with_candidate_evidence(tmp_path, monkeypatch, case):
     """A local walk alone misses duplicated access asks and debts cleared by consent without a real check."""
     from shared.lean_journey import lean_journey
@@ -69,7 +70,7 @@ def test_fresh_lead_builder_resumes_around_a_blocked_design(tmp_path, monkeypatc
 
 @pytest.mark.fast
 @pytest.mark.parametrize("case", ["walker-stream", "walker-ledger", "walker-resume", "walker-edited",
-                                  "walker-silent", "walker-ceiling", "kit-skip", "kit-install"])
+                                  "walker-silent", "walker-ceiling", "kit-skip", "kit-install", "kit-ready"])
 def test_fresh_lead_foreground_stall_journey(tmp_path, monkeypatch, case):
     """Ordinary QA misses a live stream killed as idle, lost retries and stale or bypassed access asks."""
     from shared.lean_journey import lean_journey
@@ -86,7 +87,7 @@ def test_fresh_lead_reopens_legacy_q_journey(tmp_path, monkeypatch):
 
 
 @pytest.mark.fast
-@pytest.mark.parametrize("with_access", [False, True])
+@pytest.mark.parametrize("with_access", [False, True, "shared"])
 def test_fresh_lead_day_two_keeps_prior_behavior_on_the_changed_build(tmp_path, monkeypatch, with_access):
     """Reopen after an edit. Same-revision checks miss repeated asks and stale access grants."""
     import asyncio
@@ -104,6 +105,10 @@ def test_fresh_lead_day_two_keeps_prior_behavior_on_the_changed_build(tmp_path, 
     changed_result = "An export button is visible"
     failure = "Missing export button" if with_access else "The board shows 14 in place of 15."
     replacement = "The replacement reader needs a different driver."
+    inputs = {"reader": "Check the physical reader"}
+    if with_access == "shared":
+        inputs["sample"] = "Supply a reference sample"
+    comparisons = []
     product = tmp_path / "product"
     side = frontdoor.side(product)
     side.mkdir()
@@ -148,10 +153,15 @@ def test_fresh_lead_day_two_keeps_prior_behavior_on_the_changed_build(tmp_path, 
                         walk=[dict(ref="see-count", scenario="Read the populated board",
                                    interruption="Reopen the board")],
                         link=[dict(source="s1", targets=["count"]), dict(source="count", targets=["see-count"])],
-                        access=[dict(id="reader", need="Check the physical reader", supplier="Owner",
-                                     stand_in="Local board", deferred=False)] if with_access else [],
+                        access=[dict(id=key, need=text, promises=["$count"], supplier="Owner", stand_in="Local board",
+                                     deferred=False) for key, text in inputs.items()] if with_access else [],
                         build_order=[dict(outcome="Show the board", stories=["s1"],
-                                          access=["reader"] if with_access else [])])
+                                          access=list(inputs) if with_access else [])])
+        if kind == "LEAD2-ACCESS-CHANGE":
+            comparisons.append(facts)
+            assert "Check the physical reader" in facts["Previous need"]
+            changed = facts["Proposed need"] == replacement
+            return dict(changed=changed, reason="New hardware" if changed else "Same reader")
         if kind == "REVIEW":
             return dict(reason="Count board review", findings="One visible board.")
         if kind == "LEAD2-W3":
@@ -184,7 +194,8 @@ def test_fresh_lead_day_two_keeps_prior_behavior_on_the_changed_build(tmp_path, 
                                     "--check", "pkg list reader"], cwd=workspace, check=True)
                     assert not frontdoor.state(product)["pendingRequests"]
                 else:
-                    assert "reader" in facts["Verification on hold"]
+                    holds = facts["Verification on hold"]
+                    assert all(holds[key]["earlier_answer"] == "Skip for now" for key in inputs)
                     assert not frontdoor.state(product)["pendingRequests"]
             if len(builds) == 2:
                 assert (workspace / "board.html").read_text() == "<h1>15</h1>"
@@ -203,15 +214,18 @@ def test_fresh_lead_day_two_keeps_prior_behavior_on_the_changed_build(tmp_path, 
                 board += "<button>Export</button>"
             (workspace / "board.html").write_text(board, encoding="utf-8")
             if with_access and len(builds) == 1:
-                return dict(outcome="done", dependencies=[dict(access="reader", promises=[count])])
+                # The mark only names the promise. Its input links were assigned before WORK.
+                return dict(outcome="done")
             if with_access:
                 reports = met(facts, "Read board.html")
                 for row in reports:
                     if facts["Remaining outcomes"][row["id"]] == retained_result:
-                        row.update(status="blocked", owner_need="Test the device",
-                                   access_change=replacement if len(builds) == 3 else "")
-                return dict(outcome="done", outcomes=reports,
-                            summary="Add export to the count board")
+                        row.update(status="blocked", owner_need="Test the device")
+                proposed = "Test the device" if len(builds) == 2 else replacement
+                if with_access == "shared":
+                    proposed = inputs["reader"]
+                return dict(outcome="done", outcomes=reports, summary="Add export to the count board",
+                            dependencies=[dict(access="reader", promises=[], access_change=proposed)])
             return dict(outcome="done", summary="Show the count and export control", acknowledged=True)
         raise AssertionError(kind)
 
@@ -253,7 +267,12 @@ def test_fresh_lead_day_two_keeps_prior_behavior_on_the_changed_build(tmp_path, 
             run.run()
             access, = frontdoor.state(product)["pendingRequests"]
             assert "pkg list reader" in access["ask"]["proposal"]
-            send(access["request"], "skip-reader", option="field")
+            groups = access["ask"]["groups"]
+            assert len(groups) == len(inputs)
+            for need in inputs.values():
+                assert sum(need in g["question"] for g in groups) == 1
+            public("answer", request=access["request"], replyId="skip-reader", selections=[
+                dict(groupId=g["id"], optionId="field") for g in groups])
         assert run.run().state == "C", run.store.records("lead2_fault")
         initial_pins = SpecStore(run.store).pins()
     state = frontdoor.state(str(product))
@@ -307,7 +326,7 @@ print(json.dumps(state(sys.argv[1])))
     if with_access:
         gitwork.git(product, "switch", "seldon/wave-1")
     send(offer["request"], "approve-change", option="approve")
-    if with_access:
+    if with_access is True:
         with closing(Run.reopen(product, provider, queued)) as run:
             assert run.run().state == "L2-WALK" and not run.store.records("lead2_fault")
         changed, = frontdoor.state(product)["pendingRequests"]
@@ -325,11 +344,16 @@ print(json.dumps(state(sys.argv[1])))
         assert (product / "board.html").read_text() == "<h1>15</h1>"
         assert gitwork.git(product, "rev-parse", "seldon/wave-1-2") == final["waitingFor"]["subject"]["candidate"]
         assert "seldon/wave-1-2" in final["waitingFor"]["ask"]["proposal"]
-        assert set(final["releaseNotes"]["ownerFieldChecks"]) == {"reader"}
+        assert set(final["releaseNotes"]["ownerFieldChecks"]) == set(inputs)
+        assert not final["pendingRequests"]
+        assert first["subject"]["lead2_revision"] != final["waitingFor"]["subject"]["lead2_revision"]
+        assert [c["Proposed need"] for c in comparisons] == (
+            ["Test the device", replacement] if with_access is True else [])
         assert not final["releaseNotes"]["recommendAccept"]
         with closing(Run.reopen(product, None, None)) as run:
             assert [ref for ref, _, item in run.store.records("decision_request")
-                    if item["gate"] == access["gate"]] == [access["request"], changed["request"]]
+                    if item["gate"] == access["gate"]] == (
+                        [access["request"], changed["request"]] if with_access is True else [access["request"]])
     else:
         assert final["releaseNotes"]["recommendAccept"]
     assert {row["label"] for row in final["releaseNotes"]["requiredPromises"].values()} == {
@@ -3684,7 +3708,10 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
                 link=[dict(source="brief", targets=stages)]
                      + [dict(source=stage, targets=[f"p{i}"]) for i, stage in enumerate([*stages, "Print", "Archive"])]
                      + [dict(source=f"p{i}", targets=[f"c{i}"]) for i in range(len(results))],
-                build_order=[dict(outcome=name, stories=[name], demo=name) for name in stages]))
+                access=[] if blocked else [dict(id="printer", need="Enable the printer", supplier="Owner", deferred=False)],
+                build_order=[dict(outcome=name, stories=[name], demo=name,
+                                  access=["printer"] if not blocked and name == "Print" else [])
+                             for name in stages]))
         if kind == "LEAD2-SPEC":
             assert note in facts["Owner notes"].values()
             ids = {json.loads(line.split("] ", 1)[1])["result"]: line[1:].split("]")[0]
@@ -3705,6 +3732,11 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
             values = {n["result"] for n in facts["Approved spec"]["outcomes"].values() if n["kind"] == "promise"}
             folder = Path(q["execution"]["cwd"])
             remaining = facts["Remaining outcomes"]
+            if not blocked and len(builds) < 3:
+                # A revision changes the printed content while the same background request is open.
+                from seldon.lead2.common.work_marks import launcher
+                subprocess.run([*launcher(tmp_path, q["execution"]["markTool"]), "printer", "env",
+                                "--missing", "Enable the printer"], cwd=folder, check=True)
             result = folder / "labels.txt"
             if "Preview available" in values and "Archive retained" not in values:
                 if "Preview available" not in builds[-1]:
@@ -3786,6 +3818,7 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
             assert not any("Short date" in text for text in updated["notices"])
             return
         assert builds == walks == [{"Short date", "Page count"}]
+        printer, = frontdoor.state(product)["pendingRequests"]
         before = SpecStore(run.store).snapshot()
         saved = asyncio.run(frontdoor.server().call_tool("note", dict(run=str(product), words=note, now=True)))
         assert saved.structured_content["saved"]
@@ -3810,6 +3843,12 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
         assert "Archive listing → replaced by Searchable index" in second["proposal"]
         retired = frontdoor.state(product)["releaseNotes"]["changes"]["retired"]
         assert [node["result"] for node in retired.values()] == ["Page count"]
+        assert SpecStore(run.store).snapshot().revision != before.revision
+        assert [ref for ref, _, item in run.store.records("decision_request")
+                if item["gate"] == printer["gate"]] == [printer["request"]]
+        assert frontdoor.state(product)["pendingRequests"] == [printer]
+        frontdoor.relay_answer(product, printer["request"], replyId="skip", selections=[
+            dict(groupId="round", optionId="field")])
         replies[second["request"]] = "continue"
         assert card(run)["gate"] == "C"
         assert builds[-1] == walks[-1] == {"Full date", "Preview available", "Archive retained", "Searchable index"}

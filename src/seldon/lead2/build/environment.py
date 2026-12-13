@@ -4,24 +4,23 @@ from pathlib import Path
 
 from seldon.lead2.common import chat, repeated_work as loop
 from seldon.lead2.common.field_access import access_fields
-from seldon.shared import owner_cards, rule_hits
+from seldon.shared import inference, owner_cards, rule_hits
+from seldon.shared.schema import TEXT, obj
 from seldon.shared.states import LEAD2_WALK, advance
+from .build_brief import question
 
 GATE = "Enable verification"
 RESULT = "lead2_environment_result"
-CONTEXT = "lead2_access_context"
 
 
 def _needs(subject):
     return subject.get("needs") or {chat.ROUND: subject}
 
 
-def _latest(store, revision, *, history=False):
+def _latest(store, revision):
     results = {}
     for _, _, row in store.records(RESULT):
         results.setdefault((row["request"], row.get("id")), {}).update(row)
-    carried = {(row["request"], row.get("id")) for _, _, row in store.records(CONTEXT)
-               if row["revision"] == revision}
     latest = {}
     for ref, _, item in store.records("decision_request"):
         if item["gate"] != GATE:
@@ -30,54 +29,73 @@ def _latest(store, revision, *, history=False):
         for need in _needs(subject).values():
             key = need["id"]
             result = results.get((ref, key), results.get((ref, None), {}))
-            if subject["lead2_revision"] != revision:
-                if (ref, key) in carried or (ref, None) in carried:
-                    result = dict(result, status="field", carried=True)
-                elif not history:
-                    continue
-            latest[key] = ref, dict(item, subject=dict(need, lead2_revision=subject["lead2_revision"])), result
+            if need.get("walkOnly") and subject["lead2_revision"] != revision:
+                continue
+            # Remember the answer. Permission and evidence belong to the revision that received them.
+            if result and result.get("revision", subject["lead2_revision"]) != revision:
+                result = dict(result, status="field")
+            latest[key] = ref, need, result
     return latest
 
 
 def pending(store, revision):
-    rows = sorted(_latest(store, revision).values(), key=lambda row: not row[1]["subject"].get("walkOnly"))
-    return {ref: store.read(ref) for ref, _, result in rows if not result}
+    current = _latest(store, revision)
+    rows = sorted(current.values(), key=lambda row: not row[1].get("walkOnly"))
+    offers = {ref: store.read(ref) for ref, _, result in rows if not result}
+    for ref, item in offers.items():
+        # A changed input can leave the other choices on the original card open.
+        if needs := item["subject"].get("needs"):
+            active = {g: row for g, row in needs.items() if current[row["id"]][0] == ref}
+            if len(active) != len(needs):
+                item["subject"]["needs"] = active
+                ask = item["ask"]
+                ask["groups"] = [g for g in ask["groups"] if g["id"] in active]
+                ask["proposal"] = "\n\n".join(g["question"] for g in ask["groups"])
+    return offers
 
 
-def carry(store, revision, keys):
-    # Repeat the answer, never the permission or the proof.
-    for key, (ref, item, result) in _latest(store, revision, history=True).items():
-        if (key in keys and item["subject"]["lead2_revision"] != revision and not result.get("carried")
-                and result.get("status") in {"field", "enabled", "verified"}):
-            store.record(CONTEXT, dict(request=ref, id=key, revision=revision))
+def _changed(store, provider, before, after):
+    if before == after:
+        return False
+    draft = question("LEAD2-ACCESS-CHANGE", obj(changed={"type": "boolean"}, reason=TEXT),
+                     "Does this require materially different access, action or limits from the owner? "
+                     "A paraphrase or another failed attempt does not change the need.",
+                     **{"Previous need": before, "Proposed need": after})
+    return inference.call(store, provider, draft)[1]["changed"]
 
 
-def request_needs(store, revision, delivery, plan):
+def requests(store, provider, revision, delivery, plan):
     fields = access_fields(plan)
     needs = {}
-    for key, row in delivery["outcomes"].items():
-        if row["status"] == "blocked":
-            access = row["access"]
-            if access == key or access not in needs:
-                needs[access] = row
-    for key, mark in delivery["marks"].items():
-        needs[key] = dict(mark, change=needs.get(key, {}).get("change", ""))
-    if not needs:
-        return
-    carry(store, revision, needs)
+    for row in delivery["outcomes"].values():
+        for key in row.get("inputs", ()):
+            if row["probe"] or key not in needs:
+                needs[key] = row
     current = _latest(store, revision)
     batch = []
-    for key, row in needs.items():
+    changes = delivery["access_changes"]
+    for key, row in (needs | delivery["marks"]).items():
         field = fields.get(key, {})
-        if field.get("deferred") or (key in current and not (row.get("change") and current[key][2])):
+        if field.get("deferred"):
             continue
-        batch.append(dict(id=key, check=row["need"], owner_action=row.get("question", ""),
-                          reason=field.get("stand_in", ""), environment_check=row["probe"], change=row.get("change", "")))
-    if batch:
-        _offer(store, revision, batch)
+        # A shared blocker describes the outcome. Each input has its own approved check.
+        planned = field.get("need")
+        check = changes.get(key, planned or row["need"])
+        if key in current:
+            previous = current[key][1]
+            if planned and planned == previous.get("planned") and key not in changes:
+                continue
+            if not _changed(store, provider, previous["check"], check):
+                continue
+        action = row.get("question", "")
+        if check != row["need"] and len(row.get("inputs", ())) <= 1:
+            action = " ".join(filter(None, (row["need"], action)))
+        batch.append(dict(id=key, check=check, planned=planned, owner_action=action,
+                          reason=field.get("stand_in", ""), environment_check=row["probe"]))
+    return batch
 
 
-def _offer(store, revision, batch, walk_options=None):
+def offer(store, revision, batch, walk_options=None):
     choices = walk_options or chat.options(
         ("enabled", "Make it available", "Choose when ready. Run only the stated check within your limits."),
         ("field", "Skip for now", "Use the approved stand-in if available. Keep the real check owed."),
@@ -86,9 +104,10 @@ def _offer(store, revision, batch, walk_options=None):
     needs = {chat.ROUND if len(batch) == 1 else f"need-{i}": row for i, row in enumerate(batch, 1)}
     groups, lines = [], []
     for group, row in needs.items():
-        text = "\n".join(filter(None, [row["check"], row.get("change"), row["owner_action"],
+        probe = row["environment_check"]
+        text = "\n".join(filter(None, [row["check"], row["owner_action"],
                                       "Local check: " + row["reason"] if row["reason"] else "",
-                                      "Checked: " + row["environment_check"] if row["environment_check"] else ""]))
+                                      "Builder report (unverified): " + probe if probe else ""]))
         lines.append(text)
         groups.append(chat.group(group, text if not walk_options else title, choices))
     with store.transaction():
@@ -101,7 +120,7 @@ def _offer(store, revision, batch, walk_options=None):
 
 def walk_choice(store, revision, key, need, choices):
     if key not in _latest(store, revision):
-        _offer(store, revision, [dict(id=key, check=need, owner_action="", reason="", environment_check="",
+        offer(store, revision, [dict(id=key, check=need, owner_action="", reason="", environment_check="",
                                       walkOnly=True)], choices)
     _, _, result = _latest(store, revision)[key]
     if not result:
@@ -113,7 +132,7 @@ def held(store, revision, granted=()):
     unavailable = release(store, revision)[0].keys() - set(granted)
     delivery = store.cursor().leadReturn
     last = store.read(delivery) if delivery else {}
-    dependencies = last.get("dependencies", {}) if last.get("revision") == revision else {}
+    dependencies = last.get("dependencies", {})
     return unavailable | {ref for key in unavailable for ref in dependencies.get(key, ())}
 
 
@@ -140,7 +159,8 @@ def _reply(store, revision, provider, ref, item, response):
                 choice["text"] or words, **{"Environment request": need["check"],
                                            "Readiness": "Only explicit permission now enables access. "
                                                         "For a future offer, choose clarify."})["option"]
-        picks[group] = picked, choice["text"] or reply.get("words") or choice["label"]
+        limits = reply.get("words") if picked == "enabled" or len(needs) == 1 else ""
+        picks[group] = picked, choice["text"] or limits or choice["label"]
     with store.transaction():
         clarify = picks.keys() != needs.keys() or any(p == "clarify" for p, _ in picks.values())
         raw = store.record("user_words", {**reply, "words": words, "origin": item["origin"], "rejected": clarify})
@@ -149,7 +169,8 @@ def _reply(store, revision, provider, ref, item, response):
         enabled = None
         for group, (picked, limits) in picks.items():
             key = needs[group]["id"]
-            result = store.record(RESULT, dict(request=ref, id=key, status=picked, reply=raw, limits=limits))
+            result = store.record(RESULT, dict(request=ref, id=key, revision=revision, status=picked,
+                                               reply=raw, limits=limits))
             disposition = "enabled" if picked == "enabled" else "owner-field-check"
             rule_hits.resolve(store, ref, result, {key: "walk-" + picked if needs[group].get("walkOnly") else disposition})
             if picked == "enabled":
@@ -160,7 +181,7 @@ def _reply(store, revision, provider, ref, item, response):
 
 
 def grants(store, revision):
-    return {key: dict(request=ref, check=item["subject"]["check"],
+    return {key: dict(request=ref, check=item["check"],
                       limits=result.get("limits") or store.read(result["reply"])["words"])
             for key, (ref, item, result) in _latest(store, revision).items()
             if result.get("status") == "enabled"}
@@ -184,8 +205,7 @@ def record_checks(store, question, answer, delivery, candidate):
 
 def release(store, revision):
     fields, verified = {}, {}
-    for key, (ref, item, result) in _latest(store, revision).items():
-        subject = item["subject"]
+    for key, (ref, subject, result) in _latest(store, revision).items():
         if subject.get("walkOnly") or result.get("status") == "superseded":
             continue
         if result.get("status") == "verified" and result.get("candidate") == store.cursor().candidate:
@@ -193,7 +213,7 @@ def release(store, revision):
         else:
             why = result.get("observed") or subject["owner_action"] or "Real check still owed."
             if probe := subject.get("environment_check"):
-                why += f" Checked: {probe}"
+                why += f" Builder report (unverified): {probe}"
             fields[key] = {"check": subject["check"], "why": why}
             if reply := result.get("reply"):
                 fields[key]["earlier_answer"] = result.get("limits") or store.read(reply)["words"]

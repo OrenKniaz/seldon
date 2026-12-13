@@ -5,10 +5,16 @@ def access_fields(plan):
     return {row.get("id") or f"field-{i}": row for i, row in enumerate(plan.get("access", []), 1)}
 
 
-def merge_access(previous, updates):
+def merge_access(previous, updates, references):
     fields = access_fields(previous)
     for i, row in enumerate(updates, 1):
-        fields[row["id"] or f"field-{i}"] = {
-            key: value for key, value in row.items() if key not in {"id", "stand_in"} or value
-        }
+        key = row["id"].strip().lstrip("$") or f"field-{i}"
+        promises = [references.get(ref, ref) for label in row["promises"]
+                    if (ref := label.strip().lstrip("$"))]
+        field = {k: v for k, v in row.items() if k not in {"id", "promises"} and v != ""}
+        if row["id"]:
+            field["id"] = key
+        if links := promises or fields.get(key, {}).get("promises"):
+            field["promises"] = list(dict.fromkeys(links))
+        fields[key] = field
     return list(fields.values())

@@ -79,6 +79,13 @@ def resolve_walk(run, product, walks, case, monkeypatch, tmp_path):
     monkeypatch.setattr(frontdoor, "spawn", frontdoor.state)
     from seldon.lead2.walk import walk_kit
 
+    if case.startswith("kit-"):
+        # Exercise the helper in Node before any install choice. Keep host dependencies out.
+        helper = tmp_path / "browser.cjs"
+        helper.write_text("module.exports = async url => { if (url !== 'about:blank') throw Error(); "
+                          + ("}" if case == "kit-ready" else
+                             "throw Object.assign(Error(), {code:'DRIVER_MISSING'})}"))
+        monkeypatch.setattr(walk_kit, "HELPER", helper)
     installer = tmp_path / "offline_npm.py"
     installer.write_text("""
 import sys
@@ -92,6 +99,9 @@ driver.mkdir(parents=True)
     monkeypatch.setattr(walk_kit, "_npm", lambda: [sys.executable, str(installer)])
     run.run()
     state = frontdoor.state(product)
+    if case == "kit-ready":
+        assert walks and not state["pendingRequests"]
+        return
     (ask,) = state["pendingRequests"]
     run.run()
     assert frontdoor.state(product)["pendingRequests"] == [ask]
