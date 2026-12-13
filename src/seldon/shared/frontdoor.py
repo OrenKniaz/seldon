@@ -353,7 +353,9 @@ def models_run(run: str, choices=None):
             if request and store.read(request)["gate"] == model_settings.GATE:
                 return relay_answer(run, request, json.dumps(choices), uuid.uuid4().hex)
             with store.transaction():
-                value["choices"] = model_settings.change(store, choices, value)
+                model_settings.change(store, choices, value)
+                value = model_settings.view(store, value["catalog"])
+                value["appliesFrom"] = "The next call for each changed role. Calls in progress keep their model."
         return value
 
 

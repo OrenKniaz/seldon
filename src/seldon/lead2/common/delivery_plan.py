@@ -70,7 +70,8 @@ def scope(snapshot, plan, job):
     if not job["final"]:
         stories = {ref for row in waves for ref in row["stories"] if ref in graph.nodes}
         refs = {key for ref in stories for key in graph.follow(ref)}
-        refs.update(ref for ref, node in graph.nodes.items() if node.get("owner_choice"))
+        # Stack decisions apply across deliveries even without a link to this wave.
+        refs.update(ref for ref, node in graph.nodes.items() if node["kind"] == "design" or node.get("owner_choice"))
         refs.update(b for a, b in graph.links if a in stories and graph.nodes[b]["kind"] == "walk")
         # A shared walk must not bring a future sibling story into this assignment.
         refs.update(a for a, b in graph.links if b in refs and graph.nodes[a]["kind"] == "person")

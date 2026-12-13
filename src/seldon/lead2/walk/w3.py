@@ -258,7 +258,7 @@ def _publish(store, stamp, folder, ledger, scope, paths):
                 detail = f"{reason} Expected: {expected}" if expected else reason
                 notes.append(store.record("lead2_release_item", dict(
                     stamp, finding=f"w3:{key}", kind="rough", stories=linked, promises=promised, scenarioIds=ids,
-                    steps=identities,
+                    steps=identities, deviation=str(raw.get("deviation")).strip().lower() == "true",
                     reason=detail, outcome="broken" if receipt else "can't-test-here",
                     wrong_or_lost_result=bool(receipt and str(raw.get("mustFix")).strip().lower() == "true"),
                     reproduction=dict(receipt=receipt, file=file, expected=expected, observed=reason,

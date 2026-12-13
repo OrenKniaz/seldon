@@ -686,12 +686,20 @@ else:
         question["execution"]["cwd"] = str(project)
         planner = {**question, "kind": "LEAD2-STEER"}
         assert inference.call(run.store, provider, planner)[1]["label"] == "codex"
-        source, actual = inference.call(run.store, provider, question)
+        # A next-call check alone missed the stale selection returned during WORK.
+        class DuringBuild:
+            def invoke(self, current, started):
+                def change(folder):
+                    started(folder)
+                    saved = cli("models", str(project), "--set", json.dumps(dict(builder=picked)))
+                    assert saved["selected"]["builder"] == saved["choices"]["builder"] == picked
+                return provider.invoke(current, change)
+
+        source, actual = inference.call(run.store, DuringBuild(), question)
         assert actual["label"] == "copilot"
         attempt = run.store.read(source)["attempt"]
         question["execution"]["session"] = next(row["session"] for _, _, row in run.store.records("call_session")
                                                  if row["attempt"] == attempt)
-        cli("models", str(project), "--set", json.dumps(dict(builder=picked)))
         assert inference.call(run.store, provider, question)[1]["label"] == "codex"
         assert [row["provider"]["provider"] for _, _, row in run.store.records("attempt")] == [
             "codex", "copilot", "codex"]
@@ -3271,6 +3279,9 @@ def test_fresh_lead_first_demo_and_cumulative_repair(tmp_path, monkeypatch):
     failures = ["Restart loses the note", "Recipient gets an empty note"]
     builds, walks = [], []
     recipe = "python notes.py save hello && python notes.py read"
+    stack = "Use Python for the command line."
+    departure = "Used a shell script in place of Python for a quicker prototype."
+    unchecked = []
 
     def launch(folder, *args):
         return subprocess.check_output([sys.executable, "notes.py", *args], cwd=folder, text=True).strip()
@@ -3283,7 +3294,8 @@ def test_fresh_lead_first_demo_and_cumulative_repair(tmp_path, monkeypatch):
                 size_reason="Local storage and a shared channel", in_scope=["Authors save and share notes"],
                 uses=["Pick a draft using the shared notes"]))
         if kind == "LEAD2-STACK":
-            return dict(reason="Python CLI and local storage")
+            return dict(reason="Python CLI and local storage", stack=[
+                dict(ref="runtime", decision=stack, reason="Portable scripts", words="Keep it portable.")])
         if kind == "LEAD2-SPEC":
             return dict(reason="Keep saving independent of sharing",
                         person=[dict(ref="author", role="Author")],
@@ -3310,6 +3322,12 @@ def test_fresh_lead_first_demo_and_cumulative_repair(tmp_path, monkeypatch):
             if not builds:
                 assert "Authors save and share notes" in prompt and "Pick a draft using the shared notes" in prompt
                 assert failures[1] not in prompt and demos[0] in prompt
+                assert stack in prompt
+                if not (folder / "notes.sh").exists():
+                    (folder / "notes.sh").write_text("echo hello")
+                    return dict(outcome="done", launch_recipe="sh notes.sh", deviations=[departure])
+                assert departure in prompt and "Only a shell entry point" in prompt
+                (folder / "notes.sh").unlink()
             elif len(builds) == 1:
                 assert not execution["session"] and base == walks[0] and base in prompt
                 assert failures[1] in prompt and "Local outbox" in prompt
@@ -3347,6 +3365,14 @@ def test_fresh_lead_first_demo_and_cumulative_repair(tmp_path, monkeypatch):
         # Earlier journeys check receipts but would miss advice leaking from a later demo.
         plan = facts["Approved plan"]
         assert set(facts["Everyday conditions"]["storySurfaces"]) == set(plan["stories"])
+        assert stack in render_question(question)[0]
+        if (walker.product / "notes.sh").exists():
+            walker.record("runtime", [], observed="shell", expected=stack, failure="Only a shell entry point")
+            walker.ledger["findings"][0]["deviation"] = True
+            return walker.save()
+        if not unchecked:
+            unchecked.append(facts["Candidate"])
+            return dict(note="Interrupted before saving evidence.")
         walks.append(facts["Candidate"])
         assert facts["Candidate"] == gitwork.git(walker.product, "rev-parse", "HEAD")
         assert len(walker.nodes) == (1 if len(builds) == 1 else 2)
@@ -3388,6 +3414,27 @@ def test_fresh_lead_first_demo_and_cumulative_repair(tmp_path, monkeypatch):
                      {"ownerCards": True}, Provider(), owner)) as run:
         row = run.run()
         assert not row.failure, run.store.records("lead2_fault")
+        # Final-only checks miss the wave default and a silent runtime substitution.
+        def compact(run):
+            ref = run.store.cursor().decision
+            return owner_card_views.compact(owner_card_views.offer(run.store, "notes", ref, run.store.read(ref)))
+
+        drift = compact(run)
+        shown = owner_card_views.short_description(drift)
+        assert departure in shown and "Only a shell entry point" in shown and stack in shown
+        assert {"Keep and continue", "Rebuild to plan", "Other"} <= {
+            option["label"] for option in drift["groups"][0]["options"]}
+        assert drift["groups"][0]["recommended"] == "rebuild"
+    send(row.decision, "rebuild")
+    with closing(Run.reopen(product, Provider(), owner)) as run:
+        row = run.run()
+        interrupted = compact(run)
+        assert interrupted["gate"] == "Walk decision" and interrupted["groups"][0]["recommended"] == "rewalk"
+        assert "unverified" in interrupted["notices"][0] and "evidence ledger" in interrupted["notices"][0]
+    send(row.decision, "rewalk")
+    with closing(Run.reopen(product, Provider(), owner)) as run:
+        row = run.run()
+        assert compact(run)["groups"][0]["recommended"] == "continue"
         state = frontdoor.state(product)
         offer = state["waitingFor"]
         assert offer["gate"] == "Walk decision" and state["approvedSpec"]["demonstrations"] == [

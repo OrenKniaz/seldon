@@ -49,6 +49,9 @@ def finish_walk(store, target, snapshot, last, stories, prior, request, evidence
     if not guide_text and not any(store.read(ref)["kind"] == "documentation" for ref in notes):
         notes.append(store.record("lead2_release_item", {**stamp, "kind": "documentation",
             "reason": "A setup guide was not available to the walker.", "stories": []}))
+    for detail in last.get("deviations", ()):
+        notes.append(store.record("lead2_release_item", dict(
+            stamp, kind="rough", deviation=True, reason=f"Builder reported a change of plan — {detail}", stories=[])))
     for key, limit in fields.items():
         notes.append(store.record("lead2_release_item", {**stamp, "kind": "untested", "source": request["delivery"],
             "finding": key, "reason": f"{limit['check']} — {limit['why']}", "stories": [], "build_limit": True}))
@@ -104,7 +107,8 @@ def release_notes(store, run):
         outcome, kind = row.get("outcome"), row["kind"]
         candidate, revision = row.get("candidate"), row.get("revision")
         current = (candidate, revision) == (run["candidate"], run["revision"])
-        blocked = current and outcome == "broken" and bool(row.get("wrong_or_lost_result"))
+        deviation = current and row.get("deviation", False)
+        blocked = current and not deviation and outcome == "broken" and bool(row.get("wrong_or_lost_result"))
         held = key in env_fields
         limit = limits.get(key)
         if outcome == "works" or (not blocked and (held or limit and limit["environment_bound"])):
@@ -115,7 +119,9 @@ def release_notes(store, run):
         applies = uses_current_qa(run) and (current or (revision == run["revision"] and untested and key in fields))
         section = "questions" if row.get("ownerQuestion") else "untested" if untested else "weaker"
         label = "Owner question" if row.get("ownerQuestion") else CATEGORIES["untested" if untested else kind]
-        items.append(dict(id=key, text=owner_text(observed_reason(row), store.cursor().scratch),
+        if deviation:
+            label = "Plan deviation"
+        items.append(dict(id=key, deviation=deviation, text=owner_text(observed_reason(row), store.cursor().scratch),
                           artifact=row.get("artifact"), label=label, section=section if applies else "history",
                           candidate=candidate, revision=revision, blocked=applies and blocked,
                           repair=applies and blocked and not held and key not in deferred,
@@ -155,7 +161,7 @@ def release_notes(store, run):
         result.update(requiredPromises=required, builderTest=lean["builder"],
                       recommendAccept=bool(required and run.get("hasGuide"))
                       and not (limits or checks)
-                      and not any(item["section"] in {"questions", "untested"} for item in items)
+                      and not any(item.get("deviation") or item["section"] in {"questions", "untested"} for item in items)
                       and not any(row.get("cannot_complete") for row in rows.values())
                       and all(row["status"] == "passed" for row in required.values())
                       and lean["builder"]["status"] != "failed"

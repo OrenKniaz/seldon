@@ -119,6 +119,28 @@ def _repair(store, run, targets, ids, direction="", *, threshold=None, withheld=
             advance(store, "repair", ref)
         advance(store, "repair", ref)
 
+
+def _check_line(notes, deviations):
+    if notes["recommendAccept"]:
+        return "Checks passed — all required promises verified."
+    if notes.get("tier") == "unchecked":
+        reason = next((item["text"] for item in notes["items"] if item["section"] == "untested"),
+                      "No independent walk evidence is available.")
+        return "Checks unverified — " + " ".join(reason.split())
+    for row in notes.get("requiredPromises", {}).values():
+        if row["status"] != "passed":
+            detail = row["reason"] if row["status"] == "failed" else row["status"]
+            return "Checks incomplete — " + " ".join(f"{row['label']} · {detail}".split())
+    builder = notes.get("builderTest", {})
+    if builder.get("status") == "failed":
+        return f"Builder checks failed — test command exited with code {builder['exitCode']}."
+    if deviations:
+        return "Acceptance not recommended — the build differs from the approved plan."
+    issue = next((item["text"] for item in notes["items"] if item["section"] != "history"),
+                 "Owner verification is pending." if notes.get("ownerFieldChecks") else "No verified guide is available.")
+    return "Acceptance not recommended — " + " ".join(issue.split())
+
+
 def _offer(store, run, notes, gate="C", options=None, question="How should we continue?",
            repair_ids=None, threshold=None, counts=None, rule_request=None):
     choices = options or chat.options(
@@ -133,7 +155,23 @@ def _offer(store, run, notes, gate="C", options=None, question="How should we co
         choices = [option for option in choices if option["id"] != chat.APPROVE] + [
             dict(option, label="Accept anyway") for option in choices if option["id"] == chat.APPROVE
         ]
+    details = {}
+    if gate in (DEMO, "C"):
+        deviations = [item for item in notes["items"] if item.get("deviation")]
+        notices = [_check_line(notes, deviations)]
+        if deviations:
+            notices.extend("Plan deviation — " + " ".join(item["text"].split()) for item in deviations)
+            question = "Keep the changes to the plan or rebuild?"
+            keep = "Keep and continue" if gate == DEMO else "Keep and accept anyway"
+            choices = [dict(option, label=keep) if option["id"] in ("continue", chat.APPROVE) else option
+                       for option in choices]
+            choices[:0] = chat.options(("rebuild", "Rebuild to plan", "Return these deviations to the builder."))
+        elif gate == DEMO and not notes["recommendAccept"]:
+            choices.sort(key=lambda option: option["id"] != "rewalk")
+        details["notices"] = notices
     frames = filmstrip.frames(store, run) if gate in ("C", DEMO) and owner_cards.enabled_for(store) else []
+    if frames:
+        details["frames"] = frames
     groups = [chat.group(chat.ROUND, question, choices), *filmstrip.groups(frames)]
     bound_findings = {"repairIds": repair_ids, "threshold": threshold or []} if repair_ids else {}
     if rule_request:
@@ -159,7 +197,7 @@ def _offer(store, run, notes, gate="C", options=None, question="How should we co
         ref = chat.request(store, gate, run["revision"], groups,
                            proposal=proposal, summary=job["demo"] if gate == DEMO else "Release notes",
                            candidate=run["candidate"], walk=run["ref"], release=notes["ref"],
-                           details={"frames": frames} if frames else None, **bound_findings)
+                           details=details, **bound_findings)
         if ref:
             for key, count in sorted((counts or {}).items()):
                 rule_hits.hit(store, "repair-attempts", key, count, "ask-owner", run["ref"], request=ref)
@@ -278,6 +316,9 @@ def _reply(store, spec, provider, user, ref):
         if not bound:
             if store.cursor().state == "C":
                 advance(store, "repair", raw)
+        elif picked == "rebuild":
+            ids = {row["id"] for row in notes["items"] if row.get("deviation")}
+            _repair(store, run, notes["items"], ids, "Restore the approved plan for these deviations.")
         elif picked == "stop":
             advance(store, "stop", raw)
         elif item["gate"] == REPAIR_DECISION:

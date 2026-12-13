@@ -357,7 +357,7 @@ div.option{border:0;border-top:1px solid var(--sd-line);border-radius:0;padding-
     const release = card.kind === "release";
     for (const option of group.options) {
       if (release && option.id === "revise" && !card.fixable?.length && !card.frames?.length) continue;
-      const label = { approve: release ? "Accept" : "Approve", revise: release ? "Fix these" : "Change",
+      const label = { approve: release ? option.label : "Approve", revise: release ? "Fix these" : "Change",
         change: "Change the app", stop: "Stop", other: "Other" }[option.id] || option.label;
       const action = button(label, row, () => {
         editor.replaceChildren();

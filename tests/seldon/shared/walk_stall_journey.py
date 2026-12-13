@@ -34,6 +34,7 @@ def assert_walker_fault(store, notes, offer, walks):
 
     assert notes["tier"] == "unchecked" and not notes.get("requiredPromises")
     assert "walker stalled" in offer["ask"]["proposal"] and "unchecked" in offer["ask"]["proposal"]
+    assert "walker stalled" in offer["ask"]["notices"][0]
     assert not store.records("lead2_w3_witness")
     stalls = store.records("lead2_w3_stall")
     assert len(stalls) == len(walks) == loop.ROUTE_AFTER

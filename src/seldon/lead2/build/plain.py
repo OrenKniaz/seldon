@@ -20,13 +20,16 @@ from .build_walk import _walk
 GATE = "Build progress"
 STALL = "plain-build-stall"
 DIRECTION = "lead2_build_direction"
-WORK = obj(outcome=choice("done", "blocked"),
+WORK = obj(outcome=choice("done", "blocked"), deviations=array(build_brief.STRING),
            launch_recipe=build_brief.STRING, owner_question=build_brief.STRING,
            blocker_id=build_brief.STRING, environment_need=build_brief.STRING)
 UNIDENTIFIED_WORK = "unidentified-work"
 
 GUIDE = """Build only the assigned delivery and run it yourself. Follow the order in Mission, preserve earlier
 behavior and stop at the requested demonstration. Future outcomes are context only.
+The approved stack and design decisions in the spec are commitments. Follow them wherever this
+delivery uses them. Never silently substitute an alternative. In deviations report each departure
+from the approved plan in one line with what was agreed, what you delivered and why. Use [] if none.
 At the first missing access, mark it env now or return environment_need even if otherwise done.
 Use its access ID in blocker_id, otherwise the affected check or repair ID. In owner_question say
 what to make available, why, for how long and the exact action needed. Never ask for secrets.
@@ -250,7 +253,7 @@ def _returned(store, spec, source, answer, session=None):
         candidate=candidate, workspace=workspace, revision=revision, acknowledged=revision,
         needs_scope=list(notes) if answer.get("needs_scope") else [],
         session=returned_session(store, attempt, session or execution.get("session")),
-        mission=job or {}, attempt=attempt,
+        mission=job or {}, attempt=attempt, deviations=answer.get("deviations", []),
         outcome="demo" if job and not job["final"] and answer["outcome"] == "done" else answer["outcome"],
         owner_question=answer["owner_question"] or (
             last.get("owner_question", "") if blocker == last.get("blocker") else ""),
