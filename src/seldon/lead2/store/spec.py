@@ -243,10 +243,9 @@ class SpecStore:
         if requested.revision != current.revision:
             raise Conflict(requested.revision, current.revision, Delta(requested.graph, current.graph))
 
-    def scope_revision(self, *, before_review=False):
+    def scope_revision(self):
         return self._store.db.execute(
-            "SELECT MAX(revision) FROM lead2_spec_decision JOIN lead2_spec ON revision = id "
-            "WHERE gate = 'scope' AND (? = 0 OR author = 'planner')", (before_review,)).fetchone()[0]
+            "SELECT MAX(revision) FROM lead2_spec_decision WHERE gate = 'scope'").fetchone()[0]
 
     def scope_changes(self, delta: Delta) -> set[str]:
         """The exact changes that need separate scope approval."""

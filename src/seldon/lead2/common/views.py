@@ -48,26 +48,23 @@ def render_person(spec: SpecStore, *, revision: int | None = None, commit: str |
     return "\n".join(lines)
 
 
-def changed_promises(prior, current, *, detailed=False):
+def change_rows(prior, current):
+    fields = {"story": "story", "promise": "result", "check": "expected", "walk": "interruption"}
     for ref in sorted(Delta(prior, current).nodes, key=lambda ref: (ref in prior.nodes, ref)):
         old, new = prior.nodes.get(ref), current.nodes.get(ref)
-        if (new or old)["kind"] == "story":
-            if old and new and old["story"] == new["story"]:
-                continue
-            field = "story"
-        elif (new or old)["kind"] == "promise":
-            field = "result"
-        elif (new or old)["kind"] in {"check", "walk"}:
-            field = None
-        else:
+        node = new or old
+        field = fields.get(node["kind"])
+        if not field or field == "story" and old and new and old[field] == new[field]:
             continue
         verb = "Added" if old is None else "Removed" if new is None else "Updated"
-        yield f"- {verb} · " + (_details(new or old) if detailed or not field else (new or old)[field])
-        if old and new:
-            if detailed or not field:
-                yield f"  - Previously {_details(old)}"
-            elif field == "result" and new["not_met_if"] != old["not_met_if"]:
-                yield f"  - Not met if {new['not_met_if']}"
+        title = node.get("title") or node.get("action") or node.get("scenario") or "Story"
+        previous = f"\nPreviously {_details(old)}" if old and new else ""
+        yield dict(title=f"{verb} · {title}", summary=node[field], text=_details(node) + previous)
+
+
+def changed_promises(prior, current, *, detailed=False):
+    for row in change_rows(prior, current):
+        yield f"- {row['title']} · " + row["text" if detailed else "summary"]
 
 
 def promise_sections(promises, *, kept=False):
@@ -80,19 +77,20 @@ def promise_sections(promises, *, kept=False):
 
 
 def b_changes(before, after, prior, current):
-    changes = [f"- Your request · {node['words']}" for ref, node in after.graph.nodes.items()
-               if node["kind"] == "dream" and ref not in before.graph.nodes]
-    changes.extend(changed_promises(before.graph, after.graph))
-    changes.extend(f"- Updated choice · {node['decision']}" for ref, node in after.graph.nodes.items()
-                   if node.get("owner_choice") is True and node != before.graph.nodes.get(ref))
+    yield from change_rows(before, after)
+    for ref, node in after.nodes.items():
+        if node["kind"] == "dream" and ref not in before.nodes:
+            yield dict(title="Your request", summary=node["words"], text=node["words"])
+        if node.get("owner_choice") and node != before.nodes.get(ref):
+            yield dict(title="Updated choice", summary=node["decision"], text=_details(node))
     labels = {"build_order": "Build order", "build_work": "Development work",
               "access": "Access needs", "investigations": "Investigation terms"}
-    changes.extend(f"- {label} updated." for field, label in labels.items()
-                   if prior.get(field) != current.get(field))
-    return "\n".join(changes) or "No changes to promises, build order, access or evidence."
+    for field, label in labels.items():
+        if prior.get(field) != current.get(field):
+            yield dict(title=label, summary="Updated", text="See the revised proposal.")
 
 
-def b_summary(graph, plan, groups, picked, *, changes=""):
+def b_summary(graph, plan, groups, picked):
     order = plan["build_order"]
     results = {ref: node for ref, node in graph.nodes.items() if node["kind"] == "promise"}
     promises = []
@@ -129,7 +127,7 @@ def b_summary(graph, plan, groups, picked, *, changes=""):
         needs.extend(row.get("access", ()))
         if needs:
             stages.append("   Needs · " + ", ".join(needs))
-    return "\n".join([changes, "### Promises", ACCEPTANCE, *promises,
+    return "\n".join(["### Promises", ACCEPTANCE, *promises,
                       *(["", "### Build order issues", *issues] if issues else []),
                       "", "### Build order", *stages,
                       *(["", "### Development work", *(f"- {row}" for row in plan["build_work"])]
@@ -211,4 +209,4 @@ def _details(node):
     fields = NODE_BODIES[node["kind"]]["properties"]
     details = " · ".join(f"{field.replace('_', ' ').capitalize()} — {value}"
                          for field in fields if (value := node[field]).strip())
-    return f"**{node['kind'].capitalize()}** · {details}"
+    return f"{node['kind'].capitalize()} · {details}"

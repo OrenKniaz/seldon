@@ -35,9 +35,8 @@ def _place(store, provider, waves, disputed):
 def delivery_plan(store, provider, plan, graph):
     stories = {ref: node["story"] for ref, node in graph.nodes.items() if node["kind"] == "story"}
     fields = access_fields(plan)
-    rows = plan["build_order"]
     waves = []
-    for row in rows:
+    for row in plan["build_order"]:
         members = list(dict.fromkeys(ref for ref in row["stories"] if ref in stories))
         access = list(dict.fromkeys(key for value in row.get("access", ())
                                     if (key := value.strip().lstrip("$")) in fields))
@@ -85,9 +84,8 @@ def delivery_plan(store, provider, plan, graph):
         issues.append("Circular prerequisites. Review the planner’s order before approval.")
         order = range(len(waves))
     result = [{k: v for k, v in waves[i].items() if k == "stories" or v} for i in order]
-    if remaining:
-        if len(result) == 1:
-            result[0]["stories"].extend(remaining)
-        else:
-            result.append(dict(outcome="Remaining stories", stories=remaining))
+    if len(result) == 1:
+        result[0]["stories"].extend(remaining)
+    elif remaining:
+        result.append(dict(outcome="Remaining stories", stories=remaining))
     return {**plan, "build_order": result, "delivery_issues": issues or plan.get("delivery_issues", [])}

@@ -110,8 +110,8 @@ def test_fresh_lead_keeps_locked_scope_choices_and_review_through_qualified_b(tm
         assert offer["gate"] == "B" and "B" not in spec.pins()
         review = run.store.read(offer["subject"]["review"])
         assert review["kind"] == "REVIEW" and review["answer"]["findings"] == "Offline reading reviewed"
-        delta = offer["ask"]["delta"]
-        assert revised in delta and "Local" not in delta
+        assert revised in offer["ask"]["proposal"]
+        assert not offer["ask"]["changes"]  # The second consent already covered the offline revision.
         assert _align3_reply(run, ("round", "approve")) == "L2-READY"
         receipt = run.store.read(run.store.cursor().B)
         assert receipt["subject"] == offer["subject"]

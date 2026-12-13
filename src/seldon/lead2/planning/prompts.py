@@ -18,9 +18,10 @@ QUESTIONS = array(obj(**QUESTION_FIELDS))
 MOCKUPS = array(obj(id=TEXT, label=TEXT, means=TEXT, css=TEXT))
 SCREENS = array(obj(id=TEXT, stories=REFS, html=TITLE))
 PICK = obj(id={"type": "string"}, reason={"type": "string"})
-DELIVERY = array(obj(outcome=TEXT, stories=REFS, after=REFS, access=REFS, demo=TITLE))
+DELIVERY = array(obj(outcome=TEXT, stories=REFS, after=REFS, access=REFS, demo=TITLE, recommend_demo=YES_NO))
 WAVES = """Name build stages at meaningful handoffs and changes in real access (equipment, services, people).
-For each stage, give its outcome, the story refs delivered, access IDs it needs and a useful demo or "".
+For each stage, give its outcome, story refs, access IDs and a useful demo or "", and set recommend_demo
+from the owner's priorities and milestones, including any request to see each stage working.
 In after, give prerequisite story refs or access IDs from earlier stages. An access setup stage can deliver
 no stories directly. Use [] for no stories, prerequisites or access.
 Honor the owner's milestones at every size. Use one delivery when there is no meaningful boundary."""

@@ -57,10 +57,9 @@ def offer(store, run, request, item):
                             "citation": clean(citations.get(row["observation"], row["observation"]), store),
                             "uri": f"{FRAME}/{run}/{request}/{quote(row['id'], safe='')}"}
                            for row in frames]
-    if overview := ask.get("overview"):
-        value["overview"] = clean(overview, store)
-    if priorities := ask.get("priorities"):
-        value["priorities"] = clean(priorities, store)
+    for key in ("overview", "priorities", "changes"):
+        if ask.get(key):
+            value[key] = clean(ask[key], store)
     if prices := ask.get("prices"):
         graph = SpecStore(store, readonly=True).snapshot(subject["lead2_revision"]).graph
         order = store.read(subject["plan"])["build_order"]
@@ -189,6 +188,8 @@ def describe(card):
         return "\n".join([card["delta"], *(f"{role.title()} · {r['provider']} · {r['model']} · {r['effort']}"
                                           for role, r in choices.items()), "Use these models or change them?"])
     lines = [card["gate"], card.get("overview", ""), card["proposal"], card["delta"]]
+    for heading, rows in card.get("changes", {}).items():
+        lines.extend([heading, *(f"- {row['title']} · {row['text']}" for row in rows)])
     for group in card["groups"]:
         lines.append(group["question"])
         lines.extend(f"- {row['label']}{' · Recommended' if row['id'] == group['recommended'] else ''} — "

@@ -94,6 +94,7 @@ def _propose(store, spec, snapshot, answer_ref, answer, size, context, look, ali
         stories = [ref for ref, node in updated.graph.nodes.items() if node["kind"] == "story"]
         order = [dict(outcome="Complete product", stories=stories,
                       access=list(dict.fromkeys(key for row in order for key in row["access"])),
+                      recommend_demo=any(row["recommend_demo"] for row in order),
                       demo="; ".join(row["demo"] for row in order if row["demo"]))]
     if order:
         plan["build_order"] = order

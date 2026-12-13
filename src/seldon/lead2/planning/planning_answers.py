@@ -65,17 +65,9 @@ def _answer(store, spec, user, cursor):
             if gate == "B":
                 if needs_choice:
                     picked.pop(chat.ROUND, None)
-                delta = ask["delta"] if ask["delta"] != "Reviewed spec" else ""
-                ask = {
-                    **ask,
-                    "proposal": b_summary(
-                        spec.snapshot(revision).graph,
-                        store.read(subject["plan"]),
-                        ask["groups"],
-                        picked,
-                        changes=delta,
-                    ),
-                }
+                graph = spec.snapshot(revision).graph
+                plan = store.read(subject["plan"])
+                ask = {**ask, "proposal": b_summary(graph, plan, ask["groups"], picked)}
             decisions.request(store, gate, subject, ask={**ask, "retained": list(picked.values())})
             return
         receipt = {

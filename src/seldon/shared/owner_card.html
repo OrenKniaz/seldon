@@ -97,7 +97,9 @@ main.preview { container-type:inline-size; overflow-wrap:anywhere; }
 fieldset,details.proposal { border:1px solid var(--sd-line); border-radius:var(--sd-radius); padding:10px; min-width:0; }
 details.proposal h3{font:.95rem var(--sd-serif);margin:10px 0 3px}
 details.proposal p,details.proposal li{font-size:var(--sd-small);margin:4px 0}
-details.proposal ul { padding-left:20px; }
+details.proposal ul,.changes { padding-left:20px; }
+.changes summary span{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.changes p{white-space:pre-line}
 .priority-scroll { max-height:22rem; overflow:auto; }
 .priority-scroll table { border-collapse:collapse; width:100%; font-size:var(--sd-small); }
 .priority-scroll th,.priority-scroll td { text-align:left; vertical-align:top; padding:5px; overflow-wrap:anywhere; }
@@ -473,8 +475,16 @@ textarea,select { display:block; width:100%; background:var(--sd-inset); color:v
       candidate ? "Build " + candidate.slice(0, 12) : ""].filter(Boolean).join(" · ");
     heading(titles[card.kind], detail);
     if (card.overview) showText(body, card.overview);
-    if (card.delta && card.kind !== "release") {
-      node("p", card.delta, body, "note");
+    if (card.delta && card.kind !== "release") node("p", card.delta, body, "note");
+    for (const [title, rows] of Object.entries(card.changes || {})) {
+      node("h3", title, body);
+      const list = node("ul", "", body, "changes");
+      list.setAttribute("aria-label", title);
+      for (const row of rows) {
+        const detail = node("details", "", node("li", "", list));
+        node("span", row.summary, node("summary", row.title, detail), "note");
+        node("p", row.text, detail);
+      }
     }
     if (card.prices) showPrices(card.prices);
     if (card.frames) filmstrip(card.frames);

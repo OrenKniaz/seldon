@@ -130,7 +130,8 @@ def typed_reply(body, schema):
             ]
         if isinstance(answer.get("build_order"), list):
             answer["build_order"] = [
-                {"after": [], "access": [], "demo": "", **row} if isinstance(row, dict) else row
+                {"after": [], "access": [], "demo": "", "recommend_demo": False, **row}
+                if isinstance(row, dict) else row
                 for row in answer["build_order"]
             ]
         for key in ("story", "option_story"):

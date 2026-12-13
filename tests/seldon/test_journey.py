@@ -1154,7 +1154,8 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer):
             assert review["kind"] == "REVIEW" and review["answer"]["findings"] == amended_review
             assert "B" not in spec.pins()
             summary = revised["ask"]["proposal"]
-            assert "### Changes since the last offer" in summary and qualification in summary
+            assert not revised["ask"]["changes"]
+            assert any(node.get("words") == qualification for node in spec.snapshot().graph.nodes.values())
             assert "The CSV omits any correction reason" in summary
             assert "Desk tablet — Owed before delivery · Volunteer lead" in summary
             assert "field-venue-printer: Check the label printer at the venue." in summary
@@ -1264,20 +1265,22 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer):
 
 @pytest.mark.fast
 def test_fresh_lead_b23_wave_and_priority_journey(tmp_path):
-    """Existing stage dependencies, default demos and exceptions survive B and reach the status page."""
+    """Only reordered waves with mixed picks expose defaults attached to positions instead of outcomes."""
     from seldon.lead2.pages.status_home import status_template
     from seldon.lead2.pages.status_read import status
     from seldon.lead2.store import SpecStore
     from seldon.shared import frontdoor, owner_card_views
 
     count = 42
+    intent = "End each working stage with a demonstration."
     refs = [f"task-{i}" for i in range(count)]
     titles = ["Draft handoff", "Shared review", "Confirmed delivery"]
     demos = ["Save a draft and reopen it.", "Review the submitted draft.", "Confirm the published entry."]
     boundaries = [
-        dict(outcome=titles[2], stories=refs[2::3], after=[refs[1]], access=[], demo=demos[2]),
+        dict(outcome=titles[2], stories=refs[2::3], after=[refs[1]], access=[], demo=demos[2],
+             recommend_demo=True),
         dict(outcome=titles[0], stories=[*refs[::3], refs[0], "$unknown"], after=[],
-             access=[], demo=demos[0]),
+             access=[], demo=demos[0], recommend_demo=True),
         dict(outcome=titles[1], stories=refs[1::3], after=[refs[0]], access=["field-review"], demo=demos[1]),
     ]
 
@@ -1285,7 +1288,7 @@ def test_fresh_lead_b23_wave_and_priority_journey(tmp_path):
         kind = question["kind"]
         if kind == "LEAD2-ALIGN":
             answer = expansion() if expanding(question) else understanding(dict(
-                reason="Prepare and confirm submissions", product_name="Submission desk",
+                reason="Prepare and confirm submissions", product_name="Submission desk", settled=[intent],
                 size="big", size_reason="Many submission workflows"))
         elif kind == "LEAD2-STACK":
             answer = dict(reason="Use a shared submission store")
@@ -1294,6 +1297,7 @@ def test_fresh_lead_b23_wave_and_priority_journey(tmp_path):
             splitting = question["facts"].get("Split into waves")
             answer = dict(reason="Plan the submission outcomes")
             if splitting:
+                assert intent in question["facts"]["Owner-settled choices"]
                 current = (line[1:].split("] ", 1) for line in question["facts"]["Current proposal"].splitlines()
                            if line.startswith("[s"))
                 handles = {refs[int(json.loads(node)["title"].split()[-1]) - 1]: ref for ref, node in current}
@@ -1365,7 +1369,8 @@ def test_fresh_lead_b23_wave_and_priority_journey(tmp_path):
         assert [line for line in proposal.splitlines() if re.match(r"^[123]\. ", line)] == [
             f"{i}. {title}" for i, title in enumerate(titles, 1)]
         controls = [g for g in shown["groups"] if g["id"].startswith("delivery-")]
-        assert [g["options"][1]["means"] for g in controls] == demos
+        assert [g["recommended"] for g in controls] == ["show", "skip", "show"]
+        assert [next(o["means"] for o in g["options"] if o["id"] == "show") for g in controls] == demos
         before = {row["id"]: row["priority"] for row in picks}
         changed = next(row["id"] for row in picks if row["story"] == "Submission task 1")
         reply("approve", dict(groupId="priorities", optionId="change", text=json.dumps({changed: "should"})),
@@ -1530,7 +1535,9 @@ def test_fresh_lead_b23_review_placement_and_resume(tmp_path, monkeypatch):
         assert calls == [{"Second review"}]
         spec = SpecStore(run.store)
         assert spec.snapshot().graph.nodes[promise] == revised
-        assert "The entry disappears" in waiting["ask"]["proposal"]
+        amendment, = waiting["ask"]["changes"]["Earlier acceptance changes — decide separately"]
+        assert "The entry disappears" in amendment["text"]
+        assert "The final stage loses the entry" in amendment["text"]
         assert "The final stage loses the entry" in waiting["ask"]["proposal"]
         assert [g["id"] for g in waiting["ask"]["groups"]] == [
             "acceptance", "delivery-1", "delivery-2", "delivery-3", "delivery-4", "priorities", "round"]

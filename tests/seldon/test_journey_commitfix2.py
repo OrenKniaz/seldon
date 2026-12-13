@@ -7,17 +7,17 @@ from pathlib import Path
 import pytest
 
 from seldon.lead2.store import SpecStore
-from seldon.shared import frontdoor, owner_card_views
+from seldon.shared import card_run, frontdoor, owner_card_views
 from shared.w3_fixture import Walker
 from test_journey import (
-    Run, _align3_enter_expand, _align3_offer, _align3_reply, expanding, expansion, understanding,
+    Run, _align3_enter_expand, _align3_offer, _align3_reply, _card_browser, expanding, expansion, understanding,
 )
 from test_journey_planfix3 import _story
 
 
 @pytest.mark.fast
 def test_comparison_survives_review_and_selective_demos(tmp_path):
-    """Earlier journeys offered all demos and never challenged a passing failure report after consent."""
+    """A proof edit after two consents exposes stale diffs and raw markup missed by text-only offers."""
     product = tmp_path / "archive"
     later = "Package later, after the pilot"
     goal = "Restore the original rows exactly"
@@ -63,22 +63,28 @@ def test_comparison_survives_review_and_selective_demos(tmp_path):
                       dict(source="brief", targets=["older"]), dict(source="older", targets=["study"])],
                 access=[dict(id="original", need="Observe the original", supplier="Archive lead",
                              stand_in="Check formatting only", deferred=True)],
-                build_order=[dict(outcome=f"Stage {i}", demo=f"Inspect stage {i}",
+                build_order=[dict(outcome=f"Stage {i}", demo=f"Inspect stage {i}", recommend_demo=i in (1, 10),
                                   stories=["s1"] if i == 1 else ["older"] if i == 10 else [],
                                   access=["original"] if i == 1 else [], after=["s1"] if i == 10 else [])
                              for i in range(1, 11)],
                 story_effort=[dict(story="s1", low=2, high=4), dict(story="older", low=1, high=2)],
                 owner_first=[dict(story="older", why="Need a reader.", start_now="Inspect the header.")]))
         assert kind == "REVIEW"
-        assert any("reversible encoding" in gap for gap in facts["Missing proof links"])
         assert facts["Proposed access needs"][0]["deferred"] is False
-        assert weak in proposal and goal in facts["Owner's words"]
+        assert goal in facts["Owner's words"]
         records = dict(line[1:].split("] ", 1) for line in proposal.splitlines() if line.startswith("["))
 
         def ref(text):
             return next(key for key, body in records.items() if text in body)
 
+        if reference in proposal:
+            return json.dumps(dict(reason="Clarify the check", findings="Compare in order", verified=["order"],
+                check=[dict(ref=ref(reference), action="Compare both rows", expected=reference)],
+                investigations=[dict(ref=ref("No attempt"), reason=study)]))
+        assert any("reversible encoding" in gap for gap in facts["Missing proof links"])
+        assert weak in proposal
         return json.dumps(dict(reason="A log cannot restore rows", findings="Test the output instead",
+            unresolved_issue="Which rows should be read?", finding_id="order",
             promise=[dict(ref=ref("No log"), action="Restore the sample", result="Rows match in order",
                           not_met_if="Any row differs or is missing")],
             check=[dict(ref=ref(weak), action="Read the restored row", expected=reference)],
@@ -99,11 +105,27 @@ def test_comparison_survives_review_and_selective_demos(tmp_path):
         amended = _align3_offer(run)
         assert amended["gate"] == "scope" and reference in amended["ask"]["proposal"]
         _align3_reply(run, approve)
+        assert run.step() == "B"
         run.step()
         offer = _align3_offer(run)
         assert offer["gate"] == "B"
         card = owner_card_views.offer(run.store, "archive", run.store.cursor().decision, offer)
-        assert all(text in card["delta"] for text in ("since scope consent", weak, reference))
+        state = dict(card=card, living=card_run.glance(run.store, "archive", offer, []))
+        _card_browser(tmp_path, state, lambda *a, **kw: state, """
+  await text("Approve the plan").waitFor();
+  const first = card.getByRole("group", {name:"Demonstrate wave 1?", exact:true});
+  assert.match(await first.locator("label").first().innerText(), /Show me this working · Recommended/);
+  assert.equal(await first.locator("input:checked").count(), 0);
+  const list = card.getByRole("list", {name:"Changes since scope consent"});
+  assert.equal(await list.getByRole("listitem").count(), 1);
+  const item = list.getByRole("listitem");
+  assert.match(await item.innerText(), /Compare both rows/);
+  assert.match(await item.innerText(), /green,blue/);
+  assert.doesNotMatch(await item.innerText(), /Read the restored row/);
+  await item.locator("summary").click();
+  assert.match(await item.innerText(), /Read the restored row/);
+  assert.doesNotMatch(await item.innerText(), /###|\\*\\*|recorded failure|Rows match in order/);
+""")
         assert "Wave 1 · Stage 1 · 2–4 person-hours" in card["overview"]
         assert "Inspect the header." in card["overview"]
         assert len([g for g in card["groups"] if g["id"].startswith("delivery-")]) == 10
