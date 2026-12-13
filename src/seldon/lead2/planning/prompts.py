@@ -218,7 +218,7 @@ def render(question):
                 if question["execution"].get("continued"):
                     facts = labelled({key: value for key, value in question["facts"].items()
                                       if key in ("Owner's direction", "Owner notes", "Planner direction",
-                                                 "Finish the remaining work",
+                                                 "Remaining outcomes", "Previous progress",
                                                  "Granted checks", "Verification on hold")})
             return "\n\n".join(filter(None, (prompt, facts))), (
                 "Work here. Keep checks headless and generated files out of Git. Do not commit.")

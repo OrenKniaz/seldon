@@ -15,7 +15,7 @@ RECORD = "lead2_work_mark"
 def attach(store, question, revision, ids, access):
     cursor = store.cursor()
     question["execution"]["markTool"] = dict(
-        project=str(store.project), revision=revision, ids=sorted(ids.keys() | access), access=sorted(access),
+        project=str(store.project), revision=revision, ids=sorted(ids.keys() | access),
         turn=uuid4().hex,
         candidate=cursor.candidate, state=cursor.state)
 
@@ -64,16 +64,9 @@ def main(scope):
                     or (cursor.state, cursor.candidate) != (scope["state"], scope["candidate"])):
                 parser.error("Use the command supplied to the current worker turn.")
             if args.status == "env":
-                from seldon.lead2.build.environment import ask_access
-
                 need = dict(need=args.observable or args.missing, probe=args.check,
                             question=" ".join(filter(None, (args.missing if args.observable else "", args.enable))))
-                if scope.get("access") and args.id not in scope["access"]:
-                    # A promise can be an alias. WORK supplies the links when the builder returns.
-                    store.record(RECORD, dict(attempt=attempt, id=args.id, status="env",
-                                              revision=scope["revision"], previous=cursor.leadReturn, **need))
-                else:
-                    ask_access(store, scope["revision"], args.id, **need)
+                store.record(RECORD, dict(attempt=attempt, id=args.id, status="env", **need))
             else:
                 store.record(RECORD, dict(id=args.id, status=args.status, attempt=attempt,
                              revision=scope["revision"], candidate=scope["candidate"],

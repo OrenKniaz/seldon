@@ -6,6 +6,8 @@ import subprocess
 from pathlib import Path
 
 import pytest
+
+from shared.align_fixture import met
 from mcp.server.mcpserver.exceptions import ToolError
 
 from seldon.lead2.pages import status_page
@@ -125,7 +127,7 @@ def journey(tmp_path, monkeypatch):
             (workspace / "export.cjs").write_text("console.log('count\\n15');\n", encoding="utf-8")
             with (workspace / "PLAN.md").open("a", encoding="utf-8") as plan:
                 plan.write("\nDelivered CSV export.\n")
-            return dict(outcome="done", summary="Export the displayed count as CSV and update the plan")
+            return dict(outcome="done", outcomes=met(facts, "node test_board.cjs"), summary="Export the displayed count as CSV and update the plan")
         if kind == "LEAD2-W3":
             from shared.w3_fixture import Walker
 

@@ -15,6 +15,8 @@ from urllib.request import Request, urlopen
 
 import pytest
 
+from shared.align_fixture import met
+
 from seldon.shared import frontdoor
 from seldon.lead2.store import SpecStore
 from seldon.shared.run import Run
@@ -364,7 +366,7 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
                 count = 15 if "Repair records" in question["facts"] else 14
                 (workspace / "index.html").write_text(f"<h1>{count} places</h1>", encoding="utf-8")
             (workspace / "TRY.md").write_text("Open index.html and read the live count.", encoding="utf-8")
-            return json.dumps(dict(outcome="done", acknowledged=True, note="Live count is ready."))
+            return json.dumps(dict(outcome="done", outcomes=met(question["facts"], "Read index.html")))
         assert kind == "LEAD2-W3"
         from shared.w3_fixture import Walker
 

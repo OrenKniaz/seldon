@@ -291,6 +291,14 @@ def gate_group(gate, *, recommend=True):
 
 
 def request(store, gate, revision, groups, *, proposal, summary, details=None, background=False, **subject):
+    if gate in ("C", "Walk decision"):
+        for option in groups[0]["options"]:
+            if option["id"] in {REVISE, CHANGE}:
+                option["note"] = True
+        delivery = store.read(store.read(subject["walk"])["source"])
+        for row in delivery.get("outcomes", {}).values():
+            if row["status"] != "met":
+                details["notices"].append("Unmet outcome — " + row["label"])
     if rows := inbox.since_card(store):
         details = {**(details or {})}
         details["changes"] = {**details.get("changes", {}), inbox.HEADING: rows}

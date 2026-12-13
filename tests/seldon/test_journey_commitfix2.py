@@ -6,6 +6,8 @@ from pathlib import Path
 
 import pytest
 
+from shared.align_fixture import met
+
 from seldon.lead2.store import SpecStore
 from seldon.shared import card_run, frontdoor, owner_card_views
 from shared.w3_fixture import Walker
@@ -42,7 +44,7 @@ def test_comparison_survives_review_and_selective_demos(tmp_path):
             handoffs.append(facts)
             # A broken restore writes only a failure report, exactly what the draft would accept.
             (Path(question["execution"]["cwd"]) / "restored.txt").write_text(weak)
-            return json.dumps(dict(outcome="done", launch_recipe="Read restored.txt"))
+            return json.dumps(dict(outcome="done", outcomes=met(facts, "Read restored.txt"), launch_recipe="Read restored.txt"))
         if kind == "LEAD2-W3":
             walker = Walker(question)
             (key, check), = walker.nodes.items()

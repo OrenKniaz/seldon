@@ -34,6 +34,6 @@ def _field(value, field):
         return str(value).lower() == "true"
     text = value.strip() if isinstance(value, str) else ""
     if "enum" in field:
-        default = next((x for x in ("partial", "in_progress") if x in field["enum"]), "pending")
+        default = next((x for x in ("partial", "in_progress", "not_yet") if x in field["enum"]), "pending")
         return text.lower() if text.lower() in field["enum"] else default
     return text or ("Continue the unfinished work." if field.get("minLength") else "")

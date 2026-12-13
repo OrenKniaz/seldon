@@ -29,7 +29,8 @@ class FreshRun(Run):
                 return advance(self.store, "revise", urgent, review=None).state
             if cursor.state in {LEAD2_WALK, "C"}:
                 return advance(self.store, "repair", next(iter(notes))).state
-        if not cursor.decision and cursor.state in {LEAD2_READY, LEAD2_WALK, "C"}:
+        demo = cursor.decision and self.store.read(cursor.decision)["gate"] == "Walk decision"
+        if (not cursor.decision or demo) and cursor.state in {LEAD2_READY, LEAD2_WALK, "C"}:
             if environment.consume(self.store, SpecStore(self.store).snapshot().revision, self.provider):
                 return cursor.state
         pending = cursor.decision

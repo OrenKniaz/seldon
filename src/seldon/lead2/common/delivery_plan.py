@@ -43,13 +43,6 @@ def mission(store, revision):
     destination = next((ref for ref in list(order)[start:] if ref in selected), next(reversed(order)))
     end = list(order).index(destination) + 1
     waves = plan["build_order"]
-    # Open verification only for the assigned waves. A future request would qualify today's evidence.
-    from seldon.lead2.build.environment import ask_access
-
-    due = {key for row in waves[start:end] for key in row.get("access", ())}
-    for key, row in access_fields(plan).items():
-        if key in due and not row.get("deferred"):
-            ask_access(store, revision, key, row["need"], row.get("stand_in", ""))
     demo = waves[end - 1].get("demo") or order[destination]
     return dict(acceptance=ACCEPTANCE, investigations=plan.get("investigations", {}),
                 choices=plan.get("choices", []), approval=cursor.B, revision=revision,

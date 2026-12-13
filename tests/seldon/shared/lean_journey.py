@@ -11,7 +11,7 @@ from seldon.shared.decisions import Waiting
 from seldon.shared.run import Run
 
 
-from shared.align_fixture import expanding, expansion, understanding
+from shared.align_fixture import expanding, expansion, understanding, met
 
 
 def lean_journey(tmp_path, monkeypatch, case):
@@ -154,12 +154,14 @@ def lean_journey(tmp_path, monkeypatch, case):
                     (workspace / "board.cjs").write_text("console.log('15');", encoding="utf-8")
                 elif execution["session"] is None:
                     assert facts["Repair records"]
-                answer = dict(outcome="done", launch_recipe=recipe)
+                reports = met(facts, "Read board.txt and export.txt")
+                answer = dict(outcome="done", launch_recipe=recipe, outcomes=reports)
                 if kit:
                     if turn == 1:
-                        return json.dumps(dict(outcome="blocked", environment_need="Setup is incomplete.",
-                                               blocker_id="unknown")), "builder"
-                    assert turn == 2 and "Setup is incomplete" in str(frontdoor.state(product)["pendingRequests"])
+                        return json.dumps(dict(outcome="blocked", outcomes=[
+                            dict(id=count_id, status="not_yet", progress="Setup is incomplete.")])), "builder"
+                    assert turn == 2 and "Setup is incomplete" in prompt
+                    assert not frontdoor.state(product)["pendingRequests"]
                     (workspace / "docs").mkdir()
                     (workspace / "docs/start.md").write_text("Start a fresh board.")
                     answer.update(fresh_copy_guide="docs/start.md", demo_users="Demo staff", missing_walk_kit=True)
@@ -178,34 +180,36 @@ def lean_journey(tmp_path, monkeypatch, case):
                     (workspace / "probe.txt").write_text("ready", encoding="utf-8")
                     (workspace / f"feature-{turn}.txt").write_text("Local work", encoding="utf-8")
                     if turn == 1:
-                        key = count_id
-                        if plan_blocker_case:
-                            key = next(ref for ref, row in facts["Approved spec"]["outcomes"].items()
-                                       if row["kind"] == "design")
-                        primary_blocker.append(key)
+                        primary_blocker.append(count_id)
+                    export = next(ref for ref, label in references.items() if label == "Export readiness")
                     if environment_case:
                         if turn == 1:
-                            return json.dumps(dict(outcome="blocked", blocker_id=count_id,
-                                environment_need=environment_need, environment_check=probe,
-                                owner_question="Share the count for a minute.",
-                                launch_recipe=recipe)), "builder"
+                            for row in reports:
+                                if row["id"] == count_id:
+                                    row.update(status="blocked", owner_need=environment_need,
+                                               environment_check=probe)
+                                if row["id"] == export:
+                                    row.update(status="not_yet", advanced=True, progress="Export started")
+                            return json.dumps(dict(answer, outcome="blocked")), "builder"
                         assert turn == 2 and execution["session"] == "builder"
-                        assert "Finish everything else without it" in prompt and environment_need in prompt
-                        (request,) = frontdoor.state(product)["pendingRequests"]
-                        assert request["subject"]["id"] == count_id and not shared_count.exists()
-                        export = next(ref for ref, label in references.items() if label == "Export readiness")
+                        assert "Export started" in prompt and environment_need in prompt
+                        assert not frontdoor.state(product)["pendingRequests"] and not shared_count.exists()
                         (workspace / "export.txt").write_text((workspace / "board.txt").read_text())
-                        return json.dumps(dict(outcome="done", blocker_id=export, launch_recipe=recipe,
-                            environment_need="The export needs the same source.",
-                            dependencies=[dict(access="$" + count_id, promises=[export])])), "builder"
-                    assert turn <= 4, "The owner was not asked after the third return for the same plan ID."
-                    key = next(key for key, label in references.items() if label == "Export readiness"
-                               ) if turn == 2 else primary_blocker[0]
+                        reports[0].update(status="blocked", owner_need="The export needs the same source.")
+                        return json.dumps(dict(answer, dependencies=[
+                            dict(access="$" + count_id, promises=[export])])), "builder"
+                    # Changing files must not reset the count for an unrelated stalled outcome.
+                    assert turn <= 5
+                    for row in reports:
+                        if row["id"] == count_id:
+                            # Even a met claim without evidence stays open. A later omission cannot erase it.
+                            row.update(status="met" if turn == 3 else "not_yet", evidence="",
+                                       advanced=turn == 2, progress="Display wired" if turn == 2 else "")
                     if turn == 4:
-                        export = next(ref for ref, label in references.items() if label == "Export readiness")
+                        reports.clear()
+                    if turn == 5:
                         mark(question, export, workspace)
-                    return json.dumps(dict(outcome="blocked", blocker_id=key, owner_question="",
-                                           launch_recipe=recipe)), "builder"
+                    return json.dumps(dict(answer, outcome="blocked")), "builder"
                 if turn > 1 and not kit:
                     repair = [finding for batch in facts["Repair records"].values()
                               for finding in batch["findings"].values()]
@@ -238,7 +242,7 @@ def lean_journey(tmp_path, monkeypatch, case):
         if item["gate"] == "Build progress":
             assert plan_blocker_case
             owner_questions.append(item)
-            assert len(builds) == 4
+            assert len(builds) == 5
             assert primary_blocker[0] in item["ask"]["proposal"]
             assert [row["id"] for row in item["ask"]["groups"][0]["options"]] == ["keep", "qa", "other"]
             return dict(request=item["request"], replyId="qa-now", selections=[
@@ -296,7 +300,7 @@ def lean_journey(tmp_path, monkeypatch, case):
                 "Make it available", "Skip for now", "Other"]
             if environment_case:
                 assert access["subject"]["environment_check"] == probe and probe in access["ask"]["proposal"]
-                assert "for a minute" in view["card"]["proposal"] and probe in view["card"]["proposal"]
+                assert environment_need in view["card"]["proposal"] and probe in view["card"]["proposal"]
                 assert gitwork.git(product, "show", f"{run.store.cursor().candidate}:export.txt") == "15"
                 assert state["releaseNotes"]["requiredPromises"][required[0]]["status"] == "unexercised"
             else:
@@ -369,13 +373,13 @@ def lean_journey(tmp_path, monkeypatch, case):
                 assert not notes["ownerFieldChecks"] and len(walks) == 2
                 assert check["status"] == "passed" and check["receipt"]
                 return
-            (field,) = notes["ownerFieldChecks"].values()
+            field = notes["ownerFieldChecks"][required[0]]
             assert field["observable"] == environment_need
             assert offer["ask"]["proposal"].count(environment_need) == 1
             assert (check["status"], check["receipt"]) == ("unexercised", None)
             assert gitwork.git(product, "show", f"{end.candidate}:feature-2.txt") == "Local work"
         elif plan_blocker_case:
-            assert len(owner_questions) == 1 and len(builds) == 4
+            assert len(owner_questions) == 1 and len(builds) == 5
             assert all(session == "builder" and prompt.splitlines()[0] == "Continue."
                        for session, prompt in build_prompts[1:])
             assert check["status"] == "passed"

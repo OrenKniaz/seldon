@@ -18,7 +18,7 @@ from seldon.shared.providers import ProviderFailure
 from seldon.shared.run import Run
 
 
-from shared.align_fixture import approve_alignment, expanding, expansion, understanding
+from shared.align_fixture import approve_alignment, expanding, expansion, understanding, met
 
 def card_map(desk, shift):
     return {
@@ -181,7 +181,7 @@ def test_fresh_lead_day_two_keeps_prior_behavior_on_the_changed_build(tmp_path, 
                     command = launcher(tmp_path, execution["markTool"])
                     subprocess.run([*command, count, "env", "--missing", "Reader driver unavailable",
                                     "--check", "pkg list reader"], cwd=workspace, check=True)
-                    assert len(frontdoor.state(product)["pendingRequests"]) == 1
+                    assert not frontdoor.state(product)["pendingRequests"]
                 else:
                     assert "reader" in facts["Verification on hold"]
                     assert not frontdoor.state(product)["pendingRequests"]
@@ -204,8 +204,12 @@ def test_fresh_lead_day_two_keeps_prior_behavior_on_the_changed_build(tmp_path, 
             if with_access and len(builds) == 1:
                 return dict(outcome="done", dependencies=[dict(access="reader", promises=[count])])
             if with_access:
-                return dict(outcome="done", blocker_id="reader", environment_need="Test the device",
-                            access_change=replacement if len(builds) == 3 else "",
+                reports = met(facts, "Read board.html")
+                for row in reports:
+                    if facts["Remaining outcomes"][row["id"]] == retained_result:
+                        row.update(status="blocked", owner_need="Test the device",
+                                   access_change=replacement if len(builds) == 3 else "")
+                return dict(outcome="done", outcomes=reports,
                             summary="Add export to the count board")
             return dict(outcome="done", summary="Show the count and export control", acknowledged=True)
         raise AssertionError(kind)
@@ -215,7 +219,9 @@ def test_fresh_lead_day_two_keeps_prior_behavior_on_the_changed_build(tmp_path, 
             if question["kind"] == "WORK":
                 if len(builds) == 1 and question["execution"]["session"]:
                     raise ResumeUnavailable("The previous writer's session expired", False, True)
-                return json.dumps(answer(question)), f"writer-{len(builds)}"
+                result = answer(question)
+                result.setdefault("outcomes", met(question["facts"], "Read board.html"))
+                return json.dumps(result), f"writer-{len(builds)}"
             return json.dumps(answer(question)), None
 
     provider = Provider()
@@ -254,6 +260,13 @@ def test_fresh_lead_day_two_keeps_prior_behavior_on_the_changed_build(tmp_path, 
     initial_status = "unexercised" if with_access else "passed"
     assert [row["status"] for row in state["releaseNotes"]["requiredPromises"].values()] == [initial_status]
     address = first["request"]
+    if not with_access:
+        public("answer", request=address, replyId="change-note", selections=[
+            dict(groupId="round", optionId="change", text=change)])
+        assert drive().state == "L2-SPEC"
+        send(frontdoor.state(product)["waitingFor"]["request"], "keep-card", option="keep")
+        assert drive().state == "C"
+        address = frontdoor.state(product)["waitingFor"]["request"]
     send(address, "accepted-v1", option="approve")
     assert drive().state == "ACCEPTED"
     fresh = subprocess.check_output([sys.executable, "-c", """
@@ -288,7 +301,7 @@ print(json.dumps(state(sys.argv[1])))
         spec = SpecStore(run.store)
         assert spec.snapshot().revision == first["subject"]["lead2_revision"]
         assert run.store.cursor().candidate == first["subject"]["candidate"]
-        assert len(spec.proposals()) == 2
+        assert len(spec.proposals()) == (2 if with_access else 3)
     if with_access:
         gitwork.git(product, "switch", "seldon/wave-1")
     send(offer["request"], "approve-change", option="approve")
@@ -3380,18 +3393,14 @@ def test_fresh_lead_first_demo_and_cumulative_repair(tmp_path, monkeypatch, stat
                 assert stack in prompt
                 if not (folder / "notes.sh").exists():
                     (folder / "notes.sh").write_text("echo hello")
-                    return dict(outcome="done", launch_recipe="sh notes.sh", deviations=[departure])
+                    return dict(outcome="done", outcomes=met(facts, "sh notes.sh"),
+                                launch_recipe="sh notes.sh", deviations=[departure])
                 assert departure in prompt and "Only a shell entry point" in prompt
                 (folder / "notes.sh").unlink()
             elif len(builds) == 1:
                 assert not execution["session"] and base == walks[0] and base in prompt
                 assert failures[1] in prompt and "Local outbox" in prompt
-                access = frontdoor.state(product)["pendingRequests"][0]
-                assert access["subject"]["id"] == "field-channel"
-                page = frontdoor.display(product)["statusPage"]
-                wake = subprocess.check_output([sys.executable, "-m", "seldon.shared.cli", "wait",
-                                                str(product), "--timeout", "0"], text=True)
-                assert access["request"] in wake.split() and page in wake
+                assert not frontdoor.state(product)["pendingRequests"]
                 assert launch(folder, "save", "cold") == "" and launch(folder, "read") == "cold"
             else:
                 assert execution["session"] == "notes-writer" and base == walks[-1]
@@ -3418,7 +3427,11 @@ def test_fresh_lead_first_demo_and_cumulative_repair(tmp_path, monkeypatch, stat
                 proof.write_text(received)
                 checks.append(dict(id="field-channel", observed=received, passed=received == "available",
                                    file=proof.name))
-            return dict(outcome="done", launch_recipe=recipe, real_checks=checks,
+            reports = met(facts, recipe)
+            for row in reports:
+                if row["id"] in share and not checks:
+                    row.update(status="blocked", owner_need="Connect a receiver")
+            return dict(outcome="done", outcomes=reports, launch_recipe=recipe, real_checks=checks,
                         summary="Restore saved notes on restart" if checks else "Save notes locally",
                         dependencies=[dict(access="field-channel", promises=share)] if share else [])
         assert kind == "LEAD2-W3"
@@ -3529,6 +3542,11 @@ def test_fresh_lead_first_demo_and_cumulative_repair(tmp_path, monkeypatch, stat
         assert any(r["candidate"] == walks[0] and "passed" in r["text"]
                    for r in page["releaseNotes"]["items"] if r["section"] == "history")
         access, = frontdoor.state(product)["pendingRequests"]
+        assert access["subject"]["id"] == "field-channel"
+        page = frontdoor.display(product)["statusPage"]
+        wake = subprocess.check_output([sys.executable, "-m", "seldon.shared.cli", "wait",
+                                        str(product), "--timeout", "0"], text=True)
+        assert access["request"] in wake.split() and page in wake
         command = next(part for part in card["proposal"].split("`") if part.startswith("git worktree add"))
         subprocess.run(command.split(), cwd=product, check=True)
         saved = product / command.split()[-2]
@@ -3621,7 +3639,8 @@ def test_fresh_lead_alignment_history_after_partial_reply(tmp_path):
 
 
 @pytest.mark.fast
-def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch):
+@pytest.mark.parametrize("blocked", [False, True])
+def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
     """A final-only walk misses phantom retirements and corrections parked behind future work.
     One urgent note also tests the per-request summary that one effect per note cannot supply.
     """
@@ -3631,6 +3650,9 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch):
     from seldon.shared import frontdoor, owner_card_views
     from seldon.shared.decisions import Waiting
 
+    # Prior journeys always returned complete. A partial done could skip the moved fix,
+    # and a green local walk could hide two external needs behind Continue.
+    monkeypatch.setattr(frontdoor, "spawn", frontdoor.state)
     product = tmp_path / "labels"
     monkeypatch.setenv("SELDON_HOME", str(tmp_path / "settings"))
     stages = ["Print", "Preview", "Archive"]
@@ -3680,11 +3702,45 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch):
                           dict(asked="Find old labels", changed="Index the archive", story=archive, promises=["index"])]))
         if kind == "WORK":
             values = {n["result"] for n in facts["Approved spec"]["outcomes"].values() if n["kind"] == "promise"}
-            builds.append(values)
             folder = Path(q["execution"]["cwd"])
-            (folder / "labels.txt").write_text("\n".join(sorted(values)))
+            remaining = facts["Remaining outcomes"]
+            result = folder / "labels.txt"
+            if "Preview available" in values and "Archive retained" not in values:
+                if "Preview available" not in builds[-1]:
+                    assert "Full date" in remaining.values() and "Searchable index" not in remaining.values()
+                    values.remove("Full date")
+                else:
+                    assert list(remaining.values()) == ["Full date"]
+                    assert "Preview saved" in str(facts["Previous progress"])
+                    assert "Preview available" in result.read_text()
+            builds.append(values)
+            result.write_text("\n".join(sorted(values)))
             (folder / "TRY.md").write_text("Read labels.txt")
-            return json.dumps(dict(outcome="done", launch_recipe="Read labels.txt"))
+            reports = met(facts, "Read labels.txt")
+            for row in reports:
+                label = remaining[row["id"]]
+                if label == "Full date" and label not in values:
+                    row.update(status="not_yet", advanced=True, progress="Preview saved", evidence="")
+                if blocked and len(builds) == 1:
+                    if label in ("Page count", "Short date"):
+                        row.update(status="blocked", owner_need="Supply original for " + label)
+                    else:
+                        row.update(status="not_yet", advanced=True, progress="Sample loaded")
+            if blocked and len(builds) == 3:
+                assert list(remaining.values()) == ["Short date"]
+                assert len(facts["Granted checks"]) == 1 and "Page count" in str(facts["Verification on hold"])
+                proof = Path(q["execution"]["evidence"]) / "date.txt"
+                proof.parent.mkdir(parents=True, exist_ok=True)
+                proof.write_text(result.read_text())
+                key, = facts["Granted checks"]
+                return json.dumps(dict(outcome="done", outcomes=reports, real_checks=[
+                    dict(id=key, observed="Short date", passed=True, file=proof.name)]))
+            if blocked and len(builds) == 2:
+                assert not walks and not frontdoor.state(product)["pendingRequests"]
+                assert "Sample loaded" in str(facts["Previous progress"])
+                assert not set(remaining.values()) & {"Page count", "Short date"}
+            return json.dumps(dict(outcome="blocked" if blocked and len(builds) == 1 else "done",
+                                   outcomes=reports, launch_recipe="Read labels.txt"))
         assert kind == "LEAD2-W3"
         walker = Walker(q)
         actual = (walker.product / "labels.txt").read_text().splitlines()
@@ -3710,6 +3766,24 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch):
 
     with closing(Run(product, tmp_path / "work", "Print, preview and archive labels.", {}, provider, owner)) as run:
         demo = card(run)
+        if blocked:
+            assert builds == walks * 2 and len(walks) == 1
+            pending, = frontdoor.state(product)["pendingRequests"]
+            groups = pending["ask"]["groups"]
+            assert len(groups) == 2
+            text = owner_card_views.short_description(owner_card_views.compact(demo))
+            assert "Short date" in text and "Page count" in text
+            assert demo["groups"][0]["recommended"] != "continue"
+            assert not frontdoor.state(product)["releaseNotes"]["recommendAccept"]
+            frontdoor.relay_answer(product, pending["request"], replyId="one-original", selections=[
+                dict(groupId=g["id"], optionId="enabled" if "Short date" in g["question"] else "field")
+                for g in groups])
+            updated = card(run)
+            assert len(builds) == 3 and updated["request"] != demo["request"]
+            assert not frontdoor.state(product)["pendingRequests"]
+            assert any("Page count" in text for text in updated["notices"])
+            assert not any("Short date" in text for text in updated["notices"])
+            return
         assert builds == walks == [{"Short date", "Page count"}]
         before = SpecStore(run.store).snapshot()
         saved = asyncio.run(frontdoor.server().call_tool("note", dict(run=str(product), words=note, now=True)))
@@ -3729,7 +3803,8 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch):
     with closing(Run.reopen(product, provider, owner)) as run:
         second = card(run)
         assert second["gate"] == demo["gate"]
-        assert builds[1:] == walks[1:] == [{"Full date", "Preview available"}]
+        assert builds[1] == {"Preview available"}
+        assert builds[2:] == walks[1:] == [{"Full date", "Preview available"}]
         assert "Short date → replaced by Full date" in second["proposal"]
         assert "Archive listing → replaced by Searchable index" in second["proposal"]
         retired = frontdoor.state(product)["releaseNotes"]["changes"]["retired"]
@@ -3821,6 +3896,7 @@ def test_fresh_lead_owner_inbox(tmp_path, monkeypatch):
                     assert "Format in the local zone." in prompt and change in prompt
                     answer = dict(outcome="blocked", needs_scope=True)
                 builds.append(folder)
+                answer["outcomes"] = met(facts, "Read format.txt")
                 return json.dumps(answer), "desk-builder"
             elif kind == "LEAD2-SPEC" and correction in prompt:
                 call("note", words=change)

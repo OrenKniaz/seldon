@@ -37,3 +37,7 @@ def approve_alignment(run, reply):
         if next_state == "ALIGN":
             assert run.step() == "A"
     reply("approve")
+
+
+def met(facts, evidence):
+    return [dict(id=key, status="met", evidence=evidence) for key in facts["Remaining outcomes"]]

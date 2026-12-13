@@ -38,12 +38,6 @@ def offer(store, run, request, item):
                             "label": clean(o["label"], store), "means": clean(o["means"], store),
                             "estimated": o.get("estimated", False)} for o in options]}
               for g, options in coded_groups(ask["groups"])]
-    if kind == "release":
-        for group in groups:
-            if group["id"] == chat.ROUND:
-                for option in group["options"]:
-                    if option["id"] in {chat.REVISE, chat.CHANGE}:
-                        option["note"] = True
     fields = ("lead2_revision", "plan", "candidate", "walk", "release")
     value = {"version": 1, "run": run, "request": request, "gate": gate, "kind": kind,
              "subject": {key: subject[key] for key in fields if key in subject},
@@ -362,7 +356,7 @@ class Views:
                 result["living"] = titled(glance, store) if glance["stage"] <= 1 else glance
             if entry:
                 result["receipt"] = clean(receipt(store, entry), store)
-            if target and target == current:
+            if target and (target == current or target in background):
                 item = background.get(target) or store.read(target)
                 if fresh and "groups" in item.get("ask", {}) and bound(store, item):
                     card = offer(store, handle, target, item)

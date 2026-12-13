@@ -130,7 +130,7 @@ def normalise(store, item, payload):
         frames = [row for row in ask.get("frames", ())
                   if picked.get(row["id"], {}).get("optionId") == "other"]
         if frames or picked.get(chat.ROUND, {}).get("optionId") == chat.REVISE:
-            ids = (words or "").replace(",", " ").split()
+            ids = (words or picked.get(chat.ROUND, {}).get("text", "")).replace(",", " ").split()
             valid = {row["id"] for row in release(store, item["subject"])["items"] if row["fixable"]}
             if not (ids or frames) or not set(ids) <= valid:
                 raise ValueError("Choose current item IDs marked Fix these.")
