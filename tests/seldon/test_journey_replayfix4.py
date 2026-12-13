@@ -94,18 +94,18 @@ def test_owner_keeps_control_from_long_review_to_ordered_plan(tmp_path, monkeypa
 
     with closing(Run(product, tmp_path / "workers", dream, {"ownerCards": True}, planner, None)) as run:
         assert run.step() == "A"
-        assert call("state")["card"]["passage"][0] == ("Answer", old["reason"])
+        assert call("state", full_spec=True)["card"]["passage"][0] == ("Answer", old["reason"])
         for i, note in enumerate(["Keep it.", "Go on.", "Review now."], 1):
             picks = [(f"q{i}", "o1")]
             if i == 3:
                 picks.append(("round", "confirm-note"))
             assert _align3_reply(run, *picks, words=note) == "ALIGN" and run.step() == "A"
-            card = call("state")["card"]
+            card = call("state", full_spec=True)["card"]
             assert all(label != "Answer" for label, _ in card["passage"])
             assert "Old tour" not in str(card["passage"])
         for note in ("Let's review.", "Then I'll lock.", "Can I restore?"):
             assert _align3_reply(run, ("round", "review"), words=note) == "ALIGN" and run.step() == "A"
-            state = call("state")
+            state = call("state", full_spec=True)
             card = state["card"]
             assert card["turn"]["stage"] == "lock" and not SpecStore(run.store).pins()
             assert any(o["id"] == "approve" for g in card["groups"] for o in g["options"])
@@ -122,13 +122,13 @@ def test_owner_keeps_control_from_long_review_to_ordered_plan(tmp_path, monkeypa
   const exchange = card.locator(".exchange");
   assert.match(await exchange.innerText(), /Round 7 · 4 open · 3 settled/);
   assert.doesNotMatch(await exchange.innerText(), /Old tour|Old answer|print view|idea:r|tile-log|\bs2\b/);
-  await exchange.getByText(/Agreed so far/).click();
+  await text("More").click();
   assert.match(await exchange.innerText(), /shift 1 close.*Save/);
   await text("Full history").click();
   assert.match(await exchange.innerText(), /Use the print view/);
   await text("Full history").click();
-  await exchange.getByText(/All open/).click();
-  await button("Shift desk · Review change4").click();
+  await text("More").click();
+  await text("Shift desk · Review change4").click();
   await button(/Add this idea/).first().click();
   await button("Add and lock").waitFor();
   await button(/Add this idea/).first().click();
@@ -143,7 +143,7 @@ def test_owner_keeps_control_from_long_review_to_ordered_plan(tmp_path, monkeypa
             "Read history", "Open desk", "Let a lead review change4 in the queue."}
         assert not any(r["kind"] == "design" for r in pinned.nodes.values())
         assert run.step() == "L2-STACK"
-        stack = call("state")
+        stack = call("state", full_spec=True)
         for group in stack["card"]["groups"]:
             for option in group["options"]:
                 option["recommended"] = True  # A noisy host marks every label, including Other.
@@ -156,7 +156,7 @@ def test_owner_keeps_control_from_long_review_to_ordered_plan(tmp_path, monkeypa
 """)
         assert _align3_reply(run, ("round", "approve")) == "L2-SPEC"
         assert run.step() == "L2-REVIEW" and run.step() == run.step() == "B"
-        state = call("state")
+        state = call("state", full_spec=True)
         timeline = status(run.store)["views"][card["request"]]
         assert "Review change4 with Read entries / History" in str(timeline["passage"])
         view = state["living"]["planMap"]

@@ -28,7 +28,8 @@ RELAY = ("Show the question and options as written, recommendation first, using 
          "when you have one; relay the picked label or the user's own words through answer; "
          "never pick for the user. For a conversation, relay the passage first. Use structured IDs for "
          "explicit picks and Lock, preserve exact words and reuse the same replyId on retry. "
-         "Read the map, earlier answers or all open choices from state without calling answer.")
+         "Relay a card code verbatim as words with its displayed request. If unsure, ask again. "
+         "Use state with full_spec=true for the map, earlier answers or detailed choices.")
 
 
 class Selection(TypedDict):
@@ -431,8 +432,9 @@ def server(setup=None, *, paths=None):
                         await follow(value)
                     waiting = value.get("waitingFor") or {}
                     if views and name == "start" and waiting:
-                        if card := views.state(value["run"], None, None).get("card"):
-                            return result({**value, "card": card}, owner_card_views.describe(card))
+                        current = views.state(value["run"], None, None, detail=False)
+                        if card := current.get("card"):
+                            return result({**value, **current}, owner_card_views.describe(card))
                     if "turn" in waiting.get("ask", {}) or waiting.get("ask", {}).get("modelSetup"):
                         with opened(value["run"], readonly=True) as store:
                             card = owner_card_views.offer(store, value["run"], waiting["request"], waiting)
@@ -456,12 +458,19 @@ def server(setup=None, *, paths=None):
         meta = owner_card_views.BOTH if fn.__name__ == "answer" else owner_card_views.MODEL
         return (app.tool(meta=meta) if views else app.tool())(guarded(fn))
 
+    def compact_result(card, state):
+        waiting = {"request": card["request"], "gate": card["gate"], "ask": card}
+        return result({"state": state, "waitingFor": waiting}, owner_card_views.describe(card))
+
     async def show_state(run: str, full_spec: bool = False):
         """Read the current run, its pending decision and its status page."""
         result = await follow(state(run, full_spec), full_spec)
         waiting = result["waitingFor"]
         if waiting and "alignStage" in waiting["subject"]:
             with opened(run, readonly=True) as store:
+                if not full_spec:
+                    card = owner_card_views.compact(owner_card_views.offer(store, run, waiting["request"], waiting))
+                    return compact_result(card, result["state"])
                 offers = [(ref, row) for ref, _, row in store.records("decision_request")]
                 result["thread"] = clean(card_run.thread(store, offers), store)
                 if entry := owner_cards.submission(store, waiting["request"]):
@@ -483,12 +492,13 @@ def server(setup=None, *, paths=None):
         @guarded
         async def card_state(run: str, full_spec: bool = False, request: str | None = None,
                              replyId: str | None = None) -> CallToolResult:
-            """Read the run, current owner offer and any receipt for a displayed request."""
-            progress = await follow(state(views.path(run), full_spec), full_spec) if request is None else None
-            value = views.state(run, request, replyId)
+            """Read the current card and receipt. Use full_spec=true for full detail, map and history."""
+            include_spec = full_spec and not run.startswith("run-")
+            progress = await follow(state(views.path(run), include_spec), include_spec) if request is None else None
+            value = views.state(run, request, replyId, detail=full_spec)
             offer = value.get("card")
             summary = value["state"]
-            if progress and not run.startswith("run-"):
+            if progress and include_spec:
                 progress.pop("run", None)
                 if "card" in value:
                     progress.pop("waitingFor", None)
@@ -525,8 +535,9 @@ def server(setup=None, *, paths=None):
             if response["status"] == "submitted":
                 progress = await follow(state(path))
                 if progress["waitingFor"] or progress["pendingRequests"]:
-                    if card := views.state(run, None, None).get("card"):
-                        return result({**response, "card": card}, owner_card_views.describe(card))
+                    current = views.state(run, None, None, detail=False)
+                    if card := current.get("card"):
+                        return result({**response, **current}, owner_card_views.describe(card))
                 return result(response, progress_text(progress))
             return result(response, owner_card_views.acknowledgement(response))
         return relay_answer(run, request, words, replyId, selections)

@@ -15,7 +15,7 @@ from seldon.lead2.walk.engine import release_proposal
 from .store import state_path
 from . import card_run, model_settings
 from .owner_card_text import clean, titled
-from .owner_cards import bound, mock, receipt, release, submission
+from .owner_cards import bound, coded_groups, mock, receipt, release, submission
 from .states import TERMINAL
 
 URI = "ui://seldon/owner-card-v1"
@@ -33,13 +33,16 @@ def offer(store, run, request, item):
     kind = ("models" if ask.get("modelSetup") else
             "map" if "alignment" in subject else kinds.get(gate, "questions"))
     groups = [{"id": g["id"], "question": clean(g["question"], store), "recommended": g["default"],
-               "options": [{"id": o["id"], "label": clean(o["label"], store),
-                            "means": clean(o["means"], store),
-                            "estimated": o.get("estimated", False),
-                            **{key: o[key] for key in ("note",) if key in o}}
-                           for o in g["options"]]
-               + ([] if any(o["id"] == "other" for o in g["options"]) else
-                  [{"id": "other", "label": "Other", "means": "Your own words"}])} for g in ask["groups"]]
+               "options": [{**{k: o[k] for k in ("id", "code", "note") if k in o},
+                            "label": clean(o["label"], store), "means": clean(o["means"], store),
+                            "estimated": o.get("estimated", False)} for o in options]}
+              for g, options in coded_groups(ask["groups"])]
+    if kind == "release":
+        for group in groups:
+            if group["id"] == chat.ROUND:
+                for option in group["options"]:
+                    if option["id"] in {chat.REVISE, chat.CHANGE}:
+                        option["note"] = True
     fields = ("lead2_revision", "plan", "candidate", "walk", "release")
     value = {"version": 1, "run": run, "request": request, "gate": gate, "kind": kind,
              "subject": {key: subject[key] for key in fields if key in subject},
@@ -122,7 +125,9 @@ def owner_line(owner):
     for pick in owner["picks"]:
         if pick["group"] == "round" and pick["optionId"] == "other":
             continue
-        label = pick["text"] or pick["label"]
+        label = pick["text"] if pick["optionId"] == "other" else pick["label"]
+        if pick["text"] and pick["optionId"] != "other":
+            label += " · " + pick["text"]
         if pick["group"].startswith("idea:"):
             label = pick["question"] + " · " + label
         parts.append(label)
@@ -182,13 +187,62 @@ def conversation(card):
     return "\n".join(filter(None, lines))
 
 
+def model_overview(card):
+    choices = card["modelSetup"]["recommended"]
+    return "\n".join([card["delta"], *(f"{role.title()} · {r['provider']} · {r['model']} · {r['effort']}"
+                                      for role, r in choices.items()), "Use these models or change them?"])
+
+
+def compact(card):
+    """Only the current choices. The widget requests the map and history after connecting."""
+    result = {k: card[k] for k in ("run", "request", "gate", "kind", "fixable") if k in card}
+    result["compact"] = True
+    if card.get("changes"):
+        result["changes"] = {title: [dict(title=r["title"], summary=r["summary"]) for r in rows]
+                             for title, rows in card["changes"].items()}
+    if card["kind"] == "models":
+        result["overview"] = model_overview(card)
+    result["groups"] = [
+        {**group, "options": [{k: o[k] for k in ("id", "label", "code", "note") if k in o} |
+                              ({"means": o["means"]} if o["id"] == group["recommended"] else {})
+                              for o in group["options"]]} for group in card["groups"]]
+    if turn := card.get("turn"):
+        result.update(inScope=turn["inScope"][:1], uses=turn["uses"][:1], stage=turn["stage"],
+                      settled=len(turn["settled"]), open=len(turn["issues"]),
+                      material=sum(bool(g.get("material")) for g in turn["issues"]))
+    return result
+
+
+def short_description(card):
+    lines = [card["gate"] + " · " + card["request"]]
+    if "stage" in card:
+        lines.append(f"{STAGES[card['stage']]} · {card['open']} open · {card['settled']} settled")
+    for key, title in (("inScope", "What we build"), ("uses", "What you'll do with it (outside this plan)")):
+        if card.get(key):
+            lines.append(title + " · " + card[key][0])
+    if card.get("overview"):
+        lines.append(card["overview"])
+    for title, rows in card.get("changes", {}).items():
+        lines.append(title)
+        lines.extend(row["title"] + " · " + row["summary"] for row in rows)
+    for group in card["groups"]:
+        lines.append(group["question"])
+        lines.append(" · ".join(o["code"] + (" + words" if o["id"] == "other" or o.get("note") else "") + " " + o["label"]
+                                + (" (recommended)" if o["id"] == group["recommended"] else "")
+                                for o in group["options"]))
+    if card.get("fixable"):
+        lines.append("For fixes add + and the item IDs from " + ", ".join(card["fixable"]))
+    lines.append("Relay the exact code and any + note as words for this request. Use full_spec=true for detail.")
+    return "\n".join(lines)
+
+
 def describe(card):
+    if card.get("compact"):
+        return short_description(card)
     if "turn" in card:
         return conversation(card)
     if card["kind"] == "models":
-        choices = card["modelSetup"]["recommended"]
-        return "\n".join([card["delta"], *(f"{role.title()} · {r['provider']} · {r['model']} · {r['effort']}"
-                                          for role, r in choices.items()), "Use these models or change them?"])
+        return model_overview(card)
     lines = [card["gate"], card.get("overview", ""), card["proposal"], card["delta"]]
     for heading, rows in card.get("changes", {}).items():
         lines.extend([heading, *(f"- {row['title']} · {row['text']}" for row in rows)])
@@ -244,7 +298,7 @@ class Views:
             inode = 0
         return "run-" + sha256(os.fsencode(path) + str(inode).encode()).hexdigest()
 
-    def state(self, run, request, reply_id):
+    def state(self, run, request, reply_id, *, detail=True):
         path = Path(self.path(run)).resolve()
         with self.opened(path, readonly=True) as store:
             handle = self.handle(path)
@@ -263,14 +317,14 @@ class Views:
                 glance = clean(card_run.glance(store, handle, item, offers), store)
                 glance["offerModels"] = item.get("gate") != "Model setup" and bool(
                     store.records("provider_setup"))
-                if glance["layout"] == "four":
+                if detail and glance["layout"] == "four":
                     glance["history"] = history(store, offers, current, glance["slot"])
-                if item.get("subject", {}).get("alignStage") or glance["stage"] == 1:
+                if detail and (item.get("subject", {}).get("alignStage") or glance["stage"] == 1):
                     thread = card_run.thread(store, offers)
                     for row in thread:
                         row["passage"] = passage(row)
                     glance["thread"] = clean(thread, store)
-                if glance["stage"] == 1 and cursor.leadPlan:
+                if detail and glance["stage"] == 1 and cursor.leadPlan:
                     spec = SpecStore(store, readonly=True)
                     if pin := spec.pins().get("A"):
                         ref = store.read(spec.decision("A", pin))["request"]
@@ -278,13 +332,16 @@ class Views:
                             revision = item.get("subject", {}).get("lead2_revision") or spec.snapshot().revision
                             frame = align_turn.read(store, ref, plan=cursor.leadPlan, revision=revision)
                             glance["planMap"] = clean(frame["mapView"], store)
+                if not detail:
+                    glance.pop("features")
                 result["living"] = titled(glance, store) if glance["stage"] <= 1 else glance
             if entry:
                 result["receipt"] = clean(receipt(store, entry), store)
             if target and target == current:
                 item = store.read(target)
                 if fresh and "groups" in item.get("ask", {}) and bound(store, item):
-                    result["card"] = offer(store, handle, target, item)
+                    card = offer(store, handle, target, item)
+                    result["card"] = card if detail else compact(card)
             if request and "card" not in result and not entry:
                 result["status"] = "stale"
         return result

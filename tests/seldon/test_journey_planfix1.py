@@ -241,11 +241,12 @@ def test_staged_offer_reopens_with_its_history_and_a_bound_map_correction(tmp_pa
     with closing(Run.reopen(product, planner, lambda item: frontdoor.delivery(product, item))) as run:
         assert "resume" in frontdoor.state(product)["next"]
         assert run.step() == "ALIGN" and run.step() == "A"
-        state = call("state", run=str(product), request=run.store.cursor().decision)
+        state = call("state", run=str(product), request=run.store.cursor().decision, full_spec=True)
         assert state["living"]["thread"][0]["words"] == "Keep both."
         assert len(state["card"]["mapView"]["features"]) == 2
         assert owner_cards.submit(run.store, old, "Next", "late", None, None, ValueError)[0]["status"] == "stale"
         _card_browser(tmp_path, state, call, """
+  await text("Map and ideas").click();
   await card.locator('[data-map-id="tile:b"]').click();
   await button("Correct this step").click();
   await card.getByRole("textbox").fill("Move this later.");

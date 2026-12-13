@@ -1,6 +1,7 @@
 """C8/C23/C29: reserve owner replies and deliver them to the decision consumer."""
 
 import os
+import re
 from pathlib import Path
 from uuid import uuid4
 
@@ -83,6 +84,39 @@ def bound(store, item):
         gate != "B" or store.cursor().leadPlan == subject["plan"])
 
 
+def coded_groups(groups):
+    """Codes belong to one immutable offer, independent of folding and map order."""
+    for number, group in enumerate(groups, 1):
+        options = sorted((o for o in group["options"] if o["id"] != "other"),
+                         key=lambda o: o["id"] != group["default"])
+        coded = [dict(o, code=f"{number}{chr(65 + index)}") for index, o in enumerate(options)]
+        other = next((o for o in group["options"] if o["id"] == "other"),
+                     dict(id="other", label="Other", means="Your own words"))
+        coded.append(dict(other, code=str(number)))
+        yield group, coded
+
+
+def chat_pick(groups, words, gate):
+    match = re.fullmatch(r"([0-9]+)\s*([a-zA-Z]?)(?:\s*\+\s*(.*))?", words.strip(), re.S)
+    if not match:
+        return None
+    number, letter, note = match.groups()
+    if not letter and note is None:
+        return None  # Plain numbers can be ordinary replies.
+    for group, options in coded_groups(groups):
+        for option in options:
+            if option["code"] == number + letter.upper():
+                if (option.get("note") or note is not None) and not (note and note.strip()):
+                    raise ValueError("Add + and your note after this choice.")
+                pick = {"groupId": group["id"], "optionId": option["id"]}
+                if note is not None:
+                    if gate not in {"A", "Stack"} and option["id"] != "other" and not option.get("note"):
+                        return {"selections": [pick], "words": note}
+                    pick["text"] = note
+                return {"selections": [pick]}
+    raise ValueError("Check the current card and say the choice code again, or use your own words.")
+
+
 def normalise(store, item, payload):
     ask, gate = item["ask"], item["gate"]
     selections = payload["selections"]
@@ -148,9 +182,12 @@ def submit(store, request, words, reply_id, selections, legacy, refusal):
         if groups is None or accepted:
             if words is None or selections is not None:
                 raise refusal("Relay the owner's words for this request.")
-        elif selections is not None:
+        else:
             try:
-                wire = normalise(store, item, payload)
+                if selections is None and words:
+                    wire = chat_pick(groups, words, item["gate"]) or payload
+                if "selections" in wire:
+                    wire = normalise(store, item, wire)
             except ValueError as error:
                 raise refusal(str(error)) from error
         if not payload:

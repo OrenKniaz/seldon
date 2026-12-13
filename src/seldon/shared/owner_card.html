@@ -117,41 +117,50 @@ textarea,select { display:block; width:100%; background:var(--sd-inset); color:v
 @container(min-width:850px){.conversation{grid-template-columns:minmax(0,2fr) minmax(0,3fr);gap:32px}}
 .exchange{min-width:0}
 .exchange>*+*,.reply>*+*,.questions>*+*{margin-top:10px}
-.stages{display:flex;gap:12px;color:var(--sd-muted);font-size:var(--sd-small)}
-.stages span+span:before{content:"›";margin-right:12px;color:var(--sd-muted)}
 .owner-bubble{background:var(--sd-raised);padding:10px 14px;border-radius:12px 12px 2px 12px;
   border-left:2px solid var(--sd-accent);margin-left:5%}
 .verbatim,.exchange p{white-space:pre-wrap}
-.short .verbatim{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
 .speaker,.change{color:var(--sd-accent);font-size:var(--sd-small);font-weight:600}
 .questions fieldset,.exchange fieldset{margin-inline:0;padding:0;border:none}
-.exchange legend{font-size:1rem;font-weight:600;padding:5px 0}
-.option,.draft-pick,.text-action,.exchange summary{min-height:44px;font-size:var(--sd-small);padding:8px}
-.options{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(143px,100%),1fr));gap:5px}
+.option,.draft-pick,.text-action,.exchange summary,.map-panel>summary{min-height:40px;font-size:var(--sd-small);padding:8px}
+.scope-tile,.decision,.map-panel{padding:10px 12px;min-width:0;border:1px solid var(--sd-line);border-radius:var(--sd-radius)}
+.scope-tile{background:var(--sd-inset)}
+.scope-tile>strong{display:block}
+.scope-tile>p+strong{margin-top:8px}
+.exchange summary,.map-panel>summary{color:var(--sd-accent)}
+.scope-tile summary,.decision summary{padding:6px 0;min-height:32px}
+.glimpse{overflow:hidden;text-overflow:ellipsis;white-space:nowrap!important}
+.scope-tile:has(>details[open])>p,.decision:has(fieldset details[open]) .glimpse{white-space:normal!important}
+.decision{border-style:dashed;border-color:var(--sd-control-line)}
+.decision>summary{color:var(--sd-ink);font-size:1rem;line-height:1.3}
+.decision .number{font-weight:600;color:var(--sd-accent);margin-right:8px}
+.options{display:grid;grid-template-columns:minmax(0,1fr);gap:5px;margin-top:5px}
 .option{width:100%;text-align:left;display:block;border:1px solid var(--sd-line);border-radius:8px}
-.option[data-option=other]{grid-column:1/-1;text-align:center}
-.mobile-path{display:none;color:var(--sd-accent);font-size:var(--sd-small)}
-@container(max-width:849px){.mobile-path{display:block}}
+.choice-name{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.decision:has(fieldset details[open]) .choice-name{display:block}
+div.option{border:0;border-top:1px solid var(--sd-line);border-radius:0;padding-inline:0}
+.say{float:right;margin-left:8px;font-weight:600;color:var(--sd-accent);user-select:all}
 .exchange .note{line-height:1.35}
 .exchange p+p{margin-top:5px}
 .exchange .turns{margin-block:15px 0}
 .exchange .questions details:not([open]) summary{color:var(--sd-accent)}
 .exchange textarea{min-height:72px}
-.exchange legend{line-height:1.3}
 .exchange .reply{margin-top:5px}
 .option small{display:block;color:var(--sd-secondary);font-size:inherit}
 .option[aria-pressed=true],.draft-pick{border-color:var(--sd-accent);background:var(--sd-accent-wash)}
 .option[aria-pressed=true]::before{content:"✓ ";color:var(--sd-accent)}
-.reply-actions,.reply>div,.questions details[open]{display:flex;flex-wrap:wrap;gap:6px}
+.reply-actions,.reply>div{display:flex;flex-wrap:wrap;gap:6px}
 .reply .btn,.exchange .btn{min-height:44px}
 .turns summary{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;border-top:1px solid var(--sd-line)}
 .turns p,.turns strong{font-size:var(--sd-small)}
 #reply:has(.notice:not(:empty)){border:1px solid var(--sd-accent);border-radius:10px;padding:10px}
-.card:has(.conversation) .hero{padding-block:12px}
-.card:has(.conversation) h1{font-size:clamp(1.6rem,3cqi,2.3rem);margin:4px 0}
-.card:has(.conversation) .rail-wrap{padding-bottom:8px}
-.card:has(.conversation) .rail{margin-bottom:4px}
-.card:has(.conversation) .body{padding-block:12px}
+.card:has(.exchange) .hero{padding-block:10px}
+.card:has(.exchange) .kicker,.card:has(.exchange) .radiant{display:none}
+.card:has(.exchange) h1{font-size:1.35rem;letter-spacing:-.025em;margin:0 0 6px}
+.card:has(.exchange) .rail-wrap{padding-bottom:8px}
+.card:has(.exchange) .rail{margin-bottom:4px}
+.card:has(.exchange) .body{padding-block:10px}
+.body:empty{display:none}
 .pill { color:var(--sd-secondary); border:1px solid var(--sd-line); border-radius:var(--sd-pill);
   padding:3px 8px; font-size:var(--sd-small); }
 .frames { flex-wrap:wrap; }
@@ -205,6 +214,7 @@ textarea,select { display:block; width:100%; background:var(--sd-inset); color:v
   const get = id => document.getElementById(id);
   const body = get("body"), status = get("status"), recovery = get("recovery");
   let card, living, pinned, pinnedView, lastReceipt, refreshTimer, showingArchive;
+  let interactive = false, probeStarted = false;
   let hostReady = false, nextId = 0, busy = false, sent, retry = false;
   const outstanding = new Map();
 
@@ -523,7 +533,7 @@ textarea,select { display:block; width:100%; background:var(--sd-inset); color:v
   }
 
   function pendingLabel() {
-    return [...(sent.selections || []).map(p => card.groups.find(g => g.id === p.groupId)
+    return [...(sent.selections || []).map(p => p.text || card.groups.find(g => g.id === p.groupId)
       .options.find(o => o.id === p.optionId).label), sent.words].filter(Boolean).join(" · ");
   }
 
@@ -544,6 +554,15 @@ textarea,select { display:block; width:100%; background:var(--sd-inset); color:v
       status.textContent = "This run uses chat answers.";
       return;
     }
+    if (!interactive) {
+      living = view;
+      drawHeader(view, false);
+      recovery.replaceChildren();
+      const receipt = value.receipt;
+      chatTiles(receipt && receipt.request === value.card?.request && receipt.status !== "rejected" ? null : value.card);
+      status.textContent = receipt ? receiptLabel(receipt) : "";
+      return;
+    }
     if (view.layout === "four") pinned ??= view.slot;
     else pinned = null;
     const archived = pinned !== null && pinned !== view.slot;
@@ -558,14 +577,14 @@ textarea,select { display:block; width:100%; background:var(--sd-inset); color:v
       if (!showingArchive || initial) {
         showingArchive = true;
         sent = undefined;
+        body.replaceChildren();
+        body.after(status, recovery);
         if (saved?.vision) {
-          body.replaceChildren();
-          body.after(status, recovery);
           if (saved.look) node("p", "Chosen look · " + saved.look, body);
           review(body, saved.vision.turn);
           storyMap(body, saved.vision.mapView);
           earlierTurns(body, view.thread);
-        } else if (!locks.size) freeze();
+        } else if (saved?.summary) showText(body, saved.summary);
       }
       status.textContent = (saved?.receipt ? receiptLabel(saved.receipt) + " · " : "") +
         "Read-only · Ask for state in chat to open " + view.slots[view.slot] + ".";
@@ -594,10 +613,8 @@ textarea,select { display:block; width:100%; background:var(--sd-inset); color:v
     if (bound || sent) {
       if (!locks.size) freeze();
       if (get("reply")) get("reply").hidden = true;
-      if (!bound) {
-        status.textContent = "No receipt yet. Retry the same reply.";
-        button("Retry submission", recovery, send);
-      } else if (sent && sent.replyId !== bound.replyId) {
+      if (!bound) return chatOnly();
+      if (sent && sent.replyId !== bound.replyId) {
         status.textContent = "Another reply is being recorded. Your draft was not sent.";
       } else {
         status.textContent = receiptLabel(bound);
@@ -619,12 +636,18 @@ textarea,select { display:block; width:100%; background:var(--sd-inset); color:v
     }
   }
 
-  function disconnected(error) {
-    hostReady = false;
-    if (!locks.size) freeze();
-    status.textContent = error?.message || "Connection interrupted. Use state in chat to reopen the offer.";
-    recovery.replaceChildren();
-    button("Check again", recovery, () => refresh().catch(disconnected));
+  function chatOnly() {
+    interactive = hostReady = false;
+    clearInterval(refreshTimer);
+    ++poll;
+    if (!living) {
+      status.textContent = "Ask for the current card in chat.";
+      return;
+    }
+    const draft = sent ? pendingLabel() : draftWords?.();
+    showState({living, card:showingArchive ? null : card});
+    if (sent) status.textContent = "Check in chat whether your reply arrived before sending again.";
+    if (draft) node("p", "Your draft · " + draft, body, "verbatim");
   }
 
   let poll = 0;
@@ -632,22 +655,40 @@ textarea,select { display:block; width:100%; background:var(--sd-inset); color:v
     if (!living) return;
     const ticket = ++poll, run = living.run;
     if (sent) {
-      const prior = await tool("state", {run, request:sent.request, replyId:sent.replyId});
+      const prior = await tool("state", {run, request:sent.request, replyId:sent.replyId, full_spec:true});
       if (ticket !== poll) return;
       if (prior.receipt?.status === "recorded") lastReceipt = prior.receipt;
       if (prior.receipt && prior.currentRequest === sent.request) return showState(prior);
     }
-    let value = await tool("state", {run});
+    let value = await tool("state", {run, full_spec:true});
     if (ticket !== poll) return;
     if (retry && value.receipt?.status === "rejected") value = {...value, receipt: null};
     showState(value);
   }
 
-  function connectOffer(value) {
+  async function connectOffer(value) {
+    if (interactive) {
+      if (!busy && !outstanding.size) await refresh().catch(chatOnly);
+      return;
+    }
     showState(value, true);
-    if (living) refresh().catch(disconnected);
-    if (!refreshTimer) refreshTimer = setInterval(() => {
-      if (!busy && !outstanding.size && !document.hidden && living && (!living.terminal || sent)) refresh().catch(disconnected);
+    if (!living || probeStarted) return;
+    probeStarted = true;
+    if (living.layout === "four") {
+      pinned = living.slot;
+      pinnedView = living;
+    }
+    let current;
+    try {
+      current = await tool("state", {run:living.run, full_spec:true});
+    } catch {
+      return; // The current chat card works without widget calls.
+    }
+    if (!current.living) return;
+    interactive = true;
+    showState(current, true);
+    refreshTimer = setInterval(() => {
+      if (!busy && !outstanding.size && !document.hidden && living && (!living.terminal || sent)) refresh().catch(chatOnly);
     }, 2200);
   }
 
@@ -682,7 +723,7 @@ textarea,select { display:block; width:100%; background:var(--sd-inset); color:v
       await refresh();
     } catch {
       status.textContent = "Checking whether your reply arrived…";
-      try { await refresh(); } catch (error) { disconnected(error); }
+      try { await refresh(); } catch { return chatOnly(); }
     } finally { busy = false; if (hostReady) unfreeze(); }
   }
 
@@ -705,10 +746,14 @@ textarea,select { display:block; width:100%; background:var(--sd-inset); color:v
     params: { height: Math.ceil(document.querySelector("main").getBoundingClientRect().height) } }));
   document.documentElement.dataset.theme = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
   call("ui/initialize", { protocolVersion: "2026-01-26", appInfo: { name: "Seldon owner card", version: "1.0.0" },
-    appCapabilities: {} }).then(result => {
-      theme(result.hostContext);
+    appCapabilities: {availableDisplayModes:["inline", "fullscreen"]} }).then(result => {
+      const context = result.hostContext;
+      theme(context);
+      if (result.hostCapabilities && !result.hostCapabilities.serverTools) probeStarted = true;
       post({ method: "ui/notifications/initialized" });
       resize.observe(document.querySelector("main"));
-    }).catch(disconnected);
+      if ((context?.displayMode ?? "inline") === "inline" && context?.availableDisplayModes?.includes("fullscreen"))
+        call("ui/request-display-mode", {mode:"fullscreen"}).catch(() => {});
+    }).catch(chatOnly);
 </script>
 </html>

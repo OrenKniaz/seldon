@@ -1072,7 +1072,7 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer):
                     assert not result.is_error
                     return result.structured_content
 
-                before = card_tool("state", run=str(product))
+                before = card_tool("state", run=str(product), full_spec=True)
                 offer = before["card"]
                 assert offer["kind"] == "map" and offer["mapView"]["gaps"][0]["id"] == "offline"
                 pane_map = read_pane(run.store)["understanding"]
@@ -1255,7 +1255,7 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer):
                 return result.structured_content
 
             # The B overview must surface the split even with the proposal collapsed.
-            state = call("state", run=str(product))
+            state = call("state", run=str(product), full_spec=True)
             _card_browser(tmp_path, state, call, """
   await text("Volunteers share a live list").waitFor();
   await text("What you'll do with it (outside this plan)").waitFor();
@@ -2936,6 +2936,8 @@ def test_fresh_lead_align3_pass_disposes_only_displayed_unticked_ideas(tmp_path,
         state = call("state", run=str(run.store.project), request=run.store.cursor().decision)
         _card_browser(tmp_path, state, call, """
   await button(/Add this idea/).first().click();
+  await card.locator("summary").filter({hasText:"Review backup"}).click();
+  await card.locator("summary").filter({hasText:"Review notes"}).click();
   await button(/Pass these 2.*backup.*notes/).click();
   await button("Review the vision").click();
   await card.getByText(/Submitted · waiting/).waitFor();
@@ -3538,10 +3540,18 @@ require(process.argv[1])('about:blank', async ({page, errors}) => {
     const frame = document.createElement('iframe');
     window.addEventListener('message', async ({source, data}) => {
       const send = message => source.postMessage({jsonrpc: '2.0', ...message}, '*');
-      if (data.method === 'ui/initialize') send({id:data.id, result:{hostContext:{theme:"dark"}}});
+      if (data.method === 'ui/initialize') send({id:data.id, result:{hostContext:{
+        theme:"dark", displayMode:"inline", availableDisplayModes:["inline", "fullscreen"]}}});
+      if (data.method === 'ui/request-display-mode') {
+        window.requestedMode = data.params.mode;
+        send({id:data.id, error:{message:"Stay inline"}});
+      }
       if (data.method === 'ui/notifications/initialized')
         send({method:'ui/notifications/tool-result', params:{structuredContent:initial}});
       if (data.method === 'tools/call') {
+        window.calls = (window.calls || 0) + 1;
+        if (window.holdRead && data.params.name === "state")
+          await new Promise(resolve => { window.releaseRead = resolve; });
         const value = await window.dispatch(data.params);
         if (value) send({id:data.id, result:{structuredContent:value}});
         else send({id:data.id, error:{message:"Lost response"}});
@@ -3575,6 +3585,88 @@ require(process.argv[1])('about:blank', async ({page, errors}) => {
             params = json.loads(line)
             print(json.dumps(dispatch(params["name"], **params["arguments"])), file=host.stdin, flush=True)
         assert host.wait() == 0
+
+
+@pytest.mark.fast
+def test_fresh_lead_chat_codes_when_widget_calls_are_refused(tmp_path, monkeypatch):
+    """A host can refuse the very first read. Click journeys miss dead controls and code reuse on the next card."""
+    import asyncio
+    from seldon.shared import frontdoor
+
+    monkeypatch.setenv("SELDON_ON", "cards")
+    monkeypatch.setenv("SELDON_HOME", str(tmp_path / "settings"))
+    app = frontdoor.server()
+    monkeypatch.setattr(frontdoor, "WAIT_SECONDS", 0)  # This journey drives each turn after submission.
+    initial = _align3_understanding(questions=[_align3_question(i) for i in range(1, 4)])
+    initial.update(in_scope=["A shared queue", "Saved history"], uses=["Review a shift"])
+    run = Run(tmp_path / "queue", tmp_path / "workers", "Check the shifts.", {"ownerCards": True},
+              lambda _: json.dumps(dict(answer=initial)), lambda item: frontdoor.delivery(tmp_path / "queue", item))
+
+    def call(name, **args):
+        result = asyncio.run(app.call_tool(name, {"run": str(run.store.project), **args}))
+        assert not result.is_error, result
+        return result.structured_content
+
+    try:
+        assert run.step() == "A"
+        call("card_layout", layout="four")
+        state = call("state")
+        first = state["currentRequest"]
+        assert "mapView" not in state["card"] and "thread" not in state["living"]
+        assert state["card"]["inScope"] == ["A shared queue"]
+        assert call("state", request=first, full_spec=True)["card"]["turn"]["inScope"] == initial["in_scope"]
+        _card_browser(tmp_path, state, lambda *a, **kw: None, """
+  await page.waitForFunction(() => window.calls && window.requestedMode);
+  assert.equal(await page.evaluate(() => window.requestedMode), "fullscreen");
+  await text("Say 1A").waitFor();
+  await text("Say 1 + words").waitFor();
+  await text("How should shift 2 close?").click();
+  await text("Say 2B").waitFor();
+  assert.equal(await card.getByRole("button").count(), 0);
+  await capture("chat");
+  assert.equal(await page.evaluate(() => window.calls), 1);
+""")
+        assert call("state")["living"]["layout"] == "four"  # Chat fallback never overwrites another host’s choice.
+        # A successful read can still be followed by a refused write. Keep the draft, never claim success.
+        _card_browser(tmp_path, state, lambda name, **args: None if name == "answer" else call(name, **args), """
+  await button("One card").click();
+  await card.getByRole("button", {name:"One card", pressed:true}).waitFor();
+  await button(/Save/).first().click();
+  await card.getByRole("textbox").fill("Keep the original date.");
+  await button(/Send reply/).click();
+  await card.getByText(/Check in chat whether/).waitFor();
+  await card.getByText(/Your draft · Save · Keep the original date/).waitFor();
+  await text("Say 1A").waitFor();
+  assert.equal(await card.getByRole("button").count(), 0);
+""")
+        # Hold a normal refresh past another poll tick. An overlapping read would displace its result.
+        _card_browser(tmp_path, state, call, """
+  await button("Four cards").click();
+  await card.getByRole("button", {name:"Four cards", pressed:true}).waitFor();
+  await page.evaluate(() => { window.holdRead = true; });
+  await page.waitForFunction(() => !!window.releaseRead);
+  const calls = await page.evaluate(() => window.calls);
+  await page.waitForTimeout(2500);
+  assert.equal(await page.evaluate(() => window.calls), calls);
+  await page.evaluate(() => { window.holdRead = false; window.releaseRead(); });
+  await text("How should shift 1 close?").waitFor();
+""")
+        reply = dict(request=first, replyId="chat-1", words="1 + Save a copy instead.")
+        assert call("answer", **reply)["status"] == "submitted"
+        assert run.step() == "A"
+        assert call("answer", **reply)["status"] == "recorded"
+        assert call("answer", request=first, replyId="late", words="1A")["status"] == "stale"
+        second = call("state")
+        assert second["card"]["groups"][0]["question"] == "How should shift 2 close?"
+        assert second["card"]["groups"][0]["options"][0]["code"] == "1A"
+        assert call("answer", request=second["currentRequest"], replyId="chat-2",
+                    words="1 a + Keep the original date.")["status"] == "submitted"
+        assert run.step() == "ALIGN"
+        assert [(p["group"], p["optionId"], p["text"]) for _, _, row in run.store.records("user_words")
+                for p in row["picks"]] == [
+            ("q1", "other", "Save a copy instead."), ("q2", "o1", "Keep the original date.")]
+    finally:
+        run.close()
 
 
 @pytest.mark.fast
@@ -3613,15 +3705,16 @@ def test_fresh_lead_alignment_off_page_map_click(tmp_path, monkeypatch):
         assert run.step() == "A"
         state = call("state", run=str(product), request=run.store.cursor().decision)
         _card_browser(tmp_path, state, call, """
+  await text("Map and ideas").click();
   await text("How should shift 1 close?").waitFor();
   assert.equal(await card.locator('fieldset [aria-pressed=true]').count(), 0);
   await card.locator('[data-map-id="tile:step7"]').click();
   await button("Correct this step").waitFor();
   await card.locator('[data-map-id="gap:copy"]').click();
   await text("How should shift 5 close?").waitFor();
-  await card.locator('fieldset').filter({hasText:"shift 5"}).getByRole('button',{name:/Save/}).click();
-  await card.getByText(/All open/).click();
-  await button("How should shift 1 close?").click();
+  await card.getByRole('group', {name:"How should shift 5 close?",exact:true}).getByRole('button',{name:/Save/}).click();
+  await text("How should shift 5 close?").click();
+  await text("How should shift 1 close?").click();
   await button(/Send reply · 4 still open/).click();
   await card.getByText(/Submitted · waiting/).waitFor();
   assert.equal(await button(/Send reply/).isVisible(), false);
@@ -3867,23 +3960,26 @@ def test_fresh_lead_card_correction_survives_loss_and_follows_the_approved_story
   await text("What we build").waitFor();
   await text("Review staffing using the queue").waitFor();
   await text("How should shift 1 close?").waitFor();
+  await text("Map and ideas").click();
   await text("Reviewer").waitFor();
   await capture("first");
+  await page.setViewportSize({width:390,height:844});
   await card.locator('[data-map-id="gap:close"]').click();
-  await card.locator('fieldset').filter({hasText:"shift 1"}).getByRole('button',{name:/Save/}).click();
+  await card.getByRole('group', {name:"How should shift 1 close?",exact:true}).getByRole('button',{name:/Save/}).click();
   await card.getByRole('textbox').fill(""" + json.dumps(note) + """);
   await button(/Send reply/).click();
   await text("You · Recorded").first().waitFor();
+  await text("More").click();
   await card.getByText(/The audit moved into this release/).first().waitFor();
-  assert.match(await card.locator(".exchange > p").first().innerText(), /log who opens the audit/);
+  await card.getByText(/log who opens the audit/).first().waitFor();
+  await text("Map and ideas").click();
   await button(/Later · Export audit · .*New/).waitFor();
   await text("Needs placement").waitFor();
   await card.locator(".sm-edge").filter({hasText:"Archive afterwards."}).waitFor();
   await card.locator('[data-map-id="gap:close"]').click();
   await card.locator('details[open]').getByText("How should shift 1 close?",{exact:true}).waitFor();
-  await card.locator('details[open] summary').click();
-  await card.getByText(/All open/).click();
-  await button("Who reads history?").click();
+  await text("Full history").click();
+  await text("More").click();
   await text("Who reads history?").waitFor();
   assert.equal(await card.locator("fieldset [aria-pressed=true]").count(), 0);
   await capture("correction");
@@ -3904,11 +4000,11 @@ def test_fresh_lead_card_correction_survives_loss_and_follows_the_approved_story
         assert turn["noteEffect"]["why"] == "Audit now included."
         assert {g["id"] for g in turn["issues"]} == {"q1", "q2", "q3", "q4", "q5"}
         assert view["gaps"][0]["receipt"] == turn["owner"]["receipt"] and not view["gaps"][0]["group"]
-        shown = asyncio.run(app.call_tool("state", dict(run=str(product), request=turn["request"])))
+        shown = asyncio.run(app.call_tool("state", dict(run=str(product), request=turn["request"], full_spec=True)))
         with monkeypatch.context() as plain:
             plain.delenv("SELDON_ON")
             plain.setattr("seldon.lead2.pages.status_page.links", lambda _: {})
-            plain_state = asyncio.run(frontdoor.server().call_tool("state", dict(run=str(product))))
+            plain_state = asyncio.run(frontdoor.server().call_tool("state", dict(run=str(product), full_spec=True)))
             assert plain_state.structured_content["thread"][0]["words"] == note
             text = plain_state.content[0].text
             assert text == shown.content[0].text and note in text and "Audit now included." in text
@@ -3947,9 +4043,10 @@ def test_fresh_lead_card_correction_survives_loss_and_follows_the_approved_story
                 assert run.step() == "A"
             return result
 
-        shown = asyncio.run(app.call_tool("state", dict(run=str(product), request=draft["turn"]["request"])))
+        shown = asyncio.run(app.call_tool("state", dict(run=str(product), request=draft["turn"]["request"], full_spec=True)))
         assert "Link signed changes." in shown.content[0].text and "What if a shift reopens?" in shown.content[0].text
         _card_browser(tmp_path, shown.structured_content, review_idea, """
+  await text("Map and ideas").click();
   await text("In 1").waitFor();
   assert.equal(await button("Add").count(), 2);
   // The map must keep its reading order when one neighbor is grouped and the next is a ghost.
@@ -3974,20 +4071,27 @@ def test_fresh_lead_card_correction_survives_loss_and_follows_the_approved_story
         assert run.step() == "A" and not SpecStore(run.store).pins()
         lock = current()["turn"]
         assert lock["quality"] == [quality] and lock["noteEffect"]["effect"] == "change"
+        # A saved four-card view can advance to Plan before the Dream widget's first read returns.
+        call("card_layout", layout="four")
+        dream_card = call("state")
         approval = dict(request=lock["request"], replyId="lock", selections=[dict(groupId="round", optionId="approve")])
         assert call("answer", **approval)["status"] == "submitted"
         run.user = lambda request: owner_cards.deliver(run.store, request)
         assert run.step() == "L2-SPEC" and call("answer", **approval)["status"] == "recorded"
         assert run.step() == "L2-REVIEW"
-        one = call("state", request=lock["request"], replyId="lock")
-        _card_browser(tmp_path, one, call, """
+        _card_browser(tmp_path, dream_card, call, """
+  await text("Read-only").waitFor();
+  assert.equal(await button(/Lock this vision/).count(), 0);
+  await button("One card").click();
   await card.getByRole("heading", {name:"Proposed plan"}).waitFor();
   await text("W1").first().waitFor();
   assert.equal(await button(/Lock this vision/).count(), 0);
   await capture("plan");
 """)
+        one = call("state", request=lock["request"], replyId="lock", full_spec=True)
+        assert one["living"]["layout"] == "one"
         call("card_layout", layout="four")
-        archive = call("state", request=lock["request"], replyId="lock")["living"]["history"]
+        archive = call("state", request=lock["request"], replyId="lock", full_spec=True)["living"]["history"]
         assert one["living"]["planMap"]["stories"][story]["wave"] == 1
         assert "wave" not in archive[0]["vision"]["mapView"]["stories"][story]
         assert archive[0]["receipt"] == one["receipt"] and "card" not in one

@@ -38,7 +38,7 @@ def slot(state, gate=""):
         return 3
     if state == "L2-READY":
         return 2
-    return int(gate == "B" or state == "B")
+    return int(gate == "B" or state in SHAPING and gate != "Mockups")
 
 
 def glance(store, run, item, offers):
