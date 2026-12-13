@@ -14,15 +14,16 @@ from seldon.lead2.store.graph import Graph, edited
 from seldon.shared.schema import validation_errors
 
 
-def agreed_ids(spec):
-    pins = spec.pins()
-    return sorted(spec.snapshot(pins.get("B", pins.get("A", 0))).graph.nodes)
+def step_ids(data):
+    return [row["id"] for row in data.get("named", ()) if row["kind"] == "step"] + [
+        row["id"] for row in data.get("map", {}).get("tiles", ())]
 
 
 def check_context(spec, snapshot, references, owner_answer, align):
-    graph = snapshot.graph
-    return dict(nodes=graph.nodes, links=graph.links, references=references, agreed=agreed_ids(spec),
-                owner_answer=owner_answer, surfaces=sorted(dream_map.surface_ids(align.get("map", {}))),
+    graph, pins = snapshot.graph, spec.pins()
+    return dict(nodes=graph.nodes, links=graph.links, references=references, owner_answer=owner_answer,
+                agreed=sorted(spec.snapshot(pins.get("B", pins.get("A", 0))).graph.nodes), steps=step_ids(align),
+                surfaces=sorted(dream_map.surface_ids(align.get("map", {}))),
                 align=dict(ideas=[{"id": row["id"], "status": row["status"]} for row in align.get("ideas", [])],
                            newDirection=bool(align.get("newDirection")), newChoices=bool(align.get("newChoices"))))
 
@@ -47,7 +48,8 @@ def validate(answer, snapshot, apply=None):
         for key in ("story", "option_story") if key in answer
     }}
     merges, errors = people_merges(graph, answer, references)
-    edits, edit_errors = normalise_edits(graph, answer, references)
+    steps = snapshot.get("steps", []) + step_ids(answer) + answer["build_work"] if "build_work" in answer else []
+    edits, edit_errors = normalise_edits(graph, answer, references, steps=steps)
     errors.extend(edit_errors)
     if merges:
         moved = [(merges.get(a, a), merges.get(b, b)) for a, b in graph.links if a in merges or b in merges]

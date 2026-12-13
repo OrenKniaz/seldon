@@ -70,20 +70,17 @@ EXPAND = dict(ghosts=array(obj(id=TEXT, idea=TEXT, role=TEXT, moment=TEXT, label
               named=NAMED, ideas=array(IDEA), thin=REFS, reopenUnderstanding=TITLE,
               topics=array(obj(id=TEXT, topic=TEXT, ideaIds=REFS, reason=TITLE)))
 
-STATE_BACK = """Give next tranche in in_scope and ordered development and verification in build_work
-initially or when changed, otherwise []. Keep exclusions in map.outOfScope. Size by builder effort.
-
-Map each surface, including specialist tools, to a concrete outcome. Give each human or agent user one
-person record and a walk per relevant surface. Reuse its ref in roles and tiles. Use owner_person only
-for a named owner who uses the product. Order actions and observable results within moments, link
-handoffs and show difficult conditions, controls and trade-offs through recovery.
-Return only changed graph and map rows. Choose descriptive local names for additions. For edits use
-shown handles. Link stories to their source and person, e.g. {"source":"brief","targets":["observe"]}.
-Identify core jobs, supporting work and niceties. Keep accepted ideas. Give each story its primary
-surface or "". Use remove_map for obsolete rows, merge_people for moves to a surviving person and
-retire for departures without successors or obsolete unagreed stories.
-Use questions or map gaps for material choices. Share a choice via sameAs on the gap, otherwise "".
-Return only new or changed choices, ordered by importance."""
+STATE_BACK = """Give the next tranche in in_scope and development and verification in build_work on first use or change, else [].
+The order of entries in build_work sets step order, and link is only for compatible plan nodes (stories to source and person).
+Keep exclusions in map.outOfScope. Size by builder effort. Map each surface, including specialist tools, to a concrete outcome.
+Give each human or agent one person record and a walk per relevant surface. Reuse its ref in roles and tiles.
+Use owner_person only for a named owner who uses the product. Order actions and observable results within moments.
+Use map.links for handoffs. Show difficult conditions, controls and trade-offs through recovery.
+Return only changed graph and map rows, using descriptive local names for additions and shown handles for edits.
+Keep accepted ideas. Mark core jobs, supporting work and niceties. Give each story its primary surface or "".
+Use remove_map for obsolete rows, merge_people for moves to a survivor and retire for departures without successors
+or obsolete unagreed stories. Give only new or changed material choices in questions or map gaps, by importance.
+Share a choice via sameAs on the gap, otherwise ""."""
 
 GROW = """If an answer materially changes users, surfaces or scope, explain the new capabilities and
 checks in reopenUnderstanding and leave ideas empty. Otherwise leave reopenUnderstanding empty.

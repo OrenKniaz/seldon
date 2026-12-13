@@ -2701,6 +2701,49 @@ def _align3_enter_expand(run):
 
 
 @pytest.mark.fast
+@pytest.mark.parametrize("missing", [False, True])
+def test_fresh_lead_step_order_needs_no_link_repair(tmp_path, missing):
+    """A previous round owns the step IDs. A missing story beside a redundant step still needs repair."""
+    from seldon.lead2.store import SpecStore
+
+    work = ["Import the shift totals", "Reconcile the queue", "Publish the report"]
+    repairs = []
+
+    def planner(question):
+        facts = question["facts"]
+        if "Draft links" in facts:
+            repairs.append(question["prompt"])
+            assert missing and "missing-story" in repairs[-1], repairs[-1]
+            bad, = [key for key, row in facts["Draft links"].items() if "missing-story" in row["targets"]]
+            return json.dumps(dict(changes=[dict(field="link", id=bad, value=None)], correction_note=""))
+        if "Product understanding" not in facts:
+            return json.dumps(_align3_understanding(named=[
+                dict(id=key, kind="step", quote=quote, person="lead", reason="")
+                for key, quote in zip(("load", "balance"), work[:2], strict=True)]))
+        links = [dict(source="brief", targets=["report", "preview"]),
+                 dict(source="$load", targets=["balance"]), dict(source="balance", targets=["send"]),
+                 dict(source=work[0], targets=work[1:])]
+        if missing:
+            links.append(dict(source="brief", targets=["missing-story"]))
+        answer = _align3_understanding(build_work=work, link=links, story=[dict(ref="report", story=work[-1])],
+            named=[dict(id="send", kind="step", quote=work[-1], person="lead", reason="")])
+        answer["map"]["tiles"][0]["id"] = "preview"
+        return json.dumps(answer)
+
+    run = Run(tmp_path / "queue", tmp_path / "workers", ". ".join(work[:2]), {}, planner, None)
+    try:
+        assert run.step() == "A"
+        assert _align3_reply(run, words=work[-1]) == "ALIGN"
+        assert run.step() == "A" and len(repairs) == int(missing)
+        offer = _align3_offer(run)
+        assert run.store.read(offer["subject"]["alignment"])["build_work"] == work
+        graph = SpecStore(run.store).snapshot().graph
+        assert [graph.kinds(edge) for edge in graph.links] == [("dream", "story")]
+    finally:
+        run.close()
+
+
+@pytest.mark.fast
 def test_fresh_lead_align3_repairs_uncovered_owner_topics(tmp_path):
     """A fake provider returns a dangling idea ID. The bound owner offer needs a real idea or a reason."""
     from seldon.lead2.planning.planner_check import check

@@ -147,7 +147,7 @@ def typed_reply(body, schema):
                 ]
     return {"answer": answer}
 
-def normalise_edits(graph, answer, references, *, prefix=""):
+def normalise_edits(graph, answer, references, *, prefix="", steps=()):
     """Resolve shown references and identify edits that cannot be applied."""
     from .graph import CONTEXT, LINEAGE, PROOF
 
@@ -221,6 +221,9 @@ def normalise_edits(graph, answer, references, *, prefix=""):
                              and graph.kinds((source, target)) in PROOF)
             else:
                 errors.append(f"Replacement {label!r}: use a declared promise ID.")
+    steps = {resolve(key) for key in steps} - graph.nodes.keys() - kinds.keys()
+    steps |= {ref for row in answer.get("placements", ()) if resolve(row["tile"]) in steps
+              for label in row["stories"] if kinds.get(ref := resolve(label)) == "story"}
     allowed = LINEAGE | CONTEXT
     story_design = []
     for op in ("unlink", "link"):
@@ -239,8 +242,10 @@ def normalise_edits(graph, answer, references, *, prefix=""):
                     errors.append(f"Unlink {row['source']!r} from {label!r}: retiring the node already removes this link.")
                 elif pair[0] is None and pair[1] is not None and source not in graph.nodes:
                     continue  # A source outside the plan (a message or document) pointing at a plan node is provenance.
+                elif op == "link" and target in steps and (source in steps or pair[0] == "dream"):
+                    continue  # Development order already lives in build_work.
                 elif source != target or source not in kinds:
-                    errors.append(f"{op} {row['source']!r} to {label!r}: use declared IDs of compatible kinds.")
+                    errors.append(f"{op} {row['source']!r} to {label!r}: connect compatible plan nodes or remove this edit.")
     if story_design:
         links = set(graph.links)
         for edit in edits:

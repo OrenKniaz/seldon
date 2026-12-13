@@ -104,13 +104,9 @@ def question(store, cycle, original, reason, draft, issues):
     # Each row shows its preferred ID. The consumer also accepts its original positional ID.
     shown = {field: list({offset: ref for ref, offset in rows.items()}.values())
              for field, rows in addresses.items() if rows}
-    prompt = (
-        f"{reason}\nSend only corrections to your last draft. Use an address listed under its field as id. "
-        "Supply the corrected record as value, or null to remove a list item. "
-        "To add a new list item, use an empty id and supply its value. "
-        "Leave all other records and links alone. If a fix cannot be made, omit the bad record and "
-        "explain in correction_note. Otherwise leave correction_note empty."
-    )
+    prompt = f"""{reason}\nCorrect only the reported items. Use the address under each field as id and the new record as value.
+Use null to remove a list item or an empty id to add one. If a fix is impossible, omit the bad record and explain
+in correction_note. Otherwise leave correction_note empty."""
     facts = {"Owner's words": "", "Rejected draft addresses": shown}
     links = {ref: row for field, handles in shown.items() if isinstance(draft[field], list)
              for ref, row in zip(handles, draft[field], strict=True)
