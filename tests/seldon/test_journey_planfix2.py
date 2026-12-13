@@ -163,9 +163,12 @@ def existing_journey(tmp_path):
     project.mkdir()
     base = gitwork.init(project)
     source = "Preserve each saved choice.\n" * 6000
-    (project / "PLAN.md").write_bytes(source.encode())
-    gitwork.git(project, "add", "PLAN.md")
-    base = gitwork.commit(project, gitwork.git(project, "write-tree"), base)
+    # Build the tree directly so the excluded entries never need working files.
+    files = {"PLAN.md": source.encode(), "src/view.js": b"show(saved)", "data/raw.bin": b"\xff\0" * 600000,
+             "src/.env.local": b"excluded", "sealed/input": b"excluded"}
+    base, = gitwork.import_commits(project, base, [[
+        (name, "100644", gitwork.git(project, "hash-object", "-w", "--stdin", data=data))
+        for name, data in files.items()]])
     gitwork.git(project, "update-ref", "HEAD", base)
     direction = "Keep both views"
     questions = []
@@ -184,6 +187,8 @@ def existing_journey(tmp_path):
         run.step()
         assert run.step() == "A"
         (project / "PLAN.md").write_text("Newer unpinned content", encoding="utf-8")
+        (project / "src").mkdir()
+        (project / "src/view.js").write_text("show(newer)", encoding="utf-8")
         assert _align3_reply(run, words=direction) == "ALIGN"
         _align3_enter_expand(run)
         assert _align3_offer(run)["gate"] == "A"
@@ -191,7 +196,7 @@ def existing_journey(tmp_path):
 
 
 def test_ordinary_turns_keep_pinned_source_access(tmp_path):
-    """The small-project fixture cannot expose a large unchanged source sent to interpret a short reply."""
+    """The small fixture misses drift, excluded inputs and large files repeated for a short reply."""
     questions, source, direction, blob = existing_journey(tmp_path)
     assert source.strip().splitlines()[0] in render_question(questions[1])[0]
     assert "counter-evidence" in render_question(questions[1])[0]
@@ -200,5 +205,12 @@ def test_ordinary_turns_keep_pinned_source_access(tmp_path):
         assert direction in prompt and blob in prompt and "Choices are stored." in prompt
         assert source.strip().splitlines()[0] not in prompt
         directory = Path(question["execution"]["inspectProject"])
-        assert any(json.dumps(str(file)) in prompt and file.read_bytes() == source.encode()
-                   for file in directory.iterdir())
+        plan = directory / "PLAN.md"
+        assert json.dumps(str(plan)) in prompt and plan.read_bytes() == source.encode()
+        assert (directory / "src/view.js").read_bytes() == b"show(saved)"
+        assert "show(saved)" not in prompt
+        for path in ("src/.env.local", "sealed/input"):
+            assert path in prompt and not (directory / path).exists()
+        index, = (file for file in directory.glob("*.json") if file.name in prompt)
+        sizes = json.loads(index.read_text(encoding="utf-8"))
+        assert sizes["data/raw.bin"] == (directory / "data/raw.bin").stat().st_size == 1200000

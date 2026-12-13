@@ -32,7 +32,9 @@ from shared.align_fixture import expanding, expansion, understanding
 
 def fixture(project):
     (project / "docs").mkdir(parents=True)
-    for name, content in {**DOCS, "board.cjs": BOARD, "test_board.cjs": CHECK}.items():
+    (project / "src").mkdir()
+    for name, content in {**DOCS, "board.cjs": BOARD, "test_board.cjs": CHECK,
+                          "src/display.js": "export const label = 'On shift';"}.items():
         (project / name).write_bytes(content.encode())
     gitwork.git(project, "init", "--quiet")
     gitwork.git(project, "add", "-A")
@@ -94,7 +96,10 @@ def journey(tmp_path, monkeypatch):
         if kind == "LEAD2-SPEC":
             assert CORRECTION in facts["Earlier replies"]
             assert facts["Development work"] == development
-            return dict(reason="Extend the existing command set", build_order=[
+            display = Path(execution["inspectProject"]) / "src/display.js"
+            label = display.read_text(encoding="utf-8").split("'")[1]
+            assert label == "On shift" and label not in prompt
+            return dict(reason=f"Keep the {label} label from src/display.js", build_order=[
                 dict(outcome="Keep count and add export", stories=["s1"])],
                 promise=[dict(ref=f"command-{i}", action=f"Run {file}", result=label, not_met_if="Wrong CLI output")
                          for i, (label, (file, _)) in enumerate(wanted.items())],
