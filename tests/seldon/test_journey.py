@@ -1103,13 +1103,19 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer):
                                             recommended_id="original", alternative_id="either", recommended="Local",
                                             recommended_means="Keep claims at their original desk.",
                                             alternative="Local",
-                                            alternative_means="Let both desks claim coats.")]
+                                            alternative_means="Let both desks claim coats."),
+                                       dict(id="format", question="Keep the receipt format?",
+                                            recommended_id="keep", recommended="Keep it",
+                                            recommended_means="Use the existing receipt.",
+                                            alternative_id="large", alternative="Large print",
+                                            alternative_means="Add a large print receipt.")]
                 options = (("original", "at the original desk"), ("either", "at either desk"))
                 answer["option_promise"] = [
                     dict(option_id=option, ref=ref[1:], title="", action=node["action"],
                          result=f"The receipt still finds it {place} after a restart", not_met_if=node["not_met_if"])
                     for option, place in options
-                ]
+                ] + [dict(option_id="large", ref="large", title="", action="Print the receipt",
+                          result="Receipt uses large print", not_met_if="Only small print is available")]
         fields = q["schema"]["properties"]["answer"]["properties"]
         if "map" in fields:
             mapped = None
@@ -1285,7 +1291,8 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer):
                    for node in pinned.graph.nodes.values())
         assert run.step() == "L2-REVIEW"
         if not loose_answer:
-            choice = reply("where", ("claim-desk", "either", {}))
+            # A saved keep (empty patch) must not turn the sibling edit into a new planning round.
+            choice = reply("where", ("claim-desk", "either", {}), ("format", "keep", {}))
             assert [(o["id"], o["label"]) for o in choice["ask"]["groups"][0]["options"][:2]] == [
                 ("original", "Local"), ("either", "Local")]
             assert "at either desk" in choice["ask"]["groups"][0]["options"][1]["means"]
@@ -3417,6 +3424,10 @@ def test_fresh_lead_first_demo_and_cumulative_repair(tmp_path, monkeypatch, stat
     stack = "Use Python for the command line."
     departure = "Used a shell script in place of Python for a quicker prototype."
     unchecked = []
+    calls = []
+    change = "Let me print a copy before sharing."
+    condition = "Only on this computer."
+    limits = "Use the test receiver only."
 
     def launch(folder, *args):
         return subprocess.check_output([sys.executable, "notes.py", *args], cwd=folder, text=True).strip()
@@ -3432,6 +3443,11 @@ def test_fresh_lead_first_demo_and_cumulative_repair(tmp_path, monkeypatch, stat
             return dict(reason="Python CLI and local storage", stack=[
                 dict(ref="runtime", decision=stack, reason="Portable scripts", words="Keep it portable.")])
         if kind == "LEAD2-SPEC":
+            if "Release change" in facts:
+                assert change in facts["Release change"] and condition in facts["Release change"]
+                return dict(reason="Print locally", promise=[dict(
+                    ref="print", action="Print note", result="Paper copy", not_met_if="Empty page")],
+                    story_edits=[dict(ref="s1", acceptance=["print"])])
             return dict(reason="Keep saving independent of sharing",
                         person=[dict(ref="author", role="Author")],
                         story=[dict(ref=f"task{i}", title=demo, story=demo, core_job=True,
@@ -3488,6 +3504,7 @@ def test_fresh_lead_first_demo_and_cumulative_repair(tmp_path, monkeypatch, stat
             share = [key for key, label in facts["Plan references"].items() if label == "Note arrives"]
             checks = []
             if "Granted checks" in facts:
+                assert facts["Granted checks"]["field-channel"]["limits"] == limits
                 received = launch(folder, "save", "available", "share")
                 proof = Path(execution["evidence"]) / "received.txt"
                 proof.parent.mkdir(parents=True, exist_ok=True)
@@ -3531,6 +3548,7 @@ def test_fresh_lead_first_demo_and_cumulative_repair(tmp_path, monkeypatch, stat
 
     class Provider:
         def invoke(self, question, started):
+            calls.append(question["kind"])
             if question["kind"] == "WORK":
                 if len(builds) == 1 and question["execution"]["session"]:
                     raise ResumeUnavailable("Writer expired", False, True)
@@ -3547,8 +3565,8 @@ def test_fresh_lead_first_demo_and_cumulative_repair(tmp_path, monkeypatch, stat
             return reply
         raise Waiting()
 
-    def send(ref, option):
-        return frontdoor.relay_answer(product, ref, replyId=option,
+    def send(ref, option, words=None):
+        return frontdoor.relay_answer(product, ref, replyId=option, words=words,
                                       selections=[dict(groupId="round", optionId=option)])
 
     with closing(Run(product, tmp_path / "work", "Save notes first, then share. Show both.",
@@ -3594,10 +3612,25 @@ def test_fresh_lead_first_demo_and_cumulative_repair(tmp_path, monkeypatch, stat
         assert len(walks) == len(builds) == 1
     with closing(Run.reopen(product, Provider(), owner)) as run:
         assert run.run().decision == offer["request"]
-    send(offer["request"], "continue")
+    # Day two changes at C. An intermediate walk used to ask a second model to guess the action.
+    calls.clear()
+    frontdoor.relay_answer(product, offer["request"], replyId="print", words=condition, selections=[
+        dict(groupId="round", optionId="change", text=change)])
+    with closing(Run.reopen(product, Provider(), owner)) as run:
+        row = run.run()
+        assert calls == ["LEAD2-SPEC"], run.store.records("lead2_fault")
+        proposal = frontdoor.state(product)["waitingFor"]
+        assert proposal["gate"] == "scope" and "Paper copy" in proposal["ask"]["proposal"]
+    send(row.decision, "keep")
+    with closing(Run.reopen(product, Provider(), owner)) as run:
+        row = run.run()
+        assert compact(run)["gate"] == "Walk decision"
+    calls.clear()
+    send(row.decision, "continue")
     with closing(Run.reopen(product, Provider(), owner)) as run:
         while len(walks) < 2:
             run.step()
+        assert calls[0] == "WORK"
         page = status(run.store)
         assert page["proof"]["candidate"] == walks[1] != walks[0]
         checks = {r["label"]: r for r in page["proof"]["checks"].values()}
@@ -3621,9 +3654,11 @@ def test_fresh_lead_first_demo_and_cumulative_repair(tmp_path, monkeypatch, stat
         assert launch(saved, "read") == "available"
         run.step()
         assert run.store.cursor().state == "L2-READY"
-    send(access["request"], "enabled")
+    calls.clear()
+    send(access["request"], "enabled", limits)
     with closing(Run.reopen(product, Provider(), owner)) as run:
         row = run.run()
+        assert calls[0] == "WORK"
         assert row.state == "C", run.store.records("lead2_fault")
         final = frontdoor.state(product)
         assert builds[1:] == walks[:2] and len(set(walks)) == len(walks) == 3

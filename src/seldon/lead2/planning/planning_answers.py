@@ -163,15 +163,7 @@ def _reply_notes(gate, ask, reply, choices, picked):
         if not (gate == "B" and choice["group"] == "priorities" and choice["optionId"] == "change"):
             written.append(text)
     notes = list(dict.fromkeys(filter(None, written)))
-    if gate == "Review choices":
-        if not notes and any(group["id"] not in picked for group in ask["groups"]):
-            return []
-        for group in ask["groups"]:
-            selected = picked.get(group["id"], {}).get("optionId")
-            for option in group["options"]:
-                if not option.get("edits") and selected == option["id"]:
-                    notes.append(f"{group['question']} {option['label']} — {option['means']}")
-    elif gate == "Stack":
+    if gate == "Stack":
         defaults = {group["id"]: group["default"] for group in ask["groups"]}
         answers = [c for key, c in picked.items() if key.startswith("q")]
         if notes or chat.ROUND not in picked or any(defaults[c["group"]] != c["optionId"] for c in answers):

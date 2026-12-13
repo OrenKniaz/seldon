@@ -291,12 +291,18 @@ def _reply(store, spec, provider, user, ref):
     run = current_walk(store, spec.snapshot().revision)
     notes = release_notes(store, run) if run else None
     bound = matches_offer(run, notes, subject)
-    picked = next((row["optionId"] for row in choices if row["group"] == chat.ROUND), None)
+    action = next((row for row in choices if row["group"] == chat.ROUND), {})
+    picked = action.get("optionId")
     text = chat.reply_text(reply, choices)
-    if bound and item["gate"] == DEMO and text and picked != chat.REVISE:
+    if reply.get("words") and action.get("text") and picked != chat.REVISE:
+        words = text = "\n".join(dict.fromkeys((action["text"], reply["words"])))
+    if bound and item["gate"] == DEMO and not reply.get("selections"):
         picked = loop.owner_direction(store, provider, "LEAD2-BUILD-DIRECTION",
                                       item["ask"]["groups"][0]["options"], text,
                                       **{"Current demonstration": item["ask"]["proposal"]})["option"]
+    elif bound and item["gate"] == DEMO and text and picked != chat.REVISE:
+        # A selected Other or qualified action needs a proposal, not a second action guess.
+        picked = chat.CHANGE
     if bound and item["gate"] == REPAIR_DECISION and picked == "other":
         picked = loop.owner_direction(store, provider, "LEAD2-REPAIR-DIRECTION",
                                  item["ask"]["groups"][0]["options"], text)["option"]
