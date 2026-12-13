@@ -6,6 +6,7 @@ from pathlib import Path
 from urllib.parse import quote, unquote
 
 from seldon.lead2.common import chat
+from seldon.lead2.common.views import scope_text
 from seldon.lead2.pages.walk_page import shot
 from seldon.lead2.planning import align_turn
 from seldon.lead2.store import SpecStore
@@ -71,6 +72,7 @@ def offer(store, run, request, item):
         frame = ({key: ask[key] for key in ("turn", "mapView")} if "turn" in ask
                  else align_turn.read(store, request))
         value.update(clean(frame, store))
+        value["overview"] = scope_text(value["turn"])
         value["passage"] = passage(value["turn"])
         value.pop("proposal")
         value.pop("delta")
@@ -139,7 +141,7 @@ def acknowledgement(receipt):
 
 def conversation(card):
     turn, mapped = card["turn"], card["mapView"]
-    lines = ["Seldon · " + STAGES[turn["stage"]]]
+    lines = ["Seldon · " + STAGES[turn["stage"]], card["overview"]]
     lines.extend(" · ".join(filter(None, pair)) for pair in card["passage"])
     if turn["owner"]["words"]:
         lines.append("You · " + turn["owner"]["words"])
@@ -153,7 +155,7 @@ def conversation(card):
             if steps:
                 lines.append(role["label"] + " · " + " → ".join(steps))
     if turn["stage"] == "lock":
-        lines.extend([turn["ambition"], *turn["inScope"], *turn["quality"]])
+        lines.extend([turn["ambition"], *turn["quality"]])
     lines.extend(turn["outstanding"])
     if not turn["previous"] or turn["stage"] == "lock":
         lines.extend("Out · " + row["label"] for row in mapped["outOfScope"])

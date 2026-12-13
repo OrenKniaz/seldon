@@ -21,7 +21,7 @@ from .planning_gates import _offer_b
 from .planning_look import _look_reply, repair_screens
 from .planning_review import focused_findings
 from seldon.lead2.store import SpecStore
-from seldon.lead2.common.views import planning_facts
+from seldon.lead2.common.views import planning_facts, scope_text
 
 
 class UnusableAnswer(ValueError):
@@ -96,6 +96,7 @@ def _plan(store, spec, provider, cursor):
         facts["Open at lock"] = [
             dict(question=g["question"], material=bool(g.get("material")), why=g.get("why", ""))
             for g in align.get("openAtLock", [])]
+        facts["Agreed scope"] = scope_text(align)
         facts["Vision quality bar"] = align.get("quality")
         facts["Vision limits still to address"] = align.get("thin")
         facts["Owner-settled choices"] = alignment.settled(align)

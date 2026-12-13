@@ -36,8 +36,8 @@ REVIEW = obj(**RETURN_FIELDS, findings=TEXT, unresolved_issue=TITLE, finding_id=
 TASK = {
     "LEAD2-STACK": """For medium and larger dreams, recommend a stack with one plain reason per choice.
 Offer alternatives only when the answer changes the build. Incorporate the latest reply.""",
-    "LEAD2-SPEC": """Use the fewest stories covering the owner's words; keep connected jobs and recovery together.
-Use Development work as build constraints and sequencing. Write stories for the resulting product behavior.
+    "LEAD2-SPEC": """Cover the agreed build in the fewest stories. Keep connected jobs and recovery together.
+Use Development work for constraints and sequence. Team activities outside the plan are context only.
 Give a core_job why then boolean for each story. Saving bakery orders is core; icons are nice, search is should.
 For core use nice_why "" and nice false. Keep the reason for the chosen priority to one line.
 """ + WAVES + """

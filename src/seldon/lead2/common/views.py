@@ -90,6 +90,12 @@ def b_changes(before, after, prior, current):
             yield dict(title=label, summary="Updated", text="See the revised proposal.")
 
 
+def scope_text(vision):
+    sections = (("inScope", "What we build"), ("uses", "What you'll do with it (outside this plan)"))
+    return "\n".join(f"### {title}\n" + "\n".join(f"- {line}" for line in (vision.get(key) or ["None yet."]))
+                     for key, title in sections)
+
+
 def b_summary(graph, plan, groups, picked):
     order = plan["build_order"]
     results = {ref: node for ref, node in graph.nodes.items() if node["kind"] == "promise"}

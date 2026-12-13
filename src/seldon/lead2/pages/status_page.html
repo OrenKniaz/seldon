@@ -1157,10 +1157,12 @@ function showReading(i) {
   const {map} = view;
   const list = (heading, items) => items.length ? `<p><b>${heading}</b> · ${items.map(esc).join("<br>")}</p>` : "";
   panel.innerHTML = `<div class="eyebrow">${map.plan ? "Plan" : view.stage} · Revision ${map.revision}</div>` +
+    list("What we build", view.scope.length ? view.scope : ["None yet."]) +
+    list("What you'll do with it (outside this plan)", view.uses.length ? view.uses : ["None yet."]) +
     (map.plan ? "<p>Waves show delivery order. Open a story to see its proof.</p>" :
       list("You", [view.owner]) + view.passage.map(([label, text]) => label ? list(esc(label), [text]) : `<p>${esc(text)}</p>`).join(""));
   storyMap(panel, map, {focus:view.focus, openStory:id => inspect("s:" + id)});
-  const more = list("Ambition", [view.ambition]) + list("Changes", view.changes) + list("In scope", view.scope) +
+  const more = list("Ambition", [view.ambition]) + list("Changes", view.changes) +
     list("Settled choices", view.settled) + list("Open questions", view.issues.map(g => g.question + (g.assumption ? " · Assumed · " + g.assumption : ""))) +
     list("Quality bar", view.quality) + list("Still thin", view.risks) +
     map.ideas.map(idea => list(esc(idea.title), [idea.status, idea.story, idea.why, idea.cost, idea.direction].filter(Boolean))).join("");

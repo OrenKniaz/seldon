@@ -5,7 +5,7 @@ from pathlib import Path
 
 from seldon.lead2.common import chat, repeated_work as loop, work_marks
 from seldon.lead2.common.delivery_plan import mission, scope
-from seldon.lead2.common.views import _details
+from seldon.lead2.common.views import _details, scope_text
 from seldon.lead2.planning.release_change import approved_change, owner_words
 from seldon.lead2.planning import brownfield
 from seldon.shared import desktop, gitwork, inference, rule_hits
@@ -124,6 +124,7 @@ def step(store, spec, provider, user):
     facts = {"Approved spec": {"outcomes": nodes, "links": [
         (left, right) for left, right in graph.links if left in nodes and right in nodes]}}
     facts["Mission"] = job
+    facts["Agreed scope"] = scope_text(plan)
     if cursor.checkin:
         facts["Last demonstration"] = store.read(cursor.checkin)
     if plan.get("access"):

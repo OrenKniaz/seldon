@@ -1,6 +1,7 @@
 """C29: planner consequences for choices and plan rows."""
 
 from seldon.lead2.store.contracts import YES_NO
+from seldon.lead2.common.views import scope_text
 from seldon.shared.schema import TEXT, array, obj
 
 PRICE = obj(text=TEXT, estimated=YES_NO)
@@ -43,7 +44,7 @@ def overview(graph, plan):
                 (f" + {missing} unestimated" if missing else ""))
 
     stories = {ref for ref, node in graph.nodes.items() if node["kind"] == "story"}
-    lines = [f"Estimated total effort · {estimate(stories)}", "First · " + order[0]["outcome"]]
+    lines = [scope_text(plan), f"Estimated total effort · {estimate(stories)}", "First · " + order[0]["outcome"]]
     for ref, (why, start) in plan.get("first", {}).items():
         wave = next((n for n, row in enumerate(order, 1) if ref in row["stories"]), None)
         if wave == 1:

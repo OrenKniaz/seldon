@@ -78,6 +78,7 @@ def _propose(store, spec, snapshot, answer_ref, answer, size, context, look, ali
     stack_notes = [note for _, _, row in store.records("approval") for note in row.get("stack_direction", ())]
     plan = {
         "choices": [*alignment.settled(align), *stack_notes],
+        **{key: align.get(key, []) for key in ("build_work", "inScope", "uses") if align.get(key) or key in previous},
         "build_order": previous.get("build_order", []),
         "access": merge_access(previous, answer.get("access", [])),
     }
@@ -87,8 +88,6 @@ def _propose(store, spec, snapshot, answer_ref, answer, size, context, look, ali
         plan["investigations"] = previous["investigations"]
     if "acceptance_base" in previous:
         plan["acceptance_base"] = previous["acceptance_base"]
-    if align.get("build_work") or "build_work" in previous:
-        plan["build_work"] = align.get("build_work", [])
     compact = store.read(cursor.A)["size"] in {"micro", "small"}
     if not plan_ref and (not order or compact and len(order) > 1 and not answer.get("owner_staged")):
         stories = [ref for ref, node in updated.graph.nodes.items() if node["kind"] == "story"]

@@ -166,8 +166,8 @@ function earlierTurns(parent, rows) {
 
 function review(parent, turn) {
   node("h3", turn.ambition, parent);
-  for (const [title, rows] of [["Included", turn.inScope], ["Decisions", turn.settled],
-    ["Quality bar", turn.quality], ["Deferred", turn.deferred], ["Still open", turn.open]]) {
+  for (const [title, rows] of [["What we build", turn.inScope], ["What you'll do with it (outside this plan)", turn.uses],
+    ["Decisions", turn.settled], ["Quality bar", turn.quality], ["Deferred", turn.deferred], ["Still open", turn.open]]) {
     if (!rows.length) continue;
     node("strong", title, parent, "speaker");
     for (const text of rows) node("p", text, parent);
@@ -204,6 +204,7 @@ function conversation(view) {
     if (label) node("strong", label + " · ", line, "speaker");
     line.append(text);
   }
+  showText(thread, card.overview);
   function fold(title, rows) {
     const section = node("details", "", thread);
     node("summary", title + " (" + rows.length + ")", section);

@@ -934,6 +934,7 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer):
                 roles = {row["label"]: row["id"] for row in prior}
                 mapped = card_map(roles.get("Volunteer", "desk"), roles.get("Incoming shift", "shift"))
                 mapped["outOfScope"].append({"id": "private", "label": "C:/private/venue.txt"})
+                answer.update(in_scope=["Volunteers share a live list"], uses=["Plan desk shifts using the live list"])
             answer = understanding(answer, mapped=mapped)
         if "delivery_prices" in fields:
             answer["delivery_prices"] = [
@@ -1201,7 +1202,14 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer):
                 assert not result.is_error
                 return result.structured_content
 
-            shown = call("state", run=str(product))["card"]
+            # The B overview must surface the split even with the proposal collapsed.
+            state = call("state", run=str(product))
+            _card_browser(tmp_path, state, call, """
+  await text("Volunteers share a live list").waitFor();
+  await text("What you'll do with it (outside this plan)").waitFor();
+  await text("Plan desk shifts using the live list").waitFor();
+""")
+            shown = state["card"]
             assert shown["request"] == waiting["request"] and shown["subject"]["plan"] == waiting["subject"]["plan"]
             assert shown["proposal"] == waiting["ask"]["proposal"]
             assert shown["prices"][0]["estimated"] and shown["prices"][0]["text"] == "One local restart check"
@@ -1704,7 +1712,23 @@ def test_fresh_lead_understanding_and_expansion_journey(tmp_path):
     from seldon.lead2.store import SpecStore
     from seldon.shared.decisions import Waiting
 
+    from seldon.shared import owner_card_views
+
     product = tmp_path / "studio"
+    build = "Shift leads can close and reopen a queue."
+    use = "Schedule the weekly handoff drill — no software needed."
+    replay = "People and agents can replay a handoff without names."
+    compare = "Compare saved handoffs in the drill using anonymous replay."
+
+    def overview(run):
+        request = run.store.cursor().decision
+        offer = owner_card_views.offer(run.store, "demo", request, run.store.read(request))
+        text = offer["overview"]
+        assert text.index("What we build") < text.index(build) < text.index("What you'll do with it") < text.index(use)
+        assert "Payments" not in text and "idea:" not in text
+        assert all(compare not in group["question"] for group in offer["groups"])
+        return text
+
     ambition = "Let shift leads hand off an accurate studio queue."
     role = dict(id="lead", label="Shift lead")
     surfaces = [
@@ -1735,7 +1759,9 @@ def test_fresh_lead_understanding_and_expansion_journey(tmp_path):
     def provider(question):
         kind, facts = question["kind"], question["facts"]
         if kind == "LEAD2-ALIGN" and expanding(question):
-            confirmed = facts["Product understanding"]["walks"]
+            reading = facts["Product understanding"]
+            assert reading["in_scope"] == [build] and reading["uses"] == [use]
+            confirmed = reading["walks"]
             assert confirmed["surfaces"] == surfaces
             people = {row["label"]: row["id"] for row in confirmed["roles"]}
             assert "Review agent" in people
@@ -1753,10 +1779,12 @@ def test_fresh_lead_understanding_and_expansion_journey(tmp_path):
                 assert "Yesterday's shift" in prompt
                 ideas = [{**idea, "people": [people["Shift lead"]]} for idea in proposals]
             answer = dict(reason="Explore stronger handoffs", ideas=ideas, thin=["Try it with a new shift lead."])
+            if prior:
+                answer.update(in_scope=[build, replay], uses=[use, compare])
         elif kind == "LEAD2-ALIGN":
             body = dict(
                 reason="Share an accurate queue", product_name="Studio queue", idea_headline=ambition,
-                size="small", size_reason="One team", in_scope=["Close and reopen a local queue"],
+                size="small", size_reason="One team", in_scope=[build], uses=[use],
                 settled=["A lead uses the studio laptop."],
             )
             if missing := facts.get("People still missing a walk on a product surface"):
@@ -1778,6 +1806,7 @@ def test_fresh_lead_understanding_and_expansion_journey(tmp_path):
             stories = {line.split("]", 1)[0][1:]: json.loads(line.split("] ", 1)[1])
                        for line in facts["Current proposal"].splitlines()
                        if line.startswith("[s")}
+            assert all(item in facts["Agreed scope"] for item in (build, replay, use, compare))
             assert {node["story"] for node in stories.values()} == {
                 "Read the queue at shift change", shared_job,
             }
@@ -1803,10 +1832,11 @@ def test_fresh_lead_understanding_and_expansion_journey(tmp_path):
         ])
         return run.user(None)
 
-    run = Run(product, tmp_path / "workers", "Plan the studio queue for shift leads and a review agent.",
+    run = Run(product, tmp_path / "workers", "Plan a queue for leads and a review agent. We'll schedule weekly handoff drills.",
               {}, provider, None)
     try:
         assert run.step() == "A"
+        first = overview(run)
         draft = status(run.store)
         ref = draft["frames"][-1]["revision"]
         story_id = draft["stories"][ref][0]["id"]
@@ -1850,6 +1880,11 @@ def test_fresh_lead_understanding_and_expansion_journey(tmp_path):
               (witness, "reject"), ("round", "review"))
         assert run.step() == "ALIGN"
         assert run.step() == "A"
+        run.close()
+        run = Run.reopen(product, provider, None)
+        expanded = overview(run)
+        assert expanded.index(replay) < expanded.index(use) < expanded.index(compare)
+        assert compare not in first and not status(run.store)["views"][run.store.cursor().decision]["issues"]
         assert status(run.store)["understanding"]["ideas"][0]["id"] == rehearsal
         reply(run, (rehearsal, "accept"), ("round", "review"))
         assert run.step() == "A"
@@ -1861,7 +1896,10 @@ def test_fresh_lead_understanding_and_expansion_journey(tmp_path):
         assert run.step() == "L2-SPEC"
         assert run.step() == "L2-REVIEW"
         assert run.step() == run.step() == "B"
+        assert expanded in overview(run)
         planned = status(run.store)
+        assert planned["views"][planned["frames"][-1]["view"]]["uses"] == [use, compare]
+        assert planned["views"][draft["frames"][-1]["view"]]["uses"] == [use]
         ref = planned["frames"][-1]["revision"]
         graph = SpecStore(run.store).snapshot().graph
         assert {graph.nodes[src]["role"] for src, dst in graph.links
@@ -3131,7 +3169,8 @@ def test_fresh_lead_first_demo_and_cumulative_repair(tmp_path, monkeypatch):
         if kind == "LEAD2-ALIGN":
             return expansion() if expanding(question) else understanding(dict(
                 reason="Keep notes across sessions", product_name="Notes", size="medium",
-                size_reason="Local storage and a shared channel"))
+                size_reason="Local storage and a shared channel", in_scope=["Authors save and share notes"],
+                uses=["Pick a draft using the shared notes"]))
         if kind == "LEAD2-STACK":
             return dict(reason="Python CLI and local storage")
         if kind == "LEAD2-SPEC":
@@ -3158,6 +3197,7 @@ def test_fresh_lead_first_demo_and_cumulative_repair(tmp_path, monkeypatch):
             prompt = render_question(question)[0]
             assert failures[0] in prompt
             if not builds:
+                assert "Authors save and share notes" in prompt and "Pick a draft using the shared notes" in prompt
                 assert failures[1] not in prompt and demos[0] in prompt
             elif len(builds) == 1:
                 assert not execution["session"] and base == walks[0] and base in prompt
@@ -3516,6 +3556,7 @@ def test_fresh_lead_card_correction_survives_loss_and_follows_the_approved_story
     condition = "Only if the reviewer can inspect history."
     quality = "Reopening a shift preserves every signed entry."
     initial = _align3_understanding(questions=[_align3_question(i) for i in range(1, 6)])
+    initial.update(in_scope=["People can read the queue"], uses=["Review staffing using the queue"])
     initial["person"].append(dict(ref="reader", role="Reviewer"))
     initial["map"]["roles"].append(dict(id="reader", label="Reviewer"))
     initial["map"]["tiles"].append(dict(id="read", role="reader", moment="normal", label="Read queue", surface="main"))
@@ -3624,6 +3665,8 @@ def test_fresh_lead_card_correction_survives_loss_and_follows_the_approved_story
             return None
 
         _card_browser(tmp_path, call("state", request=first["request"]), lose_response, """
+  await text("What we build").waitFor();
+  await text("Review staffing using the queue").waitFor();
   await text("How should shift 1 close?").waitFor();
   await text("Reviewer").waitFor();
   await capture("first");
@@ -3774,6 +3817,8 @@ require(process.argv[1])(process.argv[2], async ({page, errors}) => {
       await page.screenshot({path:process.argv[3] + name + width + ".png", fullPage:true, animations:"disabled"});
     }
   }
+  await page.locator("#reading").getByText("What we build", {exact:true}).waitFor();
+  await page.locator("#reading").getByText(/Review staffing using the queue/).waitFor();
   await map.getByText("In 2").waitFor();
   assert.equal(await inspect.filter({hasText:"W1"}).count(), 2);
   await capture("plan");
@@ -3788,6 +3833,8 @@ require(process.argv[1])(process.argv[2], async ({page, errors}) => {
   await growth.getByRole("button", {name:/Align/}).first().click();
   await map.getByText("In 2").waitFor();
   assert.equal(await map.getByText("W1").count(), 0);
+  await growth.getByRole("button", {name:/Understand/}).first().click();
+  await page.locator("#reading").getByText(/Review staffing using the queue/).waitFor();
   await growth.getByRole("button", {name:/Understand/}).nth(1).click();
   await page.getByText(/Audit now included/).first().waitFor();
   await map.getByRole("button", {name:/Read queue/}).waitFor();

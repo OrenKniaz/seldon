@@ -97,7 +97,7 @@ def facts(current, references):
         "Earlier replies": "\n\n".join(_conversation(current, handles, decisions)),
         "Product understanding": ({"ambition": current["ambition"], "priorities": current["settled"],
                                    "quality": current["quality"], "open decisions": current.get("openDecisions", []),
-                                   "walks": mapped, "next tranche": current["inScope"]}
+                                   "walks": mapped, "in_scope": current["inScope"], "uses": current.get("uses", [])}
                                   if "ambition" in current else None),
         "People still missing a walk on a product surface": [
             handles[ref] for ref in current.get("missingWalks", []) if ref in handles
@@ -166,6 +166,8 @@ def offer(store, snapshot, source, answer, references, chosen_size, current):
                        synthesisFrom=current.get("synthesisBy"), synthesisThrough=latest)
     elif "ambition" not in current:
         current.update(ambition="", quality=[], settled=[])
+    current.update(inScope=answer.get("in_scope") or current.get("inScope", []),
+                   uses=answer.get("uses") or current.get("uses", []))
     current["readiness"] = next((r for r in readiness if not r["ready"]), next(iter(readiness), None))
     if effects and effects[0]["effect"] == "uncertain":
         current["readiness"] = {"ready": False, "why": effects[0]["why"]}
@@ -192,7 +194,6 @@ def offer(store, snapshot, source, answer, references, chosen_size, current):
         ))} for row in current.get("ideas", [])]
         current = {**current, "phase": phase, "map": mapped, "missingWalks": missing, "ideas": ideas,
                    "productName": answer["product_name"],
-                   "inScope": answer["in_scope"] or current.get("inScope", []),
                    "build_work": answer["build_work"] or current.get("build_work", []),
                    "size": chosen_size or answer["size"], "sizeReason": answer["size_reason"]}
         if reason := current.pop("reopenReason", ""):

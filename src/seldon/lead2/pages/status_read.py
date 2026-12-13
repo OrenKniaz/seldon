@@ -38,7 +38,7 @@ def _views(store, frames):
             "passage": [list(line) for line in passage(turn)], "ambition": turn["ambition"],
             "focus": [ref for move in turn["moves"] for ref in move["focus"]],
             "issues": issues, "settled": turn["settled"], "changes": turn["changes"],
-            "quality": turn["quality"], "risks": turn["risks"], "scope": turn["inScope"],
+            "quality": turn["quality"], "risks": turn["risks"], "scope": turn["inScope"], "uses": turn["uses"],
         }, store)
     return titled(views, store) if views else views
 

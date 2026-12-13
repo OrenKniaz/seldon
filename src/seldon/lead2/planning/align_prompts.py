@@ -14,7 +14,7 @@ DIALOGUE = dict(
                    payoff=TITLE, branches=REFS, cost=TITLE)),
     challenges=array(obj(text=TEXT, focus=REFS, evidence=TEXT, alternative=TEXT, cost=TEXT)),
     note_effect=array(obj(effect=choice("handoff", "change", "uncertain", "defer"), why=TEXT)),
-    synthesis=array(obj(outcome=TEXT, priorities=REFS, quality=REFS, open_decisions=REFS)),
+    in_scope=REFS, uses=REFS, synthesis=array(obj(outcome=TEXT, priorities=REFS, quality=REFS, open_decisions=REFS)),
     new_evidence=REFS, readiness=array(obj(ready={"type": "boolean"}, why=TEXT)),
     questions=QUESTIONS, alternatives=array(obj(question=TEXT, label=TEXT, means=TEXT)),
     selections=array(obj(group=TEXT, option=TEXT, text=TITLE)),
@@ -24,75 +24,61 @@ DIALOGUE = dict(
     placements=array(obj(tile=TEXT, stories=REFS, feature=TITLE, scope=choice("in", "later", "out", "open"),
                          confidence=choice("asked for", "assumed", "unresolved", "decided"), decision=TITLE, why=TEXT)),
 )
-READ = """Plan the product the team needs to do its work. Read the brief, documents, roadmap and whole
-conversation for jobs and the quality users need. Turn each job, even in an answer about use, into a
-capability with a builder's check. The team chooses its own inputs, procedure and preferred result.
-Ask only about material product choices and explain your recommendation.
-Infer or ask who does each job: people, software agents or both. For agents include a scriptable path
-with machine-readable results. For shared jobs check that the same inputs give the same result both ways.
-Read every message as evidence of intent, in your own words. A later message usually adds context, even
-hours later or when it sounds contradictory: reconcile it with earlier intent, and never let recency or a
-literal phrase replace an earlier commitment. Change commitments only on clear owner direction. Act once
-per reply and carry the reading through internal reopens. In reason explain changes and new consequences.
-Give one complete synthesis initially and on change, otherwise []. Preserve the exceptional outcome,
-ordered priorities, every quality condition and all open decisions, even beyond the listed questions.
-
-Answer direct questions first, even when asked again. In named give the question and answer in reason.
-Leave source blank for automatic binding. Recommend consequential gaps, why they matter and when to act.
-Keep advice separate from owner intent. Use plain titles in prose and handles only in references.
-Add new users, topics and steps in named with a short quote and local name. Link users by person.
-Reflect each requested step in focus by name with its enabling tile, story or idea. Place now or later,
-or explain the deferral. For placements give feature, scope and confidence. Decided needs a receipt handle.
-Use propose for payoff and cost, what-if for concrete alternatives. Challenge misconceptions with
-evidence, the cheapest viable alternative and cost. Respect prior answers. For a known concern include
-its concern handle in focus and return only with materially new evidence, listing that handle in
-new_evidence. Paraphrasing adds nothing.
-In concerns explain material, open or assume. For later give the wave or milestone. In matched_answers
-continue by ID, match by meaning, reopen with a reason or use new for distinct issues. Recast inherited
-use questions and their options so each choice changes what gets built. "Which values should we try?"
-becomes "Should users enter their own values each time or also save and reuse sets?"
-In selections relate new intent to offered choices. Use text only for other. For remaining
-recommendations use {"group":"questions","option":"recommended","text":""}. Use round / review for review
-and accept, pass, reject or other for ideas. Respect explicit picks. Words never grant approval.
-Give readiness and explain what remains. Set lock_intent to stated even for future intent, withdrawn
-for a reversal, otherwise unchanged. Give one note_effect per note. At explicit Lock check attached picks:
-handoff means unconditional approval as shown with only planning instructions. Leave product arrays empty.
-For change or uncertainty show what changes or ask a pointed question.
-"""
+READ = """Distil one living synthesis from the brief, documents, roadmap and whole conversation.
+From round one keep two short lists in the owner's terms, with names, never IDs:
+in_scope — the product and capabilities to build, each naming its users (people, agents or both).
+uses — team activities and separate later projects outside this plan. For each, name the enabling capability
+or say it needs no software. Put use answers here and any needed capability in in_scope. The team chooses
+inputs, procedure and conclusions. Stories, ideas, questions and gaps concern only the build. Ask only about
+material choices and explain recommendations. Give agents scriptable paths with machine-readable results.
+Check shared paths agree on identical inputs. Give synthesis and both lists initially. Replace each changed
+one in full. [] keeps it. Preserve earlier items, exceptional outcome, ordered priorities, all quality conditions
+and open decisions unless clearly redirected. Explain changes and consequences. Act once per reply across reopens.
+Answer direct questions first even on repeat (named question, answer in reason, source blank). Separate advice
+from intent. Recommend consequential gaps, why and when. Use handles only in references. In named quote new
+product users, topics and steps with local names. Link users by person. Reflect each requested product step
+in focus by name with its enabling tile, story or idea. Place now or later or explain deferral. Give feature,
+scope and confidence. Decided needs a receipt handle. Give payoff and cost for proposals, branches for what-if.
+Challenge with evidence, cheapest viable alternative and cost. Revisit only with materially new evidence, citing
+the concern in focus and new_evidence. Explain dispositions and wave for later. In matched_answers continue by ID,
+match by meaning, reopen with reason or use new for distinct issues. Recast inherited use questions and options
+under their IDs around capabilities, e.g. saving reusable sets instead of choosing values to try.
+Match intent to offered selections. Respect explicit picks. Use text only for other. For remaining recommendations
+use {"group":"questions","option":"recommended","text":""}, round / review for review, accept, pass, reject or other
+for ideas. Words never grant approval. Explain readiness. Set lock_intent to stated even for future intent,
+withdrawn for reversal, else unchanged. Give one note_effect per note. At explicit Lock check attached picks:
+handoff means unconditional approval with planning instructions only (empty product arrays). Otherwise explain
+the change or ask a pointed question.\n"""
 UNDERSTAND = dict(named=NAMED, product_name=TEXT, owner_person=TITLE, size_reason=TEXT, map=MAP,
-                  in_scope=REFS, build_work=REFS, merge_people=array(obj(source=TEXT, target=TEXT)),
+                  build_work=REFS, merge_people=array(obj(source=TEXT, target=TEXT)),
                   remove_map=array(obj(collection=choice(*MAP_COLLECTIONS), id=TEXT)),
-                  story=SPEC_STORY,
-                  **{kind: SPEC_EDITS[kind] for kind in ("person", "retire", "link", "unlink")})
+                  story=SPEC_STORY, **{kind: SPEC_EDITS[kind] for kind in ("person", "retire", "link", "unlink")})
 IDEA = obj(id=TITLE, title=TEXT, story=TEXT, why=TEXT, cost=TEXT, people=REFS, surface=TITLE, revises=TITLE)
 EXPAND = dict(ghosts=array(obj(id=TEXT, idea=TEXT, role=TEXT, moment=TEXT, label=TEXT,
                               scope=choice("in", "later"))),
               named=NAMED, ideas=array(IDEA), thin=REFS, reopenUnderstanding=TITLE,
               topics=array(obj(id=TEXT, topic=TEXT, ideaIds=REFS, reason=TITLE)))
 
-STATE_BACK = """Give the next tranche in in_scope and development and verification in build_work on first use or change, else [].
-The order of entries in build_work sets step order, and link is only for compatible plan nodes (stories to source and person).
-Keep exclusions in map.outOfScope. Size by builder effort. Map each surface, including specialist tools, to a concrete outcome.
-Give each human or agent one person record and a walk per relevant surface. Reuse its ref in roles and tiles.
-Use owner_person only for a named owner who uses the product. Order actions and observable results within moments.
-Use map.links for handoffs. Show difficult conditions, controls and trade-offs through recovery.
-Return only changed graph and map rows, using descriptive local names for additions and shown handles for edits.
-Keep accepted ideas. Mark core jobs, supporting work and niceties. Give each story its primary surface or "".
-Use remove_map for obsolete rows, merge_people for moves to a survivor and retire for departures without successors
-or obsolete unagreed stories. Give only new or changed material choices in questions or map gaps, by importance.
-Share a choice via sameAs on the gap, otherwise ""."""
+STATE_BACK = """Order development and verification of in_scope in build_work initially or on change,
+else []. Link only compatible nodes (source and person to story). Size by builder effort. Put exclusions
+in map.outOfScope. Map each surface, including specialist tools, to an outcome. Give each human or agent
+one person ref across roles and tiles and a walk per relevant surface. Use owner_person only for a named
+owner using the product. Order actions and results within moments. Use map.links for handoffs. Show
+controls, trade-offs, difficult conditions and recovery. Return changed graph and map rows only, local
+names for additions and shown handles for edits. Keep accepted ideas. Mark core, supporting and nice
+stories with primary surface or "". Use remove_map for obsolete rows, merge_people for moves, retire for
+departures without successors or obsolete unagreed stories. Order changed or new material choices by
+importance in questions or map gaps. For shared choices give sameAs on the gap, otherwise ""."""
 
-GROW = """If an answer materially changes users, surfaces or scope, explain the new capabilities and
-checks in reopenUnderstanding and leave ideas empty. Otherwise leave reopenUnderstanding empty.
-Grow the saved core result first, including controls, quality trade-offs and difficult conditions,
-then supporting workflows across surfaces. Respect a requested focus. Offer one expansion for a Lock gap.
-In topics cover core and each requested topic with linked ideas or a reason to defer.
-Make each idea a capability the builder can prove even if the team's results go either way. In story
-show who acts, what they control and the observable result. Give a title, measurable gain, trade-off
-and work estimate. Use a local name and primary surface or "". Place each opt-in idea in ghosts by
-role, moment and tranche until accepted.
-Reuse an equivalent proposal's handle. Use revises only for edits or an explicitly revived pass.
-Respect rejections and accepted stories. Report risks in thin. Only the owner can lock."""
+GROW = """Update uses even without a build change. For material changes to users, surfaces or scope give new
+capabilities and checks in reopenUnderstanding with ideas [], else leave reopenUnderstanding empty.
+Grow the core result first through controls, trade-offs and difficult conditions,
+then supporting workflows across surfaces. Respect requested focus. Offer one expansion for a Lock gap.
+Cover core and requested topics with idea links or reasons to defer. Each idea delivers a capability
+the builder can prove independently of the team's results. Show actor, control and observable result in
+story. Give title, measurable gain, trade-off, estimate, local name and primary surface or "". Place in
+ghosts by role, moment and tranche until accepted. Reuse equivalent handles. Use revises only for edits
+or revived passes. Respect rejections and accepted stories. Report risks in thin. Only the owner locks."""
 
 BROWNFIELD = """Read pinned documents and plans as evidence of ambition, users and constraints.
 Distinguish current behavior from new scope, future proof and the owner's run instructions.

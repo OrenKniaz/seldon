@@ -52,7 +52,7 @@ def titled(value, store, revision=None):
             return type(item)(render(child, field) for child in item)
         if isinstance(item, str) and field in {
             "text", "question", "label", "means", "meaning", "why", "reason", "story", "title", "feature",
-            "ambition", "inScope", "outstanding", "agreed", "deferred", "open", "settled", "quality", "risks",
+            "ambition", "inScope", "scope", "uses", "outstanding", "agreed", "deferred", "open", "settled", "quality", "risks",
             "owner", "later", "proposal", "overview", "delta", "summary", "result", "delivery", "payoff", "cost",
             "branches", "alternative", "evidence", "passage", "outcome", "now", "changes",
         }:

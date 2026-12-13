@@ -1,6 +1,7 @@
 """C8/C20/C29: one immutable request and its preceding reply, shared by all A readers."""
 
 from seldon.lead2.store import SpecStore
+from seldon.lead2.common.views import scope_text
 from . import align_expansion, align_questions, dream_map, map_view
 
 
@@ -22,9 +23,9 @@ def attention(current):
 
 def proposal(current, stage):
     if stage == "expand" or stage == "understand" and current.get("revised"):
-        return "\n".join([current["ambition"], *current["inScope"], *current.get("thin", [])])
+        return "\n".join([current["ambition"], scope_text(current), *current.get("thin", [])])
 
-    sections = [f"### Product ambition\n{current['ambition']}"]
+    sections = [f"### Product ambition\n{current['ambition']}", scope_text(current)]
     mapped = current["map"]
     for surface in dream_map.journeys(mapped):
         if surface["label"]:
@@ -33,7 +34,6 @@ def proposal(current, stage):
             steps = "\n".join(f"{i}. {step}" for i, step in enumerate(role["steps"], 1))
             sections.append(f"#### {role['label']}\n" + (steps or "Walk still to define."))
     for heading, rows in (
-        ("Next tranche", current["inScope"]),
         ("Development work", current.get("build_work", [])),
         ("Outside this tranche", [row["label"] for row in current["map"]["outOfScope"]]),
         ("Named by you", [row["quote"] for row in current.get("named", [])]),
@@ -187,7 +187,7 @@ def read(store, request, *, plan=None, revision=None):
                 noteEffect=current.get("noteEffect"), reason=current["reason"], quality=current.get("quality", []),
                 readiness=current.get("readiness"), risks=[*risks, *current.get("deferred", [])],
                 issues=current["issues"], required=current.get("blockers", []),
-                ambition=current["ambition"], inScope=current["inScope"], settled=settled(current),
+                ambition=current["ambition"], inScope=current["inScope"], uses=current.get("uses", []), settled=settled(current),
                 size=dict(value=current["size"], reason=current["sizeReason"], chosen=current.get("sizeChosen", False)),
                 round=current.get("round", 1), agreed=agreed, deferred=[*current.get("deferred", []), *later],
                 open=[*open_items(current).values(), *risks],
