@@ -3,10 +3,10 @@
 from dataclasses import replace
 
 from seldon.shared import inference
-from . import alignment
+from . import alignment, required_proof
 from .planner_check import validate
 from seldon.lead2.common import chat
-from seldon.lead2.common.field_access import merge_access
+from seldon.lead2.common.field_access import access_fields, merge_access
 from .planning_look import prepare_screens, resolve_look
 from .planning_review import _finish_review
 from seldon.shared.states import advance
@@ -75,12 +75,16 @@ def _propose(store, spec, snapshot, answer_ref, answer, size, context, look, ali
         return
     plan_ref = cursor.leadPlan
     previous = store.read(plan_ref) if plan_ref else {}
+    stack_notes = [note for _, _, row in store.records("approval") for note in row.get("stack_direction", ())]
     plan = {
+        "choices": [*alignment.settled(align), *stack_notes],
         "build_order": previous.get("build_order", []),
         "access": merge_access(previous, answer.get("access", [])),
     }
-    if previous.get("required_proof_revision") == updated.revision:
-        plan.update((key, value) for key, value in previous.items() if key.startswith("required_proof"))
+    if reviewing:
+        plan["investigations"] = required_proof.reviewed(answer, references, updated.graph)
+    elif "investigations" in previous:
+        plan["investigations"] = previous["investigations"]
     if "acceptance_base" in previous:
         plan["acceptance_base"] = previous["acceptance_base"]
     if align.get("build_work") or "build_work" in previous:
@@ -93,6 +97,10 @@ def _propose(store, spec, snapshot, answer_ref, answer, size, context, look, ali
                       demo="; ".join(row["demo"] for row in order if row["demo"]))]
     if order:
         plan["build_order"] = order
+    due = {label.strip().lstrip("$") for wave in plan["build_order"]
+           for label in (*wave.get("access", ()), *wave.get("after", ()))}
+    plan["access"] = [dict(row, deferred=False) if key in due else row
+                      for key, row in access_fields(plan).items()]
     plan.update(for_plan(previous, answer, references, updated.graph))
     screens = (prepare_screens(store, answer_ref, answer, align, updated.graph, references)
                if cursor.state == "L2-SPEC" and not cursor.requestedChange else [])

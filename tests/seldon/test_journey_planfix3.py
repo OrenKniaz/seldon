@@ -38,7 +38,7 @@ def _story(ref, text):
 
 @pytest.mark.fast
 def test_fresh_lead_keeps_locked_scope_choices_and_review_through_qualified_b(tmp_path):
-    """Shared journeys use unique option IDs and valid proof targets. Crossed edits, silent scope
+    """Shared journeys use unique option IDs and unchanged proof targets. Crossed edits, silent scope
     loss or reuse of the earlier review would let the owner approve a different product here.
     """
     original, replacement = "Save and restore every version", "Save only the latest version"
@@ -46,10 +46,6 @@ def test_fresh_lead_keeps_locked_scope_choices_and_review_through_qualified_b(tm
     revised = "The recipient can read offline"
 
     def provider(kind, facts):
-        if kind == "LEAD2-REQUIRED-PROOF":
-            targets = {row["result"]: ref for ref, row in facts["Promises"].items()}
-            picks = [targets[revised]] if revised in targets else [targets["Local"], "missing-id"]
-            return dict(required=picks)
         proposal = facts["Current proposal"]
         if kind == "LEAD2-SPEC":
             if "B condition" in facts:
@@ -99,8 +95,9 @@ def test_fresh_lead_keeps_locked_scope_choices_and_review_through_qualified_b(tm
         first = _align3_offer(run)
         assert first["gate"] == "B"
         summary = first["ask"]["proposal"]
-        assert "missing-id" in summary
-        assert "Reopen a version" in summary and "Read a shared version" in summary
+        assert "Local" in summary and "Shared" in summary
+        assert [g["options"][1]["means"] for g in first["ask"]["groups"][:2]] == [
+            "Reopen a version", "Read a shared version"]
         _align3_reply(run, ("round", "approve"), words=condition)
         assert "B" not in spec.pins()
         run.step()
@@ -114,24 +111,23 @@ def test_fresh_lead_keeps_locked_scope_choices_and_review_through_qualified_b(tm
         review = run.store.read(offer["subject"]["review"])
         assert review["kind"] == "REVIEW" and review["answer"]["findings"] == "Offline reading reviewed"
         delta = offer["ask"]["delta"]
-        assert "Local" in delta and "missing-id" in delta and revised in delta
+        assert revised in delta and "Local" not in delta
         assert _align3_reply(run, ("round", "approve")) == "L2-READY"
         receipt = run.store.read(run.store.cursor().B)
         assert receipt["subject"] == offer["subject"]
         assert spec.pins()["B"] == offer["subject"]["lead2_revision"]
         plan = run.store.read(receipt["subject"]["plan"])
         assert [row["outcome"] for row in plan["build_order"]] == ["Save", "Share"]
-        assert [spec.snapshot().graph.nodes[ref]["result"] for ref in plan["required_proof"]] == [revised]
+        assert {spec.snapshot().graph.nodes[ref]["result"] for ref in plan["required_proof"]} == {"Local", revised}
 
 
 @pytest.mark.fast
 def test_fresh_lead_small_owner_can_split_and_see_unmatched_proof(tmp_path):
-    """A single small draft with only unknown targets used to hide both issues at B."""
+    """An unlinked promise still needs proof even if the reviewer gives an unknown exception."""
     def provider(kind, facts):
-        if kind == "LEAD2-REQUIRED-PROOF":
-            return dict(required=["unmatched"])
         if kind == "REVIEW":
-            return dict(reason="Check access", findings="Ready")
+            return dict(reason="Check access", findings="Ready",
+                        investigations=[dict(ref="unmatched", reason="The owner asked for a study.")])
         assert kind == "LEAD2-SPEC"
         if facts.get("Split into waves"):
             return dict(reason="Two milestones", build_order=[
@@ -144,7 +140,8 @@ def test_fresh_lead_small_owner_can_split_and_see_unmatched_proof(tmp_path):
         run.user = None
         run.run()
         first = _align3_offer(run)
-        assert "unmatched" in first["ask"]["proposal"]
+        assert "Version history · Must work" in first["ask"]["proposal"]
+        assert "Promise has no check yet: Version history" in first["ask"]["proposal"]
         split = next(g["id"] for g in first["ask"]["groups"] if any(o["id"] == "split" for o in g["options"]))
         _align3_reply(run, (split, "split"), ("round", "approve"))
         run.user = None

@@ -46,7 +46,9 @@ def overview(graph, plan):
     lines = [f"Estimated total effort · {estimate(stories)}", "First · " + order[0]["outcome"]]
     for ref, (why, start) in plan.get("first", {}).items():
         wave = next((n for n, row in enumerate(order, 1) if ref in row["stories"]), None)
-        if wave and wave > 1:
+        if wave == 1:
+            lines.append(f"Start now · {start}")
+        elif wave:
             title = graph.nodes[ref].get("title") or graph.nodes[ref]["story"]
             lines.append(f"You asked for {title} first · Wave {wave} because {why} Start now · {start}")
     lines.extend(f"Wave {n} · {row['outcome']} · {estimate(row['stories'])}"

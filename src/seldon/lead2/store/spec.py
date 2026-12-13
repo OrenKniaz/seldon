@@ -170,7 +170,8 @@ class SpecStore:
                 from seldon.lead2.planning.align_reply import lock_picks
 
                 revision = lock_picks(self, self._store, request, words, self._store.read(approval))
-            if gate == "A" and (edits := _accepted_defaults(request, self._store.read(approval))):
+            if gate == "A" and (edits := accepted_defaults(
+                    request, self._store.read(approval).get("choices", {}))):
                 revision = self.apply(dict(revision=revision, mode="substantive", edits=edits,
                                            reason="Record defaults accepted at A"), author="owner").revision
             if gate == "B":
@@ -242,6 +243,11 @@ class SpecStore:
         if requested.revision != current.revision:
             raise Conflict(requested.revision, current.revision, Delta(requested.graph, current.graph))
 
+    def scope_revision(self, *, before_review=False):
+        return self._store.db.execute(
+            "SELECT MAX(revision) FROM lead2_spec_decision JOIN lead2_spec ON revision = id "
+            "WHERE gate = 'scope' AND (? = 0 OR author = 'planner')", (before_review,)).fetchone()[0]
+
     def scope_changes(self, delta: Delta) -> set[str]:
         """The exact changes that need separate scope approval."""
         pins = self.pins()
@@ -249,7 +255,7 @@ class SpecStore:
             return set()
         if "B" in pins:
             return promise_changes(delta)
-        locked = self.snapshot(pins["A"]).graph.nodes
+        locked = self.snapshot(self.scope_revision() or pins["A"]).graph.nodes
         return {ref for ref in delta.nodes & locked.keys()
                 if locked[ref]["kind"] in {"story", "promise"}
                 and not _presentation_only(delta.before.nodes.get(ref), delta.after.nodes.get(ref))}
@@ -277,12 +283,12 @@ class SpecStore:
         raise ValueError(f"Use a stored {kind} record, got {ref!r}.")
 
 
-def _accepted_defaults(request, approval):
+def accepted_defaults(request, choices):
     offered, edits = request.get("ask", {}).get("groups", []), []
     for group in [*offered, *request["subject"].get("assumed", [])]:
         if not group["id"].startswith(("q", "gap:")):
             continue
-        picked = approval.get("choices", {}).get(group["id"], {}) if group in offered else {}
+        picked = choices.get(group["id"], {}) if group in offered else {}
         if "alignment" in request["subject"] and group in offered and not (picked or group.get("assumed")):
             continue
         option_id = picked.get("optionId", group["default"])

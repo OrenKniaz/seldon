@@ -65,7 +65,7 @@ class Graph:
                      tuple(link for link in self.links if set(link) <= refs), self.story_keys.copy())
 
 
-def review_issues(graph):
+def review_issues(graph, *, planner=True):
     """Count missing trace relationships separately so review can measure progress."""
     issues = []
     for ref, node in graph.nodes.items():
@@ -76,6 +76,9 @@ def review_issues(graph):
                           for label, kind in missing.items() if kind not in sources)
             if graph.follow(ref) == {ref}:
                 issues.append(f"Story has no promise linked yet: {node['story']}")
+        elif planner and node["kind"] == "design":
+            if not any(graph.nodes[key]["kind"] == "dream" for key in graph.follow(ref, upstream=True)):
+                issues.append(f"Trace this design to a promise or explain deferral: {node['decision']}")
         elif node["kind"] == "promise":
             roots = {graph.nodes[parent]["kind"] for parent in graph.follow(ref, upstream=True)}
             witnesses = {graph.nodes[child]["kind"] for child in graph.follow(ref, PROOF)}

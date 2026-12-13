@@ -8,6 +8,7 @@ from . import alignment, brownfield, release_change, review_options
 from seldon.lead2.common.delivery_plan import demonstrations
 from seldon.lead2.common.priorities import overrides
 from seldon.lead2.store.contracts import normalise_edits
+from seldon.lead2.store.spec import accepted_defaults
 from .planning_edits import _add_words, _finish_plan
 from .planning_look import _approve_look
 from .planning_review import _finish_review
@@ -85,6 +86,8 @@ def _answer(store, spec, user, cursor):
             "scripted": store.read(cursor.kickoff)["setup"].get("scriptedUser", False),
             "effect": effect,
         }
+        if gate == "Stack" and notes:
+            receipt["stack_direction"] = notes
         if split:
             receipt["splitWaves"] = True
         if approve and gate == "B":
@@ -137,16 +140,10 @@ def _answer(store, spec, user, cursor):
             stack = store.read(subject["stack"])["answer"]["stack"]
             _, _, references = planning_facts(spec.snapshot().graph, brownfield.seed(store.read(cursor.kickoff)))
             edits, _ = normalise_edits(spec.snapshot().graph, {"design": stack}, references)
+            edits.extend(accepted_defaults(item, picked))
             if edits:
-                spec.apply(
-                    {
-                        "revision": revision,
-                        "reason": f"Approve the stack ({approval})",
-                        "mode": "substantive",
-                        "edits": edits,
-                    },
-                    author="owner",
-                )
+                spec.apply(dict(revision=revision, reason=f"Approve the stack ({approval})",
+                                mode="substantive", edits=edits), author="owner")
             advance(store, "approve", approval)
         elif approve:
             spec.bind_decision(gate, revision, approval)
@@ -197,10 +194,9 @@ def _reply_notes(gate, ask, reply, choices, picked):
             for option in group["options"]:
                 if not option.get("edits") and selected == option["id"]:
                     notes.append(f"{group['question']} {option['label']} — {option['means']}")
-    else:
-        defaults = {group["id"]: group["default"] for group in ask["groups"]} if gate == "Stack" else {}
-        for choice in choices:
-            group = choice["group"]
-            if group.startswith("q") and not choice["text"] and defaults.get(group) != choice["optionId"]:
-                notes.append(f"{choice['question']} {choice['label']} — {choice['meaning']}")
+    elif gate == "Stack":
+        defaults = {group["id"]: group["default"] for group in ask["groups"]}
+        answers = [c for key, c in picked.items() if key.startswith("q")]
+        if notes or any(defaults[c["group"]] != c["optionId"] for c in answers):
+            notes.extend(f"{c['question']} {c['label']} — {c['meaning']}" for c in answers if not c["text"])
     return notes

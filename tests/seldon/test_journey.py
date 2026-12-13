@@ -144,8 +144,6 @@ def test_fresh_lead_day_two_keeps_prior_behavior_on_the_changed_build(tmp_path, 
                         build_order=[dict(outcome="Show the board", stories=["s1"])])
         if kind == "REVIEW":
             return dict(reason="Count board review", findings="One visible board.")
-        if kind == "LEAD2-REQUIRED-PROOF":
-            return dict(required=list(facts["Promises"]))
         if kind == "LEAD2-W3":
             from shared.w3_fixture import Walker
 
@@ -746,8 +744,6 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer):
 
     def provider(q):
         kind, facts = q["kind"], q["facts"]
-        if kind == "LEAD2-REQUIRED-PROOF":
-            return json.dumps(dict(required=list(facts["Promises"])))
         calls.append(kind)
         pending = [q["schema"]]
         while pending:
@@ -1124,13 +1120,13 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer):
         offered = frontdoor.state(product)["waitingFor"]["ask"]["proposal"]
         assert f"1. {delivery}" in offered and "1. 1." not in offered
         assert "### Demonstrations\nNone selected." in offered
-        assert "Desk tablet — Volunteer lead" in offered
+        assert "Desk tablet — Owed before delivery · Volunteer lead" in offered
         assert "field-venue-printer: Check the label printer at the venue. — Field check after delivery" in offered
-        assert "Requires the venue printer. Local check: Print to a local PDF." in offered
+        assert "the venue printer. Local only: Print to a local PDF." in offered
         if loose_answer:
             assert frontdoor.state(product)["waitingFor"]["ask"]["delta"] == (
                 "The export still needs a pickup queue reference.")
-        assert "field-1: Desk tablet — Volunteer lead" in offered
+        assert "field-1: Desk tablet — Owed before delivery · Volunteer lead" in offered
         defaults = offered.split("### Assumptions")[1].split("###")[0]
         assert "Keep the claim open" in defaults and "Wi-Fi" not in defaults
         if not loose_answer:
@@ -1139,6 +1135,7 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer):
         assert "### Trace gaps" in offered
         assert ("Story has no promise linked yet" if loose_answer else "Promise has no design yet") in offered
         if loose_answer:
+            assert "Use PostgreSQL" in offered and "Use the existing shop server" in offered
             original_graph = spec.snapshot().graph
             original = reply("condition", ("round", "approve", {}), words=qualification)
             assert run.step() == "L2-SPEC" and "B" not in spec.pins()
@@ -1159,7 +1156,7 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer):
             summary = revised["ask"]["proposal"]
             assert "### Changes since the last offer" in summary and qualification in summary
             assert "The CSV omits any correction reason" in summary
-            assert "Desk tablet — Volunteer lead" in summary
+            assert "Desk tablet — Owed before delivery · Volunteer lead" in summary
             assert "field-venue-printer: Check the label printer at the venue." in summary
             assert "Story has no promise linked yet: A volunteer can look for a lost claim" in summary
             updated = spec.snapshot().graph
@@ -1172,7 +1169,7 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer):
         assert groups["delivery-1"]["default"] == "skip"
         assert "1. Check in" not in groups["delivery-1"]["question"]
         assert "Restart the tablet before the second shift scans the receipt" not in b["ask"]["proposal"]
-        assert "### Local proof" in b["ask"]["proposal"] and "Claim restart test" in b["ask"]["proposal"]
+        assert "### Checks" in b["ask"]["proposal"] and "Claim restart test" in b["ask"]["proposal"]
         full = frontdoor.state(product, full_spec=True)
         assert "Restart the tablet before the second shift scans the receipt" in full["spec"]
         assert "Claim storage module" in full["spec"] and "Claim restart test" in full["spec"]
@@ -1323,7 +1320,7 @@ def test_fresh_lead_b23_wave_and_priority_journey(tmp_path):
         elif kind == "REVIEW":
             answer = dict(reason="Review the submission workflows", findings="Ready for your decision.")
         else:
-            return json.dumps(dict(required=list(question["facts"]["Promises"])))
+            raise AssertionError(kind)
         return json.dumps(dict(answer=answer))
 
     product = tmp_path / "submission-desk"
@@ -1356,7 +1353,7 @@ def test_fresh_lead_b23_wave_and_priority_journey(tmp_path):
         assert run.step() == run.step() == "B"
         revised = frontdoor.state(product)["waitingFor"]
         assert revised["request"] != waiting["request"]
-        assert len(revised["ask"]["groups"]) == 2
+        assert len(revised["ask"]["groups"]) == 5
         waiting = revised
 
         shown = owner_card_views.offer(run.store, "fixture", waiting["request"], run.store.read(waiting["request"]))
@@ -1367,11 +1364,12 @@ def test_fresh_lead_b23_wave_and_priority_journey(tmp_path):
         proposal = shown["proposal"]
         assert [line for line in proposal.splitlines() if re.match(r"^[123]\. ", line)] == [
             f"{i}. {title}" for i, title in enumerate(titles, 1)]
-        for demo in demos:
-            assert demo in proposal
+        controls = [g for g in shown["groups"] if g["id"].startswith("delivery-")]
+        assert [g["options"][1]["means"] for g in controls] == demos
         before = {row["id"]: row["priority"] for row in picks}
         changed = next(row["id"] for row in picks if row["story"] == "Submission task 1")
-        reply("approve", dict(groupId="priorities", optionId="change", text=json.dumps({changed: "should"})))
+        reply("approve", dict(groupId="priorities", optionId="change", text=json.dumps({changed: "should"})),
+              *(dict(groupId=g["id"], optionId="show") for g in controls))
         assert run.step() == "L2-READY"
         spec = SpecStore(run.store)
         approved = frontdoor.state(product)["approvedSpec"]
@@ -1455,8 +1453,6 @@ def test_fresh_lead_b23_review_placement_and_resume(tmp_path, monkeypatch):
         elif kind == "REVIEW":
             answer = dict(reason="Add independent review", findings="Add a second reviewer",
                           story=[dict(ref="second", story="Second review")])
-        elif kind == "LEAD2-REQUIRED-PROOF":
-            return json.dumps(dict(required=list(facts["Promises"])))
         elif kind == "LEAD2-PLACEMENT":
             pending = facts["Stories to place"]
             calls.append({item["story"] for item in pending.values()})
@@ -1536,7 +1532,8 @@ def test_fresh_lead_b23_review_placement_and_resume(tmp_path, monkeypatch):
         assert spec.snapshot().graph.nodes[promise] == revised
         assert "The entry disappears" in waiting["ask"]["proposal"]
         assert "The final stage loses the entry" in waiting["ask"]["proposal"]
-        assert [g["id"] for g in waiting["ask"]["groups"]] == ["acceptance", "priorities", "round"]
+        assert [g["id"] for g in waiting["ask"]["groups"]] == [
+            "acceptance", "delivery-1", "delivery-2", "delivery-3", "delivery-4", "priorities", "round"]
         assert "Missing assignment" in waiting["ask"]["proposal"]
         order = frontdoor.state(product, full_spec=True)["buildOrder"]
         assert [row["outcome"] for row in order[:4]] == titles
@@ -1545,7 +1542,7 @@ def test_fresh_lead_b23_review_placement_and_resume(tmp_path, monkeypatch):
             assert order[i]["stories"] == [ids[titles[i]]]
         assert set(order[1]["stories"]) == {ids["Second review"], ids["Check"]}
         assert len(order) == 4
-        assert [row["demo"] for row in order] == titles
+        assert all(not row.get("demo") for row in order)
         reply("approve")
         assert run.step() == "B" and run.store.cursor().B is None
         ref = run.store.cursor().decision
@@ -1553,7 +1550,7 @@ def test_fresh_lead_b23_review_placement_and_resume(tmp_path, monkeypatch):
             dict(groupId="acceptance", optionId="keep"), dict(groupId="round", optionId="approve")])
         assert run.step() == "L2-READY"
         assert spec.snapshot().graph.nodes[ids["Publish"]]["priority"] == "should"
-        assert len(run.store.read(run.store.cursor().B)["demonstrations"]) == 4
+        assert run.store.read(run.store.cursor().B)["demonstrations"] == []
         assert calls == [{"Second review"}]
     finally:
         run.close()
@@ -1621,8 +1618,6 @@ def test_spec_correction_addresses_journey(tmp_path, monkeypatch, unknown):
                 answer = dict(reason="Plan the rotation", retire=["s2"],
                               story=[story(ref, behavior) for ref, behavior in draft_stories.items()],
                               build_order=[delivery(list(draft_stories))])
-            elif kind == "LEAD2-REQUIRED-PROOF":
-                return json.dumps(dict(required=list(question["facts"]["Promises"]))), "independent-checker"
             else:
                 assert kind == "REVIEW"
                 answer = dict(reason="Review the rotation", findings="The agreed stories remain in the plan.")
@@ -1784,8 +1779,7 @@ def test_fresh_lead_understanding_and_expansion_journey(tmp_path):
         elif kind == "REVIEW":
             answer = dict(reason="Review the planned outcomes", findings="The two stories are traced.")
         else:
-            assert kind == "LEAD2-REQUIRED-PROOF"
-            return json.dumps(dict(required=list(facts["Promises"])))
+            raise AssertionError(kind)
         return json.dumps(dict(answer=answer))
 
     def reply(run, *selections):
@@ -2143,8 +2137,7 @@ def test_fresh_lead_big_plan_radiant_journey(tmp_path, caplog):
         elif kind == "REVIEW":
             answer = dict(reason="Check the planned workflows.", findings="The print path has a check.")
         else:
-            assert kind == "LEAD2-REQUIRED-PROOF"
-            return json.dumps(dict(required=list(question["facts"]["Promises"])))
+            raise AssertionError(kind)
         return json.dumps(dict(answer=answer))
 
     def reply(run, option, *choices):
@@ -2384,8 +2377,6 @@ def test_fresh_lead_owner_direction_retries_typed_corrections(tmp_path):
                     answer["link"].append(dict(source="brief", targets=["missing-story"]))
             elif kind == "LEAD2-SPEC":
                 answer = dict(reason="Deliver the screen", build_order=[dict(outcome=new_story, stories=["s1"])])
-            elif kind == "LEAD2-REQUIRED-PROOF":
-                return json.dumps(dict(required=list(facts["Promises"]))), "inventory-checker"
             else:
                 assert kind == "REVIEW"
                 answer = dict(reason="Review the inventory flow", findings="The inventory screen is the plan.")
@@ -3100,8 +3091,6 @@ def test_fresh_lead_first_demo_and_cumulative_repair(tmp_path, monkeypatch):
                                      for i, name in enumerate(["Saving", "Sharing"])])
         if kind == "REVIEW":
             return dict(reason="Check both deliveries", findings="Ready.")
-        if kind == "LEAD2-REQUIRED-PROOF":
-            return dict(required=list(facts["Promises"]))
         if kind == "WORK":
             folder = Path(execution["cwd"])
             base = gitwork.git(folder, "rev-parse", "HEAD")
@@ -3163,8 +3152,8 @@ def test_fresh_lead_first_demo_and_cumulative_repair(tmp_path, monkeypatch):
     def owner(item):
         if item["gate"] in ("A", "Stack", "B"):
             return dict(request=item["request"], replyId=item["request"], selections=[
-                dict(groupId=g["id"], optionId=g["default"]) for g in item["ask"]["groups"]
-                if item["gate"] != "A" or g["id"] == "round"])
+                dict(groupId=g["id"], optionId="show" if g["id"].startswith("delivery-") else g["default"])
+                for g in item["ask"]["groups"] if item["gate"] != "A" or g["id"] == "round"])
         reply = frontdoor.read_answer(side / "answer.json")
         if reply and reply["request"] == item["request"]:
             return reply
@@ -3190,6 +3179,7 @@ def test_fresh_lead_first_demo_and_cumulative_repair(tmp_path, monkeypatch):
         for text in (card["proposal"], offer["ask"]["proposal"]):
             assert recipe in text and "Sharing" in text and "passed" in text
         assert state["build"]["features"]["Sharing"] == "planned"
+        assert not state["pendingRequests"]
         first, = page["proof"]["checks"].values()
         assert b"hello" in walk_page.check(run.store, first["receipt"] + "/")[1]
         assert len(walks) == len(builds) == 1

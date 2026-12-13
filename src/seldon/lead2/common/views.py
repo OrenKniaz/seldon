@@ -2,7 +2,7 @@
 
 from seldon.shared.store import encode
 from seldon.lead2.store.contracts import NODE_BODIES
-from .delivery_plan import delivery_name, demonstrations
+from .delivery_plan import ACCEPTANCE, delivery_name, demonstrations
 from seldon.lead2.store.evidence import promise_status
 from .field_access import access_fields
 from seldon.lead2.store.graph import Delta, review_issues
@@ -57,12 +57,14 @@ def changed_promises(prior, current, *, detailed=False):
             field = "story"
         elif (new or old)["kind"] == "promise":
             field = "result"
+        elif (new or old)["kind"] in {"check", "walk"}:
+            field = None
         else:
             continue
         verb = "Added" if old is None else "Removed" if new is None else "Updated"
-        yield f"- {verb} · " + (_details(new or old) if detailed else (new or old)[field])
+        yield f"- {verb} · " + (_details(new or old) if detailed or not field else (new or old)[field])
         if old and new:
-            if detailed:
+            if detailed or not field:
                 yield f"  - Previously {_details(old)}"
             elif field == "result" and new["not_met_if"] != old["not_met_if"]:
                 yield f"  - Not met if {new['not_met_if']}"
@@ -84,18 +86,9 @@ def b_changes(before, after, prior, current):
     changes.extend(f"- Updated choice · {node['decision']}" for ref, node in after.graph.nodes.items()
                    if node.get("owner_choice") is True and node != before.graph.nodes.get(ref))
     labels = {"build_order": "Build order", "build_work": "Development work",
-              "access": "Access needs", "link_observables": "Role observations"}
+              "access": "Access needs", "investigations": "Investigation terms"}
     changes.extend(f"- {label} updated." for field, label in labels.items()
-                   if prior.get(field, []) != current.get(field, []))
-    for plan, other, graph, action, issue in (
-        (prior, current, before.graph, "No longer required", "Previously unmatched"),
-        (current, prior, after.graph, "Now required", "Unmatched"),
-    ):
-        for ref in sorted(set(plan.get("required_proof", ())) - set(other.get("required_proof", ()))):
-            changes.append(f"- Evidence · {action} · {graph.nodes[ref]['result']}")
-        unmatched = set(plan.get("required_proof_unresolved", ()))
-        for ref in sorted(unmatched.difference(other.get("required_proof_unresolved", ()))):
-            changes.append(f"- Evidence · {issue} target · {ref}")
+                   if prior.get(field) != current.get(field))
     return "\n".join(changes) or "No changes to promises, build order, access or evidence."
 
 
@@ -105,60 +98,48 @@ def b_summary(graph, plan, groups, picked, *, changes=""):
     promises = []
     for story, _, children in (*_stories(graph), ("Promises without a story", [], results.keys())):
         if refs := children & results.keys():
-            headings = sorted(results.pop(ref)["result"] for ref in refs)
-            promises += ["", f"#### {story.split('. ', 1)[0]}", *(f"- {line}" for line in headings)]
+            promises += ["", f"#### {story}"]
+            for ref in sorted(refs):
+                node = results.pop(ref)
+                reason = plan.get("investigations", {}).get(ref)
+                rule = f"Investigation · a negative finding is allowed · {reason}" if reason else "Must work"
+                promises.append(f"- **{node['action']}** → {node['result']} · {rule}. "
+                                f"Fail if {node['not_met_if']}")
     selected = set(demonstrations(plan, groups, picked))
     demos = [f"- Delivery {i} · {item.get('demo') or delivery_name(item)}"
              for i, item in enumerate(order, 1) if f"delivery-{i}" in selected]
-    defaults = [f"- {node['decision']} — {node['words']}" for node in graph.nodes.values()
-                if node.get("owner_choice") is False]
-    gaps = review_issues(graph)
-    access = []
+    choices = list(plan.get("choices", []))
+    defaults, access = [], []
+    for node in graph.nodes.values():
+        if "owner_choice" in node:
+            (choices if node["owner_choice"] else defaults).append(f"{node['decision']} — {node['words']}")
     for ref, row in access_fields(plan).items():
-        text = f"- {ref}: {row['need']} — "
-        if row.get("deferred"):
-            text += "Field check after delivery"
-            if row["supplier"]:
-                text += f". Requires {row['supplier']}"
-        else:
-            text += row["supplier"].strip() or "Can't test here"
-        if stand_in := row.get("stand_in"):
-            text += f". Local check: {stand_in}"
-        access.append(text)
-    observations = []
-    surfaces = {"state": "API or state", "screen": "Role's screen", "owner": "Owner field check",
-                "not_applicable": "Does not apply"}
-    for key, row in plan.get("link_observables", {}).items():
-        if label := observation_label(graph, key):
-            procedure = f" {row['procedure']}" if row["procedure"] else ""
-            observations.append(f"- {label} · {surfaces[row['surface']]} — {row['observable']}{procedure}")
-    required = [graph.nodes[ref]["result"] for ref in plan.get("required_proof", ()) if ref in graph.nodes]
-    evidence = [f"- {line}" for line in required]
-    for ref in plan.get("required_proof_unresolved", ()):
-        evidence.append(f"- Unmatched proof target · {ref} — not covered. Ask for a correction.")
-    return "\n".join(["### Promises", *promises,
-                      "", "### Evidence required before recommending acceptance",
-                      *(evidence or ["None selected."]),
-                      *(["", "### Build order issues", *(f"- {issue}" for issue in plan["delivery_issues"])]
-                        if plan.get("delivery_issues") else []),
-                      "", "### Build order",
-                      *(f"{i}. {delivery_name(item)}" for i, item in enumerate(order, 1)),
+        when = "Field check after delivery" if row.get("deferred") else "Owed before delivery"
+        supplier = row["supplier"].strip() or "Supplier undecided"
+        local = row.get("stand_in") or "No local substitute"
+        access.append(f"- {ref}: {row['need']} — {when} · {supplier}. Local only: {local}")
+    gaps = review_issues(graph, planner=False)
+    issues = [f"- {issue}" for issue in plan.get("delivery_issues", [])]
+    checks = [f"- {_details(n)}" for n in graph.nodes.values() if n["kind"] == "check"]
+    stages = []
+    for i, row in enumerate(order, 1):
+        stages.append(f"{i}. {delivery_name(row)}")
+        needs = [graph.nodes[ref]["story"] for ref in row.get("after", ()) if ref in graph.story_keys
+                 and ref in graph.nodes]
+        needs.extend(row.get("access", ()))
+        if needs:
+            stages.append("   Needs · " + ", ".join(needs))
+    return "\n".join([changes, "### Promises", ACCEPTANCE, *promises,
+                      *(["", "### Build order issues", *issues] if issues else []),
+                      "", "### Build order", *stages,
                       *(["", "### Development work", *(f"- {row}" for row in plan["build_work"])]
                         if plan.get("build_work") else []),
                       "", "### Demonstrations", *(demos or ["None selected."]),
-                      "", "### Local proof", *(f"- {_details(n)}" for n in graph.nodes.values() if n["kind"] == "check"),
-                      *(["", "### What each role will check", *observations] if observations else []),
+                      "", "### Checks", *(checks or ["None planned."]),
                       "", "### Access needs", *(access or ["None identified."]),
+                      *(["", "### Your choices", *(f"- {line}" for line in choices)] if choices else []),
                       "", "### Assumptions", *(defaults or ["None."]),
-                      *(["", "### Changes since the last offer", changes] if changes else []),
-                      *(["", "### Trace gaps", *(f"- {gap}" for gap in gaps)] if gaps else [])])
-
-
-def observation_label(graph, key):
-    promise, scenario, role = key.split("/")
-    if {promise, scenario, role} <= graph.nodes.keys():
-        person, flow = graph.nodes[role], graph.nodes[scenario]
-        return f"{person.get('name') or person['role']} · {flow.get('title') or flow['scenario']}"
+                      *(["", "### Trace gaps", *(f"- {gap}" for gap in gaps)] if gaps else [])]).strip()
 
 
 def render_prompt(spec: SpecStore, *, revision: int | None = None, node: str | None = None,

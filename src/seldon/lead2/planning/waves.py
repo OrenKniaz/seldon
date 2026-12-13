@@ -76,7 +76,9 @@ def delivery_plan(store, provider, plan, graph):
             sources.setdefault(key, i)
     sorter = TopologicalSorter()
     for i, row in enumerate(waves):
-        sorter.add(i, *(sources[key] for key in row.pop("after", ()) if key in sources and sources[key] != i))
+        after = row.get("after", ())
+        row["access"].extend(key for key in after if key in fields and key not in row["access"])
+        sorter.add(i, *(sources[key] for key in after if key in sources and sources[key] != i))
     try:
         order = list(sorter.static_order())
     except CycleError:
@@ -88,7 +90,4 @@ def delivery_plan(store, provider, plan, graph):
             result[0]["stories"].extend(remaining)
         else:
             result.append(dict(outcome="Remaining stories", stories=remaining))
-    if len(result) > 1:
-        for row in result:
-            row.setdefault("demo", row["outcome"])
     return {**plan, "build_order": result, "delivery_issues": issues or plan.get("delivery_issues", [])}

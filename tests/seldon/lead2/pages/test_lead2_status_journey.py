@@ -313,7 +313,7 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
         walk = row["walks"][0]
         assert walk["text"] == "Swap leads while the door is busy\n\nLose Wi-Fi just before the swap"
         assert row["status"] == "planned"
-        reply()
+        reply(extra=[{"groupId": "delivery-1", "optionId": "show"}])
         run.step()
         approved, build = read_status()["frames"][-2:]
         assert approved["activity"] == "Plan approved at B" and approved["stage"] == 5

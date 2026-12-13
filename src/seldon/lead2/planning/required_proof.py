@@ -1,38 +1,14 @@
-"""C8/C15: the owner approves which promises need evidence at B."""
+"""C8/C15: every promised outcome needs evidence, including an agreed investigation."""
 
-from seldon.lead2.build import build_brief
 from seldon.lead2.store import SpecStore
 from seldon.lead2.store.graph import Delta
-from seldon.shared import inference
-from seldon.shared.schema import REFS, array, choice, obj
-
-KIND = "LEAD2-REQUIRED-PROOF"
 
 
-def add_to_plan(store, provider, snapshot, plan):
-    if plan.get("required_proof_revision") == snapshot.revision:
-        return plan
-    promises = {ref: row for ref, row in snapshot.graph.nodes.items() if row["kind"] == "promise"}
-    unresolved = []
-
-    def bind(body, schema):
-        picks = body.get("required") if isinstance(body, dict) else None
-        if not isinstance(picks, list) or not all(isinstance(ref, str) for ref in picks):
-            return body
-        refs = dict.fromkeys(ref.strip().lstrip("$") for ref in picks)
-        unresolved[:] = [ref or "(empty)" for ref in refs if ref not in promises]
-        return {**body, "required": [ref for ref in promises if ref in refs]}
-
-    question = build_brief.question(
-        KIND, obj(required=array(choice(*promises)) if promises else REFS),
-        "Select the promise IDs that need behavioral evidence before recommending acceptance. "
-        "Use the owner's actual stakes and the accepted design. Include material promises even if "
-        "proving them will need field access. Return only IDs from the supplied promises.",
-        **{"Owner's words": store.read(store.cursor().kickoff)["words"], "Promises": promises},
-    )
-    source, answer = inference.call(store, provider, question, normalise=bind)
-    return {**plan, "required_proof_revision": snapshot.revision, "required_proof_source": source,
-            "required_proof": answer["required"], "required_proof_unresolved": unresolved}
+def reviewed(answer, references, graph):
+    """Negative findings are possible only for investigations. All promises still need proof."""
+    reasons = {references.get(row["ref"].strip().lstrip("$"), row["ref"]): row["reason"]
+               for row in answer["investigations"] if row["reason"].strip()}
+    return {ref: why for ref, why in reasons.items() if graph.nodes.get(ref, {}).get("kind") == "promise"}
 
 
 def for_revision(store, snapshot, plan):

@@ -8,16 +8,19 @@ from seldon.shared.states import LEAD2_READY, LEAD2_WALK
 from .field_access import access_fields
 
 
+ACCEPTANCE = ("The builder delivers each result, its checks and a fresh-copy guide. "
+              "Independent review checks all deliveries so far. A missing result fails even if recorded. "
+              "Only a named investigation can end with a negative finding.")
+
+
 def delivery_name(delivery):
     outcome = " ".join(delivery["outcome"].split())
     return re.sub(r"^\d+[.)]\s+", "", outcome)
 
 
 def demonstrations(plan, groups, picked):
-    defaults = {g["id"]: g["default"] for g in groups if g["id"].startswith("delivery-")}
-    refs = (f"delivery-{i}" for i in range(1, len(plan["build_order"]) + 1))
-    return [ref for ref in refs
-            if picked.get(ref, {}).get("optionId", defaults.get(ref, "show")) == "show"]
+    return [g["id"] for g in groups if g["id"].startswith("delivery-")
+            and picked.get(g["id"], {}).get("optionId") == "show"]
 
 
 def _deliveries(store, approval):
@@ -39,8 +42,17 @@ def mission(store, revision):
     destination = next((ref for ref in list(order)[start:] if ref in selected), next(reversed(order)))
     end = list(order).index(destination) + 1
     waves = plan["build_order"]
+    # Open verification only for the assigned waves. A future request would qualify today's evidence.
+    from seldon.lead2.build.environment import ask_access
+
+    due = {key for row in waves[start:end] for key in row.get("access", ())}
+    for key, row in access_fields(plan).items():
+        if key in due and not row.get("deferred"):
+            ask_access(store, revision, key, row["need"], row.get("stand_in", ""))
     demo = waves[end - 1].get("demo") or order[destination]
-    return dict(approval=cursor.B, revision=revision, plan=approval["subject"]["plan"],
+    return dict(acceptance=ACCEPTANCE, investigations=plan.get("investigations", {}),
+                choices=plan.get("choices", []), approval=cursor.B, revision=revision,
+                plan=approval["subject"]["plan"],
                 base=cursor.candidate, previous=cursor.checkin, destination=destination,
                 through=end, final=end == len(order), build=waves[start:end],
                 preserve=[ref for row in waves[:start] for ref in row["stories"]],
@@ -57,6 +69,7 @@ def scope(snapshot, plan, job):
     if not job["final"]:
         stories = {ref for row in waves for ref in row["stories"] if ref in graph.nodes}
         refs = {key for ref in stories for key in graph.follow(ref)}
+        refs.update(ref for ref, node in graph.nodes.items() if node.get("owner_choice"))
         refs.update(b for a, b in graph.links if a in stories and graph.nodes[b]["kind"] == "walk")
         # A shared walk must not bring a future sibling story into this assignment.
         refs.update(a for a, b in graph.links if b in refs and graph.nodes[a]["kind"] == "person")

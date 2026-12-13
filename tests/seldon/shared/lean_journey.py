@@ -84,9 +84,6 @@ def lean_journey(tmp_path, monkeypatch, case):
                 answer = plan(facts)
             elif kind == "REVIEW":
                 answer = dict(reason="Review the two features.", findings="Two features are covered.")
-            elif kind == "LEAD2-REQUIRED-PROOF":
-                required[:] = [ref for ref, row in facts["Promises"].items() if row["result"] == "Current count"]
-                answer = dict(required=list(facts["Promises"]) if case == "one-read" else required)
             elif kind == "LEAD2-W3":
                 from shared.w3_fixture import Walker
 
@@ -134,6 +131,7 @@ def lean_journey(tmp_path, monkeypatch, case):
                 count_id = next((key for key, label in references.items() if label == "Current count"), required[0]
                                  if required else None)
                 if turn == 1:
+                    required.append(count_id)
                     assert "Read Current count" in prompt
                     assert "Read Export readiness" in prompt
                     assert "Test these yourself before you return done" in prompt
@@ -260,7 +258,7 @@ def lean_journey(tmp_path, monkeypatch, case):
             return
         if legacy:
             assert end.candidate == candidate and len(walks) == len(builds) == 1
-            (check,) = notes["requiredPromises"].values()
+            check = notes["requiredPromises"][required[0]]
             assert check["status"] == "unexercised" and check["receipt"] is None
             assert "Q observed a stale display." in offer["ask"]["proposal"]
             assert not any(item["fixable"] for item in notes["items"] if item["section"] == "history")
@@ -279,7 +277,7 @@ def lean_journey(tmp_path, monkeypatch, case):
             other, = [row for ref, row in notes["requiredPromises"].items() if ref != required[0]]
             assert other["status"] == "unexercised"
             return
-        (check,) = notes["requiredPromises"].values()
+        check = notes["requiredPromises"][required[0]]
         if environment_case:
             assert not notes["recommendAccept"]
             assert len(builds) == 2 and not owner_questions

@@ -15,9 +15,7 @@ SECTIONS = {"working": "Existing behavior and evidence", "in_progress": "Work in
 
 
 def seed(kickoff):
-    if base := kickoff.get("existingBase"):
-        return f"Existing project sources at Git commit {base}."
-    return kickoff["words"]
+    return kickoff["words"] or f"Existing project sources at Git commit {kickoff['existingBase']}."
 
 
 def latest(store):
@@ -79,6 +77,9 @@ def alignment(record):
 
 def attach_sources(store, record, question):
     """Show originals at intake. Later turns can read the same blobs without a shell."""
+    if question["kind"] == "REVIEW" and not question["facts"]["Owner's words"].strip():
+        question["facts"]["Source of brief"] = (
+            "The brief identifies the project only. Cite the specific document or link the owner's reply.")
     cursor = store.cursor()
     root = Path(cursor.scratch) / "planning-sources"
     documents = {}

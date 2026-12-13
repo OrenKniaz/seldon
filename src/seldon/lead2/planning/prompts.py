@@ -20,7 +20,7 @@ SCREENS = array(obj(id=TEXT, stories=REFS, html=TITLE))
 PICK = obj(id={"type": "string"}, reason={"type": "string"})
 DELIVERY = array(obj(outcome=TEXT, stories=REFS, after=REFS, access=REFS, demo=TITLE))
 WAVES = """Name build stages at meaningful handoffs and changes in real access (equipment, services, people).
-For each stage, give its outcome, the story refs delivered, any access IDs it needs, and one observable demo.
+For each stage, give its outcome, the story refs delivered, access IDs it needs and a useful demo or "".
 In after, give prerequisite story refs or access IDs from earlier stages. An access setup stage can deliver
 no stories directly. Use [] for no stories, prerequisites or access.
 Honor the owner's milestones at every size. Use one delivery when there is no meaningful boundary."""
@@ -29,7 +29,7 @@ STACK = obj(stack=SPEC_EDITS["design"], questions=QUESTIONS)
 LINKS = "\n".join(f"{kind} → {', '.join(sorted(b for a, b in LINEAGE | CONTEXT if a == kind))}"
                   for kind in sorted({a for a, _ in LINEAGE | CONTEXT}))
 REVIEW = obj(**RETURN_FIELDS, findings=TEXT, unresolved_issue=TITLE, finding_id=TITLE, same_as_previous=YES_NO,
-             verified=REFS,
+             verified=REFS, investigations=array(obj(ref=TEXT, reason=TEXT)),
              questions=array(obj(id=TEXT, recommended_id=TEXT, alternative_id=TEXT, **QUESTION_FIELDS)),
              **OPTION_FIELDS)
 TASK = {
@@ -43,8 +43,8 @@ For core use nice_why "" and nice false. Keep the reason for the chosen priority
 For a visual product, draw one key screen for every confirmed Product surface ID (main if no map).
 Choose what each screen shows from its placed stories. Return screens with the surface id, the story refs
 it serves, and a populated HTML fragment. Use representative records, controls, charts or other views the
-stories need, with realistic actions and relevant waiting, error or recovery states. Keep the key work readable
-on a 390px phone, including dates, times and controls where relevant. Use static HTML and CSS.
+stories need, with realistic actions and relevant waiting, error or recovery states.
+Fit the agreed surfaces and usage conditions. Use static HTML and CSS.
 Return shared screen_css once and two or three contrasting mockups. Each mockup's css is only CSS custom
 property declarations used by screen_css for colour, typography, spacing and other aspects of the direction.
 The same screens and content appear in every look. In means, describe the visual direction and any estimated
@@ -52,9 +52,12 @@ extra work. For a product without a screen, leave screens and mockups empty.
 Redraw affected screens and revise directions after an owner's revision. When asked to choose,
 return a shown id and why in pick, leaving screens and mockups empty.
 Only the owner's reply approves a look.""",
-    "REVIEW": """Fix behavior and proof gaps. Agree executable local checks before Build, with fixtures and results.
-Keep agreed field checks out of local proof and build blockers. If a finding concerns an existing field
-check, use its field ID. For a new blocking finding, use a stable short finding_id, reusing shown IDs.
+    "REVIEW": """Trace each commitment from the owner's words and choices to a working result,
+its delivery, dependencies, design and a check that would fail without it. Try the counterexample.
+Amend weak tests directly. Show any changed obligation or gap and the cheapest earlier slice for choice.
+Only for an agreed investigation, give its promise ref in investigations and cite the owner's agreement
+in reason. A negative finding can finish that inquiry. Evidence of the inquiry itself is still due.
+Use the existing field ID for an access issue. Reuse the finding_id or give a new blocker a short ID.
 Answer same_as_previous yes (true) if it is the same unresolved condition as the previous finding, even
 if the wording or proposed fix differs. Give unresolved_issue and finding_id "" when no blocker remains.
 For a repeated finding, offer a concrete material owner choice if the owner's input would resolve it.
@@ -76,21 +79,15 @@ narrowing one, keep it in the plan and ask a specific review question with keep 
 change only to its option. General plan approval is not a choice to remove a particular behavior.
 Retire once and leave old links alone. To copy a shown promise's proof links to a declared replacement,
 use replaces: {{"source":"v1","targets":["new-save"]}}. Otherwise use []."""
-PROMISE_GUIDE = """Give each promise an action, result and failure condition. Link it to design and observable
-checks executable with disposable data. Cover every role, process restart and switching accounts for pending actions.
-For every multi-user story, plan simultaneous actions on the same data and verify other open sessions see changes
-without Refresh. Name deliberate exceptions as release-note limits. Fit 44px targets and results at 390 × 844.
-For each unavailable external dependency (hosting, domain/HTTPS, third-party accounts, off-machine
-backup, devices, venues), give access with a stable field ID (e.g. field-hosted-sign-in), exact real-world
-check in need, prerequisite or setup in supplier, and the closest executable local stand_in.
-Actual machine reboot, VM setup and host network isolation belong to the owner field check.
-Use normal process restart and simulated interruption for the corresponding local stand-in. Reuse its ID
-in later edits. Mark deferred for B approval unless the owner explicitly elects setup now. Keep local
-promises, failure conditions, build order and walkthrough scoped to the local stand-in. E.g. test four
-real local logins and recovery with disposable data. Put managed authentication, public HTTPS and the
-off-machine restore in their field checks with the actual setup required. Do not count a local check as
-hosted proof. For setup now, surface any missing prerequisite as a concrete owner choice before B.
-Report changed access rows only, or [] to keep them."""
+PROMISE_GUIDE = """Carry each choice into delivery or make the deferral explicit. Link the actual brief or
+reply to its story and each design to the promises it serves. The builder owns implementation, checks
+and a fresh-copy guide. Plan an independent cumulative walk across the interfaces and roles involved.
+Separate investigation from success. Give each promise the action, observable result and not_met_if.
+A missing or different result fails even when documented. Write a check that exposes the difference.
+For real access give a stable ID, the observation owed in need, who supplies it in supplier and exactly
+what stand_in proves locally. Link prerequisites in build_order.access. Defer only follow-up observations
+outside the offered result. Return only changed access rows."""
+
 
 def question(kind, words, current, *, nodes, references, qualification=None, owner_cards=False,
              align_phase="understand", **facts):
