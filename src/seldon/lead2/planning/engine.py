@@ -13,7 +13,7 @@ from seldon.shared.schema import obj
 from seldon.shared.states import TERMINAL
 from seldon.lead2.common import chat
 from seldon.lead2.common import repeated_work as loop
-from . import align_expansion, align_prompts, alignment, brownfield, correction, planning_review, prompts, release_change
+from . import align_expansion, align_prompts, alignment, brownfield, correction, planning_review, prompts, release_change, revisions
 from seldon.lead2.store.graph import review_issues
 from .planning_answers import _answer
 from .planning_edits import _add_words, _propose
@@ -100,6 +100,10 @@ def _plan(store, spec, provider, cursor):
         facts["Vision quality bar"] = align.get("quality")
         facts["Vision limits still to address"] = align.get("thin")
         facts["Owner-settled choices"] = alignment.settled(align)
+        if kind == "LEAD2-STACK":
+            if prior := revisions.previous_stack(store):
+                facts["Previous stack"] = store.read(prior)["answer"]["stack"]
+            facts["Earlier caveats"] = [r["text"] for r in align.get("challenges", [])]
         facts["Product surfaces"] = align.get("map", {}).get("surfaces")
     if cursor.leadPlan and kind != "LEAD2-ALIGN":
         plan = store.read(cursor.leadPlan)

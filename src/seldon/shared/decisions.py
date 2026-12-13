@@ -21,7 +21,7 @@ def offered(ask):
                               for key, title in ask.get("corrections", {}).items())]
 
 
-def picked_options(groups, selections):
+def picked_options(groups, selections, *, gate):
     if not selections:
         raise ValueError("Expected at least one selected option; got an empty reply.")
     options = {g["id"]: {o["id"]: o for o in g["options"]} for g in groups}
@@ -29,7 +29,7 @@ def picked_options(groups, selections):
     for selection in selections:
         group, choice, text = (selection.get(k, "") for k in ("groupId", "optionId", "text"))
         known = group in options and (choice == "other" or choice in options[group])
-        note = known and options[group].get(choice, {}).get("note")
+        note = gate in {"A", "Stack"} or known and options[group].get(choice, {}).get("note")
         valid = (isinstance(text, str) and bool(text.strip()) if choice == "other"
                  else known and (text == "" or note and isinstance(text, str) and bool(text.strip())))
         if group not in options or group in picked or not valid:

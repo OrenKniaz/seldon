@@ -8,7 +8,7 @@ from pathlib import Path
 
 from seldon.shared.answers import Mismatch
 from seldon.shared.questions import decode
-from . import align_expansion, align_questions, dream_map, review_options
+from . import align_expansion, dream_map, review_options
 from seldon.lead2.store.contracts import normalise_edits, typed_reply
 from seldon.lead2.store.graph import Graph, edited
 from seldon.shared.schema import validation_errors
@@ -137,10 +137,6 @@ def check(draft, question):
         return ["Use the question.json from the planner call that asked for this draft."]
     answer = reply["answer"]
     issues = validate(answer, snapshot)[-1]
-    gap_ids = {align_questions.question_id(row["id"]) for row in answer.get("questions", []) if row.get("id")}
-    aliases = align_questions.duplicate_gaps(answer.get("map", {}).get("gaps", []), gap_ids)
-    issues.extend(f"gap:{gap} repeats {key}. Ask it once. Keep sameAs only when the map needs the context."
-                  for gap, key in aliases.items())
     align = snapshot.get("align", {})
     if answer.get("topics") and not (answer["reopenUnderstanding"].strip()
                                      and (align.get("newChoices") or align.get("newDirection"))):

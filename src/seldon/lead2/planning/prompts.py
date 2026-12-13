@@ -26,7 +26,7 @@ In after, give prerequisite story refs or access IDs from earlier stages. An acc
 no stories directly. Use [] for no stories, prerequisites or access.
 Honor the owner's milestones at every size. Use one delivery when there is no meaningful boundary."""
 ACCESS = array(obj(id=TITLE, need=TEXT, supplier=TITLE, stand_in=TITLE, deferred=YES_NO))
-STACK = obj(stack=SPEC_EDITS["design"], questions=QUESTIONS)
+STACK = obj(stack=SPEC_EDITS["design"], questions=QUESTIONS, revisions=align_prompts.REVISIONS)
 LINKS = "\n".join(f"{kind} → {', '.join(sorted(b for a, b in LINEAGE | CONTEXT if a == kind))}"
                   for kind in sorted({a for a, _ in LINEAGE | CONTEXT}))
 REVIEW = obj(**RETURN_FIELDS, findings=TEXT, unresolved_issue=TITLE, finding_id=TITLE, same_as_previous=YES_NO,
@@ -34,8 +34,9 @@ REVIEW = obj(**RETURN_FIELDS, findings=TEXT, unresolved_issue=TITLE, finding_id=
              questions=array(obj(id=TEXT, recommended_id=TEXT, alternative_id=TEXT, **QUESTION_FIELDS)),
              **OPTION_FIELDS)
 TASK = {
-    "LEAD2-STACK": """For medium and larger dreams, recommend a stack with one plain reason per choice.
-Offer alternatives only when the answer changes the build. Incorporate the latest reply.""",
+    "LEAD2-STACK": align_prompts.CONTINUITY + """Recommend a stack with one plain reason per choice.
+Keep each previous stack decision and its unique ref unless redirected. Use short local refs, not citations.
+Incorporate the latest reply. Offer alternatives only when the answer changes the build.""",
     "LEAD2-SPEC": """Cover the agreed build in the fewest stories. Keep connected jobs and recovery together.
 Use Development work for constraints and sequence. Team activities outside the plan are context only.
 Give a core_job why then boolean for each story. Saving bakery orders is core; icons are nice, search is should.

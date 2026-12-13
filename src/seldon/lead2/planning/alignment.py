@@ -9,7 +9,7 @@ from seldon.shared import rule_hits
 from seldon.shared.answers import Mismatch
 from seldon.shared.states import advance
 
-from . import align_expansion, align_questions, align_reply, align_turn, dream_map, map_view
+from . import align_expansion, align_questions, align_reply, align_turn, dream_map, map_view, revisions
 from .align_turn import settled as settled
 
 RECORD = "lead2_alignment"
@@ -76,6 +76,7 @@ def facts(current, references):
     handles = {ref: handle for handle, ref in references.items()}
     mapped = current.get("map", {})
     if mapped:
+        active = {g["issueId"] for g in current.get("issues", [])}
         mapped = {
             "roles": [{**r, "id": handles.get(r["id"], r["id"])} for r in mapped["roles"]],
             "surfaces": mapped["surfaces"],
@@ -87,7 +88,8 @@ def facts(current, references):
             "idea placements": [{**{k: g[k] for k in ("id", "idea", "moment", "label")},
                                  "role": handles.get(g["role"]), "scope": g.get("scope")}
                                 for g in current.get("ghosts", [])],
-            "gaps": {g["id"]: g["label"] for g in mapped["gaps"] if not g.get("sameAs")},
+            "gaps": {g["id"]: g["label"] for g in mapped["gaps"]
+                     if not g.get("sameAs") and g.get("issueId") in active},
             "links": [r["id"] for r in mapped["links"]],
             "outOfScope": {r["id"]: r["label"] for r in mapped["outOfScope"]},
         }
@@ -106,7 +108,7 @@ def facts(current, references):
                                     for i, r in enumerate(current.get("challenges", []), 1)},
         "Questions for later": {g["id"]: [g["question"], g["why"]]
                                 for g in current.get("laterQuestions", [])},
-        "Recorded product answers": {key: align_questions.display(row)
+        "Recorded product answers": {key: align_questions.receipt(row)
                                      for key, (_, row) in decisions.items()},
         "Newly answered product choices": [key for key, (receipt, _) in decisions.items()
                                            if receipt in current.get("newChoices", [])],
@@ -158,6 +160,16 @@ def offer(store, snapshot, source, answer, references, chosen_size, current):
     if current.get("newDirection") and not (pending or current.get("reopenReason")):
         snapshot = align_reply.interpret(store, current, snapshot, answer)
     current["noteEffect"] = effects[0] if effects else None
+    rows, questions, links = revisions.present(answer, current, source)
+    current.setdefault("revisions", []).extend(rows)
+    dialogue = {**answer, "questions": [*questions, *answer["questions"]],
+                "matched_answers": [*answer["matched_answers"], *links]}
+    if questions and current.get("previous"):
+        # A proposed reversal is a question against the last offer, never a replacement draft.
+        current.update(revision=snapshot.revision, moves=[], newChoices=[], newDirection=[])
+        align_questions.reconcile(current, {**dialogue, "map": {}, "remove_map": []}, current["map"], source)
+        advance(store, "aligned", source)
+        return _request(store, current, phase, summary)
     latest = current.get("trigger", "brief")
     if answer["synthesis"] and current.get("synthesisThrough") != latest:
         intent = answer["synthesis"][0]
@@ -195,7 +207,8 @@ def offer(store, snapshot, source, answer, references, chosen_size, current):
         current = {**current, "phase": phase, "map": mapped, "missingWalks": missing, "ideas": ideas,
                    "productName": answer["product_name"],
                    "build_work": answer["build_work"] or current.get("build_work", []),
-                   "size": chosen_size or answer["size"], "sizeReason": answer["size_reason"]}
+                   "size": chosen_size or answer["size"], "sizeReason": answer["size_reason"],
+                   "impossibleSizes": answer["impossible_sizes"]}
         if reason := current.pop("reopenReason", ""):
             summary = f"{reason}\n\n{summary}"
         else:
@@ -205,7 +218,7 @@ def offer(store, snapshot, source, answer, references, chosen_size, current):
         if missing and "coverageRetry" not in answer:
             raise Mismatch("topics", "\n".join(align_expansion.feedback(missing)))
         phase = "lock" if current.pop("returnToLock", False) else "expand"
-    changes = align_questions.reconcile(current, answer, current["map"], source)
+    changes = align_questions.reconcile(current, dialogue, current["map"], source)
     idea_ids = align_expansion.known_ideas(current)
     current["moves"] = align_turn.passage(current, answer, idea_ids, references, prior_ids)
     map_view.bind(current, answer, references, snapshot.graph.nodes, idea_ids, source)
@@ -246,6 +259,13 @@ def _request(store, current, stage, summary, changes=()):
     groups = [g for g in issues if stage != "reopen" and not (stage == "lock" and g.get("assumed"))]
     nodes = SpecStore(store, readonly=True).snapshot(current["revision"]).graph.nodes
     details = {"corrections": map_view.corrections(current, nodes)}
+    rows = current.pop("revisions", [])
+    if not rows and current.get("previous"):
+        prior = store.read(store.read(current["previous"])["subject"]["alignment"])
+        rows = revisions.comparison("Scope", prior["inScope"], current["inScope"], summary)
+    if rows:
+        details["changes"] = {revisions.HEADING: rows}
+        current.setdefault("changes", []).extend(r["title"] for r in rows)
     if stage == "understand":
         # Legacy SVG resolves sameAs directly. Never let an old alias address a reused local handle.
         active = {g["issueId"]: g["id"] for g in issues}
@@ -258,7 +278,8 @@ def _request(store, current, stage, summary, changes=()):
     elif stage == "understand":
         if not current.get("sizeChosen"):
             size = current["size"]
-            others = ((key, key.capitalize(), why) for key, why in SIZES.items() if key != size)
+            others = ((key, key.capitalize(), why) for key, why in SIZES.items()
+                      if key != size and key not in current.get("impossibleSizes", []))
             groups.append(chat.group(chat.SIZE, "Estimated size · Change",
                                      chat.options((size, size.capitalize(), current["sizeReason"]), *others)))
         options = (("confirm", "Confirm and expand", "Carry optional unanswered items forward for review."),
@@ -338,17 +359,19 @@ def reply(store, spec, cursor, item, envelope, words, picked):
     action = picked.get(chat.ROUND, {}).get("optionId")
     corrections = {key: row["text"] for key, row in picked.items() if key in item["ask"].get("corrections", {})}
     current["corrections"] = corrections
-    notes = [envelope.get("words"), picked.get(chat.ROUND, {}).get("text"), *corrections.values()]
     choices = {key: row for key, row in picked.items() if key.startswith(("q", "gap:"))}
+    notes = [envelope.get("words"), *corrections.values(), picked.get(chat.ROUND, {}).get("text")]
+    notes.extend(row["text"] for key, row in picked.items()
+                 if key.startswith("idea:") and row["optionId"] != "other")
     size = picked.get(chat.SIZE, {}).get("optionId", subject["size"])
+    notes.append(picked.get(chat.SIZE, {}).get("text"))
     if size == "other":
-        notes.append(picked[chat.SIZE]["text"])
         size = subject["size"]
     elif chat.SIZE in picked:
         current["sizeChosen"] = True
     notes = list(dict.fromkeys(filter(None, notes)))
-    receipts = [align_questions.display(row) + ("" if row["text"] else f" — {row['meaning']}")
-                for row in choices.values()]
+    directions = [*notes, *(align_questions.receipt(row) for row in choices.values())]
+    notes.extend(row["text"] for row in choices.values() if row["optionId"] != "other" and row["text"])
     ideas = current.get("ideas", [])
     editing = any(picked.get(row["id"], {}).get("optionId") == "other" for row in ideas)
     explicit = stage == "lock" and action in {chat.APPROVE, APPROVE_NOTE} and not editing
@@ -360,7 +383,7 @@ def reply(store, spec, cursor, item, envelope, words, picked):
                                           "effect": "approve" if explicit and not notes else "direct"})
         receipt = dict(request=ref, subject=subject, words=raw, userWords=raw, size=size,
                        scripted=store.read(cursor.kickoff)["setup"].get("scriptedUser", False),
-                       choices=choices, changes=[*notes, *receipts])
+                       choices=choices, changes=directions)
         store.cursor(replace(cursor, decision=None, failure=""))
         current.update(previous=ref, trigger=raw, size=size, moves=[], changes=[], noteEffect=None,
                        revised=True, replySource=None)
@@ -373,7 +396,7 @@ def reply(store, spec, cursor, item, envelope, words, picked):
             store.record(RECORD, current)
             return advance(store, "revise", raw)
         approval = store.record("approval", {**receipt, "effect": "direct"})
-        align_reply.apply(spec, current, picked, words, revision, [*notes, *receipts])
+        align_reply.apply(spec, current, picked, words, revision, directions)
         current.update(newDirection=list(dict.fromkeys([*current.get("newDirection", []), *notes])))
         required = [g for g in current["issues"] if g["id"] in current.get("blockers", [])]
         confirm = action in {"confirm", CONFIRM_NOTE}

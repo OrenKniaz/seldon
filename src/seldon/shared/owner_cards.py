@@ -86,7 +86,7 @@ def bound(store, item):
 def normalise(store, item, payload):
     ask, gate = item["ask"], item["gate"]
     selections = payload["selections"]
-    picked = decisions.picked_options(decisions.offered(ask), selections)
+    picked = decisions.picked_options(decisions.offered(ask), selections, gate=gate)
     if gate == "B":
         overrides(ask, picked)
     words = payload.get("words")

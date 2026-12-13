@@ -296,7 +296,7 @@ def read_reply(store, user, ref, item):
         if words is not None and (not isinstance(words, str) or not words.strip()):
             raise ValueError("Use the person's nonempty words.")
         if reply.get("selections"):
-            picked = decisions.picked_options(groups.values(), reply["selections"])
+            picked = decisions.picked_options(groups.values(), reply["selections"], gate=item["gate"])
             if item["gate"] == "B":
                 overrides(ask, picked)
         elif words:

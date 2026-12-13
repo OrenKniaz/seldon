@@ -8,7 +8,17 @@ QUESTIONS = array(obj(id=TITLE, question=TEXT, recommended=TEXT, recommended_mea
                       alternative=TEXT, alternative_means=TEXT))
 NAMED = array(obj(id=TEXT, kind=choice("user", "topic", "step", "question"),
                   quote=TEXT, person=TITLE, reason=TITLE, source=TITLE))
+REVISIONS = array(obj(before=TEXT, after=TEXT, why=TEXT, needs_choice={"type": "boolean"}))
+CONTINUITY = """Later answers add to earlier ones unless the owner explicitly redirects. Compare with the
+previous offer. In revisions list every changed commitment, scope or design, including removals and deferrals.
+Give the short before (use its recorded decision ID when available), after and concrete reason. Skip rewordings.
+To change an owner commitment without their direction, set needs_choice true and keep the original in the plan.
+The card will ask for you. Keep that turn to the decision, with no parallel edits or duplicate questions.
+Use [] when nothing changed.
+Give a caveat once, then refer back briefly. Lead with the lightest design that meets the owner's words.
+Offer heavier measures only as options with their cost. Keep the reason to what's new.\n"""
 DIALOGUE = dict(
+    revisions=REVISIONS,
     lock_intent=choice("stated", "withdrawn", "unchanged"),
     turn=array(obj(kind=choice("reflect", "propose", "what-if"), text=TEXT, focus=REFS,
                    payoff=TITLE, branches=REFS, cost=TITLE)),
@@ -24,7 +34,7 @@ DIALOGUE = dict(
     placements=array(obj(tile=TEXT, stories=REFS, feature=TITLE, scope=choice("in", "later", "out", "open"),
                          confidence=choice("asked for", "assumed", "unresolved", "decided"), decision=TITLE, why=TEXT)),
 )
-READ = """Distil one living synthesis from the brief, documents, roadmap and whole conversation.
+READ = CONTINUITY + """Distil one living synthesis from the brief, documents, roadmap and whole conversation.
 From round one keep two short lists in the owner's terms, with names, never IDs:
 in_scope — the product and capabilities to build, each naming its users (people, agents or both).
 uses — team activities and separate later projects outside this plan. For each, name the enabling capability
@@ -40,10 +50,13 @@ product users, topics and steps with local names. Link users by person. Reflect 
 in focus by name with its enabling tile, story or idea. Place now or later or explain deferral. Give feature,
 scope and confidence. Decided needs a receipt handle. Give payoff and cost for proposals, branches for what-if.
 Challenge with evidence, cheapest viable alternative and cost. Revisit only with materially new evidence, citing
-the concern in focus and new_evidence. Explain dispositions and wave for later. In matched_answers continue by ID,
-match by meaning, reopen with reason or use new for distinct issues. Recast inherited use questions and options
+the concern in focus and new_evidence. Explain dispositions and wave for later.
+Recorded product answers are settled, including notes. Remove resolved open decisions. Never ask them again
+under a new name or as a map gap. In matched_answers use IDs only: question is the local question ID or gap:id,
+decision is d... for match by meaning or reopen with new evidence, i... for continue, "" for new.
+Recast inherited use questions and options
 under their IDs around capabilities, e.g. saving reusable sets instead of choosing values to try.
-Match intent to offered selections. Respect explicit picks. Use text only for other. For remaining recommendations
+Use selections only for the previous offer. Respect explicit picks and their notes. For remaining recommendations
 use {"group":"questions","option":"recommended","text":""}, round / review for review, accept, pass, reject or other
 for ideas. Words never grant approval. Explain readiness. Set lock_intent to stated even for future intent,
 withdrawn for reversal, else unchanged. Give one note_effect per note. At explicit Lock check attached picks:
@@ -60,7 +73,8 @@ EXPAND = dict(ghosts=array(obj(id=TEXT, idea=TEXT, role=TEXT, moment=TEXT, label
               topics=array(obj(id=TEXT, topic=TEXT, ideaIds=REFS, reason=TITLE)))
 
 STATE_BACK = """Order development and verification of in_scope in build_work initially or on change,
-else []. Link only compatible nodes (source and person to story). Size by builder effort. Put exclusions
+else []. Link only compatible nodes (source and person to story). Size by builder effort. In impossible_sizes
+list estimates clearly ruled out by the work, leaving plausible alternatives. Put exclusions
 in map.outOfScope. Map each surface, including specialist tools, to an outcome. Give each human or agent
 one person ref across roles and tiles and a walk per relevant surface. Use owner_person only for a named
 owner using the product. Order actions and results within moments. Use map.links for handoffs. Show
@@ -68,7 +82,8 @@ controls, trade-offs, difficult conditions and recovery. Return changed graph an
 names for additions and shown handles for edits. Keep accepted ideas. Mark core, supporting and nice
 stories with primary surface or "". Use remove_map for obsolete rows, merge_people for moves, retire for
 departures without successors or obsolete unagreed stories. Order changed or new material choices by
-importance in questions or map gaps. For shared choices give sameAs on the gap, otherwise ""."""
+importance. Ask each decision once. For a question on the map set gap.sameAs to its question ID and options
+to []. Only independent gaps have their own options and empty sameAs."""
 
 GROW = """Update uses even without a build change. For material changes to users, surfaces or scope give new
 capabilities and checks in reopenUnderstanding with ideas [], else leave reopenUnderstanding empty.
@@ -88,5 +103,6 @@ Cite the paths checked. Separate missing proof from blockers and reuse the cheap
 
 def framing(phase, sizes):
     if phase == "understand":
-        return {**DIALOGUE, **UNDERSTAND, "size": choice(*sizes)}, READ + STATE_BACK
+        return {**DIALOGUE, **UNDERSTAND, "size": choice(*sizes),
+                "impossible_sizes": array(choice(*sizes))}, READ + STATE_BACK
     return {**DIALOGUE, **EXPAND}, READ + GROW

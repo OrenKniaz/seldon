@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import time
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -664,6 +665,14 @@ else:
     initial = cli("start", "Share a small local roster.", "--folder", str(project))
     assert initial["statusPage"].endswith("/read-only/")
     assert initial["waitingFor"]["gate"] == model_settings.GATE
+    # A free-form effort used to surface the JSON parser error before the owner could choose.
+    from seldon.shared.decisions import Waiting
+    with closing(Run.reopen(project, None, lambda item: dict(
+            request=item["request"], replyId="effort", words="Use standard effort."))) as pending:
+        with pytest.raises(Waiting):
+            model_settings.accept(pending.store, pending.user)
+        assert "medium" in frontdoor.state(project)["reason"]
+        assert not pending.store.records("provider_setup")
     picked = {"provider": "codex", "model": "gpt-6.1-sol", "effort": "medium"}
     copilot = {"provider": "copilot", "model": "gpt-6.1-terra", "effort": "medium"}
     cli("models", str(project), "--set", json.dumps(dict(planner=picked, builder=copilot, checker=copilot)))
@@ -839,8 +848,11 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer):
             revising = calls.count(kind) == 2
             if revising:
                 assert "Use PostgreSQL" in facts["Earlier replies"]
+                assert "Keep claims in a local database" in str(facts["Previous stack"])
             choice = "Use PostgreSQL for claims" if revising else "Keep claims in a local database"
             answer = dict(reason="Keep claims available offline",
+                          revisions=[dict(before="Local database", after="PostgreSQL",
+                                          why="Use the shop server", needs_choice=False)] if revising else [],
                           stack=[dict(ref="database", decision=choice,
                                       reason="Reopen claims without internet", words=dream)],
                           questions=[dict(question="Which database should we use?", recommended="SQLite",
@@ -1119,6 +1131,7 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer):
             assert run.step() == "L2-STACK" and run.step() == "L2-STACK"
             stack = reply("stack", ("round", "approve", {}))
             assert stack["gate"] == "Stack" and "Reopen claims without internet" in stack["ask"]["proposal"]
+            assert "PostgreSQL" in str(stack["ask"]["changes"])
             assert run.step() == "L2-SPEC"
         assert run.step() == "L2-SPEC"
         mockup = reply("visual", ("mockup", "choose", {}))
@@ -3438,6 +3451,72 @@ def test_fresh_lead_alignment_history_after_partial_reply(tmp_path):
         assert spec.pins()["A"] == lock["subject"]["lead2_revision"]
     finally:
         run.close()
+
+
+@pytest.mark.fast
+def test_fresh_lead_qualified_pick_and_proposed_reversal(tmp_path):
+    """Prior journeys used separate notes. A note on a listed pick failed before the planner saw it."""
+    from seldon.shared import owner_cards, owner_card_views
+
+    note = "Keep the signed original."
+    question = _align3_question(1)
+    initial = _align3_understanding(questions=[question], impossible_sizes=["micro"],
+                                    in_scope=["Leads save handoffs"])
+    initial["map"]["gaps"] = [dict(id="q1", role="lead", moment="normal", label="Handoff record",
+                                   sameAs="", options=[])]
+
+    def planner(call):
+        facts = call["facts"]
+        if expanding(call):
+            return json.dumps(expansion())
+        if call["kind"] == "LEAD2-STACK":
+            archive = dict(question="Where do records live?", recommended="Local files",
+                           recommended_means="Available offline", alternative="Hosted", alternative_means="Shared")
+            return json.dumps(dict(reason="Keep a local copy", questions=[] if "Previous stack" in facts else [archive],
+                                   stack=[dict(ref="store", decision="Files", reason="Offline", words="Save handoffs")]))
+        if "Product understanding" not in facts:
+            return json.dumps(initial)
+        [(handle, saved)] = facts["Recorded product answers"].items()
+        assert "Save" in saved and "Keep a record." in saved and note in saved
+        assert not facts["Product understanding"]["walks"]["gaps"]
+        return json.dumps(dict(reason="Review storage", product_name="Shift queue", size="small",
+                               size_reason="One desk", map=dict(initial["map"], gaps=[], roles=[], tiles=[]),
+                               in_scope=["Leads print handoffs"],
+                               questions=[dict(question, id="renamed")],
+                               matched_answers=[dict(question="renamed", decision=handle, action="match",
+                                                     why="Same handoff")],
+                               revisions=[dict(before=handle, after="Print instead", why="The network is down",
+                                               needs_choice=True)]))
+
+    with closing(Run(tmp_path / "desk", tmp_path / "workers", "Save handoffs.", {}, planner, None)) as run:
+        assert run.step() == "A"
+        request = run.store.cursor().decision
+        picks = [dict(groupId="q1", optionId="o1", text=note)]
+        _, submitted = owner_cards.submit(run.store, request, None, "save", picks, None, ValueError)
+        assert submitted
+        groups = {g["id"]: g for g in _align3_offer(run)["ask"]["groups"]}
+        assert set(groups) == {"q1", "size", "round"}
+        assert "micro" not in {o["id"] for o in groups["size"]["options"]}
+        run.user = lambda item: owner_cards.deliver(run.store, item)
+        assert run.step() == "ALIGN"
+        assert run.step() == "A"
+        card = owner_card_views.offer(run.store, "desk", run.store.cursor().decision, _align3_offer(run))
+        [choice] = [g for g in card["groups"] if g["id"] not in {"size", "round"}]
+        assert [o["label"] for o in choice["options"]][1:] == ["Print instead", "Other"]
+        assert "Save" in choice["options"][0]["label"]
+        for text in ("Save", "Print instead", "The network is down"):
+            assert text in str(card["changes"]) and text in str(card["passage"])
+        assert any(note in line for line in card["turn"]["settled"])
+        assert card["turn"]["inScope"] == ["Leads save handoffs"]
+        assert _align3_reply(run, (choice["id"], "o1"), ("size", "medium"), ("round", "confirm")) == "ALIGN"
+        assert run.step() == "A"
+        assert _align3_reply(run, ("round", "review")) == "A"
+        assert _align3_reply(run, ("round", "approve")) == "L2-STACK"
+        assert run.step() == "L2-STACK"
+        assert _align3_reply(run, ("q1", "o1", "Use the shared archive"), ("round", "approve")) == "L2-STACK"
+        assert run.step() == "L2-STACK"
+        replies = run.store.records("question")[-1][2]["facts"]["Earlier replies"]
+        assert "Local files" in replies and "Use the shared archive" in replies
 
 
 def _card_browser(tmp_path, initial, dispatch, steps):

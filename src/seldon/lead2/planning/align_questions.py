@@ -26,8 +26,18 @@ def decisions(current):
             if key not in obsolete}
 
 
+def picked_label(row):
+    if row.get("optionId") == "other":
+        return row["text"]
+    return " · ".join(filter(None, [row["label"], row["text"]]))
+
+
 def display(row):
-    return f"{row['question']} · {row['text'] or row['label']}"
+    return f"{row['question']} · {picked_label(row)}"
+
+
+def receipt(row):
+    return display(row) + (f" — {row['meaning']}" if row.get("meaning") and row.get("optionId") != "other" else "")
 
 
 def open_groups(current):
@@ -66,6 +76,7 @@ def reconcile(current, answer, mapped, source):
         if gap["id"] in fresh:
             gap["sameAs"] = aliases.get(gap["id"], "")
     incoming.extend(g for g in dream_map.groups(mapped) if g["id"][4:] in fresh)
+    incoming = {g["id"]: g for g in incoming}.values()
     for gap, key in aliases.items():
         if link := links.get("gap:" + gap):
             links.setdefault(key, link)
@@ -77,6 +88,8 @@ def reconcile(current, answer, mapped, source):
         key = group["id"]
         link = links.get(key, {})
         action, target = link.get("action"), link.get("decision", "").strip().lstrip("$")
+        if action == "continue" and target in prior:
+            action = "match"
         if key in answered and (action in {"continue", "answer"} or not action and key.startswith("gap:")):
             bound[key] = answered[key]
             continue
@@ -122,7 +135,7 @@ def reconcile(current, answer, mapped, source):
             group.update(later=row["disposition"] == "later",
                          material=row["disposition"] == "material", why=row["why"],
                          assumed=row["disposition"] == "assume" and bool(group["options"]))
-        elif row["disposition"] == "material":
+        elif key not in bound and row["disposition"] == "material":
             unbound.append(row["question"] + " · " + row["why"])
     if unbound:
         current["readiness"] = {"ready": False, "why": "\n".join(unbound)}
@@ -139,9 +152,9 @@ def duplicate_gaps(gaps, question_ids):
     """Resolve only planner-declared aliases. Unknown IDs leave the gap answerable."""
     aliases = {}
     for gap in gaps:
-        if key := question_id(gap.get("sameAs", "")):
-            if key in question_ids:
-                aliases[gap["id"]] = key
-            else:
-                LOG.warning("Dropped unknown question ID %r from gap %r", key, gap["id"])
+        key = question_id(gap.get("sameAs", "") or gap["id"])
+        if key in question_ids:
+            aliases[gap["id"]] = key
+        elif gap.get("sameAs"):
+            LOG.warning("Dropped unknown question ID %r from gap %r", key, gap["id"])
     return aliases

@@ -3,7 +3,7 @@
 from dataclasses import replace
 
 from seldon.shared import inference
-from . import alignment, required_proof
+from . import alignment, required_proof, revisions
 from .planner_check import validate
 from seldon.lead2.common import chat
 from seldon.lead2.common.field_access import access_fields, merge_access
@@ -29,12 +29,22 @@ def _add_words(spec, revision, words, reason):
 def _propose(store, spec, snapshot, answer_ref, answer, size, context, look, align):
     cursor = store.cursor()
     if cursor.state == "L2-STACK":
-        proposal = "\n".join(f"- {row['decision']} — {row['reason']}" for row in answer["stack"])
-        if changes := store.read(cursor.A).get("changes", []):
+        rows, choices, _ = revisions.present(answer, align, answer_ref)
+        prior = revisions.previous_stack(store)
+        stack_ref = prior if prior and choices else answer_ref
+        stack = store.read(stack_ref)["answer"]["stack"]
+        if prior and not rows:
+            rows = revisions.comparison("Stack", [r["decision"] for r in store.read(prior)["answer"]["stack"]],
+                                        [r["decision"] for r in stack], answer["reason"])
+        proposal = "\n".join(f"- {row['decision']} — {row['reason']}" for row in stack)
+        if not prior and (changes := store.read(cursor.A).get("changes", [])):
             proposal = "\n".join(
                 ["Vision approved with these answers.", *(f"- {line}" for line in changes), "", proposal]
             )
-        groups = [*chat.product_groups(answer["questions"]), chat.gate_group("Stack")]
+        groups = [*chat.product_groups([*answer["questions"], *choices]), chat.gate_group("Stack")]
+        for group in groups:
+            for option in group["options"]:
+                option["note"] = True
         chat.request(
             store,
             "Stack",
@@ -42,7 +52,8 @@ def _propose(store, spec, snapshot, answer_ref, answer, size, context, look, ali
             groups,
             proposal=proposal or answer["reason"],
             summary=answer["reason"],
-            stack=answer_ref,
+            details={"changes": {revisions.HEADING: rows} if rows else {}},
+            stack=stack_ref,
         )
         return
     reviewing = cursor.state == "L2-REVIEW" and not cursor.requestedChange
@@ -64,6 +75,8 @@ def _propose(store, spec, snapshot, answer_ref, answer, size, context, look, ali
         proposed = spec.snapshot(result.revision)
         return proposed.graph, result.names
 
+    if cursor.state == "ALIGN" and align.get("previous") and any(r["needs_choice"] for r in answer["revisions"]):
+        return alignment.offer(store, snapshot, answer_ref, answer, context["references"], size, align)
     references, groups, order, errors = validate(answer, context, apply)
     updated = proposed
     if cursor.state == "ALIGN":

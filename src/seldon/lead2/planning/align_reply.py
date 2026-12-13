@@ -20,14 +20,14 @@ def interpret(store, current, snapshot, answer):
 
     def bind(key, option, text=""):
         key = aliases.get(key, key) if key not in offered else key
-        if key in explicit:
+        if key in explicit or key not in offered:
             return
-        group = offered.get(key)
-        if key == chat.ROUND and option == "review" and group and any(
-                o["id"] == option for o in group["options"]):
-            current["returnToLock"] = True
+        group = offered[key]
+        if key == chat.ROUND:
+            if option == "review" and any(o["id"] == option for o in group["options"]):
+                current["returnToLock"] = True
             return
-        if (not group or key not in issues and not key.startswith("idea:")
+        if (key not in issues and not key.startswith("idea:")
                 or not (option == "other" and text.strip()
                         or any(o["id"] == option for o in group["options"]))):
             unclear.add(key)
@@ -52,7 +52,7 @@ def interpret(store, current, snapshot, answer):
             continue
         key = align_questions.key_for(row["question"])
         target = row["decision"].strip().lstrip("$")
-        if key in picked or key in explicit:
+        if key in picked or key in explicit or key not in offered:
             continue
         if target and aliases.get(target) != key:
             unclear.add(key)

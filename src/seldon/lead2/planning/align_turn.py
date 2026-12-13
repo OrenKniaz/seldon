@@ -2,7 +2,7 @@
 
 from seldon.lead2.store import SpecStore
 from seldon.lead2.common.views import scope_text
-from . import align_expansion, align_questions, dream_map, map_view
+from . import align_expansion, align_questions, dream_map, map_view, revisions
 
 
 def settled(current):
@@ -181,10 +181,14 @@ def read(store, request, *, plan=None, revision=None):
     decisions = [{**row, "id": key, "status": "superseded" if key in superseded else "answered"}
                  for key, row in current.get("choices", {}).items()]
     risks = [*current.get("thin", []), *current.get("unresolved", [])]
+    reason = current["reason"]
+    if rows := ask.get("changes", {}).get(revisions.HEADING):
+        lines = [r["title"] + (f", because {r['summary']}" if r["summary"] != reason else "") for r in rows]
+        reason = "\n".join([revisions.HEADING + ":", *lines, reason])
     turn = dict(request=request, alignment=subject["alignment"], revision=displayed, stage=subject["alignStage"],
                 previous=current.get("previous"), owner=owner, locked=locked, moves=current.get("moves", []),
                 pin=pin if locked else None, changes=current.get("changes", []), decisions=decisions,
-                noteEffect=current.get("noteEffect"), reason=current["reason"], quality=current.get("quality", []),
+                noteEffect=current.get("noteEffect"), reason=reason, quality=current.get("quality", []),
                 readiness=current.get("readiness"), risks=[*risks, *current.get("deferred", [])],
                 issues=current["issues"], required=current.get("blockers", []),
                 ambition=current["ambition"], inScope=current["inScope"], uses=current.get("uses", []), settled=settled(current),

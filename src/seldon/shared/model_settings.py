@@ -151,7 +151,13 @@ def accept(store, user):
             store.record("user_words", {**reply, "words": words, "origin": item["origin"]})
             store.cursor(replace(cursor, decision=None, failure=""))
     except (TypeError, ValueError) as error:
+        message = str(error)
+        if isinstance(error, json.JSONDecodeError):
+            levels = dict.fromkeys(level for provider in setup["catalog"].values() if provider["signedIn"]
+                                   for efforts in provider["models"].values() for level in efforts)
+            message = "Which effort should each role use? Choose from the levels shown for its model"
+            message += f" ({', '.join(levels)})." if levels else "."
         with store.transaction():
             store.record("user_words", {**reply, "words": words, "origin": item["origin"], "rejected": True})
-            store.cursor(replace(cursor, failure=str(error)))
+            store.cursor(replace(cursor, failure=message))
         raise Waiting() from error

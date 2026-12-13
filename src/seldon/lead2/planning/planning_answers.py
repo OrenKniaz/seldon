@@ -4,7 +4,7 @@ from dataclasses import replace
 
 from seldon.shared import decisions, desktop
 from seldon.lead2.common import chat
-from . import alignment, brownfield, release_change, review_options
+from . import alignment, align_questions, brownfield, release_change, review_options
 from seldon.lead2.common.delivery_plan import demonstrations
 from seldon.lead2.common.priorities import overrides
 from seldon.lead2.store.contracts import normalise_edits
@@ -175,6 +175,8 @@ def _reply_notes(gate, ask, reply, choices, picked):
     written = [reply.get("words")]
     for choice in choices:
         text = choice["text"]
+        if gate == "Stack" and choice["group"].startswith("q") and text:
+            text = align_questions.display(choice)
         if not (gate == "B" and choice["group"] == "priorities" and choice["optionId"] == "change"):
             written.append(text)
     notes = list(dict.fromkeys(filter(None, written)))
@@ -189,6 +191,6 @@ def _reply_notes(gate, ask, reply, choices, picked):
     elif gate == "Stack":
         defaults = {group["id"]: group["default"] for group in ask["groups"]}
         answers = [c for key, c in picked.items() if key.startswith("q")]
-        if notes or any(defaults[c["group"]] != c["optionId"] for c in answers):
+        if notes or chat.ROUND not in picked or any(defaults[c["group"]] != c["optionId"] for c in answers):
             notes.extend(f"{c['question']} {c['label']} — {c['meaning']}" for c in answers if not c["text"])
     return notes
