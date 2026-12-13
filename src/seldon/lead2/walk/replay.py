@@ -60,7 +60,7 @@ def run(store, workspace, evidence, rows, last, *, target=None, unavailable=""):
         output_dir.mkdir(exist_ok=True)
         env = dict.fromkeys(("TEMP", "TMP", "TMPDIR", "SELDON_EVIDENCE_DIR"), str(evidence))
         env.update(SELDON_WALK_ACTIVITY=str(output_dir / "activity"), SELDON_WALK_REPLAY_FRAME=frame)
-        result = execute(["node", str(RUNNER), *names], workspace, timeout=rule_hits.REPLAY_SECONDS, silence_window=60,
+        result = execute([desktop.NODE, str(RUNNER), *names], workspace, timeout=rule_hits.REPLAY_SECONDS, silence_window=60,
                          watch=WalkActivity(env["SELDON_WALK_ACTIVITY"]),
                          env=desktop.environment(env), output_dir=output_dir)
     passed = result.get("exitCode") == 0 and result.get("cleanupVerified")

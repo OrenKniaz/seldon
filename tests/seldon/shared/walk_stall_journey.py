@@ -79,44 +79,38 @@ def resolve_walk(run, product, walks, case, monkeypatch, tmp_path):
     monkeypatch.setattr(frontdoor, "spawn", frontdoor.state)
     from seldon.lead2.walk import walk_kit
 
-    if case.startswith("kit-"):
-        # Exercise the helper in Node before any install choice. Keep host dependencies out.
+    if case == "kit-skip":
         helper = tmp_path / "browser.cjs"
-        helper.write_text("module.exports = async url => { if (url !== 'about:blank') throw Error(); "
-                          + ("}" if case == "kit-ready" else
-                             "throw Object.assign(Error(), {code:'DRIVER_MISSING'})}"))
+        helper.write_text("module.exports = async () => {"
+                          "throw Object.assign(Error(), {code:'BROWSER_UNAVAILABLE'})}")
         monkeypatch.setattr(walk_kit, "HELPER", helper)
-    installer = tmp_path / "offline_npm.py"
-    installer.write_text("""
-import sys
-from pathlib import Path
-root = Path(sys.argv[sys.argv.index("--prefix") + 1])
-assert Path.cwd() == root and sys.argv[-1] == "playwright-core" and "--ignore-scripts" in sys.argv
-driver = root / "node_modules" / sys.argv[-1]
-driver.mkdir(parents=True)
-(driver / "package.json").write_text("{}")
-""")
-    monkeypatch.setattr(walk_kit, "_npm", lambda: [sys.executable, str(installer)])
+    elif case == "kit-install":
+        # Fresh install. No local browser links or global Node packages.
+        monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+        monkeypatch.delenv("NODE_PATH", raising=False)
+    elif case == "kit-ready":
+        # A stale global driver must not shadow the shipped one.
+        package = tmp_path / "playwright"
+        package.mkdir()
+        (package / "package.json").write_text("{}")
+        (package / "index.js").write_text("throw Error('stale driver')")
+        monkeypatch.setenv("NODE_PATH", str(tmp_path))
     run.run()
     state = frontdoor.state(product)
-    if case == "kit-ready":
+    if case in {"kit-ready", "kit-install"}:
         assert walks and not state["pendingRequests"]
         return
     (ask,) = state["pendingRequests"]
     run.run()
     assert frontdoor.state(product)["pendingRequests"] == [ask]
-    if case.startswith("kit-"):
-        assert not list(tmp_path.rglob("playwright-core"))
-        assert not walks and "Playwright" in ask["ask"]["proposal"]
-        assert "Setup is incomplete" not in str(ask)
-        assert [o["label"] for o in ask["ask"]["groups"][0]["options"]] == [
-            "Install it now", "Skip UI checks", "Other"]
-        pick = "install" if case == "kit-install" else "field"
+    if case == "kit-skip":
+        assert not walks and "Edge" in ask["ask"]["proposal"] and "Chrome" in ask["ask"]["proposal"]
+        assert "Playwright" not in str(ask) and "Setup is incomplete" not in str(ask)
+        assert [o["id"] for o in ask["ask"]["groups"][0]["options"]] == ["again", "field", "other"]
     else:
         assert len(walks) == 2 and "observed-checker" in ask["ask"]["proposal"]
-        pick = "field"
     frontdoor.relay_answer(product, ask["request"], replyId="walk", selections=[
-        dict(groupId="round", optionId=pick)])
+        dict(groupId="round", optionId="field")])
 
 
 def assert_walker_fault(store, notes, offer, walks, case):

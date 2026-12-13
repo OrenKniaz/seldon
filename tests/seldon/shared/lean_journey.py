@@ -108,10 +108,15 @@ def lean_journey(tmp_path, monkeypatch, case):
                     assert handoff["startRecipe"] == recipe and "fresh board" in handoff["freshCopyGuide"]
                     assert handoff["demoUsers"] == "Demo staff"
                     assert ("Skip UI" in handoff["browser"]) == (case == "kit-skip")
-                    if case == "kit-install":
-                        modules = Path(execution["runtimeEnvironment"]["NODE_PATH"])
-                        assert modules.is_relative_to(tmp_path / "workers")
-                        assert (modules / "playwright-core/package.json").is_file()
+                    if case != "kit-skip":
+                        from seldon.shared import desktop
+
+                        env = desktop.environment(execution["runtimeEnvironment"])
+                        script = """require(process.env.SELDON_WALK_KIT + '/browser.cjs')(
+                            'data:text/html,<button>15</button>', async ({page}) =>
+                            console.log(await page.getByRole('button').innerText()))"""
+                        count = subprocess.check_output(["node", "-e", script], env=env, text=True)
+                        assert count.strip() == "15"
                 walker = Walker(question)
                 (promise,) = required
                 scenarios = walker.scenarios(promise)

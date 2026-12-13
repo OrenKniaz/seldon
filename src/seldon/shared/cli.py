@@ -79,7 +79,9 @@ def cli_answer(run, choice, request):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Seldon front door")
+    parser = argparse.ArgumentParser(
+        description="Seldon front door",
+        epilog="Walk kit ready. Bundled Playwright and Node use your installed Edge or Chrome headlessly.")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("mcp", help="serve chat tools over stdio")
     commands.add_parser("status", help="show run state").add_argument("run")

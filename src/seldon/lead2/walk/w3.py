@@ -96,7 +96,7 @@ def _context(store, graph, plan, stories, scope, dispositions, last, guide, prio
             "restart": "Run a script from SELDON_EVIDENCE_DIR with SELDON_PRODUCT_DIR as the app’s cwd. "
                        "Keep the original child handle, command, environment and data path for restart. "
                        "Use the supplied run-local temporary directory for disposable state.",
-            "browser": "Run headless. Use the installed Playwright package or the supplied browser.cjs "
+            "browser": "Run headless with Seldon’s browser.cjs "
                        "from SELDON_WALK_KIT. If launch is verified, save a preview recipe to "
                        "SELDON_PREVIEW_RECIPE with argv bound to 127.0.0.1 and a {port} placeholder, "
                        "and ready set to its localhost readiness path.",
@@ -159,8 +159,8 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
         (folder / name).mkdir(exist_ok=True)
     runtime = str(folder / "runtime")
     settings = dict.fromkeys(("TMP", "TEMP", "TMPDIR"), runtime)
-    modules, browser = walk_kit.browser(store, revision, last.get("browser_checks"), folder, settings)
-    settings.update(**modules, SELDON_WALK_KIT=str(walk_kit.HELPER.parent), PYTHONDONTWRITEBYTECODE="1",
+    browser = walk_kit.browser(store, revision, last.get("browser_checks"), folder, settings)
+    settings.update(SELDON_WALK_KIT=str(walk_kit.HELPER.parent), PYTHONDONTWRITEBYTECODE="1",
                     SELDON_PRODUCT_DIR=str(workspace), SELDON_EVIDENCE_DIR=str(folder / "findings"),
                     SELDON_PREVIEW_RECIPE=str(folder / "preview-launch.json"))
     question = build_brief.question(KIND, obj(note=build_brief.STRING), PROMPT.read_text(encoding="utf-8"),

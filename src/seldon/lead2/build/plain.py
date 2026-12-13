@@ -36,7 +36,7 @@ The approved stack and design decisions in the spec are commitments. Follow them
 delivery uses them. Never silently substitute an alternative. In deviations report each departure
 from the approved plan in one line with what was agreed, what you delivered and why. Use [] if none.
 Set browser_checks when QA needs a browser. Use the supplied headless helper for local checks.
-Leave missing driver setup to Seldon. Do not install it.
+Seldon supplies Node and Playwright. No install is needed.
 Before reporting a missing tool or runtime, check PATH, standard install directories (including
 versioned folders), and the OS registry or package manager. Report the exact commands, paths
 and results in environment_check or --check. Use standard path variables in commands so local

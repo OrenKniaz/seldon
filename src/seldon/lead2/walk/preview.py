@@ -66,12 +66,10 @@ def start(project, scratch, candidate, launch):
     folder = Path(mkdtemp(prefix="preview-", dir=scratch))
     workspace = Path(gitwork.admit(project, folder, candidate))
     runtime, *args = launch["argv"]
-    node = shutil.which("node")
     try:
-        if not node:
-            raise OSError("Node is required for the verified preview launcher.")
         python = Path(sys._base_executable)
         python = python.with_name("python.exe") if python.name.casefold() == "pythonw.exe" else python
+        node = shutil.which("node") or desktop.NODE
         portable = {**launch, "argv": [node if runtime == "node" else str(python), *args]}
         kit = Path(gitwork.__file__).with_name("kit") / "serve.cjs"
         env = desktop.environment({key: str(folder) for key in ("TMP", "TEMP", "TMPDIR")})
@@ -79,7 +77,7 @@ def start(project, scratch, candidate, launch):
             env.pop(key, None)
         with (folder / "startup.log").open("ab") as log:
             process = subprocess.Popen(
-                [node, str(kit), json.dumps(portable), str(folder / "url")], cwd=workspace, env=env,
+                [desktop.NODE, str(kit), json.dumps(portable), str(folder / "url")], cwd=workspace, env=env,
                 stdin=subprocess.PIPE, stdout=log, stderr=log,
                 creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
     except OSError:

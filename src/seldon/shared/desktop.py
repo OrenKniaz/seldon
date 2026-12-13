@@ -8,9 +8,16 @@ from contextlib import suppress
 from html import escape
 from pathlib import Path
 
+import playwright
+
+DRIVER = Path(playwright.__file__).parent / "driver"
+NODE = str(DRIVER / ("node.exe" if os.name == "nt" else "node"))
+
 
 def environment(extra=None):
-    return {**os.environ, **(extra or {}), "GIT_EDITOR": "true", "GIT_SEQUENCE_EDITOR": "true",
+    return {**os.environ, "PATH": os.pathsep.join((os.environ.get("PATH", os.defpath), str(DRIVER))),
+            "SELDON_PLAYWRIGHT": str(DRIVER / "package"), **(extra or {}),
+            "GIT_EDITOR": "true", "GIT_SEQUENCE_EDITOR": "true",
             "GIT_MERGE_AUTOEDIT": "no", "GIT_TERMINAL_PROMPT": "0",
             "BROWSER": "cmd /c exit 0 %s" if os.name == "nt" else "true %s"}
 
@@ -157,6 +164,6 @@ require(process.argv[1])('about:blank', async ({page, shot}) => {
 });
 """
     with suppress(OSError, subprocess.SubprocessError):  # No preview is fine; the mock still shows.
-        subprocess.run(["node", "-e", script, str(kit), str(html)], check=True, timeout=40,
+        subprocess.run([NODE, "-e", script, str(kit), str(html)], check=True, timeout=40,
                        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
                        env=environment({"SELDON_EVIDENCE_DIR": str(html.parent)}))

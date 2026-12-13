@@ -44,25 +44,44 @@ async function observe(page) {
   return visits;
 }
 
-module.exports = async function browser(url, check, {viewports = [{width: 1280, height: 800}],
-                                                       deadline = 30000} = {}) {
-  const supervised = activity.active();
+function driver() {
+  const bundled = process.env.SELDON_PLAYWRIGHT || path.resolve(__dirname, '../../../playwright/driver/package');
+  if (fs.existsSync(path.join(bundled, 'package.json'))) return require(bundled);
+  // Standalone copies of the kit can also use a local Node installation.
   const links = path.join(process.env.LOCALAPPDATA || os.homedir(), 'ms-playwright', '.links');
   const roots = ['playwright', 'playwright-core'].flatMap(name =>
     require.resolve.paths(name).map(root => path.join(root, name)));
   if (fs.existsSync(links)) roots.push(...fs.readdirSync(links).sort().map(name =>
     fs.readFileSync(path.join(links, name), 'utf8').trim()));
   const root = roots.find(root => fs.existsSync(path.join(root, 'package.json')));
-  if (!root) throw Object.assign(new Error('Install Playwright locally before running browser checks'),
-                                 {code: 'DRIVER_MISSING'});
+  if (!root) throw new Error('The Seldon browser driver is unavailable.');
+  return require(root);
+}
+
+async function launch(timeout) {
+  const {chromium} = driver();
+  const errors = [];
+  for (const channel of ['msedge', 'chrome']) {
+    try {
+      return await chromium.launch({channel, headless: true, timeout});
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  const message = 'UI checks need a working Microsoft Edge or Google Chrome. Neither could start headlessly.';
+  throw Object.assign(new AggregateError(errors, message), {code: 'BROWSER_UNAVAILABLE'});
+}
+
+module.exports = async function browser(url, check, {viewports = [{width: 1280, height: 800}],
+                                                       deadline = 30000} = {}) {
+  const supervised = activity.active();
   let instance, timer, failed = false;
   let operation = 'starting the browser', page;
   let visits = [];
   const errors = [], tracked = new WeakSet();
   const step = activity.step;
   try {
-    instance = await require(root).chromium.launch({channel: 'msedge', headless: true,
-      timeout: supervised ? 0 : deadline});
+    instance = await launch(supervised ? 0 : deadline);
     step('@browser-ready');
     const track = view => {
       if (tracked.has(view)) return;
