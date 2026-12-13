@@ -116,7 +116,7 @@ def deferrals(current):
     for row in current.get("named", []):
         if row["kind"] == "step" and not placed.intersection(row.get("targets", [])):
             row["deferred"] = row["reason"] or "No linked step in Now or Later."
-            yield f"Deferred · {row['quote']} — {row['deferred']}"
+            yield bool(row["reason"]), f"{row['quote']} — {row['deferred']}"
         else:
             row.pop("deferred", None)
 

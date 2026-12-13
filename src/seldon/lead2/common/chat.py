@@ -147,7 +147,8 @@ def _visible_request(ref, item):
     groups = visible_groups(ask["groups"])
     for group in groups:
         group["options"].append({"id": "other", "label": "Other", "means": "Your own words"})
-    subject = {k: v for k, v in item["subject"].items() if k not in {"review_groups", "verification"}}
+    hidden = {"review_groups", "verification", "loop_issues", "loop_scope"}
+    subject = {k: v for k, v in item["subject"].items() if k not in hidden}
     return {"request": ref, "gate": item["gate"], "subject": subject, "ask": {**ask, "groups": groups}}
 
 

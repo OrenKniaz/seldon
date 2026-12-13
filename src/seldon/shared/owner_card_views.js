@@ -167,12 +167,12 @@ function earlierTurns(parent, rows) {
 function review(parent, turn) {
   node("h3", turn.ambition, parent);
   for (const [title, rows] of [["Included", turn.inScope], ["Decisions", turn.settled],
-    ["Quality bar", turn.quality], ["Still open", turn.risks]]) {
+    ["Quality bar", turn.quality], ["Deferred", turn.deferred], ["Still open", turn.open]]) {
     if (!rows.length) continue;
     node("strong", title, parent, "speaker");
     for (const text of rows) node("p", text, parent);
   }
-  for (const line of turn.outstanding) node("p", line, parent);
+  if (turn.outstanding.length) node("p", turn.outstanding.at(-1), parent);
 }
 
 function conversation(view) {
@@ -209,8 +209,9 @@ function conversation(view) {
     node("summary", title + " (" + rows.length + ")", section);
     for (const text of rows) node("p", text, section);
   }
-  if (turn.ledger.length) fold("Agreed so far", turn.ledger);
-  if (turn.later.length) fold("Ideas for later", turn.later);
+  if (turn.agreed.length) fold("Agreed so far", turn.agreed);
+  if (turn.deferred.length) fold("Deferred", turn.deferred);
+  if (turn.open.length) fold("Open", turn.open);
   const lock = node("div", "", thread, "reply-actions");
   if (turn.stage === "lock") {
     const vision = node("details", "", thread);

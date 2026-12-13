@@ -774,7 +774,7 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer):
             else:
                 owner_reply = "Share a live list" if count == 2 else other
                 assert facts["Owner's chosen size"] == ("medium" if loose_answer else "small")
-                assert owner_reply in facts["Earlier replies"]
+                assert facts["Earlier replies"].count(owner_reply) == 1
                 if card_case and count == 2:
                     assert any("Keep the last count while Wi-Fi is down." in row
                                for row in facts["Recorded product answers"].values())
@@ -1650,12 +1650,12 @@ def test_spec_correction_addresses_journey(tmp_path, monkeypatch, unknown):
                     break
             offer = frontdoor.state(product)["waitingFor"]
             assert offer["gate"] == "Repeated work"
-            assert "draft:retire" in offer["ask"]["proposal"] and "draft:story" in offer["ask"]["proposal"]
-            assert set(offer["subject"]["loop_issues"]) == {"draft:retire"}
+            assert "draft:" not in str(offer)
+            assert set(run.store.read(offer["request"])["subject"]["loop_issues"]) == {"draft:retire"}
             (hit,) = [row for _, _, row in run.store.records("rule_hit")
                       if row["ruleId"] == "planning-correction-attempts"]
             assert (hit["itemId"], hit["count"], hit["request"]) == ("draft:retire", 3, offer["request"])
-            assert "Attempt 2" in offer["ask"]["proposal"] and correction_retries
+            assert "draft:story" in str(correction_retries)
             assert spec.snapshot().revision == approved.revision
             assert run.store.cursor().B is None
         else:
@@ -1733,7 +1733,8 @@ def test_fresh_lead_understanding_and_expansion_journey(tmp_path):
             prior = facts.get("Expansion ideas and dispositions", [])
             if prior:
                 edit = next(row for row in prior if row["status"] == "editing")
-                assert edit["direction"] == "Use saved handoffs, without copying customer names."
+                assert edit["id"] in facts["Earlier replies"]
+                assert facts["Earlier replies"].count("Use saved handoffs, without copying customer names.") == 1
                 ideas = [{**proposals[0], "story": "Replay a saved handoff without customer names.",
                           "revises": edit["id"]}]
             else:
@@ -2419,7 +2420,7 @@ def test_fresh_lead_owner_direction_retries_typed_corrections(tmp_path):
         run = Run.reopen(product, planner, None)
         second = repeated()
         assert failed_drafts == 6 and second["request"] != first["request"]
-        assert "Attempt 6" in second["ask"]["proposal"]
+        assert "Attempt" not in second["ask"]["proposal"] and "draft:" not in str(second)
         reply(final_direction)
         assert run.step() == "ALIGN"
         assert run.step() == "A"
@@ -2844,7 +2845,7 @@ def test_fresh_lead_confirm_with_unreviewed_map_and_ideas(tmp_path):
         assert run.step() == "A"
         offer = _align3_offer(run)
         assert offer["subject"]["alignStage"] == "expand"
-        assert note in inputs[0]["Latest owner direction"]
+        assert inputs[0]["Earlier replies"].count(note) == 1
         assert note not in offer["ask"]["delta"] + offer["ask"]["proposal"]
         open_items = inputs[0]["Open product questions from the previous offer"]
         assert "Deputy" in open_items["gap:backup"] and "Save" in open_items["q5"]
@@ -3361,8 +3362,15 @@ def test_fresh_lead_alignment_off_page_map_click(tmp_path, monkeypatch):
     monkeypatch.setenv("SELDON_ON", "cards")
     app = frontdoor.server()
     product = tmp_path / "desk"
+
+    def planner(q):
+        if prior := q["facts"].get("Product understanding"):
+            for gap in answer["map"]["gaps"]:
+                gap["role"] = prior["walks"]["roles"][0]["id"]
+        return json.dumps(dict(answer=answer))
+
     run = Run(product, tmp_path / "workers", "Check the shifts.", {"ownerCards": True},
-              lambda q: json.dumps(dict(answer=answer)), lambda item: frontdoor.delivery(product, item))
+              planner, lambda item: frontdoor.delivery(product, item))
 
     def call(name, **values):
         result = asyncio.run(app.call_tool(name, values))
@@ -3392,7 +3400,7 @@ def test_fresh_lead_alignment_off_page_map_click(tmp_path, monkeypatch):
         # The same gap comes back alone. A settled answer must not reopen under its map alias.
         answer.update(questions=[], person=[], matched_answers=[
             dict(question="gap:copy", decision="d1", action="match", why="Already saved.")])
-        gap = dict(answer["map"]["gaps"][0], role="p1")
+        gap = answer["map"]["gaps"][0]
         answer["map"]["gaps"] = [gap, dict(gap, id="time", label="When do we close?", sameAs="")]
         assert _align3_reply(run, words="Keep the closing walk.") == "ALIGN"
         assert run.step() == "A"
@@ -3471,9 +3479,9 @@ def test_fresh_lead_card_correction_survives_loss_and_follows_the_approved_story
             return json.dumps(dict(answer=dict(reason="Deliver the audit", build_order=[
                 dict(outcome="Inspect history", stories=stories)])))
         if facts.get("Checking explicit Lock with planning note"):
-            assert facts["Latest owner direction"] == [condition]
+            assert facts["Earlier replies"].count(condition) == 1
             answer = {**expansion(), "reason": "Include history inspection.",
-                      "quality_bar": [quality], "note_effect": [dict(effect="change", why="Require signed history.")]}
+                      "synthesis": [dict(initial["synthesis"][0], quality=[quality])], "note_effect": [dict(effect="change", why="Require signed history.")]}
         elif expanding(question):
             people = facts["Product understanding"]["walks"]["roles"]
             answer = {**expansion(), "ideas": [_align3_idea("history", people=[r["id"] for r in people])],
@@ -3485,7 +3493,7 @@ def test_fresh_lead_card_correction_survives_loss_and_follows_the_approved_story
                       "readiness": [dict(ready=True, why="Both roles can review the audit.")]}
         elif "Product understanding" not in facts:
             answer = initial
-        elif facts["Latest owner direction"] == [note]:
+        elif facts["Earlier replies"].endswith(note):
             [handle] = facts["Recorded product answers"]
             lead = facts["Product understanding"]["walks"]["roles"][0]["id"]
             answer = understanding(dict(reason="Include the audit now.", product_name="Queue", size="small",

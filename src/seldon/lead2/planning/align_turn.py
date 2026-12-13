@@ -5,7 +5,7 @@ from . import align_expansion, align_questions, dream_map, map_view
 
 
 def settled(current):
-    return [*current.get("settled", []),
+    return [*([current["ambition"]] if current.get("lockedBy") else []), *current.get("settled", []),
             *(align_questions.display(row) for _, row in align_questions.decisions(current).values())]
 
 
@@ -17,7 +17,6 @@ def attention(current):
         covered = row["person"] in people if row["kind"] == "user" else row["id"] in topics
         if row["kind"] in {"user", "topic"} and not covered and not row["reason"]:
             lines.append(f"Uncovered {row['kind']} · {row['quote']}")
-    lines.extend(current.get("deferred", []))
     return lines
 
 
@@ -61,8 +60,12 @@ def review(current):
         blockers.append("readiness")
     if any(i["status"] == "editing" for i in current.get("ideas", [])):
         blockers.append("editing")
-    deferred = [*align_expansion.outstanding(current), *map_view.deferrals(current)]
-    current.update(blockers=blockers, deferred=deferred, thin=current.get("plannerRisks", current.get("thin", [])))
+    deferred = [g["question"] + " — " + g["why"] for g in current.get("laterQuestions", [])]
+    unresolved = list(current.get("openDecisions", []))
+    for parked, item in [*align_expansion.outstanding(current), *map_view.deferrals(current)]:
+        (deferred if parked else unresolved).append(item)
+    current.update(blockers=blockers, deferred=deferred, unresolved=unresolved,
+                   thin=current.get("plannerRisks", []))
 
 
 def passage(current, answer, ideas, refs, prior_ids):
@@ -71,6 +74,10 @@ def passage(current, answer, ideas, refs, prior_ids):
     known.update("gap:" + gap["id"] for gap in current["map"]["gaps"])
     steps = {row["id"]: row for row in current["named"] if row["kind"] == "step"}
     challenged = current.setdefault("challenges", [])
+    decisions = {row["group"]: key for key, (_, row) in align_questions.decisions(current).items()}
+    concerns = {f"concern-{i + 1}": i for i in range(len(challenged))}
+    concerns.update((decisions[k], i) for i, row in enumerate(challenged) for k in row["focus"]
+                    if k in decisions)
     latest = not current.get("previous") or bool(current.get("newDirection"))
     for row in [*answer["turn"], *(dict(c, kind="challenge") for c in answer["challenges"])]:
         targets = [k for key in row["focus"] if (k := key.strip().lstrip("$"))]
@@ -84,12 +91,19 @@ def passage(current, answer, ideas, refs, prior_ids):
                 if focus:
                     steps[key]["targets"] = focus
         if row["kind"] == "challenge":
-            if row in challenged:
+            prior = next((concerns[k] for target in targets
+                          if (k := decisions.get(target, target)) in concerns), None)
+            if prior is None:
+                if row in challenged:
+                    continue
+                challenged.append(row)
+            elif f"concern-{prior + 1}" in answer["new_evidence"]:
+                challenged[prior] = {**row, "focus": challenged[prior]["focus"]}
+            else:
                 continue
-            challenged.append(row)
         moves.append({**row, "focus": focus})
     for row in current["named"]:
-        if row["kind"] == "question" and row["id"] not in prior_ids:
+        if row["kind"] == "question" and row.get("source") == current.get("trigger", "brief"):
             response = row["reason"].strip()
             if not response:
                 response = "Still unanswered · " + row["quote"]
@@ -111,9 +125,10 @@ def open_items(current):
 
 
 def progress(current, stage, reason, attention):
-    lines = [*current.get("changes", []), reason, *attention]
-    lines.extend(f"{row['quote']} · {row['reason']}" for row in current.get("named", [])
-                 if row["reason"] and row["kind"] != "question")
+    lines = [m["text"] for m in current["moves"] if m["kind"] == "answer"]
+    lines.extend([*current.get("changes", []), reason, *attention])
+    if stage == "lock":
+        lines.extend([*current["unresolved"], *current["deferred"]])
     if stage in {"expand", "lock"}:
         lines.extend(open_items(current).values())
         if attention:
@@ -158,25 +173,25 @@ def read(store, request, *, plan=None, revision=None):
     fresh = [key for key in groups if key not in carried]
     groups = fresh + [key for key in groups if key in carried]
     shown = min(3, len(fresh))
-    ledger = list(dict.fromkeys([*settled(current), *current.get("deferred", []),
-                                 *(q["quote"] + " · " + q["reason"] for q in previous.get("named", [])
-                                   if q["kind"] == "question" and q["reason"]),
-                                 *(i["title"] + " · " + i["status"] for i in current.get("ideas", [])
-                                   if i["status"] in {"accepted", "passed", "rejected"})]))
+    agreed = [*settled(current), *(i["title"] + " · " + i["status"] for i in current.get("ideas", [])
+                                   if i["status"] in {"accepted", "rejected"})]
+    later = [f"{i['title']} · {i['story']} · {i['cost']}" for i in current.get("ideas", [])
+             if i["status"] in {"later", "passed"}]
     superseded = {r.get("supersedes") for r in current.get("choices", {}).values()}
     decisions = [{**row, "id": key, "status": "superseded" if key in superseded else "answered"}
                  for key, row in current.get("choices", {}).items()]
+    risks = [*current.get("thin", []), *current.get("unresolved", [])]
     turn = dict(request=request, alignment=subject["alignment"], revision=displayed, stage=subject["alignStage"],
                 previous=current.get("previous"), owner=owner, locked=locked, moves=current.get("moves", []),
                 pin=pin if locked else None, changes=current.get("changes", []), decisions=decisions,
                 noteEffect=current.get("noteEffect"), reason=current["reason"], quality=current.get("quality", []),
-                readiness=current.get("readiness"), risks=[*current.get("thin", []), *current.get("deferred", [])],
+                readiness=current.get("readiness"), risks=[*risks, *current.get("deferred", [])],
                 issues=current["issues"], required=current.get("blockers", []),
                 ambition=current["ambition"], inScope=current["inScope"], settled=settled(current),
                 size=dict(value=current["size"], reason=current["sizeReason"], chosen=current.get("sizeChosen", False)),
-                round=current.get("round", 1), ledger=ledger,
-                later=[f"{i['title']} · {i['story']} · {i['cost']}" for i in current.get("ideas", [])
-                       if i["status"] == "later"],
+                round=current.get("round", 1), agreed=agreed, deferred=[*current.get("deferred", []), *later],
+                open=[*open_items(current).values(), *risks],
+                later=later,
                 visible=groups[:shown], remaining=groups[shown:])
     turn["outstanding"] = []
     if turn["stage"] == "lock":

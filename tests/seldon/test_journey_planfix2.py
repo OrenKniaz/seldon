@@ -61,7 +61,7 @@ def test_resume_from_rejected_answers(tmp_path):
         assert _align3_offer(run)["gate"] == "Repeated work"
         request = run.store.cursor().decision
         run.user = lambda _: dict(request=request, replyId=request,
-                                  selections=[dict(groupId="round", optionId="report")])
+                                  selections=[dict(groupId="round", optionId="pause")])
         run.run()
         assert not run.store.cursor().B
     with closing(Run.reopen(project, planner, None)) as run:

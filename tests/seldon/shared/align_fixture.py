@@ -11,9 +11,9 @@ def understanding(answer, *, mapped=None):
         dict(id="main", label=answer["product_name"], outcome=answer.get("idea_headline", "Complete the agreed job."))])}
     mapped["tiles"] = [{"surface": "main", **row} for row in mapped["tiles"]]
     return {
-        "idea_headline": answer["reason"],
-        "in_scope": [],
-        "settled": [],
+        "synthesis": [dict(outcome=answer.get("idea_headline", answer["reason"]),
+                           priorities=answer.get("settled", []), quality=answer.get("quality_bar", []),
+                           open_decisions=[])],
         **answer,
         "map": mapped,
         "story": [dict(core_job=True, core_job_why="This is the job in the brief.",

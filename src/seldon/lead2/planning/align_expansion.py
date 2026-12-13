@@ -63,10 +63,10 @@ def outstanding(current):
         row["ideaIds"] = [ref for ref in row["ideaIds"] if ref in active]
         if not row["ideaIds"]:
             reason = row["reason"] or "No current proposal or assessment."
-            yield f"Deferred · {row['topic']} — {reason}"
+            yield bool(row["reason"]), f"{row['topic']} — {reason}"
     for row in current.get("ideas", []):
         if row["status"] == "editing":
-            yield f"Edit still pending · {row['title']} — {row['direction']}"
+            yield False, f"Edit still pending · {row['title']} — {row['direction']}"
 
 
 def coverage(topics, idea_ids):

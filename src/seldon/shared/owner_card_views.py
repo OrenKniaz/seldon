@@ -145,9 +145,7 @@ def conversation(card):
     if turn["owner"]["words"]:
         lines.append("You · " + turn["owner"]["words"])
     lines.append(f"Round {turn['round']} · {len(turn['issues'])} open · {len(turn['settled'])} settled")
-    lines.append(f"Agreed so far ({len(turn['ledger'])}) · Ask for the full history.")
-    if turn["later"]:
-        lines.append(f"Ideas for later ({len(turn['later'])})")
+    lines.append(" · ".join(f"{k.title()} ({len(turn[k])})" for k in ("agreed", "deferred", "open")))
     if not turn["previous"]:
         for role in mapped["roles"]:
             steps = [t["label"] for m in mapped["moments"] for t in mapped["tiles"]

@@ -52,9 +52,9 @@ def titled(value, store, revision=None):
             return type(item)(render(child, field) for child in item)
         if isinstance(item, str) and field in {
             "text", "question", "label", "means", "meaning", "why", "reason", "story", "title", "feature",
-            "ambition", "inScope", "outstanding", "ledger", "settled", "quality", "risks", "changes",
+            "ambition", "inScope", "outstanding", "agreed", "deferred", "open", "settled", "quality", "risks",
             "owner", "later", "proposal", "overview", "delta", "summary", "result", "delivery", "payoff", "cost",
-            "branches", "alternative", "evidence", "passage", "outcome", "now",
+            "branches", "alternative", "evidence", "passage", "outcome", "now", "changes",
         }:
             return token.sub(title, item)
         return item

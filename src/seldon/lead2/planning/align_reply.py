@@ -81,7 +81,6 @@ def lock_picks(spec, store, request, words, approval):
     current.update(previous=approval["request"], trigger=approval["userWords"], changes=[], replySource=None)
     apply_picks(spec, current, words)
     current["openAtLock"] = [g for g in current["issues"] if not g.get("assumed")]
-    current["thin"] = [*current.get("thin", []), *current.pop("deferred", [])]
     current["lockedBy"] = approval["request"]
     store.record("lead2_alignment", current)
     return current["revision"]
@@ -107,7 +106,7 @@ def apply(spec, current, picked, words, revision, directions, offered_revision=N
         result = spec.apply({"revision": revision, "reason": f"Record the owner's A reply ({raw})",
                              "mode": "substantive", "edits": edits}, author="owner")
         current["revision"] = result.revision
-        current["replySource"] = result.names.get("$reply")
+        current["replySource"] = result.names.get("$reply", current.get("replySource"))
         for row in ideas:
             if story := result.names.get("$" + row["id"]):
                 row["storyId"] = story

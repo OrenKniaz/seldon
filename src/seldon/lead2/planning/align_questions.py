@@ -51,7 +51,7 @@ def record(current, choices, request, raw, revision):
 def reconcile(current, answer, mapped, source):
     """Only explicit links carry a decision or replace an open issue across offers."""
     prior = decisions(current)
-    old = {g["id"]: g for g in current.get("issues", [])}
+    old = {g["id"]: g for g in current.get("issues", []) + current.get("laterQuestions", [])}
     by_issue = {g["issueId"]: g for g in old.values()}
     links = {key_for(row["question"]): row for row in answer["matched_answers"] if row["why"].strip()}
     answered = {row["group"]: row["issueId"] for _, row in prior.values()
@@ -119,13 +119,15 @@ def reconcile(current, answer, mapped, source):
         group = issues.get(key) or by_issue.get(ref)
         if group:
             group.pop("carriedBy", None)
-            group.update(material=row["disposition"] == "material", why=row["why"],
+            group.update(later=row["disposition"] == "later",
+                         material=row["disposition"] == "material", why=row["why"],
                          assumed=row["disposition"] == "assume" and bool(group["options"]))
         elif row["disposition"] == "material":
             unbound.append(row["question"] + " · " + row["why"])
     if unbound:
         current["readiness"] = {"ready": False, "why": "\n".join(unbound)}
-    current["issues"] = list(issues.values())
+    current["laterQuestions"] = [g for g in issues.values() if g.get("later")]
+    current["issues"] = [g for g in issues.values() if not g.get("later")]
     for gap in gaps:
         if gap["id"] in fresh:
             key = gap.get("sameAs") or "gap:" + gap["id"]

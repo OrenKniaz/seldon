@@ -157,20 +157,19 @@ def render_prompt(spec: SpecStore, *, revision: int | None = None, node: str | N
 
 
 def planning_facts(graph, kickoff):
-    """Render durable story handles and call-local context. The corresponding IDs never leave the store."""
+    """Bind handles to node identity, independent of ordering, edits and retirement."""
+    from base64 import urlsafe_b64encode
+
     prefixes = {"person": "p", "story": "s", "dream": "reply-", "promise": "v",
                 "design": "d", "interface": "i", "check": "c", "walk": "w"}
-    counts, aliases, replies, proposal, locked = {}, {}, [], [], []
+    aliases, replies, proposal, locked = {}, [], [], []
     for ref, node in graph.nodes.items():
         prefix = "locked-" if "owner_choice" in node else prefixes[node["kind"]]
         if node.get("words") == kickoff and prefix == "reply-":
             aliases[ref] = "brief"
             continue
-        if prefix == "s":
-            handle = graph.story_keys[ref]
-        else:
-            counts[prefix] = counts.get(prefix, 0) + 1
-            handle = f"{prefix}{counts[prefix]}"
+        handle = (graph.story_keys[ref] if prefix == "s" else
+                  prefix + urlsafe_b64encode(bytes.fromhex(ref)).decode().rstrip("="))
         aliases[ref] = handle
         if prefix == "reply-":
             replies.append(f"{handle}\n{node['words']}")

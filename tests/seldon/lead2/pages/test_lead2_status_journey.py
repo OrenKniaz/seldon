@@ -53,14 +53,15 @@ def test_kickoff_page_follows_the_plan_and_keeps_a_replay(tmp_path, monkeypatch,
         if question["kind"] == "LEAD2-ALIGN":
             if expanding(question):
                 return json.dumps({"answer": expansion()})
-            revised = "The current lead" in question["facts"].get("Earlier replies", "")
+            revised = "The current lead" in str(question["facts"].get("Recorded product answers", {}))
+            lead = question["facts"]["Product understanding"]["walks"]["roles"][0]["id"] if revised else "lead"
             answer.update(product_name="Door count", idea_headline="I want either door to take over safely.",
                           size="medium", size_reason="Several doors and handoffs",
                           questions=[] if revised else [dict(
                               question="Who can close the shift?", recommended="Either lead",
                               recommended_means="Either lead can close.", alternative="The current lead",
                               alternative_means="Only the current lead can close.")],
-                          in_scope=["Share the live count"], owner_person="p2" if revised else "lead")
+                          in_scope=["Share the live count"], owner_person=lead)
             if not revised:
                 answer.update(
                     person=[{"ref": "recipient", "name": "Jo", "role": "Receives Mara's reports without signing in"},
@@ -70,8 +71,8 @@ def test_kickoff_page_follows_the_plan_and_keeps_a_replay(tmp_path, monkeypatch,
                            {"ref": "poster", "story": "Print a wall poster"}],
                     link=[{"source": "brief", "targets": ["handoff", "export", "poster"]},
                           {"source": "lead", "targets": ["handoff", "export"]}])
-            mapped = dict(roles=[dict(id="p2" if revised else "lead", label="Door lead")], moments=[],
-                          tiles=[dict(id="count", role="p2" if revised else "lead", moment="normal",
+            mapped = dict(roles=[dict(id=lead, label="Door lead")], moments=[],
+                          tiles=[dict(id="count", role=lead, moment="normal",
                                       label="Take over from the other door and read the shared count")],
                           links=[], gaps=[], outOfScope=[])
             answer = understanding(answer, mapped=mapped)

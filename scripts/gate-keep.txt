@@ -7,3 +7,4 @@ tests/seldon/test_journey_planfix1.py
 tests/seldon/test_journey_planfix3.py
 tests/seldon/test_journey_replayfix4.py
 tests/seldon/test_journey_commitfix2.py
+tests/seldon/test_journey_outcomefix2.py

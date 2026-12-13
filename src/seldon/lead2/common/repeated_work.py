@@ -38,7 +38,7 @@ def exhausted_counts(store, scope, ids):
     after = {}
     for ref, _, row in store.records(rule_hits.RESOLUTION):
         directed = {key for key, action in row["items"].items()
-                    if action in {"send-owner-direction", "retry-on-resume"}}
+                    if action in {"send-owner-direction", "retry-on-resume", "retry"}}
         if not directed or not store.read(row["receipt"])["words"].strip():
             continue
         if _same_scope(store.read(row["request"])["subject"]["loop_scope"], scope):
@@ -149,12 +149,15 @@ def work_options(history, reasked, keep="continue", report="report"):
 def offer(store, revision, scope, issues, question, *, can_report=True, history_ids=(), **subject):
     from . import chat
 
-    choices = chat.options(("pause", "Pause here", "Wait for the owner to resume."))
+    pause = ("pause", "Pause here", "Continue when you are ready.")
     if can_report:
-        choices[:0] = chat.options(("report", "Carry it to release notes", "Keep the open items visible at C."))
+        choices = chat.options(("report", "Carry it to release notes", "Show open items at C."), pause)
+        ids = issues.keys() | set(history_ids or ())
+        proposal = owner_history(store, scope, ids, "\n".join(issues.values()))
     else:
-        choices += chat.options(("report", "Keep the draft issue", "Pause and retry this draft on Resume."))
-    proposal = owner_history(store, scope, issues.keys() | set(history_ids or ()), "\n".join(issues.values()))
+        question = "Try again now or pause?"
+        choices = chat.options(("retry", "Retry", "Ask the planner to fix the draft now."), pause)
+        proposal = "I couldn’t finish updating the plan. Your earlier choices are saved."
     return chat.request(store, GATE, revision, [chat.group(chat.ROUND, question, choices)],
                  proposal=proposal, summary=question, loop_scope=scope, loop_issues=issues, **subject)
 
@@ -175,16 +178,17 @@ def reply(store, spec, user, ref, item, apply, *, retry_on_resume=False):
             store.cursor(replace(cursor, decision=None))
             return None, "", None
         raw = store.record("user_words", {**response, "words": words, "origin": item["origin"]})
-        retry = choice == "report" and retry_on_resume
-        action = ("pause" if choice == "pause" else "retry-on-resume" if retry else "carry-unverified"
-                  if choice == "report" else "send-owner-direction")
+        pause = choice == "pause" or retry_on_resume and choice == "report"
+        action = ("retry-on-resume" if pause and retry_on_resume else
+                  {"other": "send-owner-direction", "report": "carry-unverified"}.get(choice, choice))
         rule_hits.resolve(store, ref, raw, dict.fromkeys(subject["loop_issues"], action))
-        if choice != "pause":
+        if choice != "pause" or retry_on_resume:
             store.cursor(replace(cursor, decision=None, failure=""))
-            apply(choice, chat.reply_text(response, choices), raw, subject)
-        if choice == "pause" or retry:
+            if choice not in {"retry", "pause"}:
+                apply(choice, chat.reply_text(response, choices), raw, subject)
+        if pause:
             chat.set_paused(store, True)
-    if choice == "pause" or retry:
+    if pause:
         raise Waiting()
 
 

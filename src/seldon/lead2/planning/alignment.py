@@ -29,8 +29,18 @@ def refresh_legacy_offer(store, cursor):
 
 
 def state(store):
-    current = next((row for _, _, row in reversed(store.records(RECORD))), None)
-    if current is not None:
+    records = store.records(RECORD)
+    if records:
+        current = records[-1][2]
+        if store.cursor().state == "ALIGN":
+            sources = {r["trigger"]: r["replySource"] for _, _, r in records if r.get("replySource")}
+            offers = {ref: row for ref, _, row in records}
+            current["conversation"] = [
+                (ref, sources.get(ref), r, offers[store.read(r["request"])["subject"]["alignment"]])
+                for ref, _, r in store.records("user_words") if "ownerWords" in r]
+        if current.get("lockedBy"):
+            current["thin"] = [*current.get("thin", []), *current.get("unresolved", []),
+                               *current.get("deferred", [])]
         if answered := current.pop("answered", []):
             current["questions"] = [q for q in current["questions"] if q["id"] not in answered]
             current["map"]["gaps"] = [g for g in current["map"]["gaps"]
@@ -43,6 +53,23 @@ def state(store):
                for _, _, row in store.records("approval") if "choices" in row and "size" in row
                for key, value in row["choices"].items()}
     return {"choices": choices} if choices else {}
+
+
+def _conversation(current, handles, decisions):
+    picks = {(row.get("receipt"), row["group"]): key for key, (_, row) in decisions.items()}
+    for ref, source, reply, offer in current.pop("conversation", []):
+        said = [m["text"] for m in offer.get("moves", []) if m["kind"] != "challenge"]
+        lines = [handles.get(source, "Turn"), "Planner · " + " ".join([*said, offer["reason"]]), "Owner"]
+        attached = current.get("pendingLock", {}).get("userWords") == ref
+        if not attached:
+            for row in reply["picks"]:
+                lines.append(picks.get((ref, row["group"])) or f"{row['group']} · {align_questions.display(row)}")
+        if reply["ownerWords"] and not any(p["group"] == chat.ROUND and p["text"] == reply["ownerWords"]
+                                           for p in reply["picks"]):
+            lines.append(reply["ownerWords"])
+        if ref == current.get("synthesisThrough"):
+            lines.append("Current synthesis written here.")
+        yield "\n".join(lines)
 
 
 def facts(current, references):
@@ -65,34 +92,38 @@ def facts(current, references):
             "outOfScope": {r["id"]: r["label"] for r in mapped["outOfScope"]},
         }
     decisions = align_questions.decisions(current)
+    latest = handles.get(current.get("replySource")) if current.get("previous") else "brief"
     return {
-        "Product understanding": ({"ambition": current["ambition"], "walks": mapped,
-                                   "next tranche": current["inScope"]}
+        "Earlier replies": "\n\n".join(_conversation(current, handles, decisions)),
+        "Product understanding": ({"ambition": current["ambition"], "priorities": current["settled"],
+                                   "quality": current["quality"], "open decisions": current.get("openDecisions", []),
+                                   "walks": mapped, "next tranche": current["inScope"]}
                                   if "ambition" in current else None),
         "People still missing a walk on a product surface": [
             handles[ref] for ref in current.get("missingWalks", []) if ref in handles
         ],
-        "Owner-settled choices": current.get("settled"),
+        "Concerns already raised": {f"concern-{i}": [r["text"], r["evidence"]]
+                                    for i, r in enumerate(current.get("challenges", []), 1)},
+        "Questions for later": {g["id"]: [g["question"], g["why"]]
+                                for g in current.get("laterQuestions", [])},
         "Recorded product answers": {key: align_questions.display(row)
                                      for key, (_, row) in decisions.items()},
         "Newly answered product choices": [key for key, (receipt, _) in decisions.items()
                                            if receipt in current.get("newChoices", [])],
-        "Named by the owner": [{**{k: r[k] for k in ("id", "kind", "quote", "reason")},
-                                "person": handles.get(r["person"], "")} for r in current.get("named", [])],
-        "Latest owner message ID": current.get("trigger", "brief"),
-        "Latest owner direction": current.get("newDirection"),
+        "Named by the owner": [dict(id=r["id"], kind=r["kind"], person=handles.get(r["person"]))
+                               for r in current.get("named", [])],
+        "Latest owner message ID": latest,
+        "Latest owner direction": bool(current.get("newDirection")),
         "Why understanding reopened": current.get("reopenReason"),
         "Open product questions from the previous offer": align_turn.open_items(current),
         "Open issue IDs by question": {g["id"]: g["issueId"] for g in current.get("issues", [])},
         "Checking explicit Lock with planning note": bool(current.get("pendingLock")),
         "Offered choices": [{k: g[k] for k in ("id", "default", "options")} for g in current.get("issues", [])],
-        "Map corrections": current.get("corrections"),
-        "Coverage to review": current.get("topics") or (
-            [{"id": "core", "topic": current["ambition"]}] if "ambition" in current else []),
-        "Quality bar": current.get("quality"),
+        "Map corrections": list(current.get("corrections", {})),
+        "Coverage to review": [r for r in current.get("topics", []) if r["id"] != "core"],
         "Expansion ideas and dispositions": [
             {**{key: value for key, value in row.items()
-                if key not in {"storyId", "ownerReply", "ownerSource"}},
+                if key not in {"storyId", "ownerReply", "ownerSource", "direction"}},
              "people": [handles[ref] for ref in row["people"] if ref in handles]}
             for row in current.get("ideas", [])
         ],
@@ -124,24 +155,34 @@ def offer(store, snapshot, source, answer, references, chosen_size, current):
         spec = SpecStore(store)
         align_reply.apply_picks(spec, current, store.read(pending["userWords"]))
         snapshot = spec.snapshot()
-    if current.get("newDirection") and current.get("trigger") and not pending:
+    if current.get("newDirection") and not (pending or current.get("reopenReason")):
         snapshot = align_reply.interpret(store, current, snapshot, answer)
     current["noteEffect"] = effects[0] if effects else None
-    current["quality"] = answer["quality_bar"] or current.get("quality", [])
+    latest = current.get("trigger", "brief")
+    if answer["synthesis"] and current.get("synthesisThrough") != latest:
+        intent = answer["synthesis"][0]
+        current.update(ambition=intent["outcome"], quality=intent["quality"], settled=intent["priorities"],
+                       openDecisions=intent["open_decisions"], synthesisBy=source,
+                       synthesisFrom=current.get("synthesisBy"), synthesisThrough=latest)
+    elif "ambition" not in current:
+        current.update(ambition="", quality=[], settled=[])
     current["readiness"] = next((r for r in readiness if not r["ready"]), next(iter(readiness), None))
     if effects and effects[0]["effect"] == "uncertain":
         current["readiness"] = {"ready": False, "why": effects[0]["why"]}
-    named = {row["id"]: row for row in current.get("named", [])}
-    prior_ids = set(named)
-    latest = current.get("trigger", "brief") if current.get("newDirection") or not current.get("previous") else None
+    named = {(row["kind"], row["id"]): row for row in current.get("named", [])}
+    prior_ids = {key for kind, key in named if kind == "step"}
     for row in answer.get("named", []):
-        key = row["id"].strip()
-        person = row["person"].strip().lstrip("$")
-        if row["kind"] == "question" and (key in named or row["source"] != latest):
-            continue
-        named[key] = {**named.get(key, {}), **row, "id": key, "person": references.get(person, "")}
+        key = row["kind"], row["id"].strip()
+        if row["kind"] == "question" and current.get("previous"):
+            if not current.get("newDirection") or (row["source"] and
+                    references.get(row["source"]) != current.get("replySource")):
+                continue
+        named[key] = {**named.get(key, {}), **row, "source": latest, "id": key[1],
+                      "person": references.get(row["person"].strip().lstrip("$"), "")}
     current = {**current, "revision": snapshot.revision,
                "named": [{**r, "person": references.get(r["person"], r["person"])} for r in named.values()]}
+    changed = current.get("newChoices") or current.get("newDirection")
+    reopen = answer.get("reopenUnderstanding", "").strip() if changed else ""
     if phase == "understand":
         nodes = snapshot.graph.nodes
         mapped, missing = dream_map.bind(answer["map"], references, nodes,
@@ -149,30 +190,29 @@ def offer(store, snapshot, source, answer, references, chosen_size, current):
         ideas = [{**row, "people": list(dict.fromkeys(
             ref for person in row["people"] if (ref := references.get(person, person)) in nodes
         ))} for row in current.get("ideas", [])]
-        current = {**current, "phase": phase, "ambition": answer["idea_headline"], "map": mapped,
-                   "missingWalks": missing, "ideas": ideas, "build_work": answer.get("build_work", []),
-                   "inScope": answer["in_scope"], "settled": [*current.get("settled", []), *answer["settled"]],
+        current = {**current, "phase": phase, "map": mapped, "missingWalks": missing, "ideas": ideas,
+                   "productName": answer["product_name"],
+                   "inScope": answer["in_scope"] or current.get("inScope", []),
+                   "build_work": answer["build_work"] or current.get("build_work", []),
                    "size": chosen_size or answer["size"], "sizeReason": answer["size_reason"]}
         if reason := current.pop("reopenReason", ""):
             summary = f"{reason}\n\n{summary}"
         else:
             current.update(understandingRevision=snapshot.revision, reopens=0)
-    else:
-        if (reason := answer.get("reopenUnderstanding", "").strip()) and (
-            current.get("newChoices") or current.get("newDirection")
-        ):
-            return _reopen(store, snapshot.revision, source, current, reason)
+    elif not reopen:
         missing = align_expansion.expand(current, answer, source, references, snapshot.graph.nodes)
         if missing and "coverageRetry" not in answer:
             raise Mismatch("topics", "\n".join(align_expansion.feedback(missing)))
         phase = "lock" if current.pop("returnToLock", False) else "expand"
     changes = align_questions.reconcile(current, answer, current["map"], source)
     idea_ids = align_expansion.known_ideas(current)
-    current.pop("replySource", None)
-    current.update(newChoices=[], newDirection=[], corrections={},
-                   moves=align_turn.passage(current, answer, idea_ids, references, prior_ids))
+    current["moves"] = align_turn.passage(current, answer, idea_ids, references, prior_ids)
     map_view.bind(current, answer, references, snapshot.graph.nodes, idea_ids, source)
-    advance(store, "aligned", source, **({"vision": source} if phase == "understand" else {}))
+    if reopen:
+        return _reopen(store, snapshot.revision, source, current, reopen)
+    current.pop("replySource", None)
+    current.update(newChoices=[], newDirection=[], corrections={})
+    advance(store, "aligned", source)
     request = _request(store, current, phase, summary, changes.values())
     for key in (missing if phase != "understand" else ()):
         rule_hits.hit(store, "align-topic-coverage", f"{answer['coverageRetry']}/{key}", 2,
@@ -196,8 +236,11 @@ def _request(store, current, stage, summary, changes=()):
     from .prompts import SIZES
 
     mapped = current["map"]
+    prior = set(current.get("deferred", []))
     align_turn.review(current)
     attention = align_turn.attention(current)
+    if stage != "lock":
+        changes = [*changes, *("Deferred · " + line for line in current["deferred"] if line not in prior)]
     issues = current["issues"]
     groups = [g for g in issues if stage != "reopen" and not (stage == "lock" and g.get("assumed"))]
     nodes = SpecStore(store, readonly=True).snapshot(current["revision"]).graph.nodes
@@ -263,10 +306,13 @@ def _request(store, current, stage, summary, changes=()):
     current["round"] = current.get("round", 0) + 1
     current["reason"] = summary
     current.pop("questions", None)
-    alignment = store.record(RECORD, current)
+    proposal = align_turn.proposal(current, stage)
+    vision = dict(product_name=current.get("productName"), idea_headline=current["ambition"], vision=proposal)
+    alignment = store.record(RECORD, {**current, "answer": vision})
+    store.cursor(replace(store.cursor(), vision=alignment))
     return chat.request(store, "A", current["revision"],
                         [*groups, chat.group(chat.ROUND, "How should we continue?", actions)],
-                        proposal=align_turn.proposal(current, stage),
+                        proposal=proposal,
                         summary=align_turn.progress(current, stage, summary, [*attention, *changes]),
                         size=current["size"], alignStage=stage, alignment=alignment,
                         details=details, assumed=assumed)
