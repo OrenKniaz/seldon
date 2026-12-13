@@ -146,17 +146,20 @@ def work_options(history, reasked, keep="continue", report="report"):
     return chat.options(first, *(option for option in (retry, field, notes) if option != first))
 
 
-def offer(store, revision, scope, issues, question, *, can_report=True, history_ids=(), **subject):
+def offer(store, revision, scope, issues, question, *, decision=None, can_report=True, history_ids=(), **subject):
     from . import chat
 
-    pause = ("pause", "Pause here", "Continue when you are ready.")
     if can_report:
-        choices = chat.options(("report", "Carry it to release notes", "Show open items at C."), pause)
+        decision = decision or {}
+        proceed = decision.get("continue_means") or "Keep this open and show it at release review."
+        stop = decision.get("pause_means") or "Stop planning until you resume."
+        choices = chat.options(("report", "Keep building", proceed), ("pause", "Pause planning", stop))
         ids = issues.keys() | set(history_ids or ())
         proposal = owner_history(store, scope, ids, "\n".join(issues.values()))
     else:
         question = "Try again now or pause?"
-        choices = chat.options(("retry", "Retry", "Ask the planner to fix the draft now."), pause)
+        choices = chat.options(("retry", "Retry", "Ask the planner to fix the draft now."),
+                               ("pause", "Pause here", "Continue when you are ready."))
         proposal = "I couldn’t finish updating the plan. Your earlier choices are saved."
     return chat.request(store, GATE, revision, [chat.group(chat.ROUND, question, choices)],
                  proposal=proposal, summary=question, loop_scope=scope, loop_issues=issues, **subject)

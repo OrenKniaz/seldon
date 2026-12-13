@@ -5,7 +5,7 @@ import re
 from seldon.shared.questions import labelled
 from seldon.shared.schema import REFS, TEXT, array, choice, obj
 from seldon.lead2.common.repeated_work import RETURN_FIELDS
-from seldon.lead2.store.contracts import OPTION_FIELDS, SPEC_EDITS, SPEC_STORY, TITLE, YES_NO, bind_edit_references
+from seldon.lead2.store.contracts import OPTION_FIELDS, PRIORITY, SPEC_EDITS, SPEC_STORY, TITLE, YES_NO, bind_edit_references
 from seldon.lead2.store.graph import CONTEXT, LINEAGE
 from . import align_prompts
 from .prices import DELIVERY_PRICES
@@ -44,8 +44,11 @@ in means. Only the owner approves."""
 PICK = obj(id={"type": "string"}, reason={"type": "string"})
 DELIVERY = array(obj(outcome=TEXT, stories=REFS, after=REFS, access=REFS, demo=TITLE, recommend_demo=YES_NO))
 WAVES = """Name build stages at meaningful handoffs and changes in real access (equipment, services, people).
-For each stage, give its outcome, story refs, access IDs and a useful demo or "", and set recommend_demo
-from the owner's priorities and milestones, including any request to see each stage working.
+Separate work that can run locally or with fixtures from checks that require outside access or input.
+Keep local work independent of those checks, including through intermediate stages. Put the access ID
+only on the stage that needs it. Name the exact acceptance check that must wait and what can proceed.
+Give unnumbered titles. Give each outcome, story refs, access IDs and a useful demo or "".
+Set recommend_demo from the owner's priorities and milestones, including any request to see each stage working.
 In after, give prerequisite story refs or access IDs from earlier stages. An access setup stage can deliver
 no stories directly. Use [] for no stories, prerequisites or access.
 Honor the owner's milestones at every size. Use one delivery when there is no meaningful boundary."""
@@ -53,7 +56,9 @@ ACCESS = array(obj(id=TITLE, need=TEXT, supplier=TITLE, stand_in=TITLE, deferred
 STACK = obj(stack=SPEC_EDITS["design"], questions=QUESTIONS, revisions=align_prompts.REVISIONS)
 LINKS = "\n".join(f"{kind} → {', '.join(sorted(b for a, b in LINEAGE | CONTEXT if a == kind))}"
                   for kind in sorted({a for a, _ in LINEAGE | CONTEXT}))
-REVIEW = obj(**RETURN_FIELDS, findings=TEXT, unresolved_issue=TITLE, finding_id=TITLE, same_as_previous=YES_NO,
+REVIEW = obj(**RETURN_FIELDS, findings=TEXT, build_order=DELIVERY,
+             review_question=TITLE, continue_means=TITLE, pause_means=TITLE,
+             unresolved_issue=TITLE, finding_id=TITLE, same_as_previous=YES_NO,
              verified=REFS, investigations=array(obj(ref=TEXT, reason=TEXT)),
              questions=array(obj(id=TEXT, recommended_id=TEXT, alternative_id=TEXT, **QUESTION_FIELDS)),
              **OPTION_FIELDS)
@@ -74,10 +79,14 @@ in reason. A negative finding can finish that inquiry. Evidence of the inquiry i
 Use the existing field ID for an access issue. Reuse the finding_id or give a new blocker a short ID.
 Answer same_as_previous yes (true) if it is the same unresolved condition as the previous finding, even
 if the wording or proposed fix differs. Give unresolved_issue and finding_id "" when no blocker remains.
+For an unresolved issue, write review_question as a plain decision about continuing without the missing
+result. In continue_means name what can proceed and what stays unverified until when. In pause_means
+explain what stops and what is needed to resume. Use empty strings if resolved.
+Revise build_order if the review or owner's direction changes dependencies. Otherwise return [].
 For a repeated finding, offer a concrete material owner choice if the owner's input would resolve it.
 Use the finding ID as the question ID for an owner choice about that finding.
 Attach edits to the chosen question_id and its local option_id.
-New refs belong to their option. Keep access [] unless changed.""",
+New refs belong to their option. Keep access [] unless changed.\n""" + WAVES,
 }
 
 def idea_sentences(words):
@@ -110,10 +119,13 @@ def question(kind, words, current, *, nodes, references, qualification=None, own
         fields = dict(build_order=DELIVERY)
         prompt = WAVES + "\nThe owner chose to split the displayed plan. Return its stage boundaries."
     elif qualification:
-        fields = dict(amendments=array(obj(ref=TEXT, result=TEXT, not_met_if=TEXT)),
+        fields = dict(priority_changes=array(obj(ref=TEXT, priority=PRIORITY, priority_reason=TEXT)),
+                      amendments=array(obj(ref=TEXT, result=TEXT, not_met_if=TEXT)),
                       assumptions=array(obj(ref=TEXT, decision=TEXT)), retire=REFS, owner_answer=TITLE,
                       access=ACCESS, build_order=DELIVERY)
-        prompt = (WAVES + "\nFor a request about sequence, splitting or demonstrations, return the revised "
+        prompt = (WAVES + "\nApply requested priority changes by story ref in priority_changes with a short "
+                  "priority_reason. A wave title alone cannot change a story priority. "
+                  "For a request about sequence, splitting or demonstrations, return the revised "
                   "build_order for the existing stories. Keep amendments, assumptions, retire and access empty. "
                   "When the order is unchanged return build_order []. Propose separate acceptance changes only "
                   "if explicitly requested. Use shown refs for changed promises and assumptions. Put the change "
@@ -164,7 +176,13 @@ def question(kind, words, current, *, nodes, references, qualification=None, own
     if kind != "LEAD2-ALIGN" and ("story" in fields or "option_story" in fields):
         prompt += ("\nFor each story you add or edit, set surface to its one primary ID from Product surfaces. "
                    "Keep the current ID if it still applies, or use an empty string if no surface applies.")
-    if "build_order" in fields or kind == "REVIEW":
+    if kind == "LEAD2-SPEC" and "Release change" not in facts:
+        fields["unapplied"] = REFS
+        prompt += """
+After each revision check every owner request since the last consent against the whole revised plan,
+including priorities, order, dependencies, demos and checks. Apply each everywhere it matters.
+In unapplied list each request you could not fully apply and why, in plain words. Use [] if none."""
+    if "build_order" in fields:
         hours = {"type": "integer", "minimum": 0}
         fields.update(story_effort=array(obj(story=TEXT, low=hours, high=hours)),
                       owner_first=array(obj(story=TEXT, why=TEXT, start_now=TEXT)))

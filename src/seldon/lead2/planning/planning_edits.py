@@ -66,10 +66,11 @@ def _propose(store, spec, snapshot, answer_ref, answer, size, context, look, ali
 
     def apply(edits, owner_answer):
         nonlocal proposed
+        scope_edit = "amendments" in answer and any(answer.get(k) for k in ("amendments", "assumptions", "retire"))
         batch = {
             "revision": snapshot.revision,
             "reason": answer["reason"].strip() or "Plan the product",
-            "mode": "scope-proposal" if "amendments" in answer else "substantive",
+            "mode": "scope-proposal" if scope_edit else "substantive",
             "edits": edits,
         }
         if "amendments" in answer:
@@ -97,6 +98,7 @@ def _propose(store, spec, snapshot, answer_ref, answer, size, context, look, ali
         "choices": [*alignment.settled(align), *stack_notes],
         **{key: align.get(key, []) for key in ("build_work", "inScope", "uses") if align.get(key) or key in previous},
         "build_order": previous.get("build_order", []),
+        "unapplied": answer.get("unapplied", previous.get("unapplied", [])),
         "access": merge_access(previous, answer.get("access", [])),
     }
     if reviewing:

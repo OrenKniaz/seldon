@@ -82,9 +82,10 @@ def _answer(store, spec, user, cursor):
             receipt["stack_direction"] = notes
         if split:
             receipt["splitWaves"] = True
-        if approve and gate == "B":
-            receipt["demonstrations"] = demonstrations(store.read(subject["plan"]), ask["groups"], picked)
+        if gate == "B":
             receipt["priorities"] = overrides(ask, picked)
+            if approve:
+                receipt["demonstrations"] = demonstrations(store.read(subject["plan"]), ask["groups"], picked)
         approval = store.record("approval", receipt)
         if review:
             if subject.get("options"):

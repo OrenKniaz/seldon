@@ -61,8 +61,8 @@ def _offer_b(store, spec, cursor, provider, *, refresh=False):
         groups.append(chat.group("waves", "How should we stage the work?", [split, single]))
     if priorities:
         accept, change = chat.options(
-            ("accept", "Accept priorities as shown", "Use the planner's picks."),
-            ("change", "Change some", "Choose a priority beside each story you want to change."),
+            ("accept", "Use the planner's priorities", "Clear any priority changes you selected."),
+            ("change", "Change priorities", "Choose a priority beside each story you want to change."),
         )
         groups.append(chat.group("priorities", "Story priorities", [accept, {**change, "note": True}]))
     offers = reversed(store.records("decision_request"))
@@ -81,7 +81,18 @@ def _offer_b(store, spec, cursor, provider, *, refresh=False):
             change_rows(spec.snapshot(base).graph, snapshot.graph))
     note = next((row["reason"] for _, _, row in reversed(store.records("lead2_planning_note"))
                  if row["review"] == cursor.review), "")
-    retained = store.read(cursor.decision)["ask"]["retained"] if refresh else []
+    retained = []
+    if refresh:
+        retained = [row for row in store.read(cursor.decision)["ask"]["retained"]
+                    if row["group"].startswith("priority-")]
+    elif prior:
+        # A request to revise the plan does not discard pending picks for surviving stories.
+        picks = next((row["priorities"] for _, _, row in reversed(store.records("approval"))
+                      if row.get("subject") == prior and "priorities" in row), {})
+        retained = [dict(group="priority-" + row["id"], optionId=picks[row["id"]], label=row["story"])
+                    for row in priorities if row["id"] in picks and row["priority"] != picks[row["id"]]]
+    notices = [f"Planner could not fully apply this request · {text}" for text in plan.get("unapplied", [])]
+    notices.extend(plan["access_warnings"])
     with store.transaction():
         if store.cursor() != cursor or spec.snapshot().revision != snapshot.revision:
             return
@@ -91,8 +102,8 @@ def _offer_b(store, spec, cursor, provider, *, refresh=False):
             store, "B", snapshot.revision, [*groups, chat.gate_group("B")],
             proposal=b_summary(snapshot.graph, plan, groups, {}),
             summary=note or "Reviewed spec", plan=plan_ref, review=cursor.review,
-            details={"overview": overview(snapshot.graph, plan), "priorities": priorities,
+            details={"overview": overview(snapshot.graph, plan), "priorities": priorities, "notices": notices,
                      "changes": {title: rows for title, rows in sections.items() if rows},
-                     "retained": [row for row in retained if row["group"].startswith("priority-")],
+                     "retained": retained,
                      **({"prices": plan["prices"]} if plan.get("prices") else {})},
         )

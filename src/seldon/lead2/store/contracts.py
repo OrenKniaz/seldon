@@ -114,7 +114,7 @@ def typed_reply(body, schema):
             if isinstance(row, dict) and row.get("core_job") is True:
                 row.update(nice=False, nice_why="")
         for key in ("unresolved_issue", "finding_id", "idea_headline", "owner_person", "owner_answer",
-                    "screen_css", "reopenUnderstanding"):
+                    "screen_css", "reopenUnderstanding", "review_question", "continue_means", "pause_means"):
             if key in fields and answer[key] is None:
                 answer[key] = ""
         if "topics" in fields and isinstance(answer.get("ideas"), list):
@@ -162,8 +162,9 @@ def normalise_edits(graph, answer, references, *, prefix="", steps=()):
 
     if "amendments" in answer:
         edits, errors = normalise_edits(graph, {"retire": answer.get("retire", ())}, references) if answer.get("owner_answer") else ([], [])
-        for field, tag, value in (("amendments", "kind", "promise"), ("assumptions", "owner_choice", False)):
-            for row in answer[field]:
+        for field, tag, value in (("amendments", "kind", "promise"), ("assumptions", "owner_choice", False),
+                                  ("priority_changes", "kind", "story")):
+            for row in answer.get(field, ()):
                 ref = resolve(row["ref"])
                 if graph.nodes.get(ref, {}).get(tag) != value:
                     errors.append(f"{row['ref']!r}: use an existing {'assumption' if value is False else value} ID.")

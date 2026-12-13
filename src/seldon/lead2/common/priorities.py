@@ -11,6 +11,24 @@ def priority_rows(graph):
             for ref, row in graph.nodes.items() if row["kind"] == "story"]
 
 
+def story_codes(rows):
+    for number, row in enumerate(rows, 1):
+        yield row, {f"{number}{value[0].upper()}": value for value in PRIORITY["enum"]}
+
+
+def chat_changes(ask, note):
+    """Expand short codes into the same ID map as the widget, keeping earlier partial picks."""
+    codes = {code: (row["id"], value) for row, options in story_codes(ask["priorities"])
+             for code, value in options.items()}
+    changes = overrides(ask, {row["group"]: row for row in ask["retained"]})
+    for token in note.upper().replace(",", " ").split():
+        if token not in codes:
+            raise ValueError("Use the story codes on this card after +.")
+        ref, value = codes[token]
+        changes[ref] = value
+    return json.dumps(changes)
+
+
 def overrides(ask, picked):
     rows = ask.get("priorities")
     retained = {key.removeprefix("priority-"): row["optionId"] for key, row in picked.items()

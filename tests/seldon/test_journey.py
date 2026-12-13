@@ -929,7 +929,10 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer):
                 assert "An export lists each outstanding claim" in proposal
                 return json.dumps({"answer": dict(reason="Link the queue", findings="One story gap remains.",
                     unresolved_issue="The export still needs a pickup queue reference.",
-                    finding_id="handover-link", same_as_previous=True)})
+                    finding_id="handover-link", same_as_previous=True,
+                    review_question="Keep building without the queue link?",
+                    continue_means="The export check stays open until we link the queue.",
+                    pause_means="Pause planning to settle the handoff first.")})
             walk = next(line.split("]")[0][1:] for line in proposal.splitlines() if '"kind":"walk"' in line)
             edits = [{"op": "amend", "id": walk, "node": {
                 "kind": "walk", "scenario": "Two volunteers recover a claim and return the coat",
@@ -1167,19 +1170,25 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer):
             assert run.step() == "L2-REVIEW"
             repeated_offer = reply("record review limit", ("round", "report", {}))
             assert repeated_offer["gate"] == "Repeated work"
+            from seldon.shared.owner_card_views import compact, describe, offer
+            ref = repeated_offer["request"]
+            decision = describe(compact(offer(run.store, "desk", ref, run.store.read(ref))))
+            assert "Keep building without the queue link?" in decision
+            assert "The export check stays open until we link the queue." in decision
+            assert "Pause planning to settle the handoff first." in decision
             assert "Attempt 3" in repeated_offer["ask"]["proposal"]
             assert run.step() == "B"
         assert run.step() == "B"
         offered = frontdoor.state(product)["waitingFor"]["ask"]["proposal"]
         assert f"1. {delivery}" in offered and "1. 1." not in offered
         assert "### Demonstrations\nNone selected." in offered
-        assert "Desk tablet — Owed before delivery · Volunteer lead" in offered
+        assert "Desk tablet — Needed for this check · Volunteer lead" in offered
         assert "field-venue-printer: Check the label printer at the venue. — Field check after delivery" in offered
         assert "the venue printer. Local only: Print to a local PDF." in offered
         if loose_answer:
             assert frontdoor.state(product)["waitingFor"]["ask"]["delta"] == (
                 "The export still needs a pickup queue reference.")
-        assert "field-1: Desk tablet — Owed before delivery · Volunteer lead" in offered
+        assert "field-1: Desk tablet — Needed for this check · Volunteer lead" in offered
         defaults = offered.split("### Assumptions")[1].split("###")[0]
         assert "Keep the claim open" in defaults and "Wi-Fi" not in defaults
         if not loose_answer:
@@ -1210,7 +1219,7 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer):
             assert not revised["ask"]["changes"]
             assert any(node.get("words") == qualification for node in spec.snapshot().graph.nodes.values())
             assert "The CSV omits any correction reason" in summary
-            assert "Desk tablet — Owed before delivery · Volunteer lead" in summary
+            assert "Desk tablet — Needed for this check · Volunteer lead" in summary
             assert "field-venue-printer: Check the label printer at the venue." in summary
             assert "Story has no promise linked yet: A volunteer can look for a lost claim" in summary
             updated = spec.snapshot().graph
@@ -1260,6 +1269,7 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer):
   await text("Volunteers share a live list").waitFor();
   await text("What you'll do with it (outside this plan)").waitFor();
   await text("Plan desk shifts using the live list").waitFor();
+  await card.getByRole("table", {name:"Story priorities"}).getByText("1M / 1S / 1N", {exact:true}).waitFor();
 """)
             shown = state["card"]
             assert shown["request"] == waiting["request"] and shown["subject"]["plan"] == waiting["subject"]["plan"]
@@ -4393,3 +4403,87 @@ require(process.argv[1])(process.argv[2], async ({page, errors}) => {
         assert run.store.records() == before
     finally:
         run.close()
+
+
+@pytest.mark.fast
+def test_fresh_lead_revises_priorities_and_exposes_indirect_access_in_chat(tmp_path):
+    """Widget overrides miss dropped Other edits, stale titles and indirect access after reordering."""
+    from seldon.lead2.store import SpecStore
+    from seldon.shared import owner_cards
+    from seldon.shared.owner_card_views import compact, describe, offer
+
+    request = "Make Preview a must. Confirm the review date."
+    outstanding = "The review date still needs confirmation from the team."
+
+    def provider(question):
+        kind, facts = question["kind"], question["facts"]
+        if kind == "LEAD2-ALIGN":
+            answer = expansion() if expanding(question) else understanding(dict(
+                reason="Publish entries", product_name="Publisher", size="big", size_reason="Multiple stages"))
+        elif kind == "LEAD2-STACK":
+            answer = dict(reason="Use local storage")
+        elif kind == "REVIEW":
+            answer = dict(reason="Check the plan", findings="Check all published entries.")
+        elif "B condition" in facts:
+            assert request in facts["Owner requests since consent"]
+            preview = facts["Proposed build order"][-1]["stories"][0]
+            answer = dict(reason="Prioritize preview", unapplied=[outstanding],
+                          priority_changes=[dict(ref=preview, priority="must", priority_reason="Requested for launch.")])
+        else:
+            names = ["Draft", "Print", "Export", "Preview"]
+            answer = dict(reason="Prepare a draft and proofs",
+                          story=[dict(ref=name, story=name, core_job=False, core_job_why="A convenience.",
+                                      nice=True, nice_why="Optional for launch.") for name in names],
+                          access=[dict(id="printer", need="Print on the office printer.", supplier="Office",
+                                       stand_in="Render a PDF.", deferred=False)],
+                          build_order=[dict(outcome="Wave 4 — Preview", stories=["Preview"], after=["Export"]),
+                                       dict(outcome="Wave 1: Draft version 2", stories=["Draft"]),
+                                       dict(outcome="Wave 3 · Export", stories=["Export"], after=["Print"]),
+                                       dict(outcome="Wave 2. Print", stories=["Print"], access=["printer"],
+                                            after=["Draft"])])
+        return json.dumps(answer)
+
+    def reply(option):
+        ref = run.store.cursor().decision
+        run.user = lambda _: dict(request=ref, replyId=ref, selections=[dict(groupId="round", optionId=option)])
+
+    def card():
+        ref = run.store.cursor().decision
+        return offer(run.store, "publisher", ref, run.store.read(ref))
+
+    def say(words):
+        ref = run.store.cursor().decision
+        owner_cards.submit(run.store, ref, words, ref, None, None, ValueError)
+        run.user = lambda item: owner_cards.deliver(run.store, item)
+        return run.step()
+
+    with closing(Run(tmp_path / "product", tmp_path / "workers", "Prepare entries.", {}, provider, None)) as run:
+        assert run.step() == "A"
+        approve_alignment(run, reply)
+        assert run.step() == run.step() == "L2-STACK"
+        reply("approve")
+        assert run.step() == "L2-SPEC" and run.step() == "L2-REVIEW"
+        assert run.step() == run.step() == "B"
+        initial = card()
+        for n, title in enumerate(["Draft version 2", "Print", "Export", "Preview"], 1):
+            assert f"Wave {n} · {title} ·" in initial["overview"]
+        export = re.search(r"Export · nice · (\d+)M", describe(compact(initial)))[1]
+        assert say(f"5B + {export}S") == "B"
+        assert say(request) == "L2-SPEC" and run.step() == "L2-REVIEW"
+        assert run.step() == run.step() == "B"
+        revised = card()
+        text = describe(compact(revised))
+        assert outstanding in text and "Preview · must" in text
+        assert "Wave 4 lists no access needs but depends on Wave 2" in text
+        assert "Wave 1 lists no access needs" not in text
+        assert "5B +" in text
+        for title, letter in (("Print", "M"), ("Draft", "S")):
+            code = re.search(rf"{title} · nice · (\d+)M", text)[1] + letter
+            assert say("5B + " + code) == "B"
+            assert not run.store.cursor().B
+        assert "6A Approve" in describe(compact(card()))
+        assert say("6A") == "L2-READY"
+        spec = SpecStore(run.store)
+        graph = spec.snapshot(spec.pins()["B"]).graph
+        assert {r["story"]: r["priority"] for r in graph.nodes.values() if r["kind"] == "story"} == {
+            "Preview": "must", "Print": "must", "Draft": "should", "Export": "should"}

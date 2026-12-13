@@ -6,6 +6,7 @@ from pathlib import Path
 from urllib.parse import quote, unquote
 
 from seldon.lead2.common import chat, inbox
+from seldon.lead2.common.priorities import overrides, story_codes
 from seldon.lead2.common.views import scope_text
 from seldon.lead2.pages.walk_page import shot
 from seldon.lead2.planning import align_turn
@@ -61,9 +62,20 @@ def offer(store, run, request, item):
                             "citation": clean(citations.get(row["observation"], row["observation"]), store),
                             "uri": f"{FRAME}/{run}/{request}/{quote(row['id'], safe='')}"}
                            for row in frames]
-    for key in ("overview", "priorities", "changes"):
+    for key in ("overview", "priorities", "changes", "notices"):
         if ask.get(key):
             value[key] = clean(ask[key], store)
+    if rows := value.get("priorities"):
+        picked = overrides(ask, {row["group"]: row for row in ask["retained"]})
+        change = next(o for g in groups if g["id"] == "priorities" for o in g["options"] if o["id"] == "change")
+        change["means"] = (f"Say {change['code']} + story codes, for example {change['code']} + 1M. "
+                           "M = Must, S = Should, N = Nice. Approve separately.")
+        value["priorityGuide"] = [change["means"]]
+        for row, options in story_codes(rows):
+            row["selected"] = picked.get(row["id"], "")
+            row["codes"] = " / ".join(options)
+            current = row["selected"] or row["priority"]
+            value["priorityGuide"].append(f"{row['story']} · {current} · {row['codes']}")
     if prices := ask.get("prices"):
         graph = SpecStore(store, readonly=True).snapshot(subject["lead2_revision"]).graph
         order = store.read(subject["plan"])["build_order"]
@@ -197,16 +209,17 @@ def model_overview(card):
 
 def compact(card):
     """Only the current choices. The widget requests the map and history after connecting."""
-    result = {k: card[k] for k in ("run", "request", "gate", "kind", "fixable") if k in card}
+    result = {k: card[k] for k in ("run", "request", "gate", "kind", "fixable", "notices", "priorityGuide") if k in card}
     result["compact"] = True
     if card.get("changes"):
         result["changes"] = {title: [dict(title=r["title"], summary=r["summary"]) for r in rows]
                              for title, rows in card["changes"].items()}
     if card["kind"] == "models":
         result["overview"] = model_overview(card)
+    consequences = card["gate"] == "Repeated work"
     result["groups"] = [
         {**group, "options": [{k: o[k] for k in ("id", "label", "code", "note") if k in o} |
-                              ({"means": o["means"]} if o["id"] == group["recommended"] else {})
+                              ({"means": o["means"]} if consequences or o["id"] == group["recommended"] else {})
                               for o in group["options"]]} for group in card["groups"]]
     if turn := card.get("turn"):
         result.update(inScope=turn["inScope"][:1], uses=turn["uses"][:1], stage=turn["stage"],
@@ -217,6 +230,7 @@ def compact(card):
 
 def short_description(card):
     lines = [card["gate"] + " · " + card["request"]]
+    lines.extend(card.get("notices", []))
     if "stage" in card:
         lines.append(f"{STAGES[card['stage']]} · {card['open']} open · {card['settled']} settled")
     for key, title in (("inScope", "What we build"), ("uses", "What you'll do with it (outside this plan)")):
@@ -229,8 +243,11 @@ def short_description(card):
         lines.extend(row["title"] + " · " + row["summary"] for row in rows)
     for group in card["groups"]:
         lines.append(group["question"])
+        if group["id"] == "priorities":
+            lines.extend(card.get("priorityGuide", []))
         lines.append(" · ".join(o["code"] + (" + words" if o["id"] == "other" or o.get("note") else "") + " " + o["label"]
                                 + (" (recommended)" if o["id"] == group["recommended"] else "")
+                                + (" — " + o["means"] if card["gate"] == "Repeated work" and o.get("means") else "")
                                 for o in group["options"]))
     if card.get("fixable"):
         lines.append("For fixes add + and the item IDs from " + ", ".join(card["fixable"]))
@@ -249,7 +266,7 @@ def _description(card):
         return conversation(card)
     if card["kind"] == "models":
         return model_overview(card)
-    lines = [card["gate"], card.get("overview", ""), card["proposal"], card["delta"]]
+    lines = [card["gate"], *card.get("notices", []), card.get("overview", ""), card["proposal"], card["delta"]]
     for heading, rows in card.get("changes", {}).items():
         lines.extend([heading, *(f"- {row['title']} · {row['text']}" for row in rows)])
     for group in card["groups"]:
@@ -258,9 +275,8 @@ def _description(card):
                      f"{'Estimate · ' if row.get('estimated') else ''}{row['means']}"
                      for row in group["options"])
     if priorities := card.get("priorities"):
-        lines += ["Story | Priority | Reason", "--- | --- | ---",
-                  *(f"{row['story']} | {row['priority'].capitalize()} | {row['reason']}"
-                    for row in priorities)]
+        lines += ["Story · Priority · Codes | Planner's reason",
+                  *(f"{line} | {row['reason']}" for line, row in zip(card["priorityGuide"][1:], priorities))]
     for price in card.get("prices", []):
         lines.append(f"- {price['title']} · {'Estimate · ' if price['estimated'] else ''}{price['text']}")
     return "\n".join(filter(None, lines))

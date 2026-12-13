@@ -118,7 +118,7 @@ def b_summary(graph, plan, groups, picked):
         if "owner_choice" in node:
             (choices if node["owner_choice"] else defaults).append(f"{node['decision']} — {node['words']}")
     for ref, row in access_fields(plan).items():
-        when = "Field check after delivery" if row.get("deferred") else "Owed before delivery"
+        when = "Field check after delivery" if row.get("deferred") else "Needed for this check"
         supplier = row["supplier"].strip() or "Supplier undecided"
         local = row.get("stand_in") or "No local substitute"
         access.append(f"- {ref}: {row['need']} — {when} · {supplier}. Local only: {local}")
@@ -130,9 +130,10 @@ def b_summary(graph, plan, groups, picked):
         stages.append(f"{i}. {delivery_name(row)}")
         needs = [graph.nodes[ref]["story"] for ref in row.get("after", ()) if ref in graph.story_keys
                  and ref in graph.nodes]
-        needs.extend(row.get("access", ()))
         if needs:
             stages.append("   Needs · " + ", ".join(needs))
+        if row.get("access"):
+            stages.append("   External checks · " + ", ".join(row["access"]))
     return "\n".join(["### Promises", ACCEPTANCE, *promises,
                       *(["", "### Build order issues", *issues] if issues else []),
                       "", "### Build order", *stages,

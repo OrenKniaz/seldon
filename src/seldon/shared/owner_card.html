@@ -294,15 +294,16 @@ div.option{border:0;border-top:1px solid var(--sd-line);border-radius:0;padding-
     const body = node("tbody", "", table);
     const controls = card.priorities.map(row => {
       const tr = node("tr", "", body);
-      node("th", row.story, tr).scope = "row";
+      const story = node("th", row.story, tr);
+      story.scope = "row";
+      node("div", row.codes, story, "note");
       node("td", row.priority, tr);
       node("td", row.reason || "—", tr);
       const input = node("select", "", node("td", "", tr));
       input.setAttribute("aria-label", "Override priority for " + row.story);
       node("option", "Keep", input).value = "";
       for (const priority of ["must", "should", "nice"]) node("option", priority, input).value = priority;
-      const retained = card.retained.find(pick => pick.groupId === "priority-" + row.id);
-      if (retained) input.value = retained.optionId;
+      input.value = row.selected || "";
       return [row.id, input];
     });
     return () => JSON.stringify(Object.fromEntries(controls.filter(([, input]) => input.value)
@@ -486,6 +487,7 @@ div.option{border:0;border-top:1px solid var(--sd-line);border-radius:0;padding-
     const detail = [card.gate, revision != null ? "Spec revision " + revision : "",
       candidate ? "Build " + candidate.slice(0, 12) : ""].filter(Boolean).join(" · ");
     heading(titles[card.kind], detail);
+    for (const text of card.notices || []) node("p", text, body, "note");
     if (card.overview) showText(body, card.overview);
     if (card.delta && card.kind !== "release") node("p", card.delta, body, "note");
     for (const [title, rows] of Object.entries(card.changes || {})) {
@@ -506,10 +508,12 @@ div.option{border:0;border-top:1px solid var(--sd-line);border-radius:0;padding-
       node("summary", card.kind === "release" ? "Release notes" : "Proposal", proposal);
       showText(proposal, card.proposal);
     }
-    if (card.retained.length) {
+    const saved = card.retained.filter(p => !card.priorities ||
+      (p.groupId !== "priorities" && !p.groupId.startsWith("priority-")));
+    if (saved.length) {
       const retained = node("details", "", body, "proposal");
       node("summary", "Retained choices", retained);
-      for (const pick of card.retained) node("p", pick.text || pick.label || pick.optionId, retained);
+      for (const pick of saved) node("p", pick.text || pick.label || pick.optionId, retained);
     }
     if (card.kind === "models") {
       const selected = modelChoices(card.modelSetup, card.modelSetup.selected, body);

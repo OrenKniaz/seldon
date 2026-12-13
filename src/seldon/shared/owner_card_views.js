@@ -221,10 +221,8 @@ function decisionTile(parent, group, open, choose, issue) {
     if (choose) choose(row, group.id, o.id);
     else node("span", "Say " + o.code + (o.id === "other" || o.note ? " + words" : ""), row, "say");
     node("strong", o.label, row, "choice-name");
-    if (o.id === group.recommended) {
-      node("span", " · Recommended", row, "speaker");
-      if (o.means) node("small", price(o), row, "glimpse");
-    }
+    if (o.id === group.recommended) node("span", " · Recommended", row, "speaker");
+    if (o.means && (o.id === group.recommended || !choose)) node("small", price(o), row, "glimpse");
   }
   const more = node("details", "", field);
   node("summary", "More about these choices", more);
@@ -242,6 +240,7 @@ function chatTiles(offer) {
   body.after(status, recovery);
   if (!offer) return;
   const thread = node("section", "", body, "exchange");
+  for (const text of offer.notices || []) node("p", text, thread, "note");
   if (offer.kind === "map") {
     const turn = offer.turn || offer;
     const material = offer.turn ? turn.issues.filter(g => g.material).length : turn.material;
@@ -262,7 +261,12 @@ function chatTiles(offer) {
   showChanges(thread, offer);
   node("p", "Reply in chat · Add + your note to any pick.", thread, "speaker");
   if (offer.fixable?.length) node("p", "For fixes add + and the item IDs from " + offer.fixable.join(", "), thread, "note");
-  offer.groups.forEach((g, i) => decisionTile(thread, g, i === 0));
+  offer.groups.forEach((g, i) => {
+    const tile = decisionTile(thread, g, i === 0);
+    if (g.id === "priorities") {
+      for (const line of offer.priorityGuide || []) node("p", line, tile, "note");
+    }
+  });
   node("p", "Ask in chat for the full card or model choices.", thread, "note");
 }
 

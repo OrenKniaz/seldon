@@ -107,7 +107,8 @@ def _finish_review(store, revision, answer_ref, groups=(), *, source=None):
         counts = loop.exhausted_counts(store, cycle, [key])
         if key in counts or key in limits:
             request = loop.offer(store, revision, cycle, {key: issue},
-                                 "How should we handle this unresolved review finding?", review=answer_ref)
+                                 answer.get("review_question") or "Keep building with this check open?",
+                                 decision=answer, review=answer_ref)
             if request:
                 count = len(loop.history(store, cycle, [key])[key])
                 rule_hits.hit(store, "review-attempts", key, count, "ask-owner", answer_ref, request=request)

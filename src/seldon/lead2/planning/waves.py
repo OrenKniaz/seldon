@@ -4,6 +4,7 @@ from collections import defaultdict
 from graphlib import CycleError, TopologicalSorter
 
 from seldon.lead2.build import build_brief
+from seldon.lead2.common.delivery_plan import delivery_name
 from seldon.lead2.common.field_access import access_fields
 from seldon.shared import inference
 from seldon.shared.providers import ProviderFailure
@@ -40,7 +41,7 @@ def delivery_plan(store, provider, plan, graph):
         members = list(dict.fromkeys(ref for ref in row["stories"] if ref in stories))
         access = list(dict.fromkeys(key for value in row.get("access", ())
                                     if (key := value.strip().lstrip("$")) in fields))
-        waves.append({**row, "stories": members, "access": access})
+        waves.append({**row, "outcome": delivery_name(row), "stories": members, "access": access})
     if not waves:
         waves = [dict(outcome="Complete product", stories=list(stories), access=[])]
     owners = defaultdict(list)
@@ -73,13 +74,13 @@ def delivery_plan(store, provider, plan, graph):
     for i, row in enumerate(waves):
         for key in row["access"]:
             sources.setdefault(key, i)
-    sorter = TopologicalSorter()
+    parents = {}
     for i, row in enumerate(waves):
         after = row.get("after", ())
         row["access"].extend(key for key in after if key in fields and key not in row["access"])
-        sorter.add(i, *(sources[key] for key in after if key in sources and sources[key] != i))
+        parents[i] = [sources[key] for key in after if key in sources and sources[key] != i]
     try:
-        order = list(sorter.static_order())
+        order = list(TopologicalSorter(parents).static_order())
     except CycleError:
         issues.append("Circular prerequisites. Review the planner’s order before approval.")
         order = range(len(waves))
@@ -88,4 +89,20 @@ def delivery_plan(store, provider, plan, graph):
         result[0]["stories"].extend(remaining)
     elif remaining:
         result.append(dict(outcome="Remaining stories", stories=remaining))
-    return {**plan, "build_order": result, "delivery_issues": issues or plan.get("delivery_issues", [])}
+    return {**plan, "build_order": result, "delivery_issues": issues or plan.get("delivery_issues", []),
+            "access_warnings": list(_access_warnings(waves, parents, order))}
+
+
+def _access_warnings(waves, parents, order):
+    numbers = {key: n for n, key in enumerate(order, 1)}
+    for key in order:
+        if waves[key]["access"]:
+            continue
+        pending, seen = set(parents[key]), set()
+        while pending:
+            parent = pending.pop()
+            seen.add(parent)
+            pending.update(set(parents[parent]) - seen)
+        for n in sorted(numbers[i] for i in seen if waves[i]["access"]):
+            yield (f"Wave {numbers[key]} lists no access needs but depends on Wave {n}, which needs outside "
+                   "access or input. Local work can continue while those checks wait.")

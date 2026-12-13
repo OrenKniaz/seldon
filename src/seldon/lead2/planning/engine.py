@@ -121,6 +121,16 @@ def _plan(store, spec, provider, cursor):
             for row in plan["build_order"]
         ]
         facts["Proposed access needs"] = plan.get("access")
+        if kind == "LEAD2-SPEC":
+            consent = spec.scope_revision()
+            since = spec.decision("scope", consent) if consent else cursor.A
+            facts["Owner requests since consent"] = [
+                row["words"] for ref, _, row in store.records("user_words")
+                if int(ref[1:]) > int(since[1:]) and not row.get("rejected")
+                and (row.get("effect") == "direct" or any(
+                    pick["optionId"] == "other" for pick in row.get("selections", ())))
+            ]
+            facts["Previously unapplied"] = plan.get("unapplied")
         if requested and store.read(requested).get("splitWaves"):
             facts["Split into waves"] = True
     if kind == "REVIEW":

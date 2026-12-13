@@ -6,7 +6,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from seldon.lead2.common import chat
-from seldon.lead2.common.priorities import overrides
+from seldon.lead2.common.priorities import chat_changes, overrides
 from seldon.lead2.store import SpecStore
 
 from . import decisions, desktop
@@ -96,14 +96,14 @@ def coded_groups(groups):
         yield group, coded
 
 
-def chat_pick(groups, words, gate):
+def chat_pick(ask, words, gate):
     match = re.fullmatch(r"([0-9]+)\s*([a-zA-Z]?)(?:\s*\+\s*(.*))?", words.strip(), re.S)
     if not match:
         return None
     number, letter, note = match.groups()
     if not letter and note is None:
         return None  # Plain numbers can be ordinary replies.
-    for group, options in coded_groups(groups):
+    for group, options in coded_groups(ask["groups"]):
         for option in options:
             if option["code"] == number + letter.upper():
                 if (option.get("note") or note is not None) and not (note and note.strip()):
@@ -112,6 +112,8 @@ def chat_pick(groups, words, gate):
                 if note is not None:
                     if gate not in {"A", "Stack"} and option["id"] != "other" and not option.get("note"):
                         return {"selections": [pick], "words": note}
+                    if gate == "B" and group["id"] == "priorities" and option["id"] == "change":
+                        note = chat_changes(ask, note)
                     pick["text"] = note
                 return {"selections": [pick]}
     raise ValueError("Check the current card and say the choice code again, or use your own words.")
@@ -185,7 +187,7 @@ def submit(store, request, words, reply_id, selections, legacy, refusal):
         else:
             try:
                 if selections is None and words:
-                    wire = chat_pick(groups, words, item["gate"]) or payload
+                    wire = chat_pick(item["ask"], words, item["gate"]) or payload
                 if "selections" in wire:
                     wire = normalise(store, item, wire)
             except ValueError as error:

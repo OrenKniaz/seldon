@@ -134,7 +134,7 @@ def test_comparison_survives_review_and_selective_demos(tmp_path):
         ask = _align3_offer(run)["ask"]
         assert all(text in ask["proposal"] for text in (
             later, "Restore the sample", "Must work", "Any row differs", "negative finding is allowed",
-            "Owed before delivery", "Archive lead", "Check formatting only", "Inspect stage 6"))
+            "Needed for this check", "Archive lead", "Check formatting only", "Inspect stage 6"))
         assert "Field check after delivery" not in ask["proposal"]
         assert "reversible encoding" not in ask["proposal"]
         assert _align3_reply(run, ("delivery-10", "show"), approve) == "L2-READY"

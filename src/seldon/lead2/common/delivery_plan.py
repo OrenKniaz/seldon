@@ -15,7 +15,8 @@ ACCEPTANCE = ("The builder delivers each result, its checks and a fresh-copy gui
 
 def delivery_name(delivery):
     outcome = " ".join(delivery["outcome"].split())
-    return re.sub(r"^\d+[.)]\s+", "", outcome)
+    outcome = re.sub(r"^\d+[.)]\s+", "", outcome)
+    return re.sub(r"^wave\s+#?\d+\b[\s.:,·)–—-]*", "", outcome, flags=re.I) or "Delivery"
 
 
 def demonstrations(plan, groups, picked):
