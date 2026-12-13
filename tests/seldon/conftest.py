@@ -11,7 +11,7 @@ from seldon.lead2.pages import status_page
 from seldon.shared import frontdoor
 
 
-@pytest.fixture
+@pytest.fixture(autouse=True)
 def status_process(tmp_path, monkeypatch, request):
     monkeypatch.setenv("SELDON_HOME", str(tmp_path / "home"))
     root = Path(frontdoor.__file__).resolve().parents[2]
@@ -28,12 +28,12 @@ def status_process(tmp_path, monkeypatch, request):
         return child
 
     def stop():
-        child = children[-1]
+        child = children.pop()
         if child.poll() is None:
             child.terminate()
         child.wait(timeout=5)
 
     monkeypatch.setattr(status_page, "_launch", launch)
     yield stop
-    if children:
+    while children:
         stop()

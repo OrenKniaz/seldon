@@ -163,7 +163,9 @@ def _reply(store, revision, provider, ref, item, response):
         picks[group] = picked, choice["text"] or limits or choice["label"]
     with store.transaction():
         clarify = picks.keys() != needs.keys() or any(p == "clarify" for p, _ in picks.values())
-        raw = store.record("user_words", {**reply, "words": words, "origin": item["origin"], "rejected": clarify})
+        reason = "Choose whether to grant or skip each access request."
+        raw = store.record("user_words", {**reply, "words": words, "origin": item["origin"],
+                                          "rejected": clarify, **({"reason": reason} if clarify else {})})
         if clarify:
             return True
         enabled = None

@@ -15,6 +15,13 @@ def stop(store, words):
                                            "reason": words})
         advance(store, "stop", outcome, decision=None, failure="")
 
+def options_for(group):
+    """Every question has one Other, including frame-specific wording on saved offers."""
+    choices = {o["id"]: o for o in group["options"]}
+    other = choices.pop("other", dict(id="other", label="Other", means="Your own words"))
+    return [*choices.values(), dict(other, note=True)]
+
+
 def offered(ask):
     """Map rows have a targeted Other action, without a ballot for every step."""
     return [*ask["groups"], *({"id": key, "question": title, "options": []}
@@ -24,13 +31,13 @@ def offered(ask):
 def picked_options(groups, selections, *, gate):
     if not selections:
         raise ValueError("Expected at least one selected option; got an empty reply.")
-    options = {g["id"]: {o["id"]: o for o in g["options"]} for g in groups}
+    options = {g["id"]: {o["id"]: o for o in options_for(g)} for g in groups}
     picked = {}
     for selection in selections:
         group, choice, text = (selection.get(k, "") for k in ("groupId", "optionId", "text"))
         if gate == "Mockups" and group == "mockup" and choice == "unclear":
             choice = "other" if text else "redraw"
-        known = group in options and (choice == "other" or choice in options[group])
+        known = group in options and choice in options[group]
         note = gate in {"A", "Stack"} or known and options[group].get(choice, {}).get("note")
         valid = (isinstance(text, str) and bool(text.strip()) if choice == "other"
                  else known and (text == "" or note and isinstance(text, str) and bool(text.strip())))

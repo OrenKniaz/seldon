@@ -1,5 +1,6 @@
 """C20: persist the run registry and read only the requested status pages."""
 
+import errno
 import hmac
 import os
 import socket
@@ -18,7 +19,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from seldon.shared.version import code_version
 
-from . import walk_page
+from . import status_page, walk_page
 from .status_common import _name
 from .status_run_pages import OPEN_PLAN_CACHE as OPEN_PLAN_CACHE
 from .status_run_pages import Projection as Projection
@@ -45,6 +46,10 @@ class Handler(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         if url.path == "/favicon.ico":
             self.send_response(204)
+            return self.end_headers()
+        if url.path == "/identity" and self.local_host():
+            self.send_response(204)
+            self.send_header("X-Seldon-Identity", status_page.identity(self.server.key))
             return self.end_headers()
         key, _, route = url.path.lstrip("/").partition("/")
         if not self.authorized(key):
@@ -197,6 +202,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def send_body(self, kind, body, version=None, *, attachment=None, phone=None):
         self.send_response(200)
+        if self.server.moved:
+            self.send_header("X-Seldon-Moved", "1")
         if phone:
             self.send_header("X-Seldon-Phone", phone)
         self.send_header("X-Seldon-Version", self.server.version)
@@ -221,6 +228,7 @@ class StatusServer(TCPServer):
     # HTTPServer does a reverse DNS lookup on bind, which can outlast registration.
     allow_reuse_address = os.name != "nt"
     retire = False
+    moved = False
     phone = None
 
     @property
@@ -267,16 +275,25 @@ def serve(registry):
         """)
         with db:
             db.execute("BEGIN IMMEDIATE")
-            row = db.execute("SELECT port, secret FROM server").fetchone()
+            if not any(column[1] == "moved" for column in db.execute("PRAGMA table_info(server)")):
+                db.execute("ALTER TABLE server ADD COLUMN moved INTEGER NOT NULL DEFAULT 0")
+            row = db.execute("SELECT port, secret, moved FROM server").fetchone()
             try:
                 server = StatusServer(("127.0.0.1", row[0] if row else 0), Handler)
             except OSError as error:
-                if error.errno not in (48, 98, 10048):  # Concurrent starters contend for the saved port.
+                if not row or error.errno not in (errno.EADDRINUSE, 10048):
                     raise
-                return
-            if not row:
+                # A concurrent starter may already have published our own listener.
+                if status_page.listening(row[0], row[1]):
+                    return
+                server = StatusServer(("127.0.0.1", 0), Handler)
+                server.moved = True
+            if not row or server.moved:
                 row = server.server_port, token_urlsafe(24)
-                db.execute("INSERT INTO server VALUES (?, ?)", row)
+                db.execute("DELETE FROM server")
+                db.execute("INSERT INTO server VALUES (?, ?, ?)", (*row, server.moved))
+            else:
+                server.moved = bool(row[2])
         with server:
             server.key = row[1]
             server.version = code_version()

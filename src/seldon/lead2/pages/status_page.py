@@ -6,6 +6,8 @@ import subprocess
 import sys
 import time
 from contextlib import closing
+from hashlib import sha256
+from http.client import HTTPConnection, HTTPException
 from pathlib import Path
 from urllib.request import ProxyHandler, Request, build_opener
 
@@ -17,7 +19,27 @@ def registry_path():
     return home.resolve() / "lead2-status.sqlite3"
 
 
-def _register(project, registry, version):
+def identity(key):
+    return sha256(key.encode()).hexdigest()
+
+
+def listening(port, key):
+    # Do not send the project path or token to another app that took the port.
+    try:
+        with closing(HTTPConnection("127.0.0.1", port, timeout=1)) as connection:
+            connection.request("GET", "/identity")
+            response = connection.getresponse()
+            return response.status == 204 and response.getheader("X-Seldon-Identity") == identity(key)
+    except (OSError, HTTPException):
+        return False
+
+
+def current_links(project):
+    # Reading state from an older chat must not downgrade an already refreshed page.
+    return _register(project, registry_path()) or links(project)
+
+
+def _register(project, registry, version=None):
     if not registry.is_file():
         return None
     with closing(sqlite3.connect(registry, timeout=1)) as db:
@@ -25,23 +47,25 @@ def _register(project, registry, version):
             port, key = db.execute("SELECT port, secret FROM server").fetchone()
         except (TypeError, sqlite3.OperationalError):
             return None  # First start has yet to publish its address.
+    if not listening(port, key):
+        return None
     base = f"http://127.0.0.1:{port}"
     lan = os.getenv("SELDON_LAN") == "1"
-    request = Request(f"{base}/register", os.fsencode(project),
-                      {"X-Seldon-Key": key, "X-Seldon-Version": version, "X-Seldon-LAN": "1" if lan else "0"})
+    headers = {"X-Seldon-Key": key, "X-Seldon-LAN": "1" if lan else "0"}
+    if version:
+        headers["X-Seldon-Version"] = version
+    request = Request(f"{base}/register", os.fsencode(project), headers)
     try:
         with build_opener(ProxyHandler({})).open(request, timeout=1) as response:
-            if not response.headers.get("X-Seldon-Version"):
-                # Older listeners cannot retire. Keep the runs and publish a new address.
-                with closing(sqlite3.connect(registry)) as db, db:
-                    db.execute("DELETE FROM server WHERE port = ? AND secret = ?", (port, key))
-                return None
+            moved = response.headers.get("X-Seldon-Moved")
             run = int(response.read())
             phone = response.headers.get("X-Seldon-Phone")
     except OSError:
         return None
     home = f"{base}/{key}/"
     result = {"statusHome": home, "statusPage": f"{home}{run}/"}
+    if moved:
+        result["statusMoved"] = True
     if phone:
         result["onYourPhone"] = phone
     elif lan:
@@ -54,12 +78,16 @@ def registered_links(project):
     if not registry.is_file():
         return {}
     with closing(sqlite3.connect(registry, timeout=1)) as db:
-        server = db.execute("SELECT port, secret FROM server").fetchone()
+        db.row_factory = sqlite3.Row
+        server = db.execute("SELECT * FROM server").fetchone()
         row = db.execute("SELECT id FROM run WHERE folder = ?", (str(project.resolve()),)).fetchone()
     if not server or not row:
         return {}
-    port, key = server
-    return {"statusPage": f"http://127.0.0.1:{port}/{key}/{row[0]}/"}
+    home = f"http://127.0.0.1:{server['port']}/{server['secret']}/"
+    result = {"statusHome": home, "statusPage": f"{home}{row[0]}/"}
+    if dict(server).get("moved"):
+        result["statusMoved"] = True
+    return result
 
 
 def _launch(registry):

@@ -15,7 +15,7 @@ from typing import Literal, NotRequired, TypedDict
 
 from . import decisions, gitwork, providers
 from .decisions import Waiting
-from seldon.lead2.common import chat
+from seldon.lead2.common import chat, inbox
 from .run import Run
 from .states import TERMINAL
 from .store import Store, side, state_path
@@ -317,7 +317,8 @@ def relay_answer(run, request, words=None, replyId=None, selections=None):
             raise Refusal(f"Use answer request {request} with the picked label or your own words")
         save_answer(target, {"request": request, "words": words})
     progress = state(run) if value["controller"] == "running" else spawn(run)
-    return {**progress, "receipt": {"status": "submitted", "request": request, "replyId": replyId}}
+    return {**progress, "receipt": {"status": "submitted", "request": request, "replyId": replyId,
+                                    "message": owner_cards.queued_message(waiting["gate"] if waiting else "C")}}
 
 
 def available(run):
@@ -392,22 +393,30 @@ def server(setup=None, *, paths=None):
         " Show state and its next sentence; all decisions happen in this chat." +
         (" Show state to open the living run card. In four-card layout open state as a new tool result "
          "when the owner moves to Dream and look, Plan, Build or Release." if cards_enabled else "")))
-    from seldon.lead2.pages.status_page import links
+    from seldon.lead2.pages.status_page import current_links, registered_links
     views = owner_card_views.Views(app, opened, Refusal) if cards_enabled else None
     if views and paths is not None:
         views.paths = paths
 
     version = code_version()
 
-    def result(value, text):
-        if value.get("card") or value.get("waitingFor"):
-            value["whenWorking"] = WAIT_HINT
-            text += f"\n\n{WAIT_HINT}"
+    def link_text(value, text):
+        if value.get("statusMoved"):
+            if card := value.get("card"):
+                card.setdefault("notices", []).insert(0, "The status page moved. Use the new link.")
+            text += "\n\nStatus page moved · " + value["statusPage"]
         if phone := value.get("onYourPhone"):
             text += f"\n\nOn your phone · {phone}"
         elif error := value.get("phoneError"):
             text += f"\n\n{error}"
-        return CallToolResult(content=[TextContent(type="text", text=text)], structuredContent=value)
+        return text
+
+    def result(value, text):
+        if value.get("card") or value.get("waitingFor"):
+            value["whenWorking"] = WAIT_HINT
+            text += f"\n\n{WAIT_HINT}"
+        return CallToolResult(content=[TextContent(type="text", text=link_text(value, text))],
+                              structuredContent=value)
 
     def guarded(fn):
         name = "state" if fn.__name__ in {"card_state", "show_state"} else fn.__name__
@@ -433,6 +442,16 @@ def server(setup=None, *, paths=None):
         async def relay(**kwargs):
             try:
                 value = await dispatch(kwargs)
+                data = value if isinstance(value, dict) else value.structured_content
+                if data is not None and name != "start" and "statusPage" not in data:
+                    run = kwargs["run"]
+                    path = Path(views.path(run) if views else run)
+                    # Only state restores a missing listener. Answer never waits for a page launch.
+                    page = current_links(path) if name == "state" else registered_links(path)
+                    if name == "state" or page.get("statusMoved"):
+                        data.update(page)
+                        if isinstance(value, CallToolResult):
+                            value.content[0].text = link_text(data, value.content[0].text)
                 if isinstance(value, dict):
                     if (name in ("start", "state", "answer") and value["status"] == "RUNNING"
                             and not kwargs.get("full_spec") and not open_request(value)):
@@ -448,7 +467,8 @@ def server(setup=None, *, paths=None):
                             card = owner_card_views.offer(store, value["run"], waiting["request"], waiting)
                         return result(value, owner_card_views.describe(card))
                     # Plain file submissions keep their JSON wire format.
-                    if (receipt := value.get("receipt")) and "id" in receipt:
+                    receipt = value.get("receipt") or value.get("backgroundReply")
+                    if receipt and "id" in receipt:
                         summary = owner_card_views.acknowledgement(receipt)
                         return result(value, summary if waiting else summary + " " + progress_text(value))
                 return value
@@ -484,8 +504,6 @@ def server(setup=None, *, paths=None):
                 result["thread"] = clean(card_run.thread(store, offers), store)
                 if entry := owner_cards.submission(store, waiting["request"]):
                     result["receipt"] = clean(owner_cards.receipt(store, entry), store)
-        if result.get("mode") == chat.MODE:
-            result.update(links(Path(result["run"])))
         return result
 
     if views:
@@ -514,8 +532,6 @@ def server(setup=None, *, paths=None):
                 value = {key: progress[key] for key in ("state", "status", "reason", "next")}
             else:
                 value = views.state(run, request, replyId, detail=full_spec)
-            if progress and "SELDON_LAN" in os.environ:
-                value.update(links(Path(views.path(run))))
             offer = value.get("card")
             summary = value["state"]
             if progress and progress["status"] == "RUNNING":
@@ -528,12 +544,12 @@ def server(setup=None, *, paths=None):
                     value["progress"] = progress = clean(progress, store)
                 if "next" in value:
                     progress["next"] = value["next"]
-            if progress and not offer:
-                summary = progress_text(progress)
-            elif value.get("receipt"):
+            if value.get("receipt"):
                 summary = owner_card_views.acknowledgement(value["receipt"])
                 if progress and value["receipt"]["status"] == "submitted":
                     summary += " " + progress["next"]
+            elif progress and not offer:
+                summary = progress_text(progress)
             elif offer:
                 summary = owner_card_views.describe(offer)
             return result(value, summary)
@@ -553,13 +569,10 @@ def server(setup=None, *, paths=None):
             if cursor.state in TERMINAL or store.read(cursor.kickoff).get("mode") != chat.MODE:
                 raise Refusal("Open an ongoing run to add a note.")
             ref = store.record("owner_note", dict(words=words, now=now))
-            message = ("Saved for replanning at the next safe point." if now else
-                       "Saved for the next planning or build turn.")
-        saved = dict(note=ref, now=now, saved=True, request=cursor.decision)
+            message = "Saved. " + inbox.timing(cursor)
+        saved = dict(note=ref, now=now, saved=True, request=cursor.decision, words=words, message=message)
         progress = state(path)
-        if progress["waitingFor"]:
-            message += " The current question still needs your answer."
-        elif progress["status"] == "RUNNING":
+        if not progress["waitingFor"] and progress["status"] == "RUNNING":
             saved["next"] = progress["next"]
             message += " " + progress["next"]
         return result(saved, message)
@@ -583,18 +596,18 @@ def server(setup=None, *, paths=None):
         if views:
             path = views.path(run)
             response = reserve(path, request, words, replyId, selections)
+            summary = owner_card_views.acknowledgement(response)
             if response["status"] == "submitted":
                 progress = state(path)
                 ready = open_request(progress)
                 if ready and ready != request:
                     current = views.state(run, ready, None, detail=False)
                     if card := current.get("card"):
-                        return result({**response, **current}, owner_card_views.describe(card))
+                        return result({**response, **current}, summary + "\n\n" + owner_card_views.describe(card))
                 if progress["status"] == "RUNNING":
                     response["next"] = progress["next"]
-                summary = owner_card_views.acknowledgement(response)
-                return result(response, summary + " " + progress_text(progress))
-            return result(response, owner_card_views.acknowledgement(response))
+                summary += " " + progress_text(progress)
+            return result(response, summary)
         return relay_answer(run, request, words, replyId, selections)
 
     @tool

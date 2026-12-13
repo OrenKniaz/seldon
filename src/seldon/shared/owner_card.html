@@ -210,6 +210,7 @@ div.option{border:0;border-top:1px solid var(--sd-line);border-radius:0;padding-
         </div>
       </div>
     </header>
+    <p id="moved" class="notice"></p>
     <div id="body" class="body"></div>
     <p class="note">Add a note any time: say 'note: ...'</p>
     <div id="model-controls" class="body"></div>
@@ -549,17 +550,12 @@ div.option{border:0;border-top:1px solid var(--sd-line);border-radius:0;padding-
   }
 
   function receiptLabel(receipt) {
-    if (receipt.status === "submitted") {
-      const draft = sent ? pendingLabel() : "";
-      return "Submitted · waiting for Seldon to record it" + (draft ? " · " + draft : "");
-    }
-    if (receipt.status === "rejected") return "The answer was not applied";
-    const effect = receipt.disposition === "approve" ? "Approved" : "Recorded";
-    return effect + (receipt.revision != null ? " · spec revision " + receipt.revision : "") +
-      " · receipt " + receipt.id;
+    const draft = receipt.status === "submitted" && sent ? pendingLabel() : "";
+    return [receipt.message, draft].filter(Boolean).join(" · ");
   }
 
   function showState(value, initial = false) {
+    get("moved").textContent = value.statusMoved ? "Status page moved · " + value.statusPage : "";
     const view = value.living;
     if (!view) {
       status.textContent = "This run uses chat answers.";
@@ -628,7 +624,7 @@ div.option{border:0;border-top:1px solid var(--sd-line);border-radius:0;padding-
       if (get("reply")) get("reply").hidden = true;
       if (!bound) return chatOnly();
       if (sent && sent.replyId !== bound.replyId) {
-        status.textContent = "Another reply is being recorded. Your draft was not sent.";
+        status.textContent = "Your draft was not sent. " + bound.message;
       } else {
         status.textContent = receiptLabel(bound);
         if (bound.status === "rejected") {

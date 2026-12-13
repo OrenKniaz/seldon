@@ -296,6 +296,11 @@ def _reply(store, spec, provider, user, ref):
     text = chat.reply_text(reply, choices)
     if reply.get("words") and action.get("text") and picked != chat.REVISE:
         words = text = "\n".join(dict.fromkeys((action["text"], reply["words"])))
+    # A frame is its own repair target. Only an explicit bulk choice carries item IDs.
+    selected = {c["group"]: c["text"] for c in choices if c["optionId"] == "other"}
+    frames = [row for row in item["ask"].get("frames", ()) if row["id"] in selected]
+    if frames and picked != chat.REVISE:
+        picked, text = chat.REVISE, ""
     if bound and item["gate"] == DEMO and not reply.get("selections"):
         picked = loop.owner_direction(store, provider, "LEAD2-BUILD-DIRECTION",
                                       item["ask"]["groups"][0]["options"], text,
@@ -312,16 +317,24 @@ def _reply(store, spec, provider, user, ref):
         if accepted and (not bound or not text):
             return
         if bound and item["gate"] == DEMO and (picked == "clarify" or picked == chat.CHANGE and not text):
-            store.record("user_words", {**reply, "words": words, "origin": item["origin"], "rejected": True})
-            store.cursor(replace(store.cursor(), failure="Choose Continue or describe what should change."))
+            reason = "Choose Continue or describe what should change."
+            store.record("user_words", {**reply, "words": words, "origin": item["origin"],
+                                        "rejected": True, "reason": reason})
+            store.cursor(replace(store.cursor(), failure=reason))
             return
         if bound and picked == chat.REVISE:
             ids = set(text.replace(",", " ").split())
-            targets = [*notes["items"], *reply.get("targets", ())]
+            targets = list(notes["items"])
+            for row in frames:
+                ids.add(row["id"])
+                targets.append(dict(id=row["id"], observation=row["observation"],
+                                    stories=[row["story"]], fixable=True))
             valid = {row["id"] for row in targets if row["fixable"]}
             if not ids or not ids <= valid:
-                store.record("user_words", {**reply, "words": words, "origin": item["origin"], "rejected": True})
-                store.cursor(replace(store.cursor(), failure="Choose current item IDs marked Fix these."))
+                reason = "Choose current item IDs marked Fix these."
+                store.record("user_words", {**reply, "words": words, "origin": item["origin"],
+                                            "rejected": True, "reason": reason})
+                store.cursor(replace(store.cursor(), failure=reason))
                 return
         raw = store.record("user_words", {**reply, "words": words, "origin": item["origin"]})
         store.cursor(replace(store.cursor(), decision=None, failure=""))
@@ -366,7 +379,8 @@ def _reply(store, spec, provider, user, ref):
                 "userWords": raw, "effect": "approve", "scripted": scripted})
             advance(store, "scripted" if scripted else "approve", approval)
         elif picked == chat.REVISE:
-            _repair(store, run, targets, ids, reply.get("direction", ""))
+            direction = "\n".join(f"{row['id']} · {selected[row['id']]}" for row in frames)
+            _repair(store, run, targets, ids, direction)
         elif text and (accepted or picked == chat.CHANGE or item["gate"] in ("C", DEMO)):
             _change(store, request, subject, raw)
         elif picked == chat.CHANGE and item["gate"] == "C":

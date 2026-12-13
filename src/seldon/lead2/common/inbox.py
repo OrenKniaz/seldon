@@ -75,6 +75,26 @@ def _effect(store, spec, row, revision, plan):
     return " · ".join(lines) or "Not applied: no story edit was saved for this request."
 
 
+def timing(cursor):
+    if cursor.decision:
+        when = "after you answer the current question"
+    elif cursor.state == "L2-READY":
+        when = "after the builder finishes its current attempt and before it starts another"
+    elif cursor.state in {"L2-WALK", "C"}:
+        when = "after the current walk step and any pending decision"
+    elif cursor.state == "L2-REVIEW":
+        when = "after the current review step"
+    else:
+        when = "after the current planning step"
+    return f"Queued for the planner’s next revision {when}."
+
+
+def pending_rows(store, request):
+    message = timing(store.cursor())
+    return [dict(title=row["words"], summary=message, text=message)
+            for ref, row in unread(store).items() if int(ref[1:]) > int(request[1:])]
+
+
 def since_card(store, revision, plan_ref):
     from seldon.lead2.store import SpecStore
 
@@ -88,6 +108,7 @@ def since_card(store, revision, plan_ref):
     plan = store.read(plan_ref) if effects and plan_ref else {}
     rows = []
     for key, text in words.items():
-        effect = (_effect(store, spec, effects[key], revision, plan) if key in effects else "Queued for the next turn.")
+        effect = (_effect(store, spec, effects[key], revision, plan) if key in effects
+                  else timing(store.cursor()))
         rows.append(dict(title=text, summary=effect, text=effect))
     return rows

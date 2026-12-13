@@ -179,6 +179,7 @@ def accept(store, user):
             message = "Which effort should each role use? Choose from the levels shown for its model"
             message += f" ({', '.join(levels)})." if levels else "."
         with store.transaction():
-            store.record("user_words", {**reply, "words": words, "origin": item["origin"], "rejected": True})
+            store.record("user_words", {**reply, "words": words, "origin": item["origin"],
+                                        "rejected": True, "reason": message})
             store.cursor(replace(cursor, failure=message))
         raise Waiting() from error

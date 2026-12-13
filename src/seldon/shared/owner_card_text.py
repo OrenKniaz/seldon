@@ -1,14 +1,17 @@
-"""C20/C29: redact local addresses from owner views."""
+"""C20/C29: display generated prose safely and preserve literal owner input."""
 
 import re
 
+from seldon.lead2.common import inbox
 from seldon.lead2.walk.owner_guide import owner_text
+
+LITERAL = {"owner", "words", "brief", "picks", "retained", inbox.HEADING}
 
 
 def clean(text, store):
     """Keep prose, stripping local addresses and status-page credentials."""
     if isinstance(text, dict):
-        return {key: clean(value, store) for key, value in text.items()}
+        return {key: value if key in LITERAL else clean(value, store) for key, value in text.items()}
     if isinstance(text, list):
         return [clean(value, store) for value in text]
     if not isinstance(text, str):
@@ -46,6 +49,8 @@ def titled(value, store, revision=None):
         return clean(labels.get(key, "earlier item"), store)
 
     def render(item, field=""):
+        if field in LITERAL:
+            return item
         if isinstance(item, dict):
             return {key: render(child, key) for key, child in item.items()}
         if isinstance(item, (list, tuple)):

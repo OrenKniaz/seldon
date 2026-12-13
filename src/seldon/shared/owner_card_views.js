@@ -229,7 +229,7 @@ function decisionTile(parent, group, open, choose, issue) {
   for (const o of group.options) {
     const row = node(choose ? "button" : "div", "", options, "option");
     if (choose) choose(row, group.id, o.id);
-    else node("span", "Say " + o.code + (o.id === "other" || o.note ? " + words" : ""), row, "say");
+    else node("span", "Say " + o.code + (o.note ? " + words" : ""), row, "say");
     node("strong", o.label, row, "choice-name");
     if (o.id === group.recommended) node("span", " · Recommended", row, "speaker");
     if (o.means && (o.id === group.recommended || !choose)) node("small", price(o), row, "glimpse");
@@ -270,7 +270,8 @@ function chatTiles(offer) {
   }
   showChanges(thread, offer);
   node("p", "Reply in chat · Add + your note to any pick.", thread, "speaker");
-  if (offer.fixable?.length) node("p", "For fixes add + and the item IDs from " + offer.fixable.join(", "), thread, "note");
+  if (offer.fixable?.length)
+    node("p", "For bulk fixes add + and the item IDs from " + offer.fixable.join(", "), thread, "note");
   offer.groups.forEach((g, i) => {
     const tile = decisionTile(thread, g, i === 0);
     if (g.id === "priorities") {
@@ -293,7 +294,7 @@ function conversation(view) {
   if (turn.owner.receipt) node("div", "You · Recorded", thread, "speaker");
   const more = scopeTile(thread, card);
   showChanges(thread, card);
-  if (!turn.owner.receipt) ownerBubble(more, turn.owner, "You said");
+  ownerBubble(more, turn.owner, turn.owner.receipt ? "Your reply" : "You said");
   for (const [label, text] of card.passage) {
     const line = node("p", "", more);
     if (label) node("strong", label + " · ", line, "speaker");
@@ -480,8 +481,12 @@ function filmstrip(frames) {
         const input = node("textarea", "", label);
         input.value = marked.get(frame.id) || "";
         input.focus();
-        button("Add to fixes", editor, () => {
+        const group = card.groups.find(g => g.id === frame.id);
+        const choice = group.options.find(o => o.id === "other");
+        const batch = Boolean(card.fixable?.length);
+        button(batch ? "Add to fixes" : choice.label, editor, () => {
           if (!input.value.trim()) return;
+          if (!batch) return submit([explicit(group, choice, input.value)]);
           marked.set(frame.id, input.value);
           tile.setAttribute("aria-pressed", "true");
           status.textContent = "Frame marked. Choose Fix these to send it.";

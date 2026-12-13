@@ -44,12 +44,14 @@ def offer(store, run, request, item):
              "proposal": clean(ask.get("proposal", ""), store), "delta": clean(ask.get("delta", ""), store),
              "groups": groups,
              "retained": [{"groupId": row.get("group", row.get("groupId")), "optionId": row["optionId"],
-                           **{key: clean(row[key], store) for key in ("label", "text") if row.get(key)}}
+                           **({"label": clean(row["label"], store)} if row.get("label") else {}),
+                           **({"text": row["text"]} if row.get("text") else {})}
                           for row in ask.get("retained", [])]}
     citations = {}
     if kind == "release" and (notes := release(store, subject)):
         value["proposal"] = clean(release_proposal(store, store.read(subject["walk"]), notes), store)
-        value["fixable"] = [row["id"] for row in notes["items"] if row["fixable"]]
+        if any(o["id"] == chat.REVISE for g in groups if g["id"] == chat.ROUND for o in g["options"]):
+            value["fixable"] = [row["id"] for row in notes["items"] if row["fixable"]]
         citations = {row["id"]: row["citation"] for row in notes["works"]}
     if frames := ask.get("frames"):
         value["frames"] = [{**clean(row, store),
@@ -59,6 +61,9 @@ def offer(store, run, request, item):
     for key in ("overview", "priorities", "changes", "notices"):
         if ask.get(key):
             value[key] = clean(ask[key], store)
+    if pending := inbox.pending_rows(store, request):
+        changes = value.setdefault("changes", {})
+        changes[inbox.HEADING] = [*changes.get(inbox.HEADING, ()), *pending]
     if rows := value.get("priorities"):
         picked = overrides(ask, {row["group"]: row for row in ask["retained"]})
         change = next(o for g in groups if g["id"] == "priorities" for o in g["options"] if o["id"] == "change")
@@ -141,13 +146,8 @@ def owner_line(owner):
 
 
 def acknowledgement(receipt):
-    if receipt["status"] != "recorded":
-        return {"submitted": "Waiting for Seldon to record your reply.",
-                "rejected": "That reply was not applied. Review the current choices.",
-                "occupied": "Another reply is being recorded. Check state.",
-                "stale": "The offer changed. Check state before replying."}[receipt["status"]]
     line = owner_line(receipt["owner"]) if "owner" in receipt else ""
-    return " · ".join(filter(None, ["You", "Recorded", line, "Check state for the next step."]))
+    return " · ".join(filter(None, [receipt["message"], line]))
 
 
 def conversation(card):
@@ -238,12 +238,12 @@ def short_description(card):
         lines.append(group["question"])
         if group["id"] == "priorities":
             lines.extend(card.get("priorityGuide", []))
-        lines.append(" · ".join(o["code"] + (" + words" if o["id"] == "other" or o.get("note") else "") + " " + o["label"]
+        lines.append(" · ".join(o["code"] + (" + words" if o.get("note") else "") + " " + o["label"]
                                 + (" (recommended)" if o["id"] == group["recommended"] else "")
                                 + (" — " + o["means"] if card["gate"] == "Repeated work" and o.get("means") else "")
                                 for o in group["options"]))
     if card.get("fixable"):
-        lines.append("For fixes add + and the item IDs from " + ", ".join(card["fixable"]))
+        lines.append("For bulk fixes add + and the item IDs from " + ", ".join(card["fixable"]))
     lines.append("Relay the exact code and any + note as words for this request. Use full_spec=true for detail.")
     return "\n".join(lines)
 

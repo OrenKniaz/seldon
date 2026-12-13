@@ -38,16 +38,34 @@ def folded(store, envelope, ref):
                  and row["words"] == envelope["payload"]["words"]), None)
 
 
-def receipt(store, entry):
+def queued_message(gate):
+    return (f"Submitted · waiting for the controller to record your queued {gate} reply. "
+            "Check state for confirmation. If paused, resume without resending.")
+
+
+def receipt(store, entry, *, occupied=False):
     ref, envelope = entry
     raw = folded(store, envelope, ref)
     approval = (next((row for _, _, row in store.records("approval") if row.get("userWords") == raw), {})
                 if raw else {})
     record = store.read(raw) if raw else {}
     rejected = record.get("rejected") or record.get("effect") == "ignored" or ("simple" in envelope and not approval)
+    disposition = approval.get("effect", record.get("effect"))
+    status = ("rejected" if rejected else "recorded") if raw else "submitted"
+    if occupied:
+        status = "occupied"
+        message = ("Your new reply was not saved. The controller must finish recording the earlier reply "
+                   "to this question first. Check state before answering again.")
+    elif not raw:
+        message = queued_message(store.read(envelope["request"]).get("gate", "owner"))
+    elif rejected:
+        reason = record.get("reason") or "The reply did not match the pending choices"
+        message = f"Reply rejected. {reason.rstrip('.')}. Check state and answer the current question again."
+    else:
+        outcome = "Approved" if disposition == "approve" else "Recorded your reply"
+        message = f"{outcome}. Check state for the next step."
     return {"id": ref, "replyId": envelope["replyId"], "request": envelope["request"],
-            "status": ("rejected" if rejected else "recorded") if raw else "submitted",
-            "disposition": approval.get("effect", record.get("effect")),
+            "status": status, "message": message, "disposition": disposition,
             "userWords": raw, "revision": envelope.get("revision"),
             **({"owner": {"words": record["ownerWords"], "picks": record["picks"]}}
                if "ownerWords" in record and not rejected else {})}
@@ -90,11 +108,9 @@ def bound(store, item):
 def coded_groups(groups):
     """Codes belong to one immutable offer, independent of folding and map order."""
     for number, group in enumerate(groups, 1):
-        options = sorted((o for o in group["options"] if o["id"] != "other"),
-                         key=lambda o: o["id"] != group["default"])
+        *options, other = decisions.options_for(group)
+        options.sort(key=lambda o: o["id"] != group["default"])
         coded = [dict(o, code=f"{number}{chr(65 + index)}") for index, o in enumerate(options)]
-        other = next((o for o in group["options"] if o["id"] == "other"),
-                     dict(id="other", label="Other", means="Your own words"))
         coded.append(dict(other, code=str(number)))
         yield group, coded
 
@@ -125,26 +141,21 @@ def chat_pick(ask, words, gate):
 def normalise(store, item, payload):
     ask, gate = item["ask"], item["gate"]
     selections = payload["selections"]
+    if len(selections) == 1 and payload.get("words"):
+        pick = selections[0]
+        if pick.get("optionId") == "other" and not pick.get("text"):
+            selections = [dict(pick, text=payload["words"])]
+            payload = {"selections": selections}
     picked = decisions.picked_options(decisions.offered(ask), selections, gate=gate)
     if gate == "B":
         overrides(ask, picked)
     words = payload.get("words")
-    if gate in {"C", "Walk decision"}:
-        frames = [row for row in ask.get("frames", ())
-                  if picked.get(row["id"], {}).get("optionId") == "other"]
-        if frames or picked.get(chat.ROUND, {}).get("optionId") == chat.REVISE:
-            ids = (words or picked.get(chat.ROUND, {}).get("text", "")).replace(",", " ").split()
-            valid = {row["id"] for row in release(store, item["subject"])["items"] if row["fixable"]}
-            if not (ids or frames) or not set(ids) <= valid:
-                raise ValueError("Choose current item IDs marked Fix these.")
-            if frames:
-                choices = [row for row in selections if row["groupId"] != chat.ROUND]
-                return {"selections": [{"groupId": chat.ROUND, "optionId": chat.REVISE}, *choices],
-                        "words": " ".join([*ids, *(row["id"] for row in frames)]),
-                        "direction": "\n".join(
-                            f"{row['id']} · {picked[row['id']]['text']}" for row in frames),
-                        "targets": [{"id": row["id"], "observation": row["observation"],
-                                     "stories": [row["story"]], "fixable": True} for row in frames]}
+    if gate in {"C", "Walk decision"} and picked.get(chat.ROUND, {}).get("optionId") == chat.REVISE:
+        ids = (words or picked[chat.ROUND]["text"]).replace(",", " ").split()
+        frames = any(row["id"] in picked for row in ask.get("frames", ()))
+        valid = {row["id"] for row in release(store, item["subject"])["items"] if row["fixable"]}
+        if not (ids or frames) or not set(ids) <= valid:
+            raise ValueError("Choose current item IDs marked Fix these.")
     if gate == "Mockups":
         files = item["subject"].get("mock_files", {})
         if any(pick["optionId"] in files and not mock(store, item, pick["optionId"])
@@ -170,14 +181,16 @@ def submit(store, request, words, reply_id, selections, legacy, refusal):
         accepted = chat.accepted_release(store) if (
             not current and store.read(cursor.kickoff).get("mode") == chat.MODE) else None
         background = chat.background_requests(store).get(request)
+        stale = {"status": "stale", "currentRequest": current, "state": cursor.state,
+                 "message": "Not saved because the offer changed. Check state for the current question."}
         if request != (current or accepted) and not background:
-            return {"status": "stale", "currentRequest": current, "state": cursor.state}, False
+            return stale, False
         item = background or store.read(current or store.read(accepted)["request"])
         if "ask" not in item or not bound(store, item):
-            return {"status": "stale", "currentRequest": current, "state": cursor.state}, False
+            return stale, False
         prior = submission(store, request)
         if prior and not folded(store, prior[1], prior[0]):
-            return {**receipt(store, prior), "status": "occupied"}, False
+            return receipt(store, prior, occupied=True), False
         if legacy and legacy["request"] == request and not legacy_folded(store, legacy):
             raise refusal("A chat reply is still pending. Use resume.")
         if words is not None and not words.strip():

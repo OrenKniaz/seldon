@@ -1404,10 +1404,11 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer):
 
             waiting = frontdoor.state(product)["waitingFor"]
             with monkeypatch.context() as scoped:
-                scoped.setattr("seldon.lead2.pages.status_page.links", lambda _: {})
                 scoped.delenv("SELDON_ON", raising=False)
                 plain = asyncio.run(frontdoor.server().call_tool("state", {"run": str(product)}))
-                assert json.loads(plain.content[0].text) == frontdoor.state(product)
+                plain_state = json.loads(plain.content[0].text)
+                assert plain_state["statusPage"].startswith(plain_state["statusHome"])
+                assert plain_state == frontdoor.display(product)
             monkeypatch.setenv("SELDON_ON", "cards,card-buttons")
             app = frontdoor.server()
 
@@ -1438,6 +1439,10 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer):
             competing = call("answer", run=str(product), request=shown["request"],
                              replyId="competing chat answer", words="Hold the plan.")
             assert competing["id"] == submitted["id"] and competing["status"] == "occupied"
+            # A receipt ID alone cannot tell a competing chat whether to send again.
+            assert "queued" in submitted["message"].lower() and "controller" in submitted["message"]
+            assert "earlier reply" in competing["message"] and "not saved" in competing["message"]
+            assert "state" in competing["message"]
             run.user = lambda request: owner_cards.deliver(run.store, request)
         else:
             waiting = reply("spec lock", ("round", "approve", {}), ("priorities", "change", {"text": override}))
@@ -1448,6 +1453,7 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer):
         if card_case:
             recorded = call("answer", **args)
             assert recorded["id"] == submitted["id"] and recorded["disposition"] == "approve"
+            assert "approved" in recorded["message"].lower()
             assert call("state", run=shown["run"], request=shown["request"])["receipt"] == recorded
             before_stale = run.store.records()
             assert call("answer", **{**args, "replyId": "late click"})["status"] == "stale"
@@ -3421,6 +3427,17 @@ def test_fresh_lead_gallery_follows_confirmed_surfaces(tmp_path):
 @pytest.mark.fast
 def test_fresh_lead_first_demo_and_cumulative_repair(tmp_path, monkeypatch, status_process):
     """A final-only journey misses a repeated K1, forgotten acceptance and a later restart regression."""
+    _notes_delivery(tmp_path, monkeypatch, frame_fix=False)
+
+
+@pytest.mark.fast
+def test_fresh_lead_walk_frame_fix(tmp_path, monkeypatch, status_process):
+    """A final release may offer bulk fixes. A mid-build frame must also work without that action."""
+    _notes_delivery(tmp_path, monkeypatch, frame_fix=True)
+
+
+def _notes_delivery(tmp_path, monkeypatch, frame_fix):
+    import asyncio
     from contextlib import closing
     from shared.w3_fixture import Walker
     from seldon.lead2.pages import walk_page
@@ -3557,7 +3574,15 @@ def test_fresh_lead_first_demo_and_cumulative_repair(tmp_path, monkeypatch, stat
         for key, row in walker.nodes.items():
             action = "read" if row["scenario"] == demos[0] else "share"
             current = launch(walker.product, "save", "hello", action)
-            walker.record(action, [key], observed=current, expected="hello", modules=["notes.py"])
+            shots = []
+            if frame_fix:
+                import base64
+                shots.append("findings/result.png")
+                (walker.target / shots[0]).write_bytes(base64.b64decode(
+                    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUB"
+                    "AScY42YAAAAASUVORK5CYII="))
+            walker.record(action, [key], observed=current, expected="hello", modules=["notes.py"],
+                          screenshots=shots)
             walker.record(action + "-restart", [key], phase="recovery", observed=launch(walker.product, action),
                           expected="hello", failure="Note lost after restart", replay=replay)
         return walker.save()
@@ -3626,6 +3651,24 @@ def test_fresh_lead_first_demo_and_cumulative_repair(tmp_path, monkeypatch, stat
         first, = page["proof"]["checks"].values()
         assert b"hello" in walk_page.check(run.store, first["receipt"] + "/")[1]
         assert len(walks) == len(builds) == 1
+        if frame_fix:
+            monkeypatch.setenv("SELDON_ON", "cards")
+            app = frontdoor.server()
+            frame, = card["frames"]
+            group = next(g for g in card["groups"] if g["id"] == frame["id"])
+            choice, = group["options"]
+            prior = len(run.store.records("lead2_walk_repair"))
+            direction = "Keep the title visible after reopening."
+            reply = asyncio.run(app.call_tool("answer", dict(
+                run=str(product), request=card["request"], replyId="fix", words=direction,
+                selections=[dict(groupId=group["id"], optionId=choice["id"], text=direction)])))
+            assert not reply.is_error, reply.content
+            run.user = lambda item: frontdoor.delivery(product, item)
+            assert run.step() == "L2-READY"
+            repair, = run.store.records("lead2_walk_repair")[prior:]
+            assert repair[2]["observations"] == {frame["id"]: frame["observation"]}
+            assert direction in repair[2]["direction"] and choice["note"]
+            return
     with closing(Run.reopen(product, Provider(), owner)) as run:
         assert run.run().decision == offer["request"]
     # Day two changes at C. An intermediate walk used to ask a second model to guess the action.
@@ -4030,7 +4073,8 @@ def test_fresh_lead_owner_inbox(tmp_path, monkeypatch):
             elif kind == "WORK":
                 folder = Path(q["execution"]["cwd"])
                 if not builds:
-                    call("note", words=detail)
+                    timing = call("note", words=detail).content[0].text
+                    assert "planner" in timing and "after the builder finishes" in timing
                     answer = dict(outcome="done")
                 elif len(builds) == 1:
                     assert detail in prompt and q["execution"]["session"] == "desk-builder"
@@ -4465,6 +4509,50 @@ def test_fresh_lead_phone_status(tmp_path, monkeypatch, status_process):
 
 
 @pytest.mark.fast
+def test_fresh_lead_reconnect_links_and_note(tmp_path, monkeypatch, status_process):
+    """A clean restart misses a different listener taking the address and a handle-only state read."""
+    import asyncio
+    import socket
+    from urllib.parse import urlsplit
+    from urllib.request import urlopen
+    from seldon.shared import frontdoor, providers
+
+    monkeypatch.setenv("SELDON_ON", "cards")
+    project = str(tmp_path / "desk")
+    catalog = {"codex": dict(installed=True, signedIn=True, version="stub", hint="",
+                             models={"gpt-6.1-terra": ["medium"]})}
+    app = frontdoor.server(lambda: dict(providers=providers.roles(), providerCatalog=catalog))
+
+    def call(tool, **args):
+        result = asyncio.run(app.call_tool(tool, args))
+        assert not result.is_error, result
+        return result.structured_content
+
+    first = call("start", folder=project, dream="Keep track of drafts.")
+    status_process()
+    app = frontdoor.server()
+    state = call("state", run=project)
+    assert state["statusPage"] == first["statusPage"] and state["statusHome"] == first["statusHome"]
+    card = state["card"]
+    status_process()
+    with socket.socket() as busy:
+        busy.bind(("127.0.0.1", urlsplit(first["statusPage"]).port))
+        moved = call("state", run=card["run"], request=card["request"])
+        assert moved["statusPage"] != first["statusPage"]
+        assert moved["statusPage"].startswith(moved["statusHome"])
+        assert any("moved" in line.lower() for line in moved["card"]["notices"])
+        with urlopen(moved["statusPage"] + "state.json", timeout=5) as response:
+            assert json.load(response)["waiting"]["gate"] == card["gate"]
+        note = call("note", run=card["run"], words=r"Use D:\Shared Files\s1 for drafts.")
+        assert note["statusPage"] == moved["statusPage"] and "after" in note["message"]
+        assert "planner" in note["message"] and "answer" in note["message"]
+        refreshed = call("state", run=card["run"])["card"]
+        queued, = refreshed["changes"]["Your notes since the last card"]
+        assert queued["title"] == r"Use D:\Shared Files\s1 for drafts." and "answer" in queued["summary"]
+    assert call("state", run=project)["statusPage"] == moved["statusPage"]
+
+
+@pytest.mark.fast
 def test_fresh_lead_background_wait(tmp_path, monkeypatch, status_process):
     """The host must be able to launch the wait from the very first working result.
     An open-card start cannot prove the command works before the first question.
@@ -4585,6 +4673,7 @@ def test_fresh_lead_mcp_update_keeps_first_card_and_refreshes_status(tmp_path, m
             first = await client.call_tool("state", dict(run=str(project)))
             for initial in (start, first):
                 assert "seldon wait" in initial.content[0].text and "background" in initial.content[0].text
+                assert initial.content[0].text.count(initial.structured_content["whenWorking"]) == 1
             card = first.structured_content["card"]
             assert card["kind"] == "models" and card == start.structured_content["card"]
             assert card["request"] == start.structured_content["waitingFor"]["request"]
@@ -4605,17 +4694,20 @@ def test_fresh_lead_mcp_update_keeps_first_card_and_refreshes_status(tmp_path, m
                     saved = reply.structured_content
                     assert saved["status"] == "submitted" and saved["replyId"] == "setup"
                     assert "card" not in saved and owner_cards.pending(run.store, card["request"])
+                    assert "queued" in saved["message"] and saved["message"] in reply.content[0].text
                     assert "seldon wait" in saved["next"] and "background" in reply.content[0].text
                     assert run.step() == "ALIGN" and len(run.store.records("provider_setup")) == 1
                     await client.send_ping()
                     progress = await client.call_tool("state", dict(run=card["run"]))
                     assert "card" not in progress.structured_content and "living" not in progress.structured_content
                     assert "planner" in progress.content[0].text and "background" in progress.content[0].text
+                    assert progress.structured_content["statusPage"] == page
                     assert run.step() == "A"
             question = await client.call_tool("state", dict(run=str(project)))
             assert "How should shift 1 close?" in question.content[0].text
             assert question.structured_content["card"]["request"] != card["request"]
             recorded = await client.call_tool("state", dict(run=card["run"], request=card["request"], replyId="setup"))
+            assert recorded.structured_content["statusPage"] == page
             assert recorded.structured_content["receipt"]["id"] == saved["id"]
             assert recorded.structured_content["receipt"]["status"] == "recorded"
             waiting = status()
@@ -4637,7 +4729,7 @@ def test_fresh_lead_card_correction_survives_loss_and_follows_the_approved_story
 
 
     product = tmp_path / "register"
-    note = "  Include the audit now. Export it later, then archive it. What am I missing?  "
+    note = r"  Include the audit now. Export it later, then archive in C:\Team Files\s1. What am I missing?  "
     advice = ("Now, log who opens the audit so misuse is traceable. "
               "Later, test a restore before deleting originals or the archive could be unreadable.")
     condition = "Only if the reviewer can inspect history."
@@ -4779,7 +4871,11 @@ def test_fresh_lead_card_correction_survives_loss_and_follows_the_approved_story
   assert.equal(await card.locator("fieldset [aria-pressed=true]").count(), 0);
   await capture("correction");
 """)
-        assert call("answer", **envelope)["status"] == "recorded"
+        # Checking stored words alone misses local view redaction and ID substitution.
+        saved = call("answer", **envelope)
+        assert saved["status"] == "recorded" and saved["owner"]["words"] == note
+        assert call("state", full_spec=True)["card"]["turn"]["owner"]["words"] == note
+        assert any(note in view["owner"] for view in status(run.store)["views"].values())
         assert call("answer", **{**envelope, "replyId": "late"})["status"] == "stale"
         assert len(run.store.records("user_words")) == 1
         corrected = current()

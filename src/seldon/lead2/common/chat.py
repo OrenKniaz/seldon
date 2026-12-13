@@ -177,7 +177,7 @@ def _visible_request(ref, item):
     ask = item["ask"]
     groups = visible_groups(ask["groups"])
     for group in groups:
-        group["options"].append({"id": "other", "label": "Other", "means": "Your own words"})
+        group["options"] = decisions.options_for(group)
     hidden = {"review_groups", "verification", "loop_issues", "loop_scope"}
     subject = {k: v for k, v in item["subject"].items() if k not in hidden}
     return {"request": ref, "gate": item["gate"], "subject": subject, "ask": {**ask, "groups": groups}}
@@ -348,7 +348,7 @@ def read_reply(store, user, ref, item):
     except ValueError as error:
         with store.transaction():
             store.record("user_words", {**reply, "words": words or "", "origin": item["origin"],
-                                        "rejected": True})
+                                        "rejected": True, "reason": str(error)})
             store.cursor(replace(store.cursor(), failure=str(error)))
         raise decisions.Waiting() from error
     choices = [selection(groups.get(key, {"id": key, "question": "What should change?", "options": []}),
