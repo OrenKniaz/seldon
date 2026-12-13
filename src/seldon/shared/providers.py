@@ -83,6 +83,14 @@ def fresh_tokens(usage):
     return usage["input_tokens"] - usage.get("cached_input_tokens", 0) + usage["output_tokens"]
 
 
+def token_breakdown(used):
+    if used:
+        cached = used.get("cached_input_tokens", 0)
+        return {"fresh_input_tokens": used["input_tokens"] - cached,
+                "cached_input_tokens": cached, "output_tokens": used["output_tokens"],
+                **({"approximate": True} if used.get("approximate") else {})}
+
+
 def codex_total(session):
     try:
         if not session or str(uuid.UUID(session)) != session:

@@ -603,21 +603,23 @@ const phases = [
 const minutes = s => s ? (s >= 3600 ? (s / 3600).toFixed(1) + " h" : (s / 60).toFixed(1) + " min") : "0 min";
 const tok = n => n < 1000 ? String(n) : n < 1e6 ? (n / 1000).toFixed(n < 1e4 ? 1 : 0) + "k" : (n / 1e6).toFixed(2) + "M";
 function showTime(cost) {
-  let working = 0, input = 0, output = 0, cached = 0, missing = 0, bar = "", rows = "";
+  const count = (n, partial) => partial ? (n ? tok(n) + " approx" : "—") : tok(n);
+  let working = 0, input = 0, output = 0, cached = 0, partial = false, bar = "", rows = "";
   for (const [key, label, color, sub] of phases) {
     const r = cost.phases[key], n = r.fresh_input_tokens + r.output_tokens, active = key === cost.active && cost.activeStartedAt;
     const seconds = r.seconds + (active ? Math.max(0, Date.now() / 1000 - cost.activeStartedAt) : 0);
-    working += seconds; input += r.fresh_input_tokens; output += r.output_tokens; cached += r.cached_input_tokens; missing += r.usageMissing;
+    const estimated = r.approximate || r.usageMissing;
+    working += seconds; input += r.fresh_input_tokens; output += r.output_tokens; cached += r.cached_input_tokens; partial ||= estimated;
     if (seconds) bar += `<span style="flex:${seconds};background:${color}"></span>`;
     const role = key === "build" ? "The Foundation" : key === "walk" ? "The Second Foundation" : key === "planning_pre_spec" ? "Seldon" : "";
     rows += `<i class="sw" style="background:${color}"></i><span class="${sub ? "sub2" : ""}">${label}${key === "planning_review" && cost.reviewRounds ? ` · ${cost.reviewRounds} ${cost.reviewRounds === 1 ? "round" : "rounds"}` : ""}${active ? '<span class="nowtag">now</span>' : ""}${role ? ` <span class="role-chip ${key === "walk" ? "checker" : ""}">${role}</span>` : ""}</span>` +
-      `<span class="num"><b>${minutes(seconds)}</b></span><span class="num tok" title="${tok(r.fresh_input_tokens)} new input · ${tok(r.output_tokens)} output · ${tok(r.cached_input_tokens)} cached${r.usageMissing ? " · Usage unavailable for some calls" : ""}">${tok(n)}${r.usageMissing ? " +" : ""}</span>`;
+      `<span class="num"><b>${minutes(seconds)}</b></span><span class="num tok" title="${count(r.fresh_input_tokens, estimated)} new input · ${count(r.output_tokens, estimated)} output · ${count(r.cached_input_tokens, estimated)} cached${r.usageMissing ? " · Usage unavailable for some calls" : ""}">${count(n, estimated)}</span>`;
   }
   $("#tcBar").innerHTML = bar; $("#tcRows").innerHTML = rows;
   $("#tcWorking").textContent = minutes(working); $("#tcOwner").textContent = minutes(cost.ownerWaitSeconds);
-  $("#tcTokens").textContent = tok(input + output) + (missing ? " +" : "");
+  $("#tcTokens").textContent = count(input + output, partial);
   $("#tkBar").innerHTML = [[input, "var(--green)"], [output, "var(--glow)"], [cached, "var(--line)"]].map(([v, c]) => `<span style="flex:${v};background:${c}"></span>`).join("");
-  $("#tkLegend").innerHTML = `<span><i style="background:var(--green)"></i>New input <b>${tok(input)}</b></span><span><i style="background:var(--glow)"></i>Output <b>${tok(output)}</b></span><span><i style="background:var(--line)"></i>Cached <b>${tok(cached)}</b></span>`;
+  $("#tkLegend").innerHTML = `<span><i style="background:var(--green)"></i>New input <b>${count(input, partial)}</b></span><span><i style="background:var(--glow)"></i>Output <b>${count(output, partial)}</b></span><span><i style="background:var(--line)"></i>Cached <b>${count(cached, partial)}</b></span>`;
 }
 function releaseProvenance(row, notes) {
   if (!row.observation || (row.section !== "history" && row.candidate === notes.candidate)) return "";

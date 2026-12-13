@@ -314,6 +314,43 @@ def test_provider_works_without_disturbing_desktop(tmp_path, monkeypatch):
 
 
 @pytest.mark.fast
+@pytest.mark.parametrize("name,events,expected", [
+    ("claude", [dict(type="result", subtype="success", structured_output={"outcome": "done"},
+                     usage=dict(input_tokens=4, cache_creation_input_tokens=21,
+                                cache_read_input_tokens=70, output_tokens=9))], (25, 70, 9, False)),
+    ("copilot", [dict(type="assistant.message", data=dict(outputTokens=7, toolRequests=[{}])),
+                 dict(type="tool.execution_complete", data=dict(toolTelemetry=dict(metrics=dict(context_current_tokens=81)))),
+                 dict(type="assistant.message", data=dict(outputTokens=11, content='{"outcome":"done"}')),
+                 dict(type="session.usage_checkpoint", data=dict(promptCacheBreakState=[
+                     dict(lastActiveModel="selected", models={"selected": dict(prompt_tokens=98, cache_read=72)})]))],
+     (26, 72, 18, True)),
+    ("copilot", [dict(type="tool.execution_complete", data=dict(toolTelemetry=dict(metrics=dict(context_current_tokens=81.2))))] * 2
+                + [dict(type="assistant.message", data=dict(outputTokens=11, content='{"outcome":"done"}'))],
+     (81, 0, 11, True)),
+])
+def test_fresh_lead_provider_usage_reaches_status(tmp_path, name, events, expected):
+    """Codex totals miss Claude cache writes and Copilot streams with only partial counters."""
+    from contextlib import closing
+    from seldon.lead2.build import build_brief
+    from seldon.lead2.pages.status_read import status
+    from seldon.shared import inference, providers
+    from seldon.shared.schema import obj
+
+    native = tmp_path / "native.py"
+    native.write_text("print(" + repr("\n".join(map(json.dumps, events))) + ")", encoding="utf-8")
+    setup = {"providers": providers.roles(name), name + "Command": [sys.executable, str(native)]}
+    provider = providers.Provider(tmp_path / "calls", setup)
+    with closing(Run(tmp_path / "product", tmp_path / "workers", "Build the tool.", setup, provider, None)) as run:
+        question = build_brief.question("WORK", obj(outcome={"type": "string"}), "Build the tool.")
+        question["execution"]["cwd"] = str(run.project)
+        inference.call(run.store, provider, question)
+        phase = status(run.store)["timeCost"]["phases"]["build"]
+        assert phase["usageMissing"] == 0
+        assert (phase["fresh_input_tokens"], phase["cached_input_tokens"], phase["output_tokens"],
+                phase.get("approximate", False)) == expected
+
+
+@pytest.mark.fast
 def test_fresh_lead_publishes_codex_usage_once_per_call(tmp_path, monkeypatch):
     """Two native resumes report thread lifetime usage through chat and status exactly once."""
     from run_report import call_observations
@@ -499,7 +536,7 @@ assert "answer.outcome: expected string" in stdin
 send("assistant.usage", model="gpt-6.1-terra", inputTokens=12, outputTokens=4, cacheReadTokens=3)
 final = '{"outcome": "done"}'
 final = chr(96) * 3 + "json\\n" + final + "\\n" + chr(96) * 3
-send("assistant.message", content=final)
+send("assistant.message", content=final, outputTokens=4)
 print(json.dumps({"type": "result", "sessionId": thread, "exitCode": 0, "usage": {"premiumRequests": 1}}))
 """,
         encoding="utf-8",
@@ -681,6 +718,8 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer):
     from seldon.lead2.store import SpecStore
     from seldon.lead2.common.views import render_person
     from seldon.shared.providers import render_question
+
+    monkeypatch.setattr(frontdoor, "WAIT_SECONDS", 0)  # This journey steps the controller after the reply.
 
     dream = "Let volunteers share the coat check. Keep receipts usable when the tablet restarts."
     other = ("A volunteer can also hand off to the next shift while a coat is still out. "
@@ -2565,6 +2604,7 @@ def test_fresh_lead_attempt_and_pause_journey(tmp_path, monkeypatch):
         assert run.run().state == "ALIGN" and planner.calls == 4
         failed = frontdoor.state(product)
         assert failed["status"] == "PAUSED" and failed["reason"] == "The planner timed out."
+        assert status(run.store)["timeCost"]["activeStartedAt"] is None
         assert warning in run.store.records("provider_failure")[-1][2]["reason"]
     finally:
         run.close()
@@ -2858,6 +2898,8 @@ def test_fresh_lead_align3_pass_disposes_only_displayed_unticked_ideas(tmp_path,
     import asyncio
     from seldon.lead2.pages.status_read import status
     from seldon.shared import frontdoor
+
+    monkeypatch.setattr(frontdoor, "WAIT_SECONDS", 0)  # This journey steps the controller after the reply.
 
     monkeypatch.setenv("SELDON_ON", "cards")
     app = frontdoor.server()
@@ -3463,6 +3505,8 @@ def test_fresh_lead_alignment_off_page_map_click(tmp_path, monkeypatch):
 
     from seldon.shared import frontdoor
 
+    monkeypatch.setattr(frontdoor, "WAIT_SECONDS", 0)  # This journey steps the controller after the reply.
+
     answer = _align3_understanding(questions=[_align3_question(i) for i in range(1, 6)])
     answer["map"]["tiles"] = [dict(id=f"step{i}", role="lead", moment="normal", surface="main",
                                    label=f"Review item {i}") for i in range(8)]
@@ -3520,31 +3564,96 @@ def test_fresh_lead_alignment_off_page_map_click(tmp_path, monkeypatch):
 
 
 @pytest.mark.fast
-def test_fresh_lead_mcp_update_requires_reconnect(tmp_path):
-    """A fresh process per request misses a connected server answering with obsolete code."""
-    from seldon.shared import frontdoor
+def test_fresh_lead_mcp_update_keeps_first_card_and_refreshes_status(tmp_path, monkeypatch, status_process):
+    """A CLI run misses both the first card read and a chat holding yesterday's tools and page."""
+    import asyncio
+    from contextlib import closing
+    from urllib.request import urlopen
+
+    from mcp import ClientSession
+    from mcp.client.stdio import StdioServerParameters, stdio_client
+    from seldon.lead2.pages import status_page
+    from seldon.shared import frontdoor, owner_cards, providers
 
     source = Path(frontdoor.__file__).resolve().parents[1]
-    for path in source.rglob("*"):
-        if path.suffix in {".py", ".js", ".html", ".css", ".cjs"}:
-            target = tmp_path / "seldon" / path.relative_to(source)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(path, target)
-    subprocess.run([sys.executable, "-B", "-c", """
-import asyncio, os
-from pathlib import Path
-from seldon.shared.frontdoor import server
-os.environ["SELDON_ON"] = "cards"
-app = server()
-folder = Path("new-project").resolve()
-path = Path("seldon/shared/owner_cards.py")
-path.write_bytes(path.read_bytes() + b'# update')
-for tool, args in [('start',dict(folder=str(folder), dream='One roster')),
-                   ('state',dict(run=str(folder))), ('answer',dict(run=str(folder), request='r1', words='Save'))]:
-    result = asyncio.run(app.call_tool(tool, args))
-    assert result.is_error and result.content[0].text == 'Seldon was updated — reconnect the seldon server', result
-assert not folder.exists()
-"""], cwd=tmp_path, check=True)
+    package = tmp_path / "seldon"
+    shutil.copytree(source, package, ignore=shutil.ignore_patterns("__pycache__"))
+    project = tmp_path / "desk"
+    catalog = {"codex": dict(installed=True, signedIn=True, version="stub", hint="",
+                             models={"gpt-6.1-terra": ["medium"]})}
+    monkeypatch.setenv("SELDON_ON", "cards")
+    with monkeypatch.context() as old:
+        # Start a real listener with a visibly different projection.
+        with (package / "lead2/pages/status_read.py").open("a") as release:
+            release.write("\ndef status(store): return {'obsolete': True}\n")
+        old.setenv("PYTHONPATH", str(tmp_path))
+        version = subprocess.check_output([sys.executable, "-B", "-c",
+            "from seldon.shared.version import code_version; print(code_version())"], text=True).strip()
+        old.setattr(status_page, "code_version", lambda: version)
+        app = frontdoor.server(lambda: dict(providers=providers.roles(), providerCatalog=catalog))
+        start = asyncio.run(app.call_tool("start", dict(folder=str(project), dream="Close each shift.")))
+        page = start.structured_content["statusPage"]
+        with urlopen(page + "state.json", timeout=5) as response:
+            assert json.load(response)["obsolete"]
+
+    assert status_page.links(project)["statusPage"] == page
+
+    def status():
+        with urlopen(page + "state.json", timeout=5) as response:
+            return json.load(response)
+
+    assert status()["waiting"]["gate"] == "Model setup"
+    params = StdioServerParameters(command=sys.executable, args=["-B", "-m", "seldon.shared.frontdoor", "mcp"],
+                                  cwd=tmp_path, env={"SELDON_HOME": os.environ["SELDON_HOME"], "SELDON_ON": "cards"})
+
+    async def journey():
+        async with stdio_client(params) as streams, ClientSession(*streams) as client:
+            await client.initialize()
+            broken = tmp_path / "broken"
+            frontdoor.side(broken).mkdir()
+            (frontdoor.side(broken) / "state.sqlite3").write_bytes(b"private broken database")
+            error = await client.call_tool("state", dict(run=str(broken)))
+            message = error.content[0].text
+            assert error.is_error and "state" in message and "retry" in message and "private" not in message
+            first = await client.call_tool("state", dict(run=str(project)))
+            card = first.structured_content["card"]
+            assert card["kind"] == "models" and card == start.structured_content["card"]
+            assert card["request"] == start.structured_content["waitingFor"]["request"]
+            with (package / "shared/owner_card_views.py").open("a") as release:
+                release.write("\noriginal = describe\ndef describe(card): return 'Updated ' + original(card)\n")
+            updated = await client.call_tool("state", dict(run=card["run"]))
+            assert updated.content[0].text.startswith("Updated "), updated
+            assert updated.structured_content["card"] == card
+
+            def planner(question):
+                return json.dumps(dict(answer=_align3_understanding(questions=[_align3_question(1)])))
+
+            with closing(Run.reopen(project, planner, lambda item: frontdoor.delivery(project, item))) as run:
+                pending = asyncio.create_task(client.call_tool("answer", dict(run=card["run"], request=card["request"],
+                    replyId="setup", selections=[dict(groupId="round", optionId="recommended")])))
+                async with asyncio.timeout(30):
+                    while not owner_cards.pending(run.store, card["request"]):
+                        assert not pending.done(), pending.result()
+                        await asyncio.sleep(.05)
+                    assert run.step() == "ALIGN" and len(run.store.records("provider_setup")) == 1
+                    await client.send_ping()
+                    # The planner is still working when a second reader's shorter wait expires.
+                    monkeypatch.setattr(frontdoor, "WAIT_SECONDS", .1)
+                    progress = await app.call_tool("state", dict(run=str(project)))
+                    assert "still working" in progress.content[0].text.lower()
+                    assert "call state again" in progress.content[0].text.lower()
+                    assert not pending.done()
+                    assert run.step() == "A"
+                    reply = await pending
+                assert "How should shift 1 close?" in reply.content[0].text
+                assert reply.structured_content["card"]["request"] != card["request"]
+                assert reply.structured_content["replyId"] == "setup"
+            question = await client.call_tool("state", dict(run=str(project)))
+            assert question.structured_content["card"] == reply.structured_content["card"]
+            waiting = status()
+            assert waiting["waiting"] and waiting["timeCost"]["activeStartedAt"] is None
+
+    asyncio.run(journey())
 
 
 @pytest.mark.fast
@@ -3557,6 +3666,8 @@ def test_fresh_lead_card_correction_survives_loss_and_follows_the_approved_story
     from seldon.lead2.planning import align_turn
     from seldon.lead2.store import SpecStore
     from seldon.shared import frontdoor, owner_cards
+
+    monkeypatch.setattr(frontdoor, "WAIT_SECONDS", 0)  # This journey steps the controller after the reply.
 
     product = tmp_path / "register"
     note = "  Include the audit now. Export it later, then archive it. What am I missing?  "

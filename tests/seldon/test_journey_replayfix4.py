@@ -23,6 +23,7 @@ def test_owner_keeps_control_from_long_review_to_ordered_plan(tmp_path, monkeypa
     product = tmp_path / "desk"
     monkeypatch.setenv("SELDON_ON", "cards")
     monkeypatch.setenv("SELDON_HOME", str(tmp_path / "settings"))
+    monkeypatch.setattr(frontdoor, "WAIT_SECONDS", 0)  # The test steps the controller after each reply.
     app = frontdoor.server()
     dream = "Show history first. Can I print?"
     old = dict(id="print", source="brief", kind="question", quote="Can I print?", reason="Use the print view.", person="")

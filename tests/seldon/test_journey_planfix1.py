@@ -205,6 +205,7 @@ def test_words_only_resolve_missing_readiness_without_accepting_open_defaults(tm
 def test_staged_offer_reopens_with_its_history_and_a_bound_map_correction(tmp_path, monkeypatch):
     """The older staged format had no alignment link. Label-only corrections lose equal-looking rows."""
     monkeypatch.setenv("SELDON_ON", "cards")
+    monkeypatch.setattr(frontdoor, "WAIT_SECONDS", 0)  # The test steps the controller after each reply.
     app = frontdoor.server()
     product = tmp_path / "desk"
     with closing(Run(product, tmp_path / "workers", "Keep records.", {"ownerCards": True}, None, None)) as run:

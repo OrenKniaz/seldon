@@ -7,7 +7,7 @@ from pathlib import Path
 
 from . import answers, questions, rule_hits
 from .answers import ConsumptionFailure, Mismatch
-from .providers import NATIVE, Deadline, Frozen, ProviderFailure, ResumeUnavailable, lead2_call, role_for
+from .providers import NATIVE, Deadline, Frozen, ProviderFailure, ResumeUnavailable, lead2_call, role_for, token_breakdown
 from .schema import obj
 
 
@@ -165,15 +165,10 @@ def call(store, provider, question, check=lambda answer: None, retries=2, bindin
                 if fresh:
                     receipt = native_folder / "result.json" if native_folder else None
                     measured = json.loads(receipt.read_bytes()) if receipt and receipt.is_file() else {}
-                    used = measured.get("usage")
-                    cached = used.get("cached_input_tokens", 0) if used else None
-                    usage = ({"fresh_input_tokens": used["input_tokens"] - cached,
-                              "cached_input_tokens": cached, "output_tokens": used["output_tokens"]}
-                             if used else None)
                     metric = {"attempt": attempt, "kind": kind,
                         "elapsedSeconds": measured.get("seconds", time.monotonic() - begin),
                         "freshPlusOutputTokens": measured.get("freshPlusOutputTokens"),
-                        "frozen": measured.get("frozen", False), "usage": usage,
+                        "frozen": measured.get("frozen", False), "usage": token_breakdown(measured.get("usage")),
                         **({"reasoningSummary": measured["reasoningSummary"],
                             "reasoningSummaryFallback": "reasoningSummaryFallback" in measured}
                            if "reasoningSummary" in measured else {})}

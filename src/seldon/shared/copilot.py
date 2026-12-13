@@ -131,10 +131,21 @@ def routed_model(output):
 def usage(output):
     counts = {"input_tokens": 0, "cached_input_tokens": 0, "output_tokens": 0}
     known = False
+    generated = context = 0
+    prompt = {}
     for event in events(output):
-        if event.get("type") != "assistant.usage":
-            continue
+        kind = event.get("type")
         data = event.get("data", {})
+        if kind == "assistant.message":
+            generated += data.get("outputTokens") or 0
+        elif kind == "session.usage_checkpoint":
+            for row in data.get("promptCacheBreakState") or ():
+                prompt = row.get("models", {}).get(row.get("lastActiveModel"), prompt)
+        elif kind == "tool.execution_complete":
+            metrics = (data.get("toolTelemetry") or {}).get("metrics") or {}
+            context = metrics.get("context_current_tokens") or context
+        if kind != "assistant.usage":
+            continue
         if data.get("inputTokens") is None or data.get("outputTokens") is None:
             continue
         known = True
@@ -142,4 +153,10 @@ def usage(output):
         counts["input_tokens"] += data["inputTokens"]
         counts["cached_input_tokens"] += cached
         counts["output_tokens"] += data["outputTokens"]
-    return counts if known else None
+    if known:
+        return counts
+    # Checkpoints and context sizes are snapshots, not additive per-tool charges.
+    inputs = prompt.get("prompt_tokens") or round(context)
+    if inputs or generated:
+        return {"input_tokens": inputs, "cached_input_tokens": prompt.get("cache_read") or 0,
+                "output_tokens": generated, "approximate": True}

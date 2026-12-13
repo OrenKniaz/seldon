@@ -60,15 +60,20 @@ class SpecStore:
             for statement in (SNAPSHOTS, DECISIONS, OBSERVATIONS):
                 store.db.execute(statement)
 
-    def revisions(self) -> list[tuple[int, str]]:
-        if not self._store.db.execute(
+    def _initialized(self):
+        return self._store.db.execute(
             "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'lead2_spec'"
-        ).fetchone():
+        ).fetchone() is not None
+
+    def revisions(self) -> list[tuple[int, str]]:
+        if not self._initialized():
             return []
         return self._store.db.execute("SELECT id, time FROM lead2_spec ORDER BY id").fetchall()
 
     def snapshot(self, revision: int | None = None) -> Snapshot:
         if revision is None:
+            if not self._initialized():  # Model setup precedes the first spec writer.
+                return Snapshot()
             revision = self._store.db.execute("""
                 SELECT COALESCE(MAX(id), 0) FROM lead2_spec
                 WHERE mode != 'scope-proposal' OR id IN

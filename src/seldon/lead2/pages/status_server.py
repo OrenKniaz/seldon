@@ -12,6 +12,8 @@ from secrets import token_urlsafe
 from string import Template
 from urllib.parse import parse_qs, unquote, urlsplit
 
+from seldon.shared.version import code_version
+
 from . import walk_page
 from .status_common import _name
 from .status_run_pages import OPEN_PLAN_CACHE as OPEN_PLAN_CACHE
@@ -114,6 +116,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.preview_post()
         if not self.local_host() or not self.authorized(self.headers.get("X-Seldon-Key", "")):
             return self.send_error(404)
+        if self.headers.get("X-Seldon-Version", self.server.version) != self.server.version:
+            self.server.retire = True
+            return self.send_error(409)
         try:
             size = int(self.headers["Content-Length"])
             if not 0 < size <= 131072:
@@ -169,6 +174,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def send_body(self, kind, body, version=None, *, attachment=None):
         self.send_response(200)
+        self.send_header("X-Seldon-Version", self.server.version)
         self.send_header(
             "Content-Type", kind if attachment or kind.startswith("image/") else f"{kind}; charset=utf-8"
         )
@@ -188,6 +194,7 @@ class Handler(BaseHTTPRequestHandler):
 
 class StatusServer(HTTPServer):
     allow_reuse_address = os.name != "nt"
+    retire = False
 
     def get_request(self):
         connection, address = super().get_request()
@@ -218,9 +225,11 @@ def serve(registry):
                 db.execute("INSERT INTO server VALUES (?, ?)", row)
         with server:
             server.key = row[1]
+            server.version = code_version()
             server.pages = RunPages(db)
             try:
-                server.serve_forever()
+                while not server.retire:
+                    server.handle_request()
             finally:
                 for key in tuple(server.pages.previews):
                     server.pages.stop_preview(key)

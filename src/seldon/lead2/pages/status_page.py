@@ -9,13 +9,15 @@ from contextlib import closing
 from pathlib import Path
 from urllib.request import ProxyHandler, Request, build_opener
 
+from seldon.shared.version import code_version
+
 
 def registry_path():
     home = Path(os.environ.get("SELDON_HOME", Path.home() / ".seldon"))
     return home.resolve() / "lead2-status.sqlite3"
 
 
-def _register(project, registry):
+def _register(project, registry, version):
     if not registry.is_file():
         return None
     with closing(sqlite3.connect(registry, timeout=1)) as db:
@@ -24,9 +26,15 @@ def _register(project, registry):
         except (TypeError, sqlite3.OperationalError):
             return None  # First start has yet to publish its address.
     base = f"http://127.0.0.1:{port}"
-    request = Request(f"{base}/register", os.fsencode(project), {"X-Seldon-Key": key})
+    request = Request(f"{base}/register", os.fsencode(project),
+                      {"X-Seldon-Key": key, "X-Seldon-Version": version})
     try:
         with build_opener(ProxyHandler({})).open(request, timeout=1) as response:
+            if not response.headers.get("X-Seldon-Version"):
+                # Older listeners cannot retire. Keep the runs and publish a new address.
+                with closing(sqlite3.connect(registry)) as db, db:
+                    db.execute("DELETE FROM server WHERE port = ? AND secret = ?", (port, key))
+                return None
             run = int(response.read())
     except OSError:
         return None
@@ -70,7 +78,8 @@ def _launch(registry):
 
 def links(project):
     registry = registry_path()
-    if result := _register(project, registry):
+    version = code_version()
+    if result := _register(project, registry, version):
         return result
     unavailable = {"statusError": "Could not open the Seldon status server. Ask for state to try again."}
     try:
@@ -79,7 +88,7 @@ def links(project):
         return unavailable
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline:
-        if result := _register(project, registry):
+        if result := _register(project, registry, version):
             return result
         time.sleep(.05)
     return unavailable

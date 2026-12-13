@@ -1,6 +1,11 @@
 """C20/P11: project recorded Lead phase time and native usage."""
 
+from pathlib import Path
+
 from seldon.lead2.common.chat import current_activity_attempts
+from seldon.shared import copilot
+from seldon.shared.providers import token_breakdown
+from seldon.shared.store import side
 
 PHASES = {
     "LEAD2-ALIGN": "planning_pre_spec", "LEAD2-STACK": "planning_pre_spec",
@@ -17,6 +22,7 @@ def time_and_cost(store):
     phases = {key: {"seconds": 0.0, "rounds": 0, "usageMissing": 0, **dict.fromkeys(USAGE, 0)}
               for key in dict.fromkeys(PHASES.values())}
     metrics = {row["attempt"]: row for _, _, row in store.records("lead2_call_metric")}
+    folders = {row["attempt"]: Path(row["folder"]).name for _, _, row in store.records("call_started")}
     attempts = store.records("attempt")
     review_rounds = 0
     for ref, _, row in attempts:
@@ -29,7 +35,15 @@ def time_and_cost(store):
             review_rounds += 1
         entry["rounds"] += 1
         entry["seconds"] += metric.get("elapsedSeconds") or 0
-        if usage := metric.get("usage"):
+        usage = metric.get("usage")
+        if metric and not usage and ref in folders and row.get("provider", {}).get("provider") == "copilot":
+            # Older receipts omitted usage. Read the retained stream without rewriting the run.
+            stream = side(store.project) / "calls" / folders[ref] / "stdout.bin"
+            if stream.is_file():
+                usage = token_breakdown(copilot.usage(stream.read_text("utf-8", errors="replace")))
+        if usage:
+            if usage.get("approximate"):
+                entry["approximate"] = True
             for key in USAGE:
                 entry[key] += usage[key]
         elif metric:

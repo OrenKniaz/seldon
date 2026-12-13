@@ -1,5 +1,6 @@
 """C20/C25/C23: relay chat words and derive state; detached controllers own execution."""
 
+import asyncio
 import json
 import os
 import signal
@@ -9,7 +10,7 @@ import time
 import uuid
 from contextlib import contextmanager
 from functools import wraps
-from hashlib import sha256
+from inspect import isawaitable
 from pathlib import Path
 from typing import Literal, NotRequired, TypedDict
 
@@ -19,24 +20,15 @@ from seldon.lead2.common import chat
 from .run import Run
 from .states import TERMINAL
 from .store import Store, side, state_path
+from .version import code_version
 
 
+WAIT_SECONDS = 8 * 60
 RELAY = ("Show the question and options as written, recommendation first, using your own ask-user tool "
          "when you have one; relay the picked label or the user's own words through answer; "
          "never pick for the user. For a conversation, relay the passage first. Use structured IDs for "
          "explicit picks and Lock, preserve exact words and reuse the same replyId on retry. "
          "Read the map, earlier answers or all open choices from state without calling answer.")
-UPDATED = "Seldon was updated — reconnect the seldon server"
-
-
-def code_version():
-    root = Path(__file__).resolve().parents[1]
-    digest = sha256()
-    for path in sorted(root.rglob("*")):
-        if path.suffix in {".py", ".js", ".cjs", ".css", ".html"}:
-            digest.update(str(path.relative_to(root)).encode())
-            digest.update(sha256(path.read_bytes()).digest())
-    return digest.digest()
 
 
 class Selection(TypedDict):
@@ -362,7 +354,29 @@ def models_run(run: str, choices=None):
         return value
 
 
-def server(setup=None):
+async def follow(progress, full_spec=False):
+    """Keep the chat turn open, leaving the event loop free for pings and cancellation."""
+    deadline = time.monotonic() + WAIT_SECONDS
+    while progress["status"] == "RUNNING" and not progress["waitingFor"] and not progress["pendingRequests"]:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        await asyncio.sleep(min(1, remaining))
+        progress.pop("attempt", None)
+        progress.update(state(progress["run"], full_spec))
+    return progress
+
+
+def progress_text(progress):
+    return " ".join(filter(None, [progress["reason"], progress["next"]]))
+
+
+def _fresh_call(name, arguments, paths, facts):
+    app = server((lambda: facts) if facts is not None else None, paths=paths)
+    return asyncio.run(app.call_tool(name, arguments)), paths
+
+
+def server(setup=None, *, paths=None):
     from mcp.server import MCPServer
     from mcp.server.mcpserver.exceptions import ToolError
     from mcp.types import CallToolResult, TextContent, ToolAnnotations
@@ -379,6 +393,8 @@ def server(setup=None):
          "when the owner moves to Dream and look, Plan, Build or Release." if cards_enabled else "")))
     from seldon.lead2.pages.status_page import links
     views = owner_card_views.Views(app, opened, Refusal) if cards_enabled else None
+    if views and paths is not None:
+        views.paths = paths
 
     version = code_version()
 
@@ -386,36 +402,63 @@ def server(setup=None):
         return CallToolResult(content=[TextContent(type="text", text=text)], structuredContent=value)
 
     def guarded(fn):
-        @wraps(fn)
-        def relay(*args, **kwargs):
-            try:
-                current = code_version()
-            except OSError:
-                current = None
+        name = "state" if fn.__name__ in {"card_state", "show_state"} else fn.__name__
+
+        async def dispatch(kwargs):
+            current = code_version()
             if current != version:
-                return CallToolResult(content=[TextContent(type="text", text=UPDATED)], isError=True)
+                # Keep stdio and the card handles here. Only the new interpreter executes the call.
+                from concurrent.futures import ProcessPoolExecutor
+                from multiprocessing import get_context
+
+                facts = setup() if setup and name == "start" else None
+                with ProcessPoolExecutor(1, mp_context=get_context("spawn")) as worker:
+                    reply, handles = await asyncio.wrap_future(worker.submit(
+                        _fresh_call, name, kwargs, views.paths.copy() if views else {}, facts
+                    ))
+                if views:
+                    views.paths.update(handles)
+                return reply
+            value = fn(**kwargs)
+            return await value if isawaitable(value) else value
+
+        @wraps(fn)
+        async def relay(**kwargs):
             try:
-                value = fn(*args, **kwargs)
+                value = await dispatch(kwargs)
                 if isinstance(value, dict):
-                    if receipt := value.get("receipt"):
-                        return result(value, owner_card_views.acknowledgement(receipt))
+                    if name in ("start", "answer"):
+                        await follow(value)
                     waiting = value.get("waitingFor") or {}
+                    if views and name == "start" and waiting:
+                        if card := views.state(value["run"], None, None).get("card"):
+                            return result({**value, "card": card}, owner_card_views.describe(card))
                     if "turn" in waiting.get("ask", {}) or waiting.get("ask", {}).get("modelSetup"):
                         with opened(value["run"], readonly=True) as store:
                             card = owner_card_views.offer(store, value["run"], waiting["request"], waiting)
                         return result(value, owner_card_views.describe(card))
+                    if receipt := value.get("receipt"):
+                        return result(value, progress_text(value) if not waiting
+                                      else owner_card_views.acknowledgement(receipt))
                 return value
             except Refusal as error:
                 raise ToolError(str(error)) from error
+            except ToolError:
+                raise
+            except Exception as error:
+                message = (f"Seldon could not complete {name} ({type(error).__name__}). "
+                           "Call state to check what was saved before retrying. "
+                           "If this persists, report the tool and error type.")
+                return CallToolResult(content=[TextContent(type="text", text=message)], isError=True)
         return relay
 
     def tool(fn):
         meta = owner_card_views.BOTH if fn.__name__ == "answer" else owner_card_views.MODEL
         return (app.tool(meta=meta) if views else app.tool())(guarded(fn))
 
-    def show_state(run: str, full_spec: bool = False):
+    async def show_state(run: str, full_spec: bool = False):
         """Read the current run, its pending decision and its status page."""
-        result = state(run, full_spec)
+        result = await follow(state(run, full_spec), full_spec)
         waiting = result["waitingFor"]
         if waiting and "alignStage" in waiting["subject"]:
             with opened(run, readonly=True) as store:
@@ -438,24 +481,25 @@ def server(setup=None):
 
         @app.tool(name="state", meta=owner_card_views.PRESENTER, annotations=ToolAnnotations(readOnlyHint=True))
         @guarded
-        def card_state(run: str, full_spec: bool = False, request: str | None = None,
-                       replyId: str | None = None) -> CallToolResult:
+        async def card_state(run: str, full_spec: bool = False, request: str | None = None,
+                             replyId: str | None = None) -> CallToolResult:
             """Read the run, current owner offer and any receipt for a displayed request."""
+            progress = await follow(state(views.path(run), full_spec), full_spec) if request is None else None
             value = views.state(run, request, replyId)
             offer = value.get("card")
-            if request is None and not run.startswith("run-"):
-                progress = state(run, full_spec)
+            summary = value["state"]
+            if progress and not run.startswith("run-"):
                 progress.pop("run", None)
                 if "card" in value:
                     progress.pop("waitingFor", None)
                 with opened(run, readonly=True) as store:
-                    safe = clean(progress, store)
-                value["progress"] = safe
-                summary = safe.get("next") or value["state"]
-            else:
-                summary = value["state"]
-            if value.get("receipt"):
+                    value["progress"] = progress = clean(progress, store)
+            if progress and not offer:
+                summary = progress_text(progress)
+            elif value.get("receipt"):
                 summary = owner_card_views.acknowledgement(value["receipt"])
+                if progress and value["receipt"]["status"] == "submitted":
+                    summary += " " + progress["next"]
             elif offer:
                 summary = owner_card_views.describe(offer)
             return result(value, summary)
@@ -472,11 +516,18 @@ def server(setup=None):
         return start_run(dream, folder, existing=existing, setup=setup, cards=bool(views))
 
     @tool
-    def answer(run: str, request: str, words: str | None = None,
-               replyId: str | None = None, selections: list[Selection] | None = None):
+    async def answer(run: str, request: str, words: str | None = None,
+                     replyId: str | None = None, selections: list[Selection] | None = None):
         """Relay exact words or group/option picks; grouped replies require a stable replyId."""
         if views:
-            response = reserve(views.path(run), request, words, replyId, selections)
+            path = views.path(run)
+            response = reserve(path, request, words, replyId, selections)
+            if response["status"] == "submitted":
+                progress = await follow(state(path))
+                if progress["waitingFor"] or progress["pendingRequests"]:
+                    if card := views.state(run, None, None).get("card"):
+                        return result({**response, "card": card}, owner_card_views.describe(card))
+                return result(response, progress_text(progress))
             return result(response, owner_card_views.acknowledgement(response))
         return relay_answer(run, request, words, replyId, selections)
 

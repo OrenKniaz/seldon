@@ -22,6 +22,7 @@ SIZE = "size"
 APPROVE = "approve"
 REVISE = "revise"
 CHANGE = "change"
+FOLLOW = "Still working. Call state again to get the next question."
 RELAY = ("Show the proposal and options. Relay exact choices and words with a fresh replyId reused on retry. "
          "Relay approval as Approve, with the exact condition if qualified.")
 
@@ -127,7 +128,7 @@ def state(store, cursor, run, active, submitted=False, full_spec=False):
     else:
         if active:
             _show_attempt(store, cursor, result, attempts)
-            result["next"] = "Use pause to pause this run."
+            result["next"] = FOLLOW + " Use pause to pause this run."
         else:
             try:
                 reconcile_call(store)

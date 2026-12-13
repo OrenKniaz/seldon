@@ -36,6 +36,7 @@ def test_kickoff_page_follows_the_plan_and_keeps_a_replay(tmp_path, monkeypatch,
     mock = "<main><h1>15 places</h1><p>Safe handoff</p></main>"
     idea = "# Keep one shared door count while the door\n\nMara here. Keep one shared door count. I want either door to take over safely."
     monkeypatch.setattr(frontdoor, "spawn", frontdoor.state)  # Drive the controller in-process.
+    monkeypatch.setattr(frontdoor, "WAIT_SECONDS", 0)  # The test steps the controller after each reply.
     app = frontdoor.server(lambda: {})
 
     def tool(name, **args):
