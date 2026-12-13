@@ -22,25 +22,28 @@ DIRECTION = "lead2_build_direction"
 WORK = obj(outcome=choice("done", "blocked"),
            launch_recipe=build_brief.STRING, owner_question=build_brief.STRING,
            blocker_id=build_brief.STRING, environment_need=build_brief.STRING)
-UNLINKED_ENVIRONMENT = "environment"
 UNIDENTIFIED_WORK = "unidentified-work"
 
 GUIDE = """Build only the assigned delivery and run it yourself. Follow the order in Mission, preserve earlier
 behavior and stop at the requested demonstration. Future outcomes are context only.
-Use approved stand-ins for unavailable access and report missing real verification by ID.
+At the first missing access, mark it env now or return environment_need even if otherwise done.
+Use its access ID in blocker_id, otherwise the affected check or repair ID. In owner_question say
+what to make available, why, for how long and the exact action needed. Never ask for secrets.
+Reuse an open access ID. Don't probe again. Use only approved stand-ins and finish unrelated work.
+Only run a real check when listed as granted, within the owner's limits. Never infer permission
+to open connections, change devices or reboot. Leave access setup to the owner.
 Build to the approved mock when supplied.
 For a web app, keep the approved first screen intact and make 390px screens clean and usable,
 with clear headers, empty states and comfortable touch targets. Document one launch recipe and seeded
 demo users for QA. Return the recipe and say done when this delivery is ready for QA. If you cannot
 continue, return blocked and identify what blocks you. Give the supplied plan or repair ID in blocker_id.
-For an unavailable environment, describe the need in environment_need in your own words and include the
-related ID when there is one. Leave environment_need empty for plan work. Use owner_question for any
+Leave environment_need empty for plan work. Use owner_question for any
 decision you need from the owner. Seldon captures the candidate from Git."""
 TESTS = """
 Test the listed hard cases yourself before you return done, using disposable data. For each multi-user story,
 try simultaneous changes and check that other open sessions update without Refresh. Use the same readable local
 date and time format on every screen, in reports and exports. Give every action a clear accepted, rejected or
-warning outcome. Leave real devices, networks and reboots to the owner at C."""
+warning outcome. Report which real checks remain owed. A substitute proves local behavior only."""
 
 
 def _normalise(body, schema):
@@ -78,14 +81,15 @@ def step(store, spec, provider, user):
     handoff = last.get("outcome") in {"demo", "done"} or direction.get("option") == "qa" or (
         environment_blocked and not last.get("environment_need"))
     change = approved_change(store, spec, snapshot)
-    if same_scope and handoff:
+    grants = environment.grants(store, revision)
+    if same_scope and handoff and not grants:
         if last["outcome"] == "blocked" and last.get("repairs"):
             with store.transaction():
                 _record_repair(store, cursor.leadReturn, revision, last["repair_ids"], last["repair_changed"])
                 return _walk(store, cursor.leadReturn, last["repairs"], change, qa_now=True)
         return _walk(store, cursor.leadReturn, last.get("repairs", ()), change,
                      qa_now=last["outcome"] == "blocked")
-    if same_scope and blocker and not environment_blocked and not direction:
+    if same_scope and blocker and not environment_blocked and not direction and not grants:
         history, due, _ = loop.work_guard(store, revision, [blocker])
         if blocker in due:
             return _ask(store, revision, last, len(history[blocker]))
@@ -93,10 +97,6 @@ def step(store, spec, provider, user):
     approved = store.read(job["plan"])
     snapshot, plan = scope(snapshot, approved, job)
     staged = len(approved["build_order"]) > 1
-    if staged:
-        for row in plan["access"]:
-            if row.get("deferred"):
-                environment.ask_access(store, revision, row["id"], row["need"], row.get("stand_in", ""))
     existing = brownfield.latest(store)
     workspace = store.project if existing and not staged else Path(cursor.scratch) / "builder"
     if not workspace.exists():
@@ -105,16 +105,16 @@ def step(store, spec, provider, user):
     elif workspace != store.project and gitwork.git(workspace, "rev-parse", "HEAD") != cursor.candidate:
         chat.pause_run(store, f"Builder HEAD changed. Reconcile {workspace} with {cursor.candidate} before resume.")
     continuation = bool(session and same_scope)
-    repairs = sorted(fresh) if fresh else last.get("repairs", []) if same_scope else []
+    repairs = sorted(fresh) if fresh else last.get("repairs", []) if same_scope and not handoff else []
     graph = snapshot.graph
-    held = environment.held(store, revision)
+    held = environment.held(store, revision, granted=grants)
     findings = {ref: {**store.read(ref), "findings": {
         key: store.read(obs) for key, obs in store.read(ref)["observations"].items() if key not in held}}
         for ref in repairs}
     repair_ids = {key: row["reason"] for repair in findings.values()
                   for key, row in repair["findings"].items()}
     held |= loop.limits(store, revision).keys() - repair_ids.keys()
-    if repairs and not repair_ids and not last.get("environment_need"):
+    if repairs and not repair_ids and not grants and not last.get("environment_need"):
         return _walk(store, cursor.leadReturn, repairs, change, qa_now=True)
     nodes = {
         ref: row
@@ -148,8 +148,11 @@ def step(store, spec, provider, user):
     references.update({row["id"]: row["need"] for row in plan.get("access", ()) if row.get("id")})
     facts["Plan references"] = {key: value for key, value in references.items() if key not in held}
     if held:
-        facts["Verification on hold"] = sorted(held)
-    if same_scope and (need := last.get("environment_need")):
+        owed, _ = environment.release(store, revision)
+        facts["Verification on hold"] = {key: owed.get(key, {}).get("check", "On hold") for key in sorted(held)}
+    if grants:
+        facts["Granted checks"] = grants
+    if same_scope and blocker not in grants and (need := last.get("environment_need")):
         facts["Finish the remaining work"] = (
             f"Verification of {blocker} needs access: {need} "
             "Finish everything else without it. Return done when the rest is ready for QA.")
@@ -172,21 +175,27 @@ def step(store, spec, provider, user):
     if repairs:
         prompt += "\nFix the supplied QA findings. Keep the rest of the product working."
     schema = WORK
-    if staged and plan.get("access"):
+    if plan.get("access") or held:
         schema = obj(**WORK["properties"], dependencies=array(obj(access=build_brief.STRING, promises=REFS)))
-        prompt += ("\nIn dependencies, link access IDs to the promise IDs that need real access for proof. "
+        prompt += ("\nIn dependencies, link access IDs to the promise or repair IDs needing real access. "
                    "Use [] if none. A local substitute only proves local behavior.")
-        facts["Access enabled for verification"] = sorted(environment.enabled(store, revision))
+    if grants:
+        schema = obj(**schema["properties"], real_checks=array(obj(
+            id=build_brief.STRING, passed={"type": "boolean"}, observed=build_brief.STRING, file=build_brief.STRING)))
+        prompt += ("\nRun only the granted real checks within the listed limits, once on the final candidate. "
+                   "In real_checks report the access ID, actual observation, whether it passed and the file "
+                   "saved in SELDON_EVIDENCE_DIR. Leave unavailable checks out. Never report a stand-in here.")
     question = build_brief.question("WORK", schema, prompt, **facts)
     if session:
-        question["renderContext"]["resumePrompt"] = "Continue." if continuation else prompt
+        question["renderContext"]["resumePrompt"] = "Continue." if continuation and not grants else prompt
+    work_marks.attach(store, question, revision, facts["Plan references"])
+    turn = question["execution"]["markTool"]["turn"]
     question["execution"].update(
         cwd=str(workspace), lead=cursor.B, mission=job, session=session, revision=revision, feedback=repairs,
         continued=continuation, repairIds=repair_ids, planIds=sorted(references.keys() | held),
-        evidence=str(Path(cursor.scratch) / "build-evidence"))
+        evidence=str(Path(cursor.scratch) / "build-evidence" / turn / "findings"))
     if existing:
         question["execution"]["projectRules"] = True
-    work_marks.attach(store, question, revision, facts["Plan references"])
     inference.call(store, provider, question, normalise=_normalise,
                    consume=lambda ref, answer: _returned(store, spec, ref, answer))
 
@@ -194,7 +203,8 @@ def step(store, spec, provider, user):
 def _returned(store, spec, source, answer, session=None):
     cursor = store.cursor()
     attempt = store.read(source)["attempt"]
-    execution = store.read(store.read(attempt)["question"])["execution"]
+    question = store.read(store.read(attempt)["question"])
+    execution = question["execution"]
     workspace, revision = execution["cwd"], execution["revision"]
     job = execution.get("mission")
     if job and (job != mission(store, spec.snapshot().revision) or
@@ -207,32 +217,24 @@ def _returned(store, spec, source, answer, session=None):
     repairs = execution["feedback"]
     repair_changed = changed or bool(execution["continued"] and last.get("repair_changed"))
     plan = store.read(store.read(cursor.B)["subject"]["plan"])
-    staged = len(plan["build_order"]) > 1
     fields = deferred_fields(plan) if not job or job["final"] else {}
-    if staged:
-        for wave in plan["build_order"]:
-            for key in wave.get("access", ()):
-                fields.pop(key, None)
     dependencies = last.get("dependencies", {}) if last.get("revision") == revision else {}
-    if links := answer.get("dependencies"):
-        graph = spec.snapshot(revision).graph
-        promises = {key for key in execution["planIds"] if graph.nodes.get(key, {}).get("kind") == "promise"}
-        for link in links:
-            key = link["access"].lstrip("$")
-            if key in execution["planIds"] and key not in graph.nodes:
-                dependencies[key] = sorted(set(dependencies.get(key, ())) | (set(link["promises"]) & promises))
-    blocker, need = "", ""
-    if answer["outcome"] != "done" or staged and answer.get("environment_need"):
-        need = answer.get("environment_need", "")
-        reported = answer.get("blocker_id", "")
-        if reported in execution.get("planIds", ()):
-            blocker = reported
-        elif need:
-            blocker = UNLINKED_ENVIRONMENT
-        else:
-            blocker = UNIDENTIFIED_WORK
-    already_held = (blocker in environment.held(store, revision) if staged
-                    else environment.builder_reserved(store, revision, blocker, need))
+    ids = set(execution["planIds"])
+    for link in answer.get("dependencies", ()):
+        key = link["access"].lstrip("$")
+        if key in ids:
+            linked = {ref.lstrip("$") for ref in link["promises"]} & ids
+            dependencies[key] = sorted(set(dependencies.get(key, ())) | linked)
+    blocker, need = "", answer.get("environment_need", "")
+    opened = None
+    if answer["outcome"] != "done" or need:
+        blocker = answer["blocker_id"].lstrip("$")
+        if blocker not in ids:
+            blocker = f"access-{job['destination']}" if need else UNIDENTIFIED_WORK
+        if need:
+            blocker = next((key for key, refs in dependencies.items() if blocker in refs), blocker)
+            opened = environment.ask_access(store, revision, blocker, need, question=answer["owner_question"])
+    unavailable = bool(need or blocker in environment.held(store, revision))
     ref = store.record("lead2_return", dict(
         candidate=candidate, workspace=workspace, revision=revision, acknowledged=revision,
         session=returned_session(store, attempt, session or execution.get("session")),
@@ -241,22 +243,19 @@ def _returned(store, spec, source, answer, session=None):
         owner_question=answer["owner_question"] or (
             last.get("owner_question", "") if blocker == last.get("blocker") else ""),
         launch_recipe=answer["launch_recipe"] or last.get("launch_recipe", ""),
-        blocker=blocker, environment_blocked=bool(need or already_held), environment_need=need if not already_held else "",
+        blocker=blocker, environment_blocked=unavailable, environment_need=need if opened else "",
         dependencies=dependencies, field_checks=[dict(id=key, **row) for key, row in fields.items()],
         repairs=repairs, feedback=sorted(set(last.get("feedback", ())) | set(repairs)),
         repair_ids=execution["repairIds"], repair_changed=repair_changed,
         code_map=last.get("code_map", []), fixes=last.get("fixes", {})))
-    if blocker and not (need or already_held):
+    store.cursor(replace(cursor, leadReturn=ref, candidate=candidate, failure=""))
+    environment.record_checks(store, question, answer, ref, candidate)
+    if blocker and not unavailable:
         loop.record(store, revision, ref, [blocker], {},
                     tried=answer["owner_question"], failed={blocker: answer["owner_question"]},
                     changed_work={blocker} if changed else set())
-    if need and not already_held and staged:
-        environment.ask_access(store, revision, blocker, need)
-    elif need and not already_held:
-        rule_hits.hit(store, "environment-prerequisite", blocker, 1, "owner-field-check", ref)
     if repairs and answer["outcome"] == "done":
         _record_repair(store, source, revision, execution["repairIds"], repair_changed)
-    store.cursor(replace(cursor, leadReturn=ref, candidate=candidate, failure=""))
 
 
 def _record_repair(store, source, revision, ids, changed):

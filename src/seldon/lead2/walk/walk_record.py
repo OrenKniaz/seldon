@@ -94,7 +94,7 @@ def release_notes(store, run):
     required = required_checks(store, run)
     proven = {step_id(step) for check in required.values() for step in check["scenarios"].values()
               if step["status"] == "proven"}
-    env_fields, env_passed = environment.release(store, run["revision"])
+    env_fields, verified = environment.release(store, run["revision"])
     history = [observation(store, ref) for ref in run.get("history", ())]
     delivery = store.read(store.read(run["target"])["delivery"])
     checks = field_checks(delivery) | env_fields
@@ -105,7 +105,7 @@ def release_notes(store, run):
         candidate, revision = row.get("candidate"), row.get("revision")
         current = (candidate, revision) == (run["candidate"], run["revision"])
         blocked = current and outcome == "broken" and bool(row.get("wrong_or_lost_result"))
-        held = key in env_fields or key in env_passed
+        held = key in env_fields
         limit = limits.get(key)
         if outcome == "works" or (not blocked and (held or limit and limit["environment_bound"])):
             continue
@@ -129,10 +129,6 @@ def release_notes(store, run):
                           section="untested" if row["environment_bound"] else "weaker",
                           candidate=run["candidate"], revision=run["revision"], blocked=False,
                           repair=False, fixable=False, stories=[], observation=None))
-    for key, reason in env_passed.items():
-        items.append(dict(id=key, text=reason, artifact=None, label="Verification skipped",
-                          section="untested", candidate=run["candidate"], revision=run["revision"],
-                          blocked=False, repair=False, fixable=False, stories=[], observation=None))
     checks.update(owner_items(store, run["revision"], "field"))
     current_ids = {row["id"] for row in items}
     items.extend(dict(id=row["id"], text=row["reason"], artifact=row.get("artifact"), label="Earlier observation",
@@ -151,12 +147,14 @@ def release_notes(store, run):
                 deliveryExclusions={key: row["check"] for key, row in exclusions.items()},
                 works=[], items=items, changes=run.get("changes", {}), recommendAccept=False,
                 gaps=list(trace_gaps(delivery, run, required)))
+    if verified:
+        result["environmentChecks"] = verified
     if tier := run.get("tier"):
         result["tier"] = tier
     if lean:
         result.update(requiredPromises=required, builderTest=lean["builder"],
                       recommendAccept=bool(required and run.get("hasGuide"))
-                      and not (limits or checks or env_passed)
+                      and not (limits or checks)
                       and not any(item["section"] in {"questions", "untested"} for item in items)
                       and not any(row.get("cannot_complete") for row in rows.values())
                       and all(row["status"] == "passed" for row in required.values())

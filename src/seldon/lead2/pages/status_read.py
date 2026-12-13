@@ -3,6 +3,7 @@
 from seldon.lead2.planning.prompts import idea_sentences
 from seldon.lead2.planning import align_turn, alignment, dream_map
 from seldon.lead2.common.delivery_plan import delivery_name
+from seldon.lead2.common.chat import background_requests
 from seldon.shared.owner_card_text import clean, titled
 from seldon.shared.owner_card_views import STAGES, owner_line, passage
 from .status_common import BUILD_STATES, _idea, _name
@@ -83,6 +84,8 @@ def status(store):
         if decision and live["activity"] == "Waiting on you"
         else None
     )
+    if not waiting and (access := next(iter(background_requests(store).values()), None)):
+        waiting = {"gate": access["gate"], "title": access["ask"]["proposal"]}
     proof = read_proof(store, spec, revision, run)
     expanded = clean(dream_map.latest(store), store) if "map" not in current else None
     # Keep the compact current walk for state.json readers. Replay always selects a bound view.

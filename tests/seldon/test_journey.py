@@ -49,9 +49,9 @@ def test_fresh_lead_brownfield_keeps_project_sources_and_reaches_c(tmp_path, mon
 
 
 @pytest.mark.fast
-@pytest.mark.parametrize("case", ["one-read", "repeat", "environment-across-ids"])
+@pytest.mark.parametrize("case", ["one-read", "repeat", "environment-across-ids", "environment-ready"])
 def test_fresh_lead_w3_reaches_c_with_candidate_evidence(tmp_path, monkeypatch, case):
-    """W3 findings and witness scope drive repair and the owner's release offer."""
+    """A local walk alone misses duplicated access asks and debts cleared by consent without a real check."""
     from shared.lean_journey import lean_journey
 
     lean_journey(tmp_path, monkeypatch, case)
@@ -3202,6 +3202,7 @@ def test_fresh_lead_first_demo_and_cumulative_repair(tmp_path, monkeypatch):
             elif len(builds) == 1:
                 assert not execution["session"] and base == walks[0] and base in prompt
                 assert failures[1] in prompt and "Local outbox" in prompt
+                assert frontdoor.state(product)["pendingRequests"][0]["subject"]["id"] == "field-channel"
                 assert launch(folder, "save", "cold") == "" and launch(folder, "read") == "cold"
             else:
                 assert execution["session"] == "notes-writer" and base == walks[-1]
@@ -3220,7 +3221,15 @@ def test_fresh_lead_first_demo_and_cumulative_repair(tmp_path, monkeypatch):
             (folder / ".gitignore").write_text("/note\n")
             (folder / "notes.py").write_text(app)
             share = [key for key, label in facts["Plan references"].items() if label == "Note arrives"]
-            return dict(outcome="done", launch_recipe=recipe,
+            checks = []
+            if "Granted checks" in facts:
+                received = launch(folder, "save", "available", "share")
+                proof = Path(execution["evidence"]) / "received.txt"
+                proof.parent.mkdir(parents=True, exist_ok=True)
+                proof.write_text(received)
+                checks.append(dict(id="field-channel", observed=received, passed=received == "available",
+                                   file=proof.name))
+            return dict(outcome="done", launch_recipe=recipe, real_checks=checks,
                         dependencies=[dict(access="field-channel", promises=share)] if share else [])
         assert kind == "LEAD2-W3"
         walker = Walker(question)

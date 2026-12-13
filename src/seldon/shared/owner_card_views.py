@@ -252,6 +252,7 @@ class Views:
             store.db.execute("BEGIN")
             cursor = store.cursor()
             current = cursor.decision if cursor.state not in TERMINAL else None
+            current = current or next(iter(chat.background_requests(store)), None)
             target = request or current
             entry = submission(store, target, reply_id) if target else None
             result = {"state": cursor.state, "currentRequest": current}

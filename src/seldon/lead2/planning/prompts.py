@@ -85,7 +85,8 @@ reply to its story and each design to the promises it serves. The builder owns i
 and a fresh-copy guide. Plan an independent cumulative walk across the interfaces and roles involved.
 Separate investigation from success. Give each promise the action, observable result and not_met_if.
 A missing or different result fails even when documented. Write a check that exposes the difference.
-For real access give a stable ID, the observation owed in need, who supplies it in supplier and exactly
+For real access give a stable ID. In need say what to enable, why, the exact check and limits, and
+the estimated time needed (say if unknown). Give who supplies it in supplier and exactly
 what stand_in proves locally. Link prerequisites in build_order.access. Defer only follow-up observations
 outside the offered result. Return only changed access rows."""
 
@@ -174,7 +175,8 @@ def render(question):
                 prompt = question["renderContext"].get("resumePrompt", "Continue.")
                 if question["execution"].get("continued"):
                     facts = labelled({key: value for key, value in question["facts"].items()
-                                      if key in ("Owner's direction", "Finish the remaining work")})
+                                      if key in ("Owner's direction", "Finish the remaining work",
+                                                 "Granted checks", "Verification on hold")})
             rule = "" if resumed else WRITE_RULE
             return "\n\n".join(filter(None, (prompt, facts, rule))), (
                 "Work here. Keep checks headless and generated files out of Git. Do not commit.")

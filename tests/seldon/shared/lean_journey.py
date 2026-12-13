@@ -28,8 +28,11 @@ def lean_journey(tmp_path, monkeypatch, case):
     env_step = "Read the count on the venue display."
     recipe = "Run node board.cjs. Seeded demo: staff@example.test."
     counts = {"Current count": ("board", "15"), "Export readiness": ("export", "ready")}
-    environment_need = "Node 20 is required for the venue display browser check."
-    environment_case = case == "environment-across-ids"
+    environment_need = "Read the shared count to check the display."
+    environment_case = case in {"environment-across-ids", "environment-ready"}
+    ready = case == "environment-ready"
+    shared_count = tmp_path / "shared-count.txt"
+    limits = "Read only the shared count once."
     plan_blocker_case = case == "design-id-repeat"
     if case == "one-read":
         from seldon.lead2.walk.step_log import W3StepLog
@@ -141,7 +144,16 @@ def lean_journey(tmp_path, monkeypatch, case):
                 elif execution["session"] is None:
                     assert facts["Repair records"]
                 answer = dict(outcome="done", launch_recipe=recipe)
-                if (environment_case and turn <= 2) or plan_blocker_case:
+                if environment_case and turn == 3:
+                    assert ready and limits in prompt and environment_need in prompt
+                    actual = shared_count.read_text()
+                    path = Path(execution["evidence"]) / "reading.txt"
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(actual)
+                    answer["real_checks"] = [dict(id=count_id, passed=actual == (workspace / "board.txt").read_text(),
+                                                  observed=actual, file=path.name)]
+                    return json.dumps(answer), "builder"
+                if environment_case or plan_blocker_case:
                     (workspace / "board.txt").write_text("15", encoding="utf-8")
                     (workspace / "export.txt").write_text("ready", encoding="utf-8")
                     (workspace / "probe.txt").write_text("ready", encoding="utf-8")
@@ -153,15 +165,19 @@ def lean_journey(tmp_path, monkeypatch, case):
                                        if row["kind"] == "design")
                         primary_blocker.append(key)
                     if environment_case:
-                        key, need = primary_blocker[0], environment_need
-                        if turn == 2:
-                            assert execution["session"] == "builder"
-                            assert "Finish everything else without it" in prompt
-                            assert environment_need in prompt
-                            key = next(ref for ref, label in references.items() if label == "Export readiness")
-                            need = "  node   20 is required for the venue display browser check. "
-                        return json.dumps(dict(outcome="blocked", blocker_id=key, environment_need=need,
-                                               launch_recipe=recipe)), "builder"
+                        if turn == 1:
+                            return json.dumps(dict(outcome="blocked", blocker_id=count_id,
+                                environment_need=environment_need, owner_question="Share the count for a minute.",
+                                launch_recipe=recipe)), "builder"
+                        assert turn == 2 and execution["session"] == "builder"
+                        assert "Finish everything else without it" in prompt and environment_need in prompt
+                        (request,) = frontdoor.state(product)["pendingRequests"]
+                        assert request["subject"]["id"] == count_id and not shared_count.exists()
+                        export = next(ref for ref, label in references.items() if label == "Export readiness")
+                        (workspace / "export.txt").write_text((workspace / "board.txt").read_text())
+                        return json.dumps(dict(outcome="done", blocker_id=export, launch_recipe=recipe,
+                            environment_need="The export needs the same source.",
+                            dependencies=[dict(access="$" + count_id, promises=[export])])), "builder"
                     assert turn <= 4, "The owner was not asked after the third return for the same plan ID."
                     key = next(key for key, label in references.items() if label == "Export readiness"
                                ) if turn == 2 else primary_blocker[0]
@@ -215,6 +231,8 @@ def lean_journey(tmp_path, monkeypatch, case):
 
     provider = Worker()
     words = "Keep the count and export status visible."
+    if environment_case:
+        words += " Use the local board file as the stand-in while the shared count is unavailable."
     if legacy:
         from seldon.lead2.pages.status_proof import read_proof
         from seldon.lead2.store import SpecStore
@@ -234,6 +252,34 @@ def lean_journey(tmp_path, monkeypatch, case):
         run = Run.reopen(product, provider, user)
     else:
         run = Run(product, tmp_path / "workers", words, {}, provider, user)
+    if environment_case or plan_blocker_case:
+        from mcp.server import MCPServer
+        from seldon.lead2.pages.status_read import status
+        from seldon.shared.owner_card_views import Views
+
+        monkeypatch.setattr(frontdoor, "spawn", frontdoor.state)
+        with closing(run):
+            run.run()
+            state = frontdoor.state(product)
+            assert state["waitingFor"] is None and len(walks) == 1, state["reason"]
+            (access,) = state["pendingRequests"]
+            assert status(run.store)["waiting"]["gate"] == access["gate"]
+            views = Views(MCPServer("Access"), frontdoor.opened, frontdoor.Refusal)
+            view = views.state(str(product), None, None)
+            assert view["living"]["needsOwner"] and view["card"]["request"] == access["request"]
+            assert [o["label"] for o in view["card"]["groups"][0]["options"]] == [
+                "Make it available", "Skip for now", "Other"]
+            if environment_case:
+                assert "for a minute" in view["card"]["proposal"]
+                assert gitwork.git(product, "show", f"{run.store.cursor().candidate}:export.txt") == "15"
+                assert state["releaseNotes"]["requiredPromises"][required[0]]["status"] == "unexercised"
+        if ready:
+            shared_count.write_text("15")
+        frontdoor.relay_answer(product, access["request"], limits if ready else None, replyId="access",
+                               selections=[dict(groupId="round", optionId="enabled" if ready else "field")])
+        run = Run.reopen(product, provider, user)
+        run.step()
+        assert access["subject"]["id"] in frontdoor.state(product)["releaseNotes"]["ownerFieldChecks"]
     with closing(run):
         end = run.run()
         assert not end.failure, run.store.records("lead2_fault")
@@ -280,7 +326,16 @@ def lean_journey(tmp_path, monkeypatch, case):
         check = notes["requiredPromises"][required[0]]
         if environment_case:
             assert not notes["recommendAccept"]
-            assert len(builds) == 2 and not owner_questions
+            assert len(builds) == 2 + ready and not owner_questions and not state["pendingRequests"]
+            assert not any(item["attempted"] for _, _, row in run.store.records("lead2_loop_attempt")
+                           for key, item in row["items"].items() if key in notes["requiredPromises"])
+            if ready:
+                proof = notes["environmentChecks"][required[0]]
+                assert proof["request"] == access["request"] and proof["revision"] == notes["revision"]
+                assert proof["candidate"] == end.candidate and Path(proof["file"]).read_text() == "15"
+                assert not notes["ownerFieldChecks"] and len(walks) == 2
+                assert check["status"] == "passed" and check["receipt"]
+                return
             (field,) = notes["ownerFieldChecks"].values()
             assert field["observable"] == environment_need
             assert offer["ask"]["proposal"].count(environment_need) == 1

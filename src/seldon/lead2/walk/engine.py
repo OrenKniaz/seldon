@@ -66,8 +66,8 @@ def step(store, spec, provider, user):
             (chat.CHANGE, "Change the app", "Describe the change for review."),
             ("stop", "Stop here", "Keep the current candidate and end the run.")))
     if environment.pending(store, run["revision"]):
-        chat.pause_run(store, "Independent checks are complete. Enable remaining access or defer it to C.")
-    advance(store, "proved", target)
+        chat.pause_run(store, "Independent checks are complete. Make access available or skip for now.")
+    advance(store, "proved", target, failure="")
 
 
 def _walk(store, snapshot, provider, target, request):

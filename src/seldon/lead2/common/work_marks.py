@@ -7,7 +7,6 @@ import sys
 from pathlib import Path
 from uuid import uuid4
 
-from seldon.shared import rule_hits
 from seldon.shared.store import Store
 
 RECORD = "lead2_work_mark"
@@ -18,11 +17,6 @@ def attach(store, question, revision, ids):
     question["execution"]["markTool"] = dict(
         project=str(store.project), revision=revision, ids=sorted(ids), turn=uuid4().hex,
         candidate=cursor.candidate, state=cursor.state)
-
-
-def fields(store, revision):
-    return {row["id"]: {"check": row["observable"], "why": row["procedure"]}
-            for _, _, row in store.records(RECORD) if row["revision"] == revision and row["status"] == "env"}
 
 
 def launcher(folder, scope):
@@ -42,7 +36,7 @@ def prompt(folder, scope):
                if os.name == "nt" else shlex.join(argv))
     return (f"\n\nOptional ID trace: {command} ID done\n"
             f"For a check that needs unavailable access: {command} ID env "
-            '--missing "what is missing" --enable "what the owner can enable" '
+            '--missing "what is missing and why" --enable "action, limits and time needed" '
             '--observable "what to verify" --check "command to run"')
 
 
@@ -68,13 +62,14 @@ def main(scope):
             if (scope != recorded or closed or cursor.decision
                     or (cursor.state, cursor.candidate) != (scope["state"], scope["candidate"])):
                 parser.error("Use the command supplied to the current worker turn.")
-            if args.id in fields(store, scope["revision"]):
-                return
-            procedure = " ".join(filter(None, (args.missing, args.enable, args.check)))
-            ref = store.record(RECORD, dict(id=args.id, status=args.status, attempt=attempt,
-                revision=scope["revision"], candidate=scope["candidate"],
-                observable=args.observable or args.id, procedure=procedure))
             if args.status == "env":
-                rule_hits.hit(store, "environment-prerequisite", args.id, 1, "owner-field-check", ref)
+                from seldon.lead2.build.environment import ask_access
+
+                ask_access(store, scope["revision"], args.id, args.observable or args.missing,
+                           question=" ".join(filter(None, (args.missing if args.observable else "", args.enable))))
+            else:
+                store.record(RECORD, dict(id=args.id, status=args.status, attempt=attempt,
+                             revision=scope["revision"], candidate=scope["candidate"],
+                             observable=args.observable or args.id, procedure=args.check))
     finally:
         store.close()
