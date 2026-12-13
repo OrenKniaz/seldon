@@ -70,7 +70,9 @@ function drawHeader(view, archived) {
   const models = get("model-controls");
   layout.hidden = !interactive;
   models.hidden = !interactive || archived || !view.offerModels;
+  get("chat-actions").hidden = interactive || archived;
   if (!interactive) {
+    get("chat-layout").textContent = view.layout === "four" ? "Say: one card" : "Say: four cards";
     get("history").replaceChildren();
     return;
   }
@@ -267,7 +269,7 @@ function chatTiles(offer) {
       for (const line of offer.priorityGuide || []) node("p", line, tile, "note");
     }
   });
-  node("p", "Ask in chat for the full card or model choices.", thread, "note");
+  node("p", "Ask in chat for the full card.", thread, "note");
 }
 
 function conversation(view) {

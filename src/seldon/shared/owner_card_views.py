@@ -339,6 +339,8 @@ class Views:
                 glance = clean(card_run.glance(store, handle, item, offers), store)
                 glance["offerModels"] = item.get("gate") != "Model setup" and bool(
                     store.records("provider_setup"))
+                # Some hosts allow widget reads but refuse widget writes without saying so.
+                glance["cardButtons"] = "card-buttons" in os.environ.get("SELDON_ON", "").replace(" ", "").split(",")
                 if detail and glance["layout"] == "four":
                     glance["history"] = history(store, offers, current, glance["slot"])
                 if detail and (item.get("subject", {}).get("alignStage") or glance["stage"] == 1):

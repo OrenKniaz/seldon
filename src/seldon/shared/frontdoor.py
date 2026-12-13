@@ -491,7 +491,9 @@ def server(setup=None, *, paths=None):
         @app.tool(name="card_layout", meta=owner_card_views.BOTH)
         @guarded
         def card_layout(run: str, layout: Literal["one", "four"]) -> CallToolResult:
-            """Save the owner's card layout preference. Leave run decisions untouched."""
+            """For "four cards" use layout="four", for "one card" use layout="one". Save the preference
+            without answering a decision, then call state to show the new layout.
+            """
             with opened(views.path(run), readonly=True):
                 saved = {"layout": card_run.layout(layout)}
             return result(saved, json.dumps(saved))
@@ -564,7 +566,9 @@ def server(setup=None, *, paths=None):
     @tool
     async def answer(run: str, request: str, words: str | None = None,
                      replyId: str | None = None, selections: list[Selection] | None = None):
-        """Relay exact words or group/option picks; grouped replies require a stable replyId."""
+        """Relay chat codes like "1A" and any + note as exact words for the displayed request.
+        Relay other exact answers or group/option picks. Grouped replies require a stable replyId.
+        """
         if views:
             path = views.path(run)
             response = reserve(path, request, words, replyId, selections)
@@ -588,7 +592,9 @@ def server(setup=None, *, paths=None):
     if setup is None:
         @tool
         def models(run: str, choices: dict | None = None):
-            """Open provider setup or apply the owner's changes to the next calls."""
+            """For "change models" call without choices to show provider setup. Pass the owner's
+            chosen settings in choices to apply them to the next calls.
+            """
             return models_run(views.path(run) if views else run, choices)
 
     @tool

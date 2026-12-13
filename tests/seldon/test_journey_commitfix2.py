@@ -110,7 +110,7 @@ def test_comparison_survives_review_and_selective_demos(tmp_path):
         offer = _align3_offer(run)
         assert offer["gate"] == "B"
         card = owner_card_views.offer(run.store, "archive", run.store.cursor().decision, offer)
-        state = dict(card=card, living=card_run.glance(run.store, "archive", offer, []))
+        state = dict(card=card, living=dict(card_run.glance(run.store, "archive", offer, []), cardButtons=True))
         _card_browser(tmp_path, state, lambda *a, **kw: state, """
   await text("Approve the plan").waitFor();
   const first = card.getByRole("group", {name:"Demonstrate wave 1?", exact:true});

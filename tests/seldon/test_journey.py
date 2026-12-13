@@ -1,6 +1,7 @@
 """C9/C14/C15: thin acceptance through actual worker processes, Git and final reviews."""
 
 import json
+from unittest import mock
 import os
 import re
 import shutil
@@ -1031,7 +1032,7 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer):
         scoped.setattr(frontdoor, "spawn", frontdoor.state)
         scoped.setattr(status_page, "links", lambda _: {})
         if card_case:
-            scoped.setenv("SELDON_ON", "cards")
+            scoped.setenv("SELDON_ON", "cards,card-buttons")
         started = asyncio.run(frontdoor.server(lambda: {
             "scriptedUser": True, "userOrigin": "scripted journey",
         }).call_tool("start", {"dream": dream, "folder": str(product)}))
@@ -1075,7 +1076,7 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer):
             from seldon.shared import owner_cards
 
             with monkeypatch.context() as scoped:
-                scoped.setenv("SELDON_ON", "cards")
+                scoped.setenv("SELDON_ON", "cards,card-buttons")
                 scoped.setenv("SELDON_HOME", str(tmp_path / "settings"))
                 app = frontdoor.server()
 
@@ -1264,7 +1265,7 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer):
                 scoped.delenv("SELDON_ON", raising=False)
                 plain = asyncio.run(frontdoor.server().call_tool("state", {"run": str(product)}))
                 assert json.loads(plain.content[0].text) == frontdoor.state(product)
-            monkeypatch.setenv("SELDON_ON", "cards")
+            monkeypatch.setenv("SELDON_ON", "cards,card-buttons")
             app = frontdoor.server()
 
             def call(name, **kwargs):
@@ -2933,7 +2934,7 @@ def test_fresh_lead_align3_pass_disposes_only_displayed_unticked_ideas(tmp_path,
 
     monkeypatch.setattr(frontdoor, "WAIT_SECONDS", 0)  # This journey steps the controller after the reply.
 
-    monkeypatch.setenv("SELDON_ON", "cards")
+    monkeypatch.setenv("SELDON_ON", "cards,card-buttons")
     app = frontdoor.server()
     direction = "Bring back the backup review."
     def grow(question):
@@ -3109,7 +3110,7 @@ require(process.argv[1])('about:blank', async ({page}) => {
     window.addEventListener('message', ({source, data}) => {
       if (source !== frame.contentWindow) return;
       const send = message => source.postMessage({jsonrpc: '2.0', ...message}, '*');
-      if (data.method === 'ui/initialize') send({id: data.id, result: {hostContext: {}}});
+      if (data.method === 'ui/initialize') send({id: data.id, result: {hostCapabilities: {serverTools: {}}, hostContext: {}}});
       if (data.method === 'ui/notifications/initialized') {
         send({method: 'ui/notifications/tool-result', params: {structuredContent: card}});
       }
@@ -3243,7 +3244,8 @@ def test_fresh_lead_gallery_follows_confirmed_surfaces(tmp_path):
         assert "Revision 3" in looks[1]["screens"][0]["html"]
         app = MCPServer("Gallery fixture")
         views = Views(app, frontdoor.opened, frontdoor.Refusal)
-        state = views.state(str(tmp_path / "queue"), None, None)
+        with mock.patch.dict(os.environ, {"SELDON_ON": "cards,card-buttons"}):
+            state = views.state(str(tmp_path / "queue"), None, None)
 
         def resource(uri):
             [content] = asyncio.run(app.read_resource(uri))
@@ -3571,7 +3573,7 @@ def test_fresh_lead_owner_inbox(tmp_path, monkeypatch):
     from seldon.shared.providers import render_question
     from seldon.lead2.store import SpecStore
 
-    monkeypatch.setenv("SELDON_ON", "cards")
+    monkeypatch.setenv("SELDON_ON", "cards,card-buttons")
     monkeypatch.setenv("SELDON_HOME", str(tmp_path / "settings"))
     monkeypatch.setattr(frontdoor, "WAIT_SECONDS", 0)
     app = frontdoor.server()
@@ -3754,12 +3756,13 @@ def test_fresh_lead_qualified_pick_and_proposed_reversal(tmp_path):
         assert "Local files" in replies and "Use the shared archive" in replies
 
 
-def _card_browser(tmp_path, initial, dispatch, steps):
+def _card_browser(tmp_path, initial, dispatch, steps, *, advertise_tools=True):
     """Use Edge as the app host. Forward the rendered resource's calls to the run's MCP server."""
     from seldon.shared import frontdoor, owner_card_views
 
     fixture = tmp_path / "card.json"
-    fixture.write_text(json.dumps(dict(html=owner_card_views.Views.html(), initial=initial)), encoding="utf-8")
+    fixture.write_text(json.dumps(dict(html=owner_card_views.Views.html(), initial=initial,
+                                       advertise=advertise_tools)), encoding="utf-8")
     script = """
 const fs = require('node:fs'), assert = require('node:assert/strict'), file = process.argv[2];
 const lines = require('node:readline').createInterface({input:process.stdin});
@@ -3769,11 +3772,12 @@ require(process.argv[1])('about:blank', async ({page, errors}) => {
     console.log(JSON.stringify(params));
     return JSON.parse((await replies.next()).value);
   });
-  await page.evaluate(({html, initial}) => {
+  await page.evaluate(({html, initial, advertise}) => {
     const frame = document.createElement('iframe');
     window.addEventListener('message', async ({source, data}) => {
       const send = message => source.postMessage({jsonrpc: '2.0', ...message}, '*');
-      if (data.method === 'ui/initialize') send({id:data.id, result:{hostContext:{
+      if (data.method === 'ui/initialize') send({id:data.id, result:{
+        hostCapabilities: advertise ? {serverTools:{}} : undefined, hostContext:{
         theme:"dark", displayMode:"inline", availableDisplayModes:["inline", "fullscreen"]}}});
       if (data.method === 'ui/request-display-mode') {
         window.requestedMode = data.params.mode;
@@ -3822,27 +3826,59 @@ require(process.argv[1])('about:blank', async ({page, errors}) => {
 
 @pytest.mark.fast
 def test_fresh_lead_chat_codes_when_widget_calls_are_refused(tmp_path, monkeypatch):
-    """A host can refuse the very first read. Click journeys miss dead controls and code reuse on the next card."""
+    """A read can succeed on a host that blocks writes. Failed reads alone miss dead buttons after refresh."""
     import asyncio
-    from seldon.shared import frontdoor
+    from seldon.shared import frontdoor, providers
 
-    monkeypatch.setenv("SELDON_ON", "cards")
+    monkeypatch.setenv("SELDON_ON", "cards,card-buttons")
     monkeypatch.setenv("SELDON_HOME", str(tmp_path / "settings"))
     app = frontdoor.server()
     monkeypatch.setattr(frontdoor, "WAIT_SECONDS", 0)  # This journey drives each turn after submission.
     initial = _align3_understanding(questions=[_align3_question(i) for i in range(1, 4)])
     initial.update(in_scope=["A shared queue", "Saved history"], uses=["Review a shift"])
-    run = Run(tmp_path / "queue", tmp_path / "workers", "Check the shifts.", {"ownerCards": True},
+    catalog = {"codex": dict(installed=True, signedIn=True, version="stub", hint="",
+                             models={"gpt-6.1-terra": ["medium"]})}
+    run = Run(tmp_path / "queue", tmp_path / "workers", "Check the shifts.",
+              dict(ownerCards=True, providers=providers.roles(), providerCatalog=catalog),
               lambda _: json.dumps(dict(answer=initial)), lambda item: frontdoor.delivery(tmp_path / "queue", item))
 
     def call(name, **args):
         result = asyncio.run(app.call_tool(name, {"run": str(run.store.project), **args}))
         assert not result.is_error, result
-        return result.structured_content
+        return result.structured_content or json.loads(result.content[0].text)
 
     try:
         assert run.step() == "A"
-        call("card_layout", layout="four")
+        call("models", choices=call("models")["recommended"])
+        refused = []
+        reads = 0
+
+        def read_only(name, **args):
+            nonlocal reads
+            if name != "state":
+                refused.append(name)
+                return None
+            reads += 1
+            if reads == 2:
+                call("card_layout", layout="four")  # The owner said "four cards" in chat.
+            return call(name, **args)
+
+        _card_browser(tmp_path, call("state"), read_only, """
+  await page.setViewportSize({width:400, height:1000});
+  await card.getByText("Build · Saved history", {exact:true}).waitFor({state:"attached"});
+  assert.equal(await card.getByRole("button").count(), 0);
+  await text("Say 1A").waitFor();
+  await text("Say: four cards").waitFor();
+  await text("Say: change models").waitFor();
+  assert.equal(await card.locator("body").evaluate(el => el.scrollWidth), 400);
+  await card.locator("main").screenshot({path:file + "read-only400.png"});
+  await text("How should shift 2 close?").click();
+  await text("Say 2B").waitFor();
+  await text("Say: one card").waitFor();
+  assert.ok(await text("Say 2B").isVisible());
+  assert.equal(await card.getByRole("button").count(), 0);
+""", advertise_tools=False)
+        assert not refused
         state = call("state")
         first = state["currentRequest"]
         assert "mapView" not in state["card"] and "thread" not in state["living"]
@@ -3862,6 +3898,8 @@ def test_fresh_lead_chat_codes_when_widget_calls_are_refused(tmp_path, monkeypat
         assert call("state")["living"]["layout"] == "four"  # Chat fallback never overwrites another host’s choice.
         # A successful read can still be followed by a refused write. Keep the draft, never claim success.
         _card_browser(tmp_path, state, lambda name, **args: None if name == "answer" else call(name, **args), """
+  await button("Change models").click();
+  await button("Apply choices").waitFor();
   await button("One card").click();
   await card.getByRole("button", {name:"One card", pressed:true}).waitFor();
   await button(/Save/).first().click();
@@ -3916,7 +3954,7 @@ def test_fresh_lead_alignment_off_page_map_click(tmp_path, monkeypatch):
                                    label=f"Review item {i}") for i in range(8)]
     answer["map"]["gaps"] = [dict(id="copy", role="lead", moment="normal", label="Closing",
                                   options=[], sameAs="q5")]
-    monkeypatch.setenv("SELDON_ON", "cards")
+    monkeypatch.setenv("SELDON_ON", "cards,card-buttons")
     app = frontdoor.server()
     product = tmp_path / "desk"
 
@@ -3986,7 +4024,7 @@ def test_fresh_lead_phone_status(tmp_path, monkeypatch, status_process):
 
     from seldon.shared import frontdoor, providers
 
-    monkeypatch.setenv("SELDON_ON", "cards")
+    monkeypatch.setenv("SELDON_ON", "cards,card-buttons")
     monkeypatch.setenv("SELDON_LAN", "1")
     catalog = {"codex": dict(installed=True, signedIn=True, version="stub", hint="",
                              models={"gpt-6.1-terra": ["medium"]})}
@@ -4110,7 +4148,7 @@ def test_fresh_lead_mcp_update_keeps_first_card_and_refreshes_status(tmp_path, m
     project = tmp_path / "desk"
     catalog = {"codex": dict(installed=True, signedIn=True, version="stub", hint="",
                              models={"gpt-6.1-terra": ["medium"]})}
-    monkeypatch.setenv("SELDON_ON", "cards")
+    monkeypatch.setenv("SELDON_ON", "cards,card-buttons")
     with monkeypatch.context() as old:
         # Start a real listener with a visibly different projection.
         with (package / "lead2/pages/status_read.py").open("a") as release:
@@ -4133,7 +4171,7 @@ def test_fresh_lead_mcp_update_keeps_first_card_and_refreshes_status(tmp_path, m
 
     assert status()["waiting"]["gate"] == "Model setup"
     params = StdioServerParameters(command=sys.executable, args=["-B", "-m", "seldon.shared.frontdoor", "mcp"],
-                                  cwd=tmp_path, env={"SELDON_HOME": os.environ["SELDON_HOME"], "SELDON_ON": "cards"})
+                                  cwd=tmp_path, env={"SELDON_HOME": os.environ["SELDON_HOME"], "SELDON_ON": "cards,card-buttons"})
 
     async def journey():
         async with stdio_client(params) as streams, ClientSession(*streams) as client:
@@ -4278,7 +4316,7 @@ def test_fresh_lead_card_correction_survives_loss_and_follows_the_approved_story
                 mapped=dict(surfaces=[], roles=[], moments=[], tiles=[], gaps=[], links=[], outOfScope=[]))
         return json.dumps(dict(answer=answer))
 
-    monkeypatch.setenv("SELDON_ON", "cards")
+    monkeypatch.setenv("SELDON_ON", "cards,card-buttons")
     monkeypatch.setenv("SELDON_HOME", str(tmp_path / "settings"))
     app = frontdoor.server()
 

@@ -21,7 +21,7 @@ def test_owner_keeps_control_from_long_review_to_ordered_plan(tmp_path, monkeypa
     Follow the same owner's priority through actual dependency sorting, which a single wave cannot test.
     """
     product = tmp_path / "desk"
-    monkeypatch.setenv("SELDON_ON", "cards")
+    monkeypatch.setenv("SELDON_ON", "cards,card-buttons")
     monkeypatch.setenv("SELDON_HOME", str(tmp_path / "settings"))
     monkeypatch.setattr(frontdoor, "WAIT_SECONDS", 0)  # The test steps the controller after each reply.
     app = frontdoor.server()

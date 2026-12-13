@@ -47,6 +47,7 @@ h1{font:var(--sd-display)/1.07 var(--sd-serif);letter-spacing:-.055em;margin:9px
 .building .current .node:after{animation:breathe var(--sd-pulse) var(--sd-ease) infinite}
 @keyframes breathe{50%{box-shadow:0 0 0 4px color-mix(in srgb,var(--sd-accent) 15%,transparent)}}
 .now{font-size:var(--sd-small);color:var(--sd-secondary)}
+#chat-actions{display:flex;flex-wrap:wrap;gap:4px 16px;margin-top:8px}
 .body{padding:var(--sd-s5) var(--pad)}
 .section-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:18px;flex-wrap:wrap}
 h2{font:var(--sd-heading)/1.12 var(--sd-serif);letter-spacing:-.035em}
@@ -202,7 +203,12 @@ div.option{border:0;border-top:1px solid var(--sd-line);border-radius:0;padding-
           <div id="layout" class="segment" role="group" aria-label="Card layout"></div>
         </div>
       </div>
-      <div class="rail-wrap"><ol class="rail" aria-label="Run stages"></ol><p class="now" id="now"></p></div>
+      <div class="rail-wrap">
+        <ol class="rail" aria-label="Run stages"></ol><p class="now" id="now"></p>
+        <div id="chat-actions" class="speaker" hidden>
+          <span id="chat-layout"></span><span id="chat-models">Say: change models</span>
+        </div>
+      </div>
     </header>
     <div id="body" class="body"></div>
     <p class="note">Add a note any time: say 'note: ...'</p>
@@ -215,7 +221,7 @@ div.option{border:0;border-top:1px solid var(--sd-line);border-radius:0;padding-
   const get = id => document.getElementById(id);
   const body = get("body"), status = get("status"), recovery = get("recovery");
   let card, living, pinned, pinnedView, lastReceipt, refreshTimer, showingArchive;
-  let interactive = false, probeStarted = false;
+  let serverTools = false, interactive = false, probeStarted = false;
   let hostReady = false, nextId = 0, busy = false, sent, retry = false;
   const outstanding = new Map();
 
@@ -559,15 +565,6 @@ div.option{border:0;border-top:1px solid var(--sd-line);border-radius:0;padding-
       status.textContent = "This run uses chat answers.";
       return;
     }
-    if (!interactive) {
-      living = view;
-      drawHeader(view, false);
-      recovery.replaceChildren();
-      const receipt = value.receipt;
-      chatTiles(receipt && receipt.request === value.card?.request && receipt.status !== "rejected" ? null : value.card);
-      status.textContent = receipt ? receiptLabel(receipt) : "";
-      return;
-    }
     if (view.layout === "four") pinned ??= view.slot;
     else pinned = null;
     const archived = pinned !== null && pinned !== view.slot;
@@ -596,6 +593,17 @@ div.option{border:0;border-top:1px solid var(--sd-line);border-radius:0;padding-
       return;
     }
     const incoming = value.card || null;
+    if (!interactive) {
+      const receipt = value.receipt;
+      const offer = receipt && receipt.request === incoming?.request && receipt.status !== "rejected" ? null : incoming;
+      get("chat-models").hidden = !view.offerModels && offer?.kind !== "models";
+      // Keep expanded questions and text selections across unchanged reads.
+      if (initial || showingArchive || card?.request !== offer?.request) chatTiles(offer);
+      showingArchive = false;
+      card = offer;
+      status.textContent = receipt ? receiptLabel(receipt) : "";
+      return;
+    }
     const stamp = [view.slot, view.planMap?.plan, view.planMap?.revision].join("/");
     if (showingArchive || incoming?.request !== card?.request || body.dataset.frame !== stamp) {
       const previous = sent || card;
@@ -644,13 +652,14 @@ div.option{border:0;border-top:1px solid var(--sd-line);border-radius:0;padding-
   function chatOnly() {
     interactive = hostReady = false;
     clearInterval(refreshTimer);
+    refreshTimer = undefined;
     ++poll;
     if (!living) {
       status.textContent = "Ask for the current card in chat.";
       return;
     }
     const draft = sent ? pendingLabel() : draftWords?.();
-    showState({living, card:showingArchive ? null : card});
+    showState({living, card:showingArchive ? null : card}, true);
     if (sent) status.textContent = "Check in chat whether your reply arrived before sending again.";
     if (draft) node("p", "Your draft · " + draft, body, "verbatim");
   }
@@ -672,17 +681,13 @@ div.option{border:0;border-top:1px solid var(--sd-line);border-radius:0;padding-
   }
 
   async function connectOffer(value) {
-    if (interactive) {
+    if (refreshTimer) {
       if (!busy && !outstanding.size) await refresh().catch(chatOnly);
       return;
     }
     showState(value, true);
     if (!living || probeStarted) return;
     probeStarted = true;
-    if (living.layout === "four") {
-      pinned = living.slot;
-      pinnedView = living;
-    }
     let current;
     try {
       current = await tool("state", {run:living.run, full_spec:true});
@@ -690,7 +695,8 @@ div.option{border:0;border-top:1px solid var(--sd-line);border-radius:0;padding-
       return; // The current chat card works without widget calls.
     }
     if (!current.living) return;
-    interactive = true;
+    // A successful state read only proves that we can refresh.
+    interactive = serverTools && Boolean(current.living.cardButtons);
     showState(current, true);
     refreshTimer = setInterval(() => {
       if (!busy && !outstanding.size && !document.hidden && living && (!living.terminal || sent)) refresh().catch(chatOnly);
@@ -754,7 +760,8 @@ div.option{border:0;border-top:1px solid var(--sd-line);border-radius:0;padding-
     appCapabilities: {availableDisplayModes:["inline", "fullscreen"]} }).then(result => {
       const context = result.hostContext;
       theme(context);
-      if (result.hostCapabilities && !result.hostCapabilities.serverTools) probeStarted = true;
+      serverTools = Boolean(result.hostCapabilities?.serverTools);
+      if (result.hostCapabilities && !serverTools) probeStarted = true;
       post({ method: "ui/notifications/initialized" });
       resize.observe(document.querySelector("main"));
       if ((context?.displayMode ?? "inline") === "inline" && context?.availableDisplayModes?.includes("fullscreen"))
