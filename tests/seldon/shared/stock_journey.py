@@ -267,7 +267,6 @@ def journey(tmp_path, monkeypatch):
     monkeypatch.setenv("SELDON_HOME", str(tmp_path / "settings"))
     monkeypatch.setattr(status_page, "links", lambda _: {})
     monkeypatch.setattr(frontdoor, "spawn", frontdoor.state)
-    monkeypatch.setattr(frontdoor, "WAIT_SECONDS", 0)
     monkeypatch.setattr(frontdoor, "code_version", lambda: "first")
     app = frontdoor.server(lambda: {})
     script = Script(tmp_path, monkeypatch)
@@ -323,13 +322,14 @@ def journey(tmp_path, monkeypatch):
         saved = call("answer", **reply)
         assert saved["status"] == "submitted", saved
         pending.append((reply, saved["id"]))
-        return reply, saved["id"]
+        return reply, saved
 
     call("start", folder=str(project), existing=True, dream=DREAM)
     first, _ = show("A")
     price, = [g for g in first["groups"] if g["id"] == "q-price"]
     assert any(o["id"] == "o2" and o["label"] == "Integer cents" for o in price["options"])
-    reply, receipt = answer(first, "o2", "q-price")
+    reply, saved = answer(first, "o2", "q-price")
+    receipt = saved["id"]
     # Host loses the acknowledgement. The old server must dispatch against changed code.
     monkeypatch.setattr(frontdoor, "code_version", lambda: "updated")
     assert call("state", run=first["run"], request=first["request"])["receipt"]["id"] == receipt
@@ -352,9 +352,13 @@ def journey(tmp_path, monkeypatch):
     access, = progress["pendingRequests"]
     need = call("state", request=access["request"])["card"]
     assert SCALE in need["groups"][0]["question"]
-    answer(need, "field")
-    assert call("note", words=NOTE, now=True)["saved"]
-    answer(demo, "continue")
+    # Two simultaneous questions expose a false wake that single-card turns miss.
+    with closing(Run.reopen(project, script, None)):
+        _, saved = answer(need, "field")
+        assert saved["card"]["request"] == demo["request"]
+        assert call("note", words=NOTE, now=True)["saved"]
+        _, saved = answer(demo, "continue")
+        assert "card" not in saved and "seldon wait" in saved["next"]
     scope, _ = show("scope")
     assert snapshot().revision == demo["subject"]["lead2_revision"]
     change, = scope["changes"]["Your notes since the last card"]

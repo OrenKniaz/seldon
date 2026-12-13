@@ -858,7 +858,6 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer):
     from seldon.lead2.common.views import render_person
     from seldon.shared.providers import render_question
 
-    monkeypatch.setattr(frontdoor, "WAIT_SECONDS", 0)  # This journey steps the controller after the reply.
 
     dream = "Let volunteers share the coat check. Keep receipts usable when the tablet restarts."
     other = ("A volunteer can also hand off to the next shift while a coat is still out. "
@@ -3071,7 +3070,6 @@ def test_fresh_lead_align3_pass_disposes_only_displayed_unticked_ideas(tmp_path,
     from seldon.lead2.pages.status_read import status
     from seldon.shared import frontdoor
 
-    monkeypatch.setattr(frontdoor, "WAIT_SECONDS", 0)  # This journey steps the controller after the reply.
 
     monkeypatch.setenv("SELDON_ON", "cards,card-buttons")
     app = frontdoor.server()
@@ -3941,7 +3939,6 @@ def test_fresh_lead_owner_inbox(tmp_path, monkeypatch):
 
     monkeypatch.setenv("SELDON_ON", "cards,card-buttons")
     monkeypatch.setenv("SELDON_HOME", str(tmp_path / "settings"))
-    monkeypatch.setattr(frontdoor, "WAIT_SECONDS", 0)
     app = frontdoor.server()
     product = tmp_path / "desk"
     address = str(product)
@@ -4200,7 +4197,6 @@ def test_fresh_lead_chat_codes_when_widget_calls_are_refused(tmp_path, monkeypat
     monkeypatch.setenv("SELDON_ON", "cards,card-buttons")
     monkeypatch.setenv("SELDON_HOME", str(tmp_path / "settings"))
     app = frontdoor.server()
-    monkeypatch.setattr(frontdoor, "WAIT_SECONDS", 0)  # This journey drives each turn after submission.
     initial = _align3_understanding(questions=[_align3_question(i) for i in range(1, 4)])
     initial.update(in_scope=["A shared queue", "Saved history"], uses=["Review a shift"])
     catalog = {"codex": dict(installed=True, signedIn=True, version="stub", hint="",
@@ -4314,7 +4310,6 @@ def test_fresh_lead_alignment_off_page_map_click(tmp_path, monkeypatch):
 
     from seldon.shared import frontdoor
 
-    monkeypatch.setattr(frontdoor, "WAIT_SECONDS", 0)  # This journey steps the controller after the reply.
 
     answer = _align3_understanding(questions=[_align3_question(i) for i in range(1, 6)])
     answer["map"]["tiles"] = [dict(id=f"step{i}", role="lead", moment="normal", surface="main",
@@ -4437,7 +4432,9 @@ def test_fresh_lead_phone_status(tmp_path, monkeypatch, status_process):
 
 @pytest.mark.fast
 def test_fresh_lead_background_wait(tmp_path, monkeypatch, status_process):
-    """An in-call answer alone misses chats asleep when the next decision arrives."""
+    """The host must be able to launch the wait from the very first working result.
+    An open-card start cannot prove the command works before the first question.
+    """
     import asyncio
     from contextlib import ExitStack
 
@@ -4445,11 +4442,10 @@ def test_fresh_lead_background_wait(tmp_path, monkeypatch, status_process):
 
     project = tmp_path / "Owner's desk"
     monkeypatch.setenv("SELDON_ON", "cards")
-    monkeypatch.setattr(frontdoor, "WAIT_SECONDS", 0)
     app = frontdoor.server(lambda: dict(providers=providers.roles()))
 
     def call(tool, **args):
-        reply = asyncio.run(app.call_tool(tool, args))
+        reply = asyncio.run(asyncio.wait_for(app.call_tool(tool, args), 10))
         assert not reply.is_error, reply
         if args.get("full_spec"):
             assert reply.structured_content["next"] in reply.content[0].text
@@ -4474,6 +4470,7 @@ def test_fresh_lead_background_wait(tmp_path, monkeypatch, status_process):
         page = started["statusPage"]
         progress = call("state", run=str(project), full_spec=True)
         assert started["status"] == "RUNNING" and started["next"] == progress["next"]
+        assert "seldon wait" in started["next"] and "background" in started["next"]
         command = progress["next"].split("`")[1]
         shell = ["powershell.exe", "-NoProfile", "-Command"] if os.name == "nt" else ["sh", "-c"]
         env = os.environ.copy()
@@ -4499,7 +4496,9 @@ def test_fresh_lead_background_wait(tmp_path, monkeypatch, status_process):
 
 @pytest.mark.fast
 def test_fresh_lead_mcp_update_keeps_first_card_and_refreshes_status(tmp_path, monkeypatch, status_process):
-    """A CLI run misses both the first card read and a chat holding yesterday's tools and page."""
+    """A CLI run misses the first card and a chat holding yesterday's tools and page.
+    A controller that keeps stepping could hide an answer or state waiting for the next question.
+    """
     import asyncio
     from contextlib import closing
     from urllib.request import urlopen
@@ -4550,6 +4549,8 @@ def test_fresh_lead_mcp_update_keeps_first_card_and_refreshes_status(tmp_path, m
             message = error.content[0].text
             assert error.is_error and "state" in message and "retry" in message and "private" not in message
             first = await client.call_tool("state", dict(run=str(project)))
+            for initial in (start, first):
+                assert "seldon wait" in initial.content[0].text and "background" in initial.content[0].text
             card = first.structured_content["card"]
             assert card["kind"] == "models" and card == start.structured_content["card"]
             assert card["request"] == start.structured_content["waitingFor"]["request"]
@@ -4563,27 +4564,26 @@ def test_fresh_lead_mcp_update_keeps_first_card_and_refreshes_status(tmp_path, m
                 return json.dumps(dict(answer=_align3_understanding(questions=[_align3_question(1)])))
 
             with closing(Run.reopen(project, planner, lambda item: frontdoor.delivery(project, item))) as run:
-                pending = asyncio.create_task(client.call_tool("answer", dict(run=card["run"], request=card["request"],
-                    replyId="setup", selections=[dict(groupId="round", optionId="recommended")])))
+                # Do not advance the controller until chat has its receipt and can read status.
                 async with asyncio.timeout(30):
-                    while not owner_cards.pending(run.store, card["request"]):
-                        assert not pending.done(), pending.result()
-                        await asyncio.sleep(.05)
+                    reply = await client.call_tool("answer", dict(run=card["run"], request=card["request"],
+                        replyId="setup", selections=[dict(groupId="round", optionId="recommended")]))
+                    saved = reply.structured_content
+                    assert saved["status"] == "submitted" and saved["replyId"] == "setup"
+                    assert "card" not in saved and owner_cards.pending(run.store, card["request"])
+                    assert "seldon wait" in saved["next"] and "background" in reply.content[0].text
                     assert run.step() == "ALIGN" and len(run.store.records("provider_setup")) == 1
                     await client.send_ping()
-                    # The planner is still working when a second reader's shorter wait expires.
-                    monkeypatch.setattr(frontdoor, "WAIT_SECONDS", .1)
-                    progress = await app.call_tool("state", dict(run=str(project)))
-                    assert "still working" in progress.content[0].text.lower()
-                    assert "call state again" in progress.content[0].text.lower()
-                    assert not pending.done()
+                    progress = await client.call_tool("state", dict(run=card["run"]))
+                    assert "card" not in progress.structured_content and "living" not in progress.structured_content
+                    assert "planner" in progress.content[0].text and "background" in progress.content[0].text
                     assert run.step() == "A"
-                    reply = await pending
-                assert "How should shift 1 close?" in reply.content[0].text
-                assert reply.structured_content["card"]["request"] != card["request"]
-                assert reply.structured_content["replyId"] == "setup"
             question = await client.call_tool("state", dict(run=str(project)))
-            assert question.structured_content["card"] == reply.structured_content["card"]
+            assert "How should shift 1 close?" in question.content[0].text
+            assert question.structured_content["card"]["request"] != card["request"]
+            recorded = await client.call_tool("state", dict(run=card["run"], request=card["request"], replyId="setup"))
+            assert recorded.structured_content["receipt"]["id"] == saved["id"]
+            assert recorded.structured_content["receipt"]["status"] == "recorded"
             waiting = status()
             assert waiting["waiting"] and waiting["timeCost"]["activeStartedAt"] is None
 
@@ -4601,7 +4601,6 @@ def test_fresh_lead_card_correction_survives_loss_and_follows_the_approved_story
     from seldon.lead2.store import SpecStore
     from seldon.shared import frontdoor, owner_cards
 
-    monkeypatch.setattr(frontdoor, "WAIT_SECONDS", 0)  # This journey steps the controller after the reply.
 
     product = tmp_path / "register"
     note = "  Include the audit now. Export it later, then archive it. What am I missing?  "

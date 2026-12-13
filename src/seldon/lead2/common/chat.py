@@ -44,10 +44,10 @@ def follow_next(run):
         shell = "sh"
         args = [sys.executable, "-P", "-m", "seldon.shared.cli", "wait", run]
         command = f"PYTHONPATH={shlex.quote(source)} {shlex.join(args)}"
-    return (f"Still working. Run `{command}` as a background command ({shell}) if your host "
-            "wakes you on exit and no wait is active for this run. When it exits, call state again "
-            "and show the owner the card or status. If your host has a notification tool, you may "
-            "notify the owner on their phone. Without background support, call state again.")
+    return (f"Run seldon wait in the background ({shell}) unless a wait is already active for this run. "
+            f"Use `{command}`. On exit, call state and show the owner the card or status. "
+            "If your host has a notification tool, you may notify the owner on their phone. "
+            "Without background support, tell the owner how to check state later.")
 
 
 def legacy_b(item):
@@ -80,11 +80,15 @@ def current_activity_attempts(store, attempts):
 
 
 def state(store, cursor, run, active, submitted=False, full_spec=False):
+    from seldon.shared import owner_cards
+
+    # The controller still needs queued access replies. The owner and background wait do not.
+    pending = [_visible_request(ref, item) for ref, item in background_requests(store).items()
+               if not active or not owner_cards.pending(store, ref)]
     result = {"mode": MODE, "reason": cursor.failure.partition(";")[0].split("\n", 1)[0],
               "run": str(Path(run).resolve()), "status": "RUNNING" if active else "PAUSED",
               "state": cursor.state, "controller": "running" if active else "idle",
-              "units": {}, "outcome": None, "waitingFor": None,
-              "pendingRequests": [_visible_request(ref, item) for ref, item in background_requests(store).items()]}
+              "units": {}, "outcome": None, "waitingFor": None, "pendingRequests": pending}
     metrics = {row["attempt"]: row for _, _, row in store.records("lead2_call_metric")}
     attempts = store.records("attempt")
     result["calls"] = [metrics.get(ref, {"attempt": ref, "kind": row["operation"],
@@ -151,7 +155,6 @@ def state(store, cursor, run, active, submitted=False, full_spec=False):
     else:
         if active:
             _show_attempt(store, cursor, result, attempts)
-            pending = result["pendingRequests"]
             result["next"] = (f"{RELAY} Use answer with request {pending[0]['request']}." if pending
                               else follow_next(result["run"]) + " Use pause to pause this run.")
         else:
