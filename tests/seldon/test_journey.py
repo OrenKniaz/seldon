@@ -3780,6 +3780,68 @@ def test_fresh_lead_alignment_off_page_map_click(tmp_path, monkeypatch):
 
 
 @pytest.mark.fast
+@pytest.mark.parametrize("status_process", [pytest.param(["-c", """
+import sys
+from pathlib import Path
+from seldon.lead2.pages import status_server
+# Stand in for a second network interface without exposing test data on the LAN.
+status_server.lan_address = lambda: "127.0.0.2"
+status_server.serve(Path(sys.argv[1]))
+"""], id="second-interface")], indirect=True)
+def test_fresh_lead_phone_status(tmp_path, monkeypatch, status_process):
+    """Local-only journeys miss unusable phone links and accidental remote preview or registry writes."""
+    import asyncio
+    from urllib.error import HTTPError, URLError
+    from urllib.parse import urljoin, urlsplit
+    from urllib.request import ProxyHandler, Request, build_opener
+
+    from seldon.shared import frontdoor, providers
+
+    monkeypatch.setenv("SELDON_ON", "cards")
+    monkeypatch.setenv("SELDON_LAN", "1")
+    catalog = {"codex": dict(installed=True, signedIn=True, version="stub", hint="",
+                             models={"gpt-6.1-terra": ["medium"]})}
+    app = frontdoor.server(lambda: dict(providers=providers.roles(), providerCatalog=catalog))
+    project = str(tmp_path / "desk")
+    start = asyncio.run(app.call_tool("start", dict(folder=project, dream="Close each shift.")))
+    local = start.structured_content["statusPage"]
+    phone = start.structured_content["onYourPhone"]
+    assert phone == local.replace("127.0.0.1", "127.0.0.2")
+    for result in (start, asyncio.run(app.call_tool("state", dict(run=project)))):
+        assert result.structured_content["onYourPhone"] == phone
+        assert "On your phone" in result.content[0].text and phone in result.content[0].text
+
+    def read(url, data=None, **headers):
+        with build_opener(ProxyHandler({})).open(Request(url, data, headers), timeout=3) as response:
+            return response.read().decode()
+
+    for url in (local, phone):
+        page = read(url)
+        assert "On your phone" in page and f'href="{phone}"' in page
+    assert json.loads(read(phone + "state.json"))["waiting"]["gate"] == "Model setup"
+    assert 'href="proof"' in read(urljoin(phone, "walk"))
+    key = urlsplit(phone).path.split("/")[1]
+    for url, data, headers in (
+        (phone.replace(key, "wrong"), None, {}),
+        (phone, None, {"Host": urlsplit(local).netloc}),
+        (urljoin(phone, "/register"), os.fsencode(project), {"X-Seldon-Key": key}),
+        (urljoin(phone, "/register"), os.fsencode(project), {"X-Seldon-Key": key, "Host": urlsplit(local).netloc}),
+        (phone + "walk-preview/build", b"", {}),
+        (phone + "walk-preview/build/stop", b"", {}),
+    ):
+        with pytest.raises(HTTPError) as denied:
+            read(url, data, **headers)
+        assert denied.value.code == 404
+
+    monkeypatch.setenv("SELDON_LAN", "0")
+    state = asyncio.run(app.call_tool("state", dict(run=project)))
+    assert "onYourPhone" not in state.structured_content and phone not in read(local)
+    with pytest.raises(URLError) as closed:
+        read(phone)
+    assert isinstance(closed.value.reason, ConnectionRefusedError)
+
+
+@pytest.mark.fast
 def test_fresh_lead_mcp_update_keeps_first_card_and_refreshes_status(tmp_path, monkeypatch, status_process):
     """A CLI run misses both the first card read and a chat holding yesterday's tools and page."""
     import asyncio

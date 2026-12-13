@@ -329,6 +329,7 @@ body[data-view=walk] .panels{display:flex;flex-direction:column}
   <div id="recent"><!-- recent plans --><a class="showmore" href="../">Show more →</a></div>
 </aside>
 <main>
+<!-- phone link -->
 <nav class="tabs" aria-label="Plan views"><a href="./" aria-current="page">The Plan</a><a href="walk">The Walk</a><a href="proof">The Proof</a></nav>
 <section class="proof-head" id="proofHead" hidden><div class="eyebrow">Proof trace</div><h1>The Proof</h1><p id="proofBuild"></p><div class="proof-coverage" id="proofCoverage"></div></section>
 <section class="panel walk-hero" id="walkHero" hidden aria-label="The Walk"></section>
@@ -1144,7 +1145,7 @@ function showWalk() {
   hero.innerHTML = `<div class="walk-head"><div><div class="eyebrow">Post-build QA
     <span class="role-chip checker" title="Independent walker">The Second Foundation</span></div>
     <h1>${esc(data.idea.label)}</h1><p>${esc(resultLine)}</p></div>
-    <div class="walk-actions">${proof.launch ? `<form method="post" action="walk-preview/${build}"><button type="submit">Open this build</button></form>` : ""}
+    <div class="walk-actions">${proof.launch && location.hostname === "127.0.0.1" ? `<form method="post" action="walk-preview/${build}"><button type="submit">Open this build</button></form>` : ""}
       ${proof.digest ? `<a href="${esc(proof.digest)}">Walk digest</a>` : ""}
       <a href="walk-build/${build}" title="Build ${esc(short)}">Download a clean copy</a></div></div>
     <ol class="walk-ladder" aria-label="Walk history">${steps.map(step => `<li class="${step.tone || ""}"><span class="jdot" aria-hidden="true">${step.mark}</span>

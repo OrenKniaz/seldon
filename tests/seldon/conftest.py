@@ -12,7 +12,7 @@ from seldon.shared import frontdoor
 
 
 @pytest.fixture
-def status_process(tmp_path, monkeypatch):
+def status_process(tmp_path, monkeypatch, request):
     monkeypatch.setenv("SELDON_HOME", str(tmp_path / "home"))
     root = Path(frontdoor.__file__).resolve().parents[2]
     monkeypatch.setenv("PYTHONPATH", str(root))
@@ -21,7 +21,8 @@ def status_process(tmp_path, monkeypatch):
 
     def launch(registry):
         # Run the interpreter directly so the fixture owns the listening PID even on Windows.
-        child = subprocess.Popen([sys._base_executable, "-m", "seldon.lead2.pages.status_server", str(registry)],
+        args = getattr(request, "param", ["-m", "seldon.lead2.pages.status_server"])
+        child = subprocess.Popen([sys._base_executable, *args, str(registry)],
                                  creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
         children.append(child)
         return child

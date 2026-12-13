@@ -2,13 +2,17 @@
 
 import hmac
 import os
+import socket
 import sqlite3
 import sys
 from contextlib import closing
 from html import escape
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler
+from ipaddress import IPv4Address, IPv4Network
 from pathlib import Path
 from secrets import token_urlsafe
+from select import select
+from socketserver import TCPServer
 from string import Template
 from urllib.parse import parse_qs, unquote, urlsplit
 
@@ -21,11 +25,22 @@ from .status_run_pages import Projection as Projection
 from .status_run_pages import RunPages as RunPages
 
 DEVICE = Template(Path(__file__).with_name("status_device.html").read_text("utf-8"))
+PRIVATE = tuple(map(IPv4Network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
+
+
+def lan_address():
+    # Ask the OS for the default route's source address. UDP connect sends no packet.
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as route:
+        route.connect(("192.0.2.1", 9))
+        address = IPv4Address(route.getsockname()[0])
+    if any(address in network for network in PRIVATE):
+        return str(address)
 
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
-        if not self.local_host():
+        host, port = self.server.server_address
+        if self.headers.get("Host") != f"{host}:{port}":
             return self.send_error(404)
         url = urlsplit(self.path)
         if url.path == "/favicon.ico":
@@ -45,6 +60,9 @@ class Handler(BaseHTTPRequestHandler):
         row = pages.db.execute("SELECT folder FROM run WHERE id = ?", (run,)).fetchone()
         if row and name in ("", "walk", "proof"):
             body = pages.plan.replace("<!-- recent plans -->", pages.home.sidebar(int(run)))
+            if url := self.server.phone_url(run):
+                body = body.replace("<!-- phone link -->",
+                                    f'<p style="overflow-wrap:anywhere">On your phone · <a href="{url}">{url}</a></p>')
             return self.send_body("text/html", body.encode())
         if row:
             try:
@@ -70,6 +88,8 @@ class Handler(BaseHTTPRequestHandler):
         store = pages.projection(run, project).store
         route, _, artifact = name.partition("/")
         if route == "walk-preview":
+            if not self.local_host():
+                return self.send_error(404)
             proc = pages.previews.get((run, artifact))
             return self.preview_page(proc, store, artifact) if proc else self.send_error(404)
         if route == "walk-build":
@@ -112,9 +132,11 @@ class Handler(BaseHTTPRequestHandler):
         )
 
     def do_POST(self):
+        if not self.local_host():
+            return self.send_error(404)
         if self.path != "/register":
             return self.preview_post()
-        if not self.local_host() or not self.authorized(self.headers.get("X-Seldon-Key", "")):
+        if not self.authorized(self.headers.get("X-Seldon-Key", "")):
             return self.send_error(404)
         if self.headers.get("X-Seldon-Version", self.server.version) != self.server.version:
             self.server.retire = True
@@ -127,7 +149,8 @@ class Handler(BaseHTTPRequestHandler):
             run = self.server.pages.register(project)
         except (KeyError, TypeError, ValueError, OSError, sqlite3.Error):
             return self.send_error(400)
-        self.send_body("text/plain", str(run).encode())
+        self.server.set_lan(self.headers.get("X-Seldon-LAN") == "1")
+        self.send_body("text/plain", str(run).encode(), phone=self.server.phone_url(run))
 
     def preview_post(self):
         key, _, route = urlsplit(self.path).path.lstrip("/").partition("/")
@@ -138,8 +161,7 @@ class Handler(BaseHTTPRequestHandler):
         candidate, _, suffix = item.partition("/")
         origin = self.headers.get("Origin")
         if (
-            not self.local_host()
-            or not self.authorized(key)
+            not self.authorized(key)
             or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none")
             or origin not in (None, "null", f"http://127.0.0.1:{self.server.server_port}")
             or not run.isascii()
@@ -167,13 +189,16 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def local_host(self):
-        return self.headers.get("Host") == f"127.0.0.1:{self.server.server_port}"
+        return (self.server.server_address[0] == "127.0.0.1"
+                and self.headers.get("Host") == f"127.0.0.1:{self.server.server_port}")
 
     def authorized(self, key):
         return hmac.compare_digest(key.encode(), self.server.key.encode())
 
-    def send_body(self, kind, body, version=None, *, attachment=None):
+    def send_body(self, kind, body, version=None, *, attachment=None, phone=None):
         self.send_response(200)
+        if phone:
+            self.send_header("X-Seldon-Phone", phone)
         self.send_header("X-Seldon-Version", self.server.version)
         self.send_header(
             "Content-Type", kind if attachment or kind.startswith("image/") else f"{kind}; charset=utf-8"
@@ -192,9 +217,38 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
-class StatusServer(HTTPServer):
+class StatusServer(TCPServer):
+    # HTTPServer does a reverse DNS lookup on bind, which can outlast registration.
     allow_reuse_address = os.name != "nt"
     retire = False
+    phone = None
+
+    @property
+    def server_port(self):
+        return self.server_address[1]
+
+    def phone_url(self, run):
+        listener = self.phone if self.server_address[0] == "127.0.0.1" else self
+        if listener:
+            host, port = listener.server_address
+            return f"http://{host}:{port}/{self.key}/{run}/"
+
+    def set_lan(self, enabled):
+        try:
+            host = lan_address() if enabled else None
+        except OSError:
+            host = None
+        if self.phone:
+            if self.phone.server_address[0] == host:
+                return
+            self.phone.server_close()
+            self.phone = None
+        if host:
+            try:
+                self.phone = StatusServer((host, self.server_port), Handler)
+            except OSError:
+                return  # Keep localhost available if the address or port went away.
+            self.phone.key, self.phone.version, self.phone.pages = self.key, self.version, self.pages
 
     def get_request(self):
         connection, address = super().get_request()
@@ -229,8 +283,12 @@ def serve(registry):
             server.pages = RunPages(db)
             try:
                 while not server.retire:
-                    server.handle_request()
+                    # Both sockets share one SQLite connection and projection cache.
+                    listeners = [server, server.phone] if server.phone else [server]
+                    ready, _, _ = select(listeners, [], [])
+                    ready[0].handle_request()
             finally:
+                server.set_lan(False)
                 for key in tuple(server.pages.previews):
                     server.pages.stop_preview(key)
 

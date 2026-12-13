@@ -1,4 +1,4 @@
-"""C20: register chats with the independent, loopback-only status server."""
+"""C20: register chats over loopback and return the available status links."""
 
 import os
 import sqlite3
@@ -26,8 +26,9 @@ def _register(project, registry, version):
         except (TypeError, sqlite3.OperationalError):
             return None  # First start has yet to publish its address.
     base = f"http://127.0.0.1:{port}"
+    lan = os.getenv("SELDON_LAN") == "1"
     request = Request(f"{base}/register", os.fsencode(project),
-                      {"X-Seldon-Key": key, "X-Seldon-Version": version})
+                      {"X-Seldon-Key": key, "X-Seldon-Version": version, "X-Seldon-LAN": "1" if lan else "0"})
     try:
         with build_opener(ProxyHandler({})).open(request, timeout=1) as response:
             if not response.headers.get("X-Seldon-Version"):
@@ -36,10 +37,16 @@ def _register(project, registry, version):
                     db.execute("DELETE FROM server WHERE port = ? AND secret = ?", (port, key))
                 return None
             run = int(response.read())
+            phone = response.headers.get("X-Seldon-Phone")
     except OSError:
         return None
     home = f"{base}/{key}/"
-    return {"statusHome": home, "statusPage": f"{home}{run}/"}
+    result = {"statusHome": home, "statusPage": f"{home}{run}/"}
+    if phone:
+        result["onYourPhone"] = phone
+    elif lan:
+        result["phoneError"] = "No private LAN listener available. Check your network and ask for state again."
+    return result
 
 
 def registered_links(project):

@@ -388,7 +388,7 @@ def server(setup=None, *, paths=None):
     cards_enabled = owner_cards.enabled()
     app = MCPServer("seldon", instructions=(
         "Relay the user's dream through start. " + RELAY +
-        " Show the statusPage and statusHome links when returned."
+        " Show statusPage, statusHome and the On your phone link (onYourPhone) when returned."
         " Show state and its next sentence; all decisions happen in this chat." +
         (" Show state to open the living run card. In four-card layout open state as a new tool result "
          "when the owner moves to Dream and look, Plan, Build or Release." if cards_enabled else "")))
@@ -400,6 +400,10 @@ def server(setup=None, *, paths=None):
     version = code_version()
 
     def result(value, text):
+        if phone := value.get("onYourPhone"):
+            text += f"\n\nOn your phone · {phone}"
+        elif error := value.get("phoneError"):
+            text += f"\n\n{error}"
         return CallToolResult(content=[TextContent(type="text", text=text)], structuredContent=value)
 
     def guarded(fn):
@@ -496,6 +500,8 @@ def server(setup=None, *, paths=None):
             include_spec = full_spec and not run.startswith("run-")
             progress = await follow(state(views.path(run), include_spec), include_spec) if request is None else None
             value = views.state(run, request, replyId, detail=full_spec)
+            if progress and "SELDON_LAN" in os.environ:
+                value.update(links(Path(views.path(run))))
             offer = value.get("card")
             summary = value["state"]
             if progress and include_spec:
