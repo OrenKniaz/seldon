@@ -20,7 +20,7 @@ def _place(store, provider, waves, disputed):
         "Place each listed story in the delivery where it belongs. Give just its story and delivery IDs.",
         **{"Deliveries": deliveries, "Stories to place": disputed})
     try:
-        source, answer = inference.call(store, provider, question, retries=0)
+        source, answer = inference.call(store, provider, question)
     except AnswerRejected:
         return {}, None
     except ProviderFailure as error:

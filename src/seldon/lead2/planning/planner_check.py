@@ -11,7 +11,7 @@ from seldon.shared.questions import decode
 from . import align_expansion, dream_map, review_options
 from seldon.lead2.store.contracts import normalise_edits, typed_reply
 from seldon.lead2.store.graph import Graph, edited
-from seldon.shared.schema import validation_errors
+from seldon.shared.schema import declared_fields, validation_errors
 
 
 def step_ids(data):
@@ -136,7 +136,7 @@ def planning_reply(draft, schema):
                     answer[target].append({k: move[k] for k in keys if k in move})
     if isinstance(answer, dict) and "pick" in answer and answer["pick"] is None:
         answer["pick"] = {"id": "", "reason": ""}
-    return reply
+    return declared_fields(reply, schema)
 
 
 def check(draft, question):

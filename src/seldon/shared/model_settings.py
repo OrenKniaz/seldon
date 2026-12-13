@@ -10,6 +10,7 @@ GATE = "Model setup"
 SETTING = "providerRoles"
 ROLES = {"planner": ("planner", "reviewer", "decider"), "builder": ("build",), "checker": ("judge", "demo")}
 FIELDS = ("provider", "model", "effort")
+FUSION = ("fusion", "fusion:efficiency", "fusion:balance", "fusion:intelligence")
 CHECKER_GUIDANCE = "The checker walks the built app and reports findings with evidence."
 
 
@@ -25,13 +26,7 @@ def effective(store, setup):
             match = value["planner"] if role == "reviewer" else None
             independent = ("fresh cross-provider call" if match and match["provider"] != choice["provider"] else
                            "fresh same-provider call" if match else "same-provider")
-            default = labels[ROLES[family][0]]
-            # Confirming the configured Fusion family keeps its role-specific tier defaults.
-            configured = (choice["provider"] == prior.get("provider") == default.get("provider") == "copilot"
-                          and choice["model"] == default["model"]
-                          and copilot.fusion(choice["model"]) and copilot.fusion(prior["model"]))
-            effective_choice = {**choice, "model": prior["model"]} if configured else choice
-            value[role] = {**prior, **effective_choice, "independence": independent,
+            value[role] = {**prior, **choice, "independence": independent,
                            "version": rows[-1][2].get("versions", {}).get(choice["provider"])}
     return value
 
@@ -39,8 +34,7 @@ def effective(store, setup):
 def _valid(choice, catalog):
     provider = catalog.get(choice.get("provider"), {})
     model = choice.get("model", "")
-    fusion = (choice.get("provider") == "copilot"
-              and (model == "fusion" or model in {"fusion:efficiency", "fusion:balance", "fusion:intelligence"}))
+    fusion = choice.get("provider") == "copilot" and model in FUSION
     return (provider.get("installed") and provider.get("signedIn")
             and (fusion or choice.get("effort") in provider["models"].get(model, ())))
 
@@ -49,6 +43,34 @@ def _choices(store):
     setup = store.read(store.cursor().kickoff)["setup"]
     labels = effective(store, setup)
     return {family: {key: labels[roles[0]][key] for key in FIELDS} for family, roles in ROLES.items()}
+
+
+def family_for(operation):
+    from .providers import role_for
+    role = role_for(operation, {})
+    return next(key for key, members in ROLES.items() if role in members)
+
+
+def routes(attempts, metrics):
+    """Last reported model by owner role, paired with the request made at the time."""
+    result = {}
+    for ref, _, row in attempts:
+        if model := metrics.get(ref, {}).get("routedModel"):
+            requested = row["provider"].get("model")
+            route = f"{requested} → {model}" if requested and requested != model else model
+            result[family_for(row["operation"])] = f"{ref} · {route}"
+    return result
+
+
+def summary(setup):
+    lines = []
+    for role, row in setup["recommended"].items():
+        effort = ("automatic routing" if row["provider"] == "copilot" and copilot.fusion(row["model"])
+                  else row["effort"])
+        lines.append(f"{role.title()} · {row['provider']} · {row['model']} · {effort}")
+        if route := setup["routes"].get(role):
+            lines.append(f"Last reported · {route}")
+    return lines
 
 
 def view(store, catalog=None, *, refresh=False):
@@ -66,7 +88,9 @@ def view(store, catalog=None, *, refresh=False):
         if _valid(choice, catalog):
             defaults[family] = choice
     previous = saved if set(saved) == ROLES.keys() and all(_valid(c, catalog) for c in saved.values()) else {}
+    metrics = {row["attempt"]: row for _, _, row in store.records("lead2_call_metric")}
     return dict(choices=choices, recommended=defaults, catalog=catalog, previous=previous,
+                routes=routes(store.records("attempt"), metrics), fusion=FUSION,
                 selected=choices if store.records("provider_setup") else previous or defaults)
 
 
@@ -80,8 +104,7 @@ def offer(store, catalog=None, *, revision=0, reason="", waiting=False, refresh=
     elif setup["previous"]:
         choices.append(("previous", "Same as last time", "Reuse your saved provider choices."))
     hints = [f"{name}: {row['hint']}" for name, row in setup["catalog"].items() if row["hint"]]
-    defaults = [f"{role}: {row['provider']} · {row['model']} · {row['effort']}"
-                for role, row in setup["recommended"].items()]
+    defaults = summary(setup)
     chat.request(store, GATE, revision, [chat.group(chat.ROUND, "Which models should Seldon use?",
                  chat.options(*choices))], proposal="\n".join(defaults + [CHECKER_GUIDANCE] + hints),
                  summary=reason or "Confirm your provider setup before planning.",
@@ -90,7 +113,6 @@ def offer(store, catalog=None, *, revision=0, reason="", waiting=False, refresh=
 
 def suggest_quota(store):
     from seldon.lead2.store import SpecStore
-    from .providers import role_for
 
     cursor = store.cursor()
     kickoff = store.read(cursor.kickoff)["setup"]
@@ -99,8 +121,7 @@ def suggest_quota(store):
     attempts = store.records("attempt")
     if not attempts:
         return
-    role = role_for(attempts[-1][2]["operation"], {})
-    family = next(key for key, members in ROLES.items() if role in members)
+    family = family_for(attempts[-1][2]["operation"])
     offer(store, kickoff.get("providerCatalog"), revision=SpecStore(store).snapshot().revision,
           reason=f"The {family} reached its usage limit. Choose an available provider or wait for reset.",
           waiting=True)

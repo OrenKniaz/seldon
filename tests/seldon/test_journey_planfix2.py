@@ -38,7 +38,8 @@ def test_resume_from_rejected_answers(tmp_path):
     """A second answer is ambiguous. Resuming must clear its fault even before the first usable plan."""
     project = tmp_path / "product"
     valid = json.dumps({"answer": draft()})
-    raw = iter([valid + valid] * 3 + ["```json\n" + valid + "}]\n```"])
+    # Each failed round includes one automatic correction. The last correction succeeds.
+    raw = iter([valid + valid] * 7 + ["```json\n" + valid + "}]\n```"])
     checks = []
 
     def planner(question):
@@ -53,7 +54,7 @@ def test_resume_from_rejected_answers(tmp_path):
     setup = {"providers": {"planner": {"provider": "copilot"}}}
     with closing(Run(project, tmp_path / "scratch", "Save a choice", setup, planner, None)) as run:
         run.run()
-        assert checks == [1] and frontdoor.state(project)["status"] == "PAUSED"
+        assert checks == [1, 1] and frontdoor.state(project)["status"] == "PAUSED"
     for _ in range(2):
         with closing(Run.reopen(project, planner, None)) as run:
             run.run()
@@ -67,7 +68,7 @@ def test_resume_from_rejected_answers(tmp_path):
     with closing(Run.reopen(project, planner, None)) as run:
         run.run()
         current = frontdoor.state(project)
-        assert checks == [1] * 3 + [0]
+        assert checks == [1] * 7 + [0]
         assert current["status"] == "WAITING" and current["waitingFor"]["gate"] == "A"
         assert not current["reason"] and status(run.store)["frames"][-1]["activity"] != "Paused"
         assert "paused" not in card_run.glance(run.store, str(project), _align3_offer(run), [])["now"].lower()

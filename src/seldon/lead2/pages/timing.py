@@ -3,7 +3,7 @@
 from pathlib import Path
 
 from seldon.lead2.common.chat import current_activity_attempts
-from seldon.shared import copilot
+from seldon.shared import copilot, model_settings
 from seldon.shared.providers import token_breakdown
 from seldon.shared.store import side
 
@@ -73,5 +73,6 @@ def time_and_cost(store):
                 if ref not in metrics:
                     active, started = phase, row.get("startedAt")
                 break
-    return {"phases": phases, "active": active, "activeStartedAt": started,
+    return {"phases": phases, "routes": model_settings.routes(attempts, metrics),
+            "active": active, "activeStartedAt": started,
             "ownerWaitSeconds": waited, "reviewRounds": review_rounds}

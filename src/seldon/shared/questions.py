@@ -11,9 +11,10 @@ def labelled(facts):
                           json.dumps(value, ensure_ascii=False, indent=2)) for label, value in facts.items())
 
 class AnswerRejected(ValueError):
-    def __init__(self, message, answer):
-        super().__init__(message)
-        self.answer = answer
+    def __init__(self, errors, corrected):
+        self.errors = errors
+        problem = "The corrected reply still has an invalid format." if corrected else "The reply has an invalid format."
+        super().__init__(f"{problem} Ask Seldon to resume and try again. {errors[0]}")
 
 def decode(text):
     """Keep one complete JSON value, allowing a fence or redundant trailing closers."""
@@ -57,6 +58,5 @@ def ask(provider, question, record, retries=2, normalise=None, *, correct_schema
             return answer
         rejected.append({"Rejected answer": raw, "Errors": errors})
         if attempt == retries:
-            raise AnswerRejected(f"{original['kind']}: {retries} exact-fix retries exhausted; "
-                                 + "; ".join(errors), answer)
+            raise AnswerRejected(errors, attempt > 0)
         question = {**original, "facts": {**original["facts"], "Exact corrections": rejected}}

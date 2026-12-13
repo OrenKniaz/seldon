@@ -256,18 +256,14 @@ def _plan(store, spec, provider, cursor):
             consume=accept,
         )
     except (AnswerRejected, ConsumptionFailure) as error:
-        reason = (
-            str(error).partition("; ")[2]
-            if isinstance(error, AnswerRejected)
-            else str(error.__cause__ or error)
-        )
+        reason = "; ".join(error.errors) if isinstance(error, AnswerRejected) else str(error.__cause__ or error)
         store.record("lead2_unusable_answer", {"reason": reason})
         attempt = store.records("attempt")[-1][0]
         field = "schema" if isinstance(error, AnswerRejected) else getattr(error.__cause__, "field", "answer")
         correction.failed(store, cycle, attempt, field, reason, {})
         correction.prepare(store, snapshot.revision, cycle)
         if isinstance(error, AnswerRejected):
-            raise UnusableAnswer(f"Planning paused. {reason}") from error
+            raise UnusableAnswer(f"Planning paused. {error}") from error
 
 
 def _prompt_facts(store, cursor, kind, facts):

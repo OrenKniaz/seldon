@@ -680,7 +680,11 @@ print(json.dumps({"type": "result", "sessionId": thread, "exitCode": 0, "usage":
 
 @pytest.mark.fast
 def test_fresh_lead_cli_model_choice_applies_to_next_provider(tmp_path, monkeypatch, capsys):
-    """The real CLI confirms the setup, routes mixed native calls and starts a new provider session on change."""
+    """A setup matching the planner default used to leave review on a different tier.
+
+    A builder-only receipt misses the actual arguments on spec and review, and a route
+    attributed to the wrong role when the owner changes settings mid-call.
+    """
     from seldon.lead2.build import build_brief
     from seldon.lead2.pages import status_page
     from seldon.shared import frontdoor, inference, model_settings, provider_catalog, providers
@@ -721,7 +725,15 @@ if os.getenv("TEST_SELDON_QUOTA") and profile == "copilot":
     sys.exit(1)
 elif profile == "copilot":
     send(type="session.start", data={"sessionId": sys.argv[sys.argv.index("--session-id") + 1]})
-    send(type="assistant.message", data={"content": '{"label":"copilot"}'})
+    model = sys.argv[sys.argv.index("--model") + 1]
+    if model == "fusion":
+        assert "--reasoning-effort" not in sys.argv
+        label = sys.argv[sys.argv.index("--auto-tier") + 1]
+        model = "routed-planner"
+    else:
+        label = sys.argv[sys.argv.index("--reasoning-effort") + 1]
+    send(type="model.call_start", data={"model": model})
+    send(type="assistant.message", data={"content": json.dumps({"label": label})})
 else:
     send(type="thread.started", thread_id="codex-thread")
     send(type="turn.started")
@@ -739,6 +751,9 @@ else:
     setup = dict(providers=providers.roles(), providerCatalog=catalog,
                  codexCommand=[sys.executable, str(native), "codex"],
                  copilotCommand=[sys.executable, str(native), "copilot"])
+    fusion = dict(provider="copilot", model="fusion:intelligence", effort="high")
+    setup["providers"]["planner"].update(fusion)
+    setup["providers"]["reviewer"].update(fusion, model="fusion:balance")
     observed = provider_catalog.discover({**setup, "copilotCommand": None,
                                           "claudeCommand": [sys.executable, str(native), "claude"]})
     assert observed["codex"]["models"] == {"gpt-6.1-sol": ["medium"]}
@@ -777,7 +792,7 @@ else:
         assert not run.store.records("attempt") and len(run.store.records("provider_setup")) == 1
         question = build_brief.question("WORK", obj(label=TEXT), "Return your provider label.")
         question["execution"]["cwd"] = str(project)
-        planner = {**question, "kind": "LEAD2-STEER"}
+        planner = {**question, "kind": "LEAD2-STEER", "execution": {}}
         assert inference.call(run.store, provider, planner)[1]["label"] == "codex"
         # A next-call check alone missed the stale selection returned during WORK.
         class DuringBuild:
@@ -789,18 +804,32 @@ else:
                 return provider.invoke(current, change)
 
         source, actual = inference.call(run.store, DuringBuild(), question)
-        assert actual["label"] == "copilot"
+        assert actual["label"] == "medium"
         attempt = run.store.read(source)["attempt"]
         question["execution"]["session"] = next(row["session"] for _, _, row in run.store.records("call_session")
                                                  if row["attempt"] == attempt)
         assert inference.call(run.store, provider, question)[1]["label"] == "codex"
         assert [row["provider"]["provider"] for _, _, row in run.store.records("attempt")] == [
             "codex", "copilot", "codex"]
+        cli("models", str(project), "--set", json.dumps(dict(planner=fusion)))
+        for kind in ("LEAD2-SPEC", "REVIEW"):
+            assert inference.call(run.store, provider, {**planner, "kind": kind})[1]["label"] == "intelligence"
+        from seldon.lead2.pages.status_read import status
+        from seldon.shared.owner_card_views import offer, compact
+
+        routes = status(run.store)["timeCost"]["routes"]
+        assert "fusion:intelligence → routed-planner" in routes["planner"]
+        assert "gpt-6.1-terra" in routes["builder"] and "checker" not in routes
+        assert cli("models", str(project))["routes"] == routes
         cli("models", str(project), "--set", json.dumps(dict(planner=copilot)))
         monkeypatch.setenv("TEST_SELDON_QUOTA", "1")
         run.run()
         paused = frontdoor.state(project)["waitingFor"]
         assert paused["gate"] == model_settings.GATE
+        request = paused["request"]
+        card = offer(run.store, str(project), request, run.store.read(request))
+        assert card["modelSetup"]["routes"] == routes
+        assert routes["planner"] in compact(card)["overview"]
         assert "planner reached its usage limit" in paused["ask"]["delta"]
         assert [row["id"] for row in paused["ask"]["groups"][0]["options"]] == [
             "recommended", "wait", "other"]
@@ -2349,7 +2378,10 @@ def test_fresh_lead_big_plan_radiant_journey(tmp_path, caplog):
                                       surface="unknown-surface", core_job_why="Volunteers need it.", core_job=True)],
                           promise=[dict(ref="guide", title="Desk guide is printable", action="Print the guide",
                                         result="The guide prints", not_met_if="A blank page prints")],
-                          check=[dict(ref="read", action="Open the printed guide", expected="The steps are readable")],
+                          # Existing graph nodes include kind. Echoing that or another extra field
+                          # used to pause the run before review despite the usable check.
+                          check=[dict(kind="check", ref="read", action="Open the printed guide",
+                                      expected="The steps are readable", extra=True)],
                           link=[dict(source=manual, targets=["guide"]), dict(source="guide", targets=["read"]),
                                 dict(source="brief", targets=["find-return", "help"])],
                           build_order=[dict(outcome="Run the seed library", stories=[*stories, "find-return", "help"])])
@@ -2380,6 +2412,9 @@ def test_fresh_lead_big_plan_radiant_journey(tmp_path, caplog):
         reply(run, "approve")
         assert run.step() == "L2-SPEC"
         assert run.step() == "L2-REVIEW"
+        assert not run.store.records("provider_reply")[-1][2]["errors"]
+        assert run.store.records("answer")[-1][2]["answer"]["check"] == [
+            dict(ref="read", action="Open the printed guide", expected="The steps are readable")]
         assert run.step() == run.step() == "B"
         payload = status(run.store)
     finally:
@@ -2569,7 +2604,7 @@ def test_fresh_lead_owner_direction_retries_typed_corrections(tmp_path):
             facts = question["facts"]
             direction = facts.get("Owner correction direction")
             kind = question["kind"]
-            if question["execution"]["session"]:
+            if question["execution"]["session"] and "Exact corrections" not in facts:
                 assert direction == final_direction
                 fields = question["schema"]["properties"]["answer"]["properties"]
                 operations = fields["changes"]["items"]["anyOf"]
@@ -2631,13 +2666,13 @@ def test_fresh_lead_owner_direction_retries_typed_corrections(tmp_path):
         reply("Revise the paper workflow into a screen.")
         assert run.step() == "ALIGN"
         first = repeated()
-        assert failed_drafts == 3
+        assert failed_drafts == 6  # Three rounds, each with one schema repair.
         reply(first_direction)
         assert run.step() == "ALIGN"
         run.close()
         run = Run.reopen(product, planner, None)
         second = repeated()
-        assert failed_drafts == 6 and second["request"] != first["request"]
+        assert failed_drafts == 12 and second["request"] != first["request"]
         assert "Attempt" not in second["ask"]["proposal"] and "draft:" not in str(second)
         reply(final_direction)
         assert run.step() == "ALIGN"
@@ -2658,14 +2693,14 @@ def test_fresh_lead_owner_direction_retries_typed_corrections(tmp_path):
 
 @pytest.mark.fast
 def test_fresh_lead_attempt_and_pause_journey(tmp_path, monkeypatch):
-    """Transport recovery can retry. An unusable answer waits for an explicit resume.
+    """Transport recovery and one schema repair precede an actionable, resumable pause.
 
     The approval journey cannot catch hidden retries, raw provider warnings leaking into chat,
     or the idle controller reporting a paused run as active.
     """
     from types import SimpleNamespace
 
-    from seldon.shared import decisions, frontdoor
+    from seldon.shared import card_run, decisions, frontdoor
     from seldon.lead2.common import chat
     from seldon.lead2.pages.status_read import status
 
@@ -2685,11 +2720,13 @@ def test_fresh_lead_attempt_and_pause_journey(tmp_path, monkeypatch):
             assert "3 min" in progress["reason"] and warning not in progress["reason"]
             if self.calls == 1:
                 raise ProviderFailure(f"Provider timed out; {warning}", True, True)
-            if self.calls == 2:
+            if self.calls in (2, 3):
+                if self.calls == 3:
+                    assert question["facts"]["Exact corrections"][0]["Errors"] == ["answer.answer.reason: expected string"]
                 return json.dumps({"answer": understanding({"reason": 12, "product_name": "Shelf",
                                    "idea_headline": "View the shelf", "size": "micro",
                                    "size_reason": "One screen"})}), None
-            if self.calls == 4:
+            if self.calls == 5:
                 raise ProviderFailure(f"Provider timed out; {warning}", False, True)
             assert "Exact corrections" not in question["facts"]
             answer = understanding({"reason": "Keep the shelf visible", "product_name": "Shelf", "size": "micro",
@@ -2706,14 +2743,18 @@ def test_fresh_lead_attempt_and_pause_journey(tmp_path, monkeypatch):
     planner = Planner()
     run = Run(product, tmp_path / "workers", "Show a shared shelf.", {}, planner, waiting)
     try:
-        assert run.run().state == "ALIGN" and planner.calls == 2
+        assert run.run().state == "ALIGN" and planner.calls == 3
         assert len(run.store.records("lead2_unusable_answer")) == 1
-        assert "reason: expected string" in frontdoor.state(product)["reason"]
+        message = frontdoor.state(product)["reason"]
+        assert "reason: expected string" in message and "resume" in message and "corrected" in message
+        assert status(run.store)["frames"][-1]["detail"] == message
+        card = card_run.glance(run.store, str(product), {}, [])
+        assert card["needsOwner"] and card["now"] == message
     finally:
         run.close()
     run = Run.reopen(product, planner, waiting)
     try:
-        assert run.run().state == "A" and planner.calls == 3
+        assert run.run().state == "A" and planner.calls == 4
         paused = frontdoor.pause(str(product))
         assert paused["status"] == "PAUSED" and frontdoor.state(product)["status"] == "PAUSED"
         pane = status(run.store)
@@ -2725,7 +2766,7 @@ def test_fresh_lead_attempt_and_pause_journey(tmp_path, monkeypatch):
              "selections": [{"groupId": "round", "optionId": "revise"}]}
     run = Run.reopen(product, planner, lambda _: reply)
     try:
-        assert run.run().state == "ALIGN" and planner.calls == 4
+        assert run.run().state == "ALIGN" and planner.calls == 5
         failed = frontdoor.state(product)
         assert failed["status"] == "PAUSED" and failed["reason"] == "The planner timed out."
         assert status(run.store)["timeCost"]["activeStartedAt"] is None

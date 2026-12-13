@@ -473,7 +473,7 @@ div.option{border:0;border-top:1px solid var(--sd-line);border-radius:0;padding-
     body.replaceChildren();
     body.after(status, recovery);
     if (!card) {
-      heading(view.planMap ? "Proposed plan" : view.slots[view.slot], view.planMap ? "Waves show delivery order." : view.now);
+      heading(view.planMap ? "Proposed plan" : view.slots[view.slot], view.planMap ? "Waves show delivery order." : "");
       for (const feature of view.features) {
         const row = node("div", "", body, "plan-row");
         node("span", feature.title, row);
@@ -510,7 +510,7 @@ div.option{border:0;border-top:1px solid var(--sd-line);border-radius:0;padding-
     if (card.frames) filmstrip(card.frames);
     if (card.proposal && !card.previews) {
       const proposal = node("details", "", body, "proposal");
-      proposal.open = !card.prices && !card.overview;
+      proposal.open = card.kind !== "models" && !card.prices && !card.overview;
       node("summary", card.kind === "release" ? "Release notes" : "Proposal", proposal);
       showText(proposal, card.proposal);
     }

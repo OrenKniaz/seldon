@@ -80,7 +80,7 @@ def glance(store, run, item, offers):
     return {"run": run, "title": vision.get("product_name") or "Seldon",
             "stage": step, "slot": showing, "stages": STAGES, "slots": SLOTS, "now": now,
             "elapsedSeconds": max(0, int(end - start)), "terminal": state in DONE,
-            "features": features, "layout": layout(), "needsOwner": bool(gate)}
+            "features": features, "layout": layout(), "needsOwner": bool(gate or cursor.failure)}
 
 
 def thread(store, offers):

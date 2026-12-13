@@ -196,9 +196,8 @@ def conversation(card):
 
 
 def model_overview(card):
-    choices = card["modelSetup"]["recommended"]
-    return "\n".join([card["delta"], *(f"{role.title()} · {r['provider']} · {r['model']} · {r['effort']}"
-                                      for role, r in choices.items()), "Use these models or change them?"])
+    return "\n".join([card["delta"], *model_settings.summary(card["modelSetup"]),
+                      "Use these models or change them?"])
 
 
 def compact(card):

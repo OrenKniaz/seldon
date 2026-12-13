@@ -96,7 +96,8 @@ def idea_sentences(words):
 
 EDIT_GUIDE = f"""Edit exact refs. Give additions new refs. Brief and replies are dream; locked choices are design:
 {LINKS}
-Return only changed records and links. Leave unchanged arrays empty.
+Return only changed records and links. The array name supplies the node kind shown in Current proposal.
+For example, each check row needs only ref, action and expected. Leave unchanged arrays empty.
 Keep every agreed behavior through edits, including side jobs and recovery. If you recommend dropping or
 narrowing one, keep it in the plan and ask a specific review question with keep and change options. Attach the
 change only to its option. General plan approval is not a choice to remove a particular behavior.

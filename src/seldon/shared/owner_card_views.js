@@ -30,13 +30,21 @@ function modelChoices(setup, defaults, parent) {
     const initial = defaults[role] || suggested;
     const menu = (title) => node("select", "", node("label", title + " ", row));
     const provider = menu("Provider"), model = menu("Model"), effort = menu("Effort");
+    const auto = node("p", "Copilot chooses the model for each request using this profile.", row, "note");
+    if (setup.routes[role]) node("p", "Last reported · " + setup.routes[role], row, "note");
     const mark = (value, recommended) => [value, value + (value === recommended ? " · Recommended" : "")];
     fill(provider, providers.map(([name]) => mark(name, suggested.provider)), initial.provider);
-    const setEffort = preferred => fill(effort,
-      (setup.catalog[provider.value]?.models[model.value] || []).map(e => mark(e, suggested.effort)), preferred);
+    const setEffort = preferred => {
+      const fusion = provider.value === "copilot" && setup.fusion.includes(model.value);
+      auto.hidden = !fusion;
+      effort.parentElement.hidden = fusion;
+      const levels = fusion ? [preferred || "medium"] : setup.catalog[provider.value]?.models[model.value] || [];
+      fill(effort, levels.map(e => mark(e, suggested.effort)), preferred);
+    };
     const setModels = (preferred, preferredEffort) => {
-      fill(model, Object.keys(setup.catalog[provider.value]?.models || {}).map(m => mark(m, suggested.model)),
-        preferred);
+      const models = new Set(Object.keys(setup.catalog[provider.value]?.models || {}));
+      if (provider.value === "copilot") for (const tier of setup.fusion) models.add(tier);
+      fill(model, [...models].map(m => mark(m, suggested.model)), preferred);
       setEffort(preferredEffort);
     };
     provider.onchange = () => setModels(suggested.model, suggested.effort);

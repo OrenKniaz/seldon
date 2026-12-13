@@ -8,7 +8,7 @@ from pathlib import Path
 from . import answers, questions, rule_hits
 from .answers import ConsumptionFailure, Mismatch
 from .providers import NATIVE, Deadline, Frozen, ProviderFailure, ResumeUnavailable, call_timeout, lead2_call, role_for, token_breakdown
-from .schema import obj
+from .schema import declared_fields, obj
 
 
 def correct(store, source, answer, errors):
@@ -51,12 +51,13 @@ def call(store, provider, question, check=lambda answer: None, retries=2, bindin
          repair=None, rejected=None):
     kickoff = store.read(store.cursor().kickoff)
     setup = kickoff["setup"]
-    from .model_settings import effective
+    from .model_settings import ROLES, effective
     labels = effective(store, setup)
     question = {**question, "execution": {**question["execution"], "lead2": True}}
     fresh = lead2_call(question)
     kind = question["kind"]
     role = role_for(kind, {})
+    planner = role in ROLES["planner"]
     chosen = labels.get(role, {})
     copilot = chosen.get("provider") == "copilot"
     attempt = None
@@ -92,7 +93,7 @@ def call(store, provider, question, check=lambda answer: None, retries=2, bindin
             if session:
                 store.record("call_session", {"attempt": attempt, "session": session})
             return raw
-        previous, resumed_frozen = attempt if correction is not None and fresh else None, False
+        previous, resumed_frozen = attempt if fresh else None, False
         for recovery in range(4 if fresh else 3):
             if lead or walk or fresh or copilot:
                 current = {**current, "execution": {**current["execution"], "session": session}}
@@ -193,19 +194,18 @@ def call(store, provider, question, check=lambda answer: None, retries=2, bindin
     original, correction, apply_patch = question, None, None
     if rejected:
         question, apply_patch = repair(store.read(rejected))
-    if repair:
-        retries = 0  # Planning owns recovery across turns, including schema errors.
-    elif copilot:
+    if planner or copilot:
         retries = 1
     elif normalise:
         retries = 0
+    schema_normaliser = normalise or (declared_fields if planner else None)
     while True:
         if retained:
             body = store.read(retained)
             attempt, answer = body.get("attempt"), body["answer"]
         else:
             answer = questions.ask(invoke, question, recorded, retries=retries,
-                                   normalise=normalise, correct_schema=copilot)
+                                   normalise=schema_normaliser, correct_schema=copilot or planner)
         try:
             if apply_patch:
                 answer = apply_patch(answer)

@@ -32,6 +32,20 @@ ALIGN_ROUND = obj(vision=GROWN_VISION, changed=TEXT,
                   recommendation=choice("revise", "done"), why=TEXT)
 
 
+def declared_fields(value, contract):
+    """Project a planner draft onto its schema without inventing missing values."""
+    for branch in contract.get("anyOf", ()):
+        candidate = declared_fields(value, branch)
+        if not validation_errors(candidate, branch):
+            return candidate
+    if isinstance(value, dict) and "properties" in contract:
+        return {key: declared_fields(value[key], field)
+                for key, field in contract["properties"].items() if key in value}
+    if isinstance(value, list) and "items" in contract:
+        return [declared_fields(row, contract["items"]) for row in value]
+    return value
+
+
 def validate(value, contract, path="answer"):
     errors = validation_errors(value, contract, path)
     if errors:

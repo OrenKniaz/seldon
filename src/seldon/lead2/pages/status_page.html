@@ -370,6 +370,7 @@ body[data-view=walk] .panels{display:flex;flex-direction:column}
   <section class="panel walk-offer" id="walkOffer" hidden aria-labelledby="walkReleaseTitle"></section>
   <section class="panel"><h2>Time &amp; cost</h2>
    <div class="tc-tot"><div><b id="tcWorking"></b>Seldon working</div><div><b id="tcOwner"></b>Your time</div><div><b id="tcTokens"></b>Tokens</div></div>
+   <div id="routes" class="sub2"></div>
    <div class="bar" id="tcBar" title="Time by phase"></div><div class="rows" id="tcRows"></div>
    <div class="toks"><div class="bar" id="tkBar" title="Token split"></div><div class="tklegend" id="tkLegend"></div></div></section>
   <section class="panel" id="release" hidden><h2>Release notes <small>· preview</small></h2><div id="releaseBody"></div></section>
@@ -628,6 +629,8 @@ function showTime(cost) {
       `<span class="num"><b>${minutes(seconds)}</b></span><span class="num tok" title="${count(r.fresh_input_tokens, estimated)} new input · ${count(r.output_tokens, estimated)} output · ${count(r.cached_input_tokens, estimated)} cached${r.usageMissing ? " · Usage unavailable for some calls" : ""}">${count(n, estimated)}</span>`;
     if (r.calls?.length) rows += `<div style="grid-column:2/-1;overflow-wrap:anywhere" class="sub2">${r.calls.map(esc).join("<br>")}</div>`;
   }
+  $("#routes").innerHTML = Object.entries(cost.routes).map(([role, route]) =>
+    `<p><b>${cap(role)}</b> · Last reported<br>${esc(route)}</p>`).join("");
   $("#tcBar").innerHTML = bar; $("#tcRows").innerHTML = rows;
   $("#tcWorking").textContent = minutes(working); $("#tcOwner").textContent = minutes(cost.ownerWaitSeconds);
   $("#tcTokens").textContent = count(input + output, partial);
