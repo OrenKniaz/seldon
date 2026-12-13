@@ -487,7 +487,7 @@ class Provider:
         if stall := result.get("walkStall"):
             cause = result["processControl"]["timeoutReason"]
             limit = (f"{invocation['timeout']} s overall" if cause == "ceiling" else
-                     f"{silence} s without output or new ledger entries")
+                     f"{silence} s without output or ledger growth")
             size = len(result["stdout"]) + len(result["stderr"])
             event = next((row for line in reversed(output.splitlines()) for row in claude.events(line)), {})
             stall["lastEvent"] = event.get("type")

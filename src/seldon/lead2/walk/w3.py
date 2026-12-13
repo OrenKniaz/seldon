@@ -82,7 +82,7 @@ def everyday_conditions(graph, stories):
     }
 
 
-def _context(store, graph, plan, stories, scope, dispositions, last, guide, prior, workspace):
+def _context(store, graph, plan, stories, scope, dispositions, last, guide, prior):
     cursor = store.cursor()
     previous = {}
     for ref in prior.get("notes", ()):
@@ -91,9 +91,9 @@ def _context(store, graph, plan, stories, scope, dispositions, last, guide, prio
             previous[key.removeprefix("w3:")] = row["reason"]
     return {
         "Local runner": {
-            "productDirectory": workspace.name, "startRecipe": last.get("launch_recipe") or guide,
+            "startRecipe": last.get("launch_recipe") or guide,
             "freshCopyGuide": guide, "demoUsers": last.get("demo_users", ""),
-            "restart": "Use a local script under findings/ with the product directory as cwd. "
+            "restart": "Run a script from SELDON_EVIDENCE_DIR with SELDON_PRODUCT_DIR as the app’s cwd. "
                        "Keep the original child handle, command, environment and data path for restart. "
                        "Use the supplied run-local temporary directory for disposable state.",
             "browser": "Run headless. Use the installed Playwright package or the supplied browser.cjs "
@@ -161,13 +161,13 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
     runtime = str(folder / "runtime")
     settings = dict.fromkeys(("TMP", "TEMP", "TMPDIR"), runtime)
     settings.update(**modules, SELDON_WALK_KIT=str(Path(desktop.__file__).with_name("kit")), PYTHONDONTWRITEBYTECODE="1",
-                    SELDON_EVIDENCE_DIR=str(folder / "findings"),
+                    SELDON_PRODUCT_DIR=str(workspace), SELDON_EVIDENCE_DIR=str(folder / "findings"),
                     SELDON_PREVIEW_RECIPE=str(folder / "preview-launch.json"))
     question = build_brief.question(KIND, obj(note=build_brief.STRING), PROMPT.read_text(encoding="utf-8"),
                                     Candidate=candidate, **_context(store, graph, plan, stories, scope,
-                                                                   dispositions, last, guide, prior, workspace))
+                                                                   dispositions, last, guide, prior))
     if retry:
-        question["facts"]["Local runner"]["previousAttempt"] = retry
+        question["facts"]["Previous attempt"] = retry
     if browser:
         question["facts"]["Local runner"]["browser"] = browser
     question["execution"] = dict(walkTarget=target, walk=str(folder), product=str(workspace), candidate=candidate,
@@ -179,12 +179,15 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
     log, events = folder / "steps.jsonl", W3StepLog()
     events.event(log, "walker-start", candidate=candidate)
 
+    def unchanged():
+        return not gitwork.git(workspace, "diff", "--name-only", candidate, "--")
+
     def publish(source, answer):
         events.event(log, "walker-returned", answer=source)
-        unchanged = not gitwork.git(workspace, "diff", "--name-only", candidate, "--")
-        ledger = _ledger(folder) if unchanged else {}
+        clean = unchanged()
+        ledger = _ledger(folder) if clean else {}
         if not ledger:
-            reason = ("The walker did not return an evidence ledger." if unchanged else
+            reason = ("The walker did not return an evidence ledger." if clean else
                       "The walker changed tracked product files. Its evidence was discarded.")
             notes = [store.record("lead2_release_item", dict(stamp, kind="untested", stories=[], reason=reason))]
             finish_walk(store, target, snapshot, last, stories, prior, request, folder, stamp,
@@ -209,27 +212,30 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
         inference.call(store, provider, recovered or question, completed=completed,
                        normalise=build_brief.normalise, consume=publish)
     except WalkStalled as error:
+        item, count = f"w3:{target}", len(stopped) + 1
+        rule = "walk-" + error.diagnosis["limit"]
         if not error.cleanup_verified:
+            rule_hits.hit(store, rule, item, count, "pause-for-cleanup", target)
             raise UncertainCleanup(f"Verify walker cleanup using {error.diagnostics} before resuming.") from error
+        findings = folder / "findings"
+        if findings.resolve() != findings:
+            rule_hits.hit(store, rule, item, count, "restore-evidence-directory", target)
+            raise UncertainCleanup(f"Restore the walker evidence directory before resuming: {findings}")
         reason = error.diagnosis["reason"]
-        progress = stalls.progress(folder, paths, _ledger(folder), error.diagnosis)
-        repeated = any(row.get("point") == progress["point"] for _, row in stopped)
-        item = f"w3:{target}"
+        clean = unchanged()
+        progress = stalls.progress(folder, paths, _ledger(folder) if clean else {}, error.diagnosis, scope, stopped)
         with store.transaction():
-            findings = folder / "findings"
-            if findings.resolve() != findings:
-                raise UncertainCleanup(f"Restore the walker evidence directory before resuming: {findings}")
-            archived = findings.rename(folder / f"stalled-{uuid4().hex}")
-            if (preview := folder / "preview-launch.json").is_file():
-                preview.replace(archived / "preview-launch.json")
-            count = len(stopped) + 1
-            ask = repeated or count >= loop.ROUTE_AFTER
-            ref = store.record("lead2_w3_stall", dict(stamp, ask=ask, workspace=str(workspace), evidence=str(archived),
+            # The target owns the ledger and witnesses across disposable checkouts.
+            # Never promote observations made on an edited copy to the clean retry.
+            if not clean:
+                findings = findings.rename(folder / f"stalled-{uuid4().hex}")
+                if (preview := folder / "preview-launch.json").is_file():
+                    preview.replace(findings / "preview-launch.json")
+            ref = store.record("lead2_w3_stall", dict(stamp, workspace=str(workspace), evidence=str(findings),
                                diagnostics=error.diagnostics, cleanupVerified=True, reason=reason, **progress))
             loop.record(store, revision, ref, [item], {}, tried="Walk the post-build candidate.",
                         failed={item: reason})
-            rule_hits.hit(store, "walk-" + error.diagnosis["limit"], item, count,
-                          "ask-owner" if ask else "retry-walk", ref)
+            rule_hits.hit(store, rule, item, count, "ask-owner" if progress["ask"] else "retry-walk", ref)
             events.event(log, "walker-stalled", attempt=count, reason=reason)
     finally:
         events.flush()

@@ -276,7 +276,7 @@ def lean_journey(tmp_path, monkeypatch, case):
         run = Run.reopen(product, provider, user)
     else:
         run = Run(product, tmp_path / "workers", words, {}, provider, user)
-    if kit or fault and case != "walker-stream":
+    if kit or case in {"walker-silent", "walker-ceiling"}:
         from shared.walk_stall_journey import resolve_walk
         with closing(run):
             resolve_walk(run, product, walks, case, monkeypatch, tmp_path)

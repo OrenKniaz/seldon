@@ -10,11 +10,42 @@ from seldon.shared.run import Run
 
 
 NATIVE = """
-import json, sys, time
+import json, os, sys, time
 from pathlib import Path
 
 prompt = sys.stdin.read()
 print(json.dumps({"type":"model.call_start","data":{"model":"observed-checker"}}), flush=True)
+ledger = Path(os.environ["SELDON_EVIDENCE_DIR"]) / "findings.json"
+if mode in {"walker-ledger", "walker-resume", "walker-edited"}:
+    product = Path(os.environ["SELDON_PRODUCT_DIR"])
+    if mode == "walker-ledger":
+        # No provider output during the browser wait. Only the same observation grows.
+        for i in range(6):
+            ledger.write_text(json.dumps({"activity": "Opening" + "." * i}))
+            time.sleep(.43)
+        ledger.write_text(json.dumps({"notTried": ["Remaining export"]}))
+    else:
+        counter = Path("runtime/attempt")
+        attempt = int(counter.read_text()) + 1 if counter.exists() else 1
+        counter.write_text(str(attempt))
+        if mode == "walker-edited" and attempt == 1:
+            (product / "board.txt").write_text("999")
+        if attempt == 1 or mode == "walker-edited":
+            assert not ledger.exists() and not Path("findings/e1.txt").exists()
+            body = {"positiveProofClaims":[]}
+        else:
+            body = json.loads(ledger.read_bytes())
+            assert Path("findings/e1.txt").read_text() == "15 ready"
+        key = f"e{attempt}"
+        witness = Path(f"findings/{key}.txt")
+        observed = " ".join((product / name).read_text() for name in ("board.txt","export.txt"))
+        witness.write_text(observed)
+        body["positiveProofClaims"].append({"claim":observed, "witness":str(witness), "evidenceIds":[key]})
+        ledger.write_text(json.dumps(body))
+        if attempt < (4 if mode == "walker-resume" else 2):
+            time.sleep(12)
+    print(json.dumps({"type":"assistant.message","data":{"content":json.dumps({"note":"Read the board."})}}))
+    sys.exit()
 if mode != "walker-silent":
     for _ in range(32 if mode == "walker-stream" else 100):
         print(json.dumps({"type":"assistant.tool_call_delta","data":{"toolName":"shell"}}), flush=True)
@@ -86,7 +117,26 @@ def assert_walker_fault(store, notes, offer, walks, case):
     for label in calls:
         assert "observed-checker" in label and label in offer["ask"]["proposal"]
     stalls = store.records("lead2_w3_stall")
-    if case == "walker-stream":
+    hits = [row for _, _, row in store.records("rule_hit") if row["ruleId"].startswith("walk-")]
+    assert len(hits) == len(stalls)
+    for hit in hits:
+        assert hit["ruleId"] in offer["ask"]["proposal"]
+    if case in {"walker-resume", "walker-edited"}:
+        # A retry must finish using only new work. Repeating the whole walk hides lost evidence.
+        expected = ["e1", "e2", "e3", "e4"] if case == "walker-resume" else ["e2"]
+        assert len(stalls) == (3 if case == "walker-resume" else 1) and notes["tier"] == "w3"
+        assert all("1.5 s without output" in label for label in calls[:-1])
+        files = [row["file"] for _, _, row in store.records("lead2_w3_witness")]
+        assert files == [f"findings/{key}.txt" for key in expected]
+        # Compare the submitted bytes up to the end of the stable brief, before provider framing.
+        original = providers.render_question(walks[0])[0].encode()
+        submitted = [(Path(row["folder"]) / "prompt.txt").read_text(encoding="utf-8").encode()
+                     for _, _, row in store.records("call_started")]
+        assert len(submitted) == len(walks)
+        end = submitted[0].index(original) + len(original)
+        assert all(prompt.startswith(submitted[0][:end]) for prompt in submitted[1:])
+        return
+    if case in {"walker-stream", "walker-ledger"}:
         assert not stalls and len(walks) == 1 and "Remaining export" in offer["ask"]["proposal"]
         return
     assert notes["tier"] == "unchecked" and not notes.get("requiredPromises")

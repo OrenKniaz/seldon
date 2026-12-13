@@ -68,7 +68,8 @@ def test_fresh_lead_builder_resumes_around_a_blocked_design(tmp_path, monkeypatc
 
 
 @pytest.mark.fast
-@pytest.mark.parametrize("case", ["walker-stream", "walker-silent", "walker-ceiling", "kit-skip", "kit-install"])
+@pytest.mark.parametrize("case", ["walker-stream", "walker-ledger", "walker-resume", "walker-edited",
+                                  "walker-silent", "walker-ceiling", "kit-skip", "kit-install"])
 def test_fresh_lead_foreground_stall_journey(tmp_path, monkeypatch, case):
     """Ordinary QA misses a live stream killed as idle, lost retries and stale or bypassed access asks."""
     from shared.lean_journey import lean_journey

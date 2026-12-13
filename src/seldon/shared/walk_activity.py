@@ -69,7 +69,7 @@ class LedgerActivity:
     def __init__(self, ledger):
         self.ledger = ledger
         self.version = None
-        self.high_water = 0
+        self.high_water = self.bytes_seen = 0
         self.stalled = None
         self._progressed()
 
@@ -82,15 +82,21 @@ class LedgerActivity:
             if version == self.version:
                 return False
             self.version = version
+        except (OSError, RuntimeError):
+            return False
+        # A browser script may still be writing a checkpoint between complete rows.
+        grew = info.st_size > self.bytes_seen
+        self.bytes_seen = max(self.bytes_seen, info.st_size)
+        try:
             body = json.loads(self.ledger.read_text(encoding="utf-8-sig"))
-        except (OSError, ValueError, RuntimeError):
-            return False
+        except (OSError, ValueError):
+            return grew
         if not isinstance(body, dict):
-            return False
+            return grew
         count = sum(len(rows) for name in ("findings", "positiveProofClaims", "ownerQuestions", "notTried")
                     if isinstance((rows := body.get(name)), list))
         if count <= self.high_water:
-            return False
+            return grew
         self.high_water = count
         return True
 
