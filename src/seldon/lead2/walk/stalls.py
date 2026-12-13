@@ -1,7 +1,40 @@
-"""Dispose of replay worktrees after the owned processes have stopped."""
+"""Carry stopped walk progress separately from proof and dispose of replay worktrees."""
 
+from seldon.lead2.build import environment
+from seldon.lead2.common import chat
+from seldon.lead2.pages.timing import walk_calls
 from seldon.shared import gitwork
 from seldon.shared.processes import UncertainCleanup
+
+from .preview import launch_recipe
+
+
+def progress(folder, paths, ledger, diagnosis):
+    steps = {key for group in ("findings", "positiveProofClaims", "notTried")
+             if isinstance(rows := ledger.get(group), list)
+             for row in rows if isinstance(row, dict) and isinstance(row.get("evidenceIds"), list)
+             for key in row["evidenceIds"] if isinstance(key, str)}
+    point = [diagnosis["limit"], ledger.get("currentStep"), sorted(steps)]
+    return dict(point=point, partialLedger=ledger, launch=launch_recipe(folder, paths),
+                activity=ledger.get("activity") or diagnosis.get("lastEvent"))
+
+
+def retry(store, revision, target, stopped):
+    if not stopped:
+        return {}, ""
+    ref, last = stopped[-1]
+    context = {key: last.get(key) for key in ("reason", "partialLedger", "launch", "activity")}
+    context["archive"] = last["evidence"]
+    if last.get("ask"):
+        reason = f"The walk stopped again. {last['reason']}."
+        result = environment.walk_choice(store, revision, f"walk:{ref}",
+            "\n".join([reason, *walk_calls(store, target)]), chat.options(
+                ("field", "Skip this walk", "Carry the delivery forward as unchecked."),
+                ("again", "Try again", "Use the saved progress on the same build.")))
+        if result["status"] == "field":
+            return {}, reason + " The owner skipped the remaining walk."
+        context["direction"] = store.read(result["reply"])["words"]
+    return context, ""
 
 
 def dispose(store, workspace, ref, receipt=None):

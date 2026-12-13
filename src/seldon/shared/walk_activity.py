@@ -66,13 +66,10 @@ class WalkActivity:
 class LedgerActivity:
     """Use the existing foreground silence window for incremental walker evidence."""
 
-    active = True
-
     def __init__(self, ledger):
         self.ledger = ledger
         self.version = None
         self.high_water = 0
-        self.deadline = None
         self.stalled = None
         self._progressed()
 
@@ -98,13 +95,7 @@ class LedgerActivity:
         return True
 
     def poll(self, now, silence):
-        progressed = self._progressed()
-        if self.deadline is None or progressed:
-            self.deadline = now + silence
-            return True
-        return False
+        return self._progressed()
 
     def quiet(self, now):
-        if self.deadline is not None and now >= self.deadline:
-            self.stalled = {"check": "w3", "expected": "A completed walk with an evidence ledger."}
-        return self.stalled is not None
+        self.stalled = {"check": "w3", "ledgerRows": self.high_water}

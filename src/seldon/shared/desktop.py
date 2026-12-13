@@ -17,7 +17,7 @@ def environment(extra=None):
 
 WRITE_RULE = ("The person is using this computer, so never open files or pages in desktop apps "
               "(start, Invoke-Item, explorer, notepad, or a desktop browser); check pages with the "
-              "headless kit in checks/kit/browser.cjs and save screenshots as evidence.")
+              "headless kit at {helper} and save screenshots as evidence.")
 
 
 MOCK = Path("design/approved-mock.html")

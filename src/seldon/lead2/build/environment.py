@@ -18,24 +18,43 @@ def _latest(store, revision):
 
 
 def pending(store, revision):
-    return {ref: item for ref, item, result in _latest(store, revision).values() if not result}
+    rows = sorted(_latest(store, revision).values(), key=lambda row: not row[1]["subject"].get("walkOnly"))
+    return {ref: item for ref, item, result in rows if not result}
 
 
-def ask_access(store, revision, key, need, substitute="", question=""):
-    choices = chat.options(
+def supersede(store, revision, keys, source):
+    for ref, item in pending(store, revision).items():
+        subject = item["subject"]
+        if subject["id"] in keys and subject.get("temporary") and not owner_cards.pending(store, ref):
+            result = store.record(RESULT, dict(request=ref, status="superseded", source=source))
+            rule_hits.resolve(store, ref, result, {subject["id"]: "superseded"})
+
+
+def ask_access(store, revision, key, need, substitute="", question="", *, temporary=False, walk_options=None):
+    choices = walk_options or chat.options(
         ("enabled", "Make it available", "Choose when ready. Run only the stated check within your limits."),
         ("field", "Skip for now", "Use the approved stand-in if available. Keep the real check owed."),
     )
-    title = "Can you make this available?"
+    title = "How should the walk continue?" if walk_options else "Can you make this available?"
     text = "\n".join(filter(None, (need, question, f"Local check: {substitute}" if substitute else "")))
     with store.transaction():
-        if key in _latest(store, revision):
+        latest = _latest(store, revision).get(key)
+        if latest and latest[2].get("status") != "superseded":
             return
         ref = chat.request(store, GATE, revision, [chat.group(chat.ROUND, title, choices)],
                            proposal=text, summary=title, background=True, id=key, check=need,
-                           reason=substitute, owner_action=question)
+                           reason=substitute, owner_action=question, temporary=temporary,
+                           walkOnly=bool(walk_options))
         rule_hits.hit(store, "environment-prerequisite", key, 1, "ask-owner-for-access", ref, request=ref)
         return ref
+
+
+def walk_choice(store, revision, key, need, choices):
+    ask_access(store, revision, key, need, walk_options=choices)
+    _, _, result = _latest(store, revision)[key]
+    if not result:
+        chat.pause_run(store, need)
+    return result
 
 
 def held(store, revision, granted=()):
@@ -58,7 +77,7 @@ def _reply(store, revision, provider, ref, item, response):
     picked = choices[0]["optionId"]
     subject = item["subject"]
     key = subject["id"]
-    if picked == "other":
+    if picked == "other" and not subject.get("walkOnly"):
         picked = loop.owner_direction(
             store, provider, "LEAD2-BUILD-DIRECTION", item["ask"]["groups"][0]["options"],
             chat.reply_text(reply, choices), **{"Environment request": item["ask"]["proposal"],
@@ -70,7 +89,8 @@ def _reply(store, revision, provider, ref, item, response):
         if picked == "clarify":
             return True
         result = store.record(RESULT, {"request": ref, "status": picked, "reply": raw})
-        rule_hits.resolve(store, ref, result, {key: "enabled" if picked == "enabled" else "owner-field-check"})
+        disposition = "enabled" if picked == "enabled" else "owner-field-check"
+        rule_hits.resolve(store, ref, result, {key: "walk-" + picked if subject.get("walkOnly") else disposition})
         if picked == "enabled" and store.cursor().state == LEAD2_WALK:
             advance(store, "repair", result, failure="")
     return True
@@ -102,6 +122,8 @@ def release(store, revision):
     fields, verified = {}, {}
     for key, (ref, item, result) in _latest(store, revision).items():
         subject = item["subject"]
+        if subject.get("walkOnly") or result.get("status") == "superseded":
+            continue
         if result.get("status") == "verified" and result.get("candidate") == store.cursor().candidate:
             verified[key] = result
         else:

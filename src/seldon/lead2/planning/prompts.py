@@ -202,7 +202,6 @@ def render(question):
     if question["renderContext"].get("flatAnswer"):
         prompt, facts = question["prompt"], labelled(question["facts"])
         if question["kind"] == "WORK":
-            from seldon.shared.desktop import WRITE_RULE
             resumed = question["execution"].get("session")
             if resumed:
                 prompt = question["renderContext"].get("resumePrompt", "Continue.")
@@ -211,8 +210,7 @@ def render(question):
                                       if key in ("Owner's direction", "Owner notes", "Planner direction",
                                                  "Finish the remaining work",
                                                  "Granted checks", "Verification on hold")})
-            rule = "" if resumed else WRITE_RULE
-            return "\n\n".join(filter(None, (prompt, facts, rule))), (
+            return "\n\n".join(filter(None, (prompt, facts))), (
                 "Work here. Keep checks headless and generated files out of Git. Do not commit.")
         if question["kind"] == "LEAD2-W3":
             return prompt + "\n\n" + facts, prompt

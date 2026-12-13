@@ -207,8 +207,10 @@ def _offer(store, run, notes, gate="C", options=None, question="How should we co
 
 def release_proposal(store, run, notes):
     from seldon.lead2.pages.status_page import registered_links
+    from seldon.lead2.pages.timing import walk_calls
 
     lines = [f"Build `{notes['candidate']}` · spec revision {notes['revision']}"]
+    lines.extend(f"Checker · {call}" for call in walk_calls(store, run["target"]))
     job = store.read(run["source"]).get("mission")
     if job and job["demo"]:
         lines += ["", f'### Demonstration · {job["demo"]}', f'Walk {store.read(notes["ref"])["walk"]} · {run["tier"]}']

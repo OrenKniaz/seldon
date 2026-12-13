@@ -119,13 +119,22 @@ def billing(output):
 
 
 def routed_model(output):
-    model = None
+    models = {}
     for event in events(output):
-        if event.get("type") == "assistant.usage":
+        if event.get("parent_tool_use_id"):
+            continue
+        if event.get("type") in {"model.call_start", "assistant.usage"}:
             data = event.get("data", {})
-            if data.get("model") and not data.get("parentToolCallId"):
-                model = data["model"]
-    return model
+            if not isinstance(data, dict) or data.get("parentToolCallId"):
+                continue
+            model = data.get("model")
+        elif event.get("type") == "assistant" and isinstance(event.get("message"), dict):
+            model = event["message"].get("model")
+        else:
+            model = event.get("model")
+        if isinstance(model, str) and model:
+            models[model] = None
+    return ", ".join(models) or None
 
 
 def usage(output):

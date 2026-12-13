@@ -18,6 +18,16 @@ PHASES = {
 USAGE = ("fresh_input_tokens", "cached_input_tokens", "output_tokens")
 
 
+def call_label(metric):
+    route = metric.get("routedModel") or "model not reported"
+    return " · ".join(filter(None, (metric["attempt"], route, metric.get("stop"))))
+
+
+def walk_calls(store, target):
+    return [call_label(row) for _, _, row in store.records("lead2_call_metric")
+            if row.get("walkTarget") == target]
+
+
 def time_and_cost(store):
     phases = {key: {"seconds": 0.0, "rounds": 0, "usageMissing": 0, **dict.fromkeys(USAGE, 0)}
               for key in dict.fromkeys(PHASES.values())}
@@ -31,6 +41,8 @@ def time_and_cost(store):
             continue
         entry = phases[phase]
         metric = metrics.get(ref, {})
+        if metric and (phase == "walk" or metric.get("routedModel")):
+            entry.setdefault("calls", []).append(call_label(metric))
         if row["operation"] == "REVIEW" and not row.get("retryOf"):
             review_rounds += 1
         entry["rounds"] += 1

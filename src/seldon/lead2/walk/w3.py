@@ -14,7 +14,7 @@ from seldon.shared.processes import UncertainCleanup, reconcile_call
 from seldon.shared.schema import obj
 from seldon.shared.walk_activity import WalkStalled
 
-from . import builder_proof, stalls
+from . import builder_proof, stalls, walk_kit
 from .check_results import evidence_scope, record_results, step_id
 from .step_log import W3StepLog
 from .walk_record import finish_walk
@@ -90,16 +90,9 @@ def _context(store, graph, plan, stories, scope, dispositions, last, guide, prio
         if (key := _text(row.get("finding"))).startswith("w3:"):
             previous[key.removeprefix("w3:")] = row["reason"]
     return {
-        "Kickoff": store.read(cursor.kickoff)["words"],
-        "Approved expanded dream": store.read(cursor.vision)["answer"] if cursor.vision else {},
-        "Approved plan": {"delivery": plan, "stories": stories, "nodes": graph.nodes,
-                          "links": sorted(graph.links)},
-        "Evidence steps": scope,
-        "Everyday conditions": everyday_conditions(graph, stories),
-        "Earlier findings (reuse the local ID if the same finding still occurs)": previous,
-        "Owner and environment dispositions": dispositions,
         "Local runner": {
             "productDirectory": workspace.name, "startRecipe": last.get("launch_recipe") or guide,
+            "freshCopyGuide": guide, "demoUsers": last.get("demo_users", ""),
             "restart": "Use a local script under findings/ with the product directory as cwd. "
                        "Keep the original child handle, command, environment and data path for restart. "
                        "Use the supplied run-local temporary directory for disposable state.",
@@ -108,6 +101,14 @@ def _context(store, graph, plan, stories, scope, dispositions, last, guide, prio
                        "SELDON_PREVIEW_RECIPE with argv bound to 127.0.0.1 and a {port} placeholder, "
                        "and ready set to its localhost readiness path.",
         },
+        "Kickoff": store.read(cursor.kickoff)["words"],
+        "Approved expanded dream": store.read(cursor.vision)["answer"] if cursor.vision else {},
+        "Approved plan": {"delivery": plan, "stories": stories, "nodes": graph.nodes,
+                          "links": sorted(graph.links)},
+        "Evidence steps": scope,
+        "Everyday conditions": everyday_conditions(graph, stories),
+        "Earlier findings (reuse the local ID if the same finding still occurs)": previous,
+        "Owner and environment dispositions": dispositions,
     }
 
 
@@ -118,8 +119,11 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
     folder = (Path(store.cursor().scratch) / "walk" / f"w3-{target}").resolve()
     folder.mkdir(parents=True, exist_ok=True)
     paths = set(gitwork.paths(project, candidate))
+    path = _text(last.get("fresh_copy_guide")).replace("\\", "/")
+    guides = [path] if (path in paths and Path(path).suffix.lower() in {".md", ".txt", ".rst"}
+                       and not any(part.lower().startswith(".env") for part in Path(path).parts)) else []
     guide = next((gitwork.git(project, "show", f"{candidate}:{path}")
-                  for path in ("TRY.md", "TRY.txt", "README.md") if path in paths), "")
+                  for path in (*guides, "TRY.md", "TRY.txt", "README.md") if path in paths), "")
     if "w3" in {name.strip() for name in os.getenv("SELDON_OFF", "").split(",")}:
         with store.transaction():
             finish_walk(store, target, snapshot, last, stories, prior, request, folder, stamp,
@@ -136,7 +140,16 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
                     | dict.fromkeys(owner_items(store, revision, "drop"), "The owner dropped this from delivery.")
                     | dict.fromkeys(owner_items(store, revision, "field"), "Owner field check."))
     reconcile_call(store)
-    failed = {row["workspace"] for _, _, row in store.records("lead2_w3_stall") if row["target"] == target}
+    stopped = [(ref, row) for ref, _, row in store.records("lead2_w3_stall") if row["target"] == target]
+    retry, skip = stalls.retry(store, revision, target, stopped)
+    if skip:
+        with store.transaction():
+            note = store.record("lead2_release_item", dict(stamp, kind="untested", stories=[], reason=skip))
+            finish_walk(store, target, snapshot, last, stories, prior, request, folder, stamp,
+                        [note], [], guide, lean=None, tier="unchecked")
+        return
+    modules, browser = walk_kit.browser(store, revision, last.get("missing_walk_kit"))
+    failed = {row["workspace"] for _, row in stopped}
     workspace = next((Path(row["workspace"]) for _, _, row in reversed(store.records("lead2_w3_attempt"))
                       if row["target"] == target and row["workspace"] not in failed
                       and Path(row["workspace"]).is_dir()), None)
@@ -147,13 +160,17 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
         (folder / name).mkdir(exist_ok=True)
     runtime = str(folder / "runtime")
     settings = dict.fromkeys(("TMP", "TEMP", "TMPDIR"), runtime)
-    settings.update(SELDON_WALK_KIT=str(Path(desktop.__file__).with_name("kit")), PYTHONDONTWRITEBYTECODE="1",
+    settings.update(**modules, SELDON_WALK_KIT=str(Path(desktop.__file__).with_name("kit")), PYTHONDONTWRITEBYTECODE="1",
                     SELDON_EVIDENCE_DIR=str(folder / "findings"),
                     SELDON_PREVIEW_RECIPE=str(folder / "preview-launch.json"))
     question = build_brief.question(KIND, obj(note=build_brief.STRING), PROMPT.read_text(encoding="utf-8"),
                                     Candidate=candidate, **_context(store, graph, plan, stories, scope,
                                                                    dispositions, last, guide, prior, workspace))
-    question["execution"] = dict(walk=str(folder), product=str(workspace), candidate=candidate,
+    if retry:
+        question["facts"]["Local runner"]["previousAttempt"] = retry
+    if browser:
+        question["facts"]["Local runner"]["browser"] = browser
+    question["execution"] = dict(walkTarget=target, walk=str(folder), product=str(workspace), candidate=candidate,
                                  runtimeEnvironment=settings)
     if last.get("builder_test") and not (request.get("fieldOnly") and last["outcome"] != "done"):
         builder = builder_proof.replay(store, request["delivery"], last)
@@ -162,20 +179,21 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
     log, events = folder / "steps.jsonl", W3StepLog()
     events.event(log, "walker-start", candidate=candidate)
 
-    def publish(source, answer, stopped=""):
-        if not stopped:
-            events.event(log, "walker-returned", answer=source)
+    def publish(source, answer):
+        events.event(log, "walker-returned", answer=source)
         unchanged = not gitwork.git(workspace, "diff", "--name-only", candidate, "--")
-        ledger = _ledger(folder) if unchanged and not stopped else {}
+        ledger = _ledger(folder) if unchanged else {}
         if not ledger:
-            reason = stopped or ("The walker did not return an evidence ledger." if unchanged else
-                                 "The walker changed tracked product files. Its evidence was discarded.")
+            reason = ("The walker did not return an evidence ledger." if unchanged else
+                      "The walker changed tracked product files. Its evidence was discarded.")
             notes = [store.record("lead2_release_item", dict(stamp, kind="untested", stories=[], reason=reason))]
             finish_walk(store, target, snapshot, last, stories, prior, request, folder, stamp,
                         notes, [], guide, lean=None, tier="unchecked")
             events.event(log, "result", ledgerPresent=False, reason=reason)
             return
         notes, frames, receipts, open_ids = _publish(store, stamp, folder, ledger, scope, paths)
+        if browser:
+            notes.append(store.record("lead2_release_item", dict(stamp, kind="untested", stories=[], reason=browser)))
         if not due:
             notes.append(store.record("lead2_release_item", dict(
                 stamp, kind="untested", stories=[], reason="No required promises were selected for this walk.")))
@@ -193,24 +211,26 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
     except WalkStalled as error:
         if not error.cleanup_verified:
             raise UncertainCleanup(f"Verify walker cleanup using {error.diagnostics} before resuming.") from error
-        reason = "The walker stalled without producing a completed evidence ledger."
+        reason = error.diagnosis["reason"]
+        progress = stalls.progress(folder, paths, _ledger(folder), error.diagnosis)
+        repeated = any(row.get("point") == progress["point"] for _, row in stopped)
         item = f"w3:{target}"
         with store.transaction():
             findings = folder / "findings"
             if findings.resolve() != findings:
                 raise UncertainCleanup(f"Restore the walker evidence directory before resuming: {findings}")
             archived = findings.rename(folder / f"stalled-{uuid4().hex}")
-            ref = store.record("lead2_w3_stall", dict(stamp, workspace=str(workspace), evidence=str(archived),
-                               diagnostics=error.diagnostics, cleanupVerified=True, reason=reason))
+            if (preview := folder / "preview-launch.json").is_file():
+                preview.replace(archived / "preview-launch.json")
+            count = len(stopped) + 1
+            ask = repeated or count >= loop.ROUTE_AFTER
+            ref = store.record("lead2_w3_stall", dict(stamp, ask=ask, workspace=str(workspace), evidence=str(archived),
+                               diagnostics=error.diagnostics, cleanupVerified=True, reason=reason, **progress))
             loop.record(store, revision, ref, [item], {}, tried="Walk the post-build candidate.",
                         failed={item: reason})
-            count = len(loop.history(store, revision, [item], work=False)[item])
-            exhausted = item in loop.exhausted_counts(store, revision, [item])
-            rule_hits.hit(store, "walk-foreground-silence", item, count,
-                          "carry-unverified" if exhausted else "retry-walk", ref)
-            events.event(log, "walker-stalled", attempt=count)
-            if exhausted:
-                publish(ref, {}, stopped=f"{reason} QA remained unchecked after {count} attempts.")
+            rule_hits.hit(store, "walk-" + error.diagnosis["limit"], item, count,
+                          "ask-owner" if ask else "retry-walk", ref)
+            events.event(log, "walker-stalled", attempt=count, reason=reason)
     finally:
         events.flush()
     stalls.dispose(store, workspace, target)

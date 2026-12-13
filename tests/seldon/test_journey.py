@@ -67,11 +67,12 @@ def test_fresh_lead_builder_resumes_around_a_blocked_design(tmp_path, monkeypatc
 
 
 @pytest.mark.fast
-def test_fresh_lead_foreground_stall_journey(tmp_path, monkeypatch):
-    """An owned walker process produces an honest, durable C outcome after a fault."""
+@pytest.mark.parametrize("case", ["walker-stream", "walker-silent", "walker-ceiling", "kit-skip", "kit-install"])
+def test_fresh_lead_foreground_stall_journey(tmp_path, monkeypatch, case):
+    """Ordinary QA misses a live stream killed as idle, lost retries and stale or bypassed access asks."""
     from shared.lean_journey import lean_journey
 
-    lean_journey(tmp_path, monkeypatch, "walker-chatty")
+    lean_journey(tmp_path, monkeypatch, case)
 
 
 @pytest.mark.fast

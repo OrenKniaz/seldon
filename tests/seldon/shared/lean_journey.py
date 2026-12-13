@@ -17,11 +17,12 @@ from shared.align_fixture import expanding, expansion, understanding
 def lean_journey(tmp_path, monkeypatch, case):
     monkeypatch.delenv("SELDON_ON", raising=False)
     legacy = case == "legacy-qa"
-    fault = case == "walker-chatty"
+    fault = case.startswith("walker-")
+    kit = case.startswith("kit-")
     if fault:
         from shared.walk_stall_journey import walker_fault
 
-        native = walker_fault(tmp_path)
+        native = walker_fault(tmp_path, case)
     saved_events, walks, builds, build_prompts, owner_questions, primary_blocker = [], [], [], [], [], []
     required = []
     product = tmp_path / "product"
@@ -93,6 +94,15 @@ def lean_journey(tmp_path, monkeypatch, case):
                 walks.append(question)
                 if fault:
                     return native.invoke(question, _started)
+                if kit:
+                    handoff = facts["Local runner"]
+                    assert handoff["startRecipe"] == recipe and "fresh board" in handoff["freshCopyGuide"]
+                    assert handoff["demoUsers"] == "Demo staff"
+                    assert ("Skip UI" in handoff["browser"]) == (case == "kit-skip")
+                    if case == "kit-install":
+                        modules = Path(execution["runtimeEnvironment"]["NODE_PATH"])
+                        assert modules.is_relative_to(tmp_path / "workers")
+                        assert (modules / "playwright-core/package.json").is_file()
                 walker = Walker(question)
                 (promise,) = required
                 scenarios = walker.scenarios(promise)
@@ -144,6 +154,14 @@ def lean_journey(tmp_path, monkeypatch, case):
                 elif execution["session"] is None:
                     assert facts["Repair records"]
                 answer = dict(outcome="done", launch_recipe=recipe)
+                if kit:
+                    if turn == 1:
+                        return json.dumps(dict(outcome="blocked", environment_need="Setup is incomplete.",
+                                               blocker_id="unknown")), "builder"
+                    assert turn == 2 and "Setup is incomplete" in str(frontdoor.state(product)["pendingRequests"])
+                    (workspace / "docs").mkdir()
+                    (workspace / "docs/start.md").write_text("Start a fresh board.")
+                    answer.update(fresh_copy_guide="docs/start.md", demo_users="Demo staff", missing_walk_kit=True)
                 if environment_case and turn == 3:
                     assert ready and limits in prompt and environment_need in prompt
                     actual = shared_count.read_text()
@@ -186,7 +204,7 @@ def lean_journey(tmp_path, monkeypatch, case):
                         mark(question, export, workspace)
                     return json.dumps(dict(outcome="blocked", blocker_id=key, owner_question="",
                                            launch_recipe=recipe)), "builder"
-                if turn > 1:
+                if turn > 1 and not kit:
                     repair = [finding for batch in facts["Repair records"].values()
                               for finding in batch["findings"].values()]
                     for finding in repair:
@@ -252,6 +270,11 @@ def lean_journey(tmp_path, monkeypatch, case):
         run = Run.reopen(product, provider, user)
     else:
         run = Run(product, tmp_path / "workers", words, {}, provider, user)
+    if kit or fault and case != "walker-stream":
+        from shared.walk_stall_journey import resolve_walk
+        with closing(run):
+            resolve_walk(run, product, walks, case, monkeypatch, tmp_path)
+        run = Run.reopen(product, provider, user)
     if environment_case or plan_blocker_case:
         from mcp.server import MCPServer
         from seldon.lead2.pages.status_read import status
@@ -297,10 +320,15 @@ def lean_journey(tmp_path, monkeypatch, case):
         if fault:
             from shared.walk_stall_journey import assert_walker_fault
 
-            assert_walker_fault(run.store, notes, offer, walks)
+            assert_walker_fault(run.store, notes, offer, walks, case)
             with closing(Run.reopen(product, provider, user)) as reopened:
                 assert reopened.run().decision == offer["request"]
             assert frontdoor.state(product)["releaseNotes"] == notes
+            return
+        if kit:
+            assert len(walks) == 1 and not state["pendingRequests"]
+            assert "Setup is incomplete" not in str(notes)
+            assert ("Skip UI" in str(notes)) == (case == "kit-skip")
             return
         if legacy:
             assert end.candidate == candidate and len(walks) == len(builds) == 1

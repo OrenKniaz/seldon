@@ -626,6 +626,7 @@ function showTime(cost) {
     const role = key === "build" ? "The Foundation" : key === "walk" ? "The Second Foundation" : key === "planning_pre_spec" ? "Seldon" : "";
     rows += `<i class="sw" style="background:${color}"></i><span class="${sub ? "sub2" : ""}">${label}${key === "planning_review" && cost.reviewRounds ? ` · ${cost.reviewRounds} ${cost.reviewRounds === 1 ? "round" : "rounds"}` : ""}${active ? '<span class="nowtag">now</span>' : ""}${role ? ` <span class="role-chip ${key === "walk" ? "checker" : ""}">${role}</span>` : ""}</span>` +
       `<span class="num"><b>${minutes(seconds)}</b></span><span class="num tok" title="${count(r.fresh_input_tokens, estimated)} new input · ${count(r.output_tokens, estimated)} output · ${count(r.cached_input_tokens, estimated)} cached${r.usageMissing ? " · Usage unavailable for some calls" : ""}">${count(n, estimated)}</span>`;
+    if (r.calls?.length) rows += `<div style="grid-column:2/-1;overflow-wrap:anywhere" class="sub2">${r.calls.map(esc).join("<br>")}</div>`;
   }
   $("#tcBar").innerHTML = bar; $("#tcRows").innerHTML = rows;
   $("#tcWorking").textContent = minutes(working); $("#tcOwner").textContent = minutes(cost.ownerWaitSeconds);

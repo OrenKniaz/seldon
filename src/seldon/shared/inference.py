@@ -7,7 +7,7 @@ from pathlib import Path
 
 from . import answers, questions, rule_hits
 from .answers import ConsumptionFailure, Mismatch
-from .providers import NATIVE, Deadline, Frozen, ProviderFailure, ResumeUnavailable, lead2_call, role_for, token_breakdown
+from .providers import NATIVE, Deadline, Frozen, ProviderFailure, ResumeUnavailable, call_timeout, lead2_call, role_for, token_breakdown
 from .schema import obj
 
 
@@ -99,8 +99,7 @@ def call(store, provider, question, check=lambda answer: None, retries=2, bindin
             if chosen != setup.get("providers", {}).get(role, {}):
                 current = {**current, "execution": {**current["execution"], "providerChoice": chosen}}
             started_at, begin = time.time(), time.monotonic()
-            timeout = None if fresh else provider.timeout_for(kind, execution) if hasattr(
-                provider, "timeout_for") else 30
+            timeout = call_timeout(provider, current)
             quiet = provider.silence_for(current) if fresh and hasattr(provider, "silence_for") else None
             with store.transaction():
                 qref = store.record("question", current)
@@ -168,6 +167,9 @@ def call(store, provider, question, check=lambda answer: None, retries=2, bindin
                     metric = {"attempt": attempt, "kind": kind,
                         "elapsedSeconds": measured.get("seconds", time.monotonic() - begin),
                         "freshPlusOutputTokens": measured.get("freshPlusOutputTokens"),
+                        "routedModel": measured.get("routedModel"),
+                        **({"walkTarget": execution["walkTarget"]} if "walkTarget" in execution else {}),
+                        **({"stop": measured["walkStall"]["reason"]} if measured.get("walkStall") else {}),
                         "frozen": measured.get("frozen", False), "usage": token_breakdown(measured.get("usage")),
                         **({"reasoningSummary": measured["reasoningSummary"],
                             "reasoningSummaryFallback": "reasoningSummaryFallback" in measured}

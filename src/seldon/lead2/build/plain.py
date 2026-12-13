@@ -22,7 +22,9 @@ STALL = "plain-build-stall"
 DIRECTION = "lead2_build_direction"
 WORK = obj(outcome=choice("done", "blocked"), deviations=array(build_brief.STRING),
            launch_recipe=build_brief.STRING, owner_question=build_brief.STRING,
-           blocker_id=build_brief.STRING, environment_need=build_brief.STRING)
+           blocker_id=build_brief.STRING, environment_need=build_brief.STRING,
+           fresh_copy_guide=build_brief.STRING, demo_users=build_brief.STRING,
+           missing_walk_kit={"type": "boolean"}, resolved_access=REFS)
 UNIDENTIFIED_WORK = "unidentified-work"
 
 GUIDE = """Build only the assigned delivery and run it yourself. Follow the order in Mission, preserve earlier
@@ -30,6 +32,9 @@ behavior and stop at the requested demonstration. Future outcomes are context on
 The approved stack and design decisions in the spec are commitments. Follow them wherever this
 delivery uses them. Never silently substitute an alternative. In deviations report each departure
 from the approved plan in one line with what was agreed, what you delivered and why. Use [] if none.
+Use the supplied headless helper for browser checks. If its Playwright dependency is missing,
+set missing_walk_kit true instead of marking env or asking for it in environment_need. Do not install it.
+Keep unrelated access needs separate. List in resolved_access only temporary blocker IDs no longer needed.
 At the first missing access, mark it env now or return environment_need even if otherwise done.
 Use its access ID in blocker_id, otherwise the affected check or repair ID. In owner_question say
 what to make available, why, for how long and the exact action needed. Never ask for secrets.
@@ -39,7 +44,8 @@ to open connections, change devices or reboot. Leave access setup to the owner.
 Build to the approved mock when supplied.
 For a web app, keep the approved first screen intact and make 390px screens clean and usable,
 with clear headers, empty states and comfortable touch targets. Document one launch recipe and seeded
-demo users for QA. Return the recipe and say done when this delivery is ready for QA. If you cannot
+demo users for QA. Return the exact startup commands in launch_recipe, the tracked guide path in
+fresh_copy_guide and disposable demo identities in demo_users (no secrets). Say done when this delivery is ready for QA. If you cannot
 continue, return blocked and identify what blocks you. Give the supplied plan or repair ID in blocker_id.
 Leave environment_need empty for plan work. Use owner_question for any
 decision you need from the owner. Seldon captures the candidate from Git."""
@@ -133,6 +139,7 @@ def step(store, spec, provider, user):
     }
     facts = {"Approved spec": {"outcomes": nodes, "links": [
         (left, right) for left, right in graph.links if left in nodes and right in nodes]}}
+    facts["Headless helper"] = str(Path(desktop.__file__).with_name("kit") / "browser.cjs")
     facts["Mission"] = job
     facts["Agreed scope"] = scope_text(plan)
     if cursor.checkin:
@@ -240,6 +247,13 @@ def _returned(store, spec, source, answer, session=None):
             linked = {ref.lstrip("$") for ref in link["promises"]} & ids
             dependencies[key] = sorted(set(dependencies.get(key, ())) | linked)
     blocker, need = "", answer.get("environment_need", "")
+    if answer["outcome"] == "done":
+        resolved = {key.lstrip("$") for key in answer.get("resolved_access", ())}
+        if last.get("revision") == revision and last.get("outcome") == "blocked":
+            temporary = f"access-{job['destination']}" if job else ""
+            if last.get("blocker") == temporary:
+                resolved.add(temporary)
+        environment.supersede(store, revision, resolved, source)
     opened = None
     if answer["outcome"] != "done" or need:
         blocker = answer["blocker_id"].lstrip("$")
@@ -247,7 +261,8 @@ def _returned(store, spec, source, answer, session=None):
             blocker = f"access-{job['destination']}" if need else UNIDENTIFIED_WORK
         if need:
             blocker = next((key for key, refs in dependencies.items() if blocker in refs), blocker)
-            opened = environment.ask_access(store, revision, blocker, need, question=answer["owner_question"])
+            opened = environment.ask_access(store, revision, blocker, need, question=answer["owner_question"],
+                                            temporary=True)
     unavailable = bool(need or blocker in environment.held(store, revision))
     ref = store.record("lead2_return", dict(
         candidate=candidate, workspace=workspace, revision=revision, acknowledged=revision,
@@ -258,6 +273,9 @@ def _returned(store, spec, source, answer, session=None):
         owner_question=answer["owner_question"] or (
             last.get("owner_question", "") if blocker == last.get("blocker") else ""),
         launch_recipe=answer["launch_recipe"] or last.get("launch_recipe", ""),
+        fresh_copy_guide=answer.get("fresh_copy_guide") or last.get("fresh_copy_guide", ""),
+        demo_users=answer.get("demo_users") or last.get("demo_users", ""),
+        missing_walk_kit=answer.get("missing_walk_kit", False),
         blocker=blocker, environment_blocked=unavailable, environment_need=need if opened else "",
         dependencies=dependencies, field_checks=[dict(id=key, **row) for key, row in fields.items()],
         repairs=repairs, feedback=sorted(set(last.get("feedback", ())) | set(repairs)),

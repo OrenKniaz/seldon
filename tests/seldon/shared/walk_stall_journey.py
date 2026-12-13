@@ -13,38 +13,95 @@ NATIVE = """
 import json, sys, time
 from pathlib import Path
 
-sys.stdin.read()
-while True:
-    Path("findings/findings.json").write_text('{"findings": []}', encoding="utf-8")
-    print(json.dumps({"type": "item.completed", "item": {"type": "reasoning"}}), flush=True)
-    time.sleep(.08)
+prompt = sys.stdin.read()
+print(json.dumps({"type":"model.call_start","data":{"model":"observed-checker"}}), flush=True)
+if mode != "walker-silent":
+    for _ in range(32 if mode == "walker-stream" else 100):
+        print(json.dumps({"type":"assistant.tool_call_delta","data":{"toolName":"shell"}}), flush=True)
+        time.sleep(.08)
+if mode == "walker-stream":
+    Path("findings/findings.json").write_text('{"notTried":["Remaining export"]}')
+    print(json.dumps({"type":"assistant.message","data":{"content":json.dumps({"note":"Read the board."})}}))
+else:
+    Path("findings/read.js").write_text("console.log(15)")
+    Path("findings/findings.json").write_text(json.dumps({
+        "launchRecipe":"node board.cjs --local", "currentStep":"e1", "activity":"Reading the counter",
+        "positiveProofClaims":[{"claim":"partial count", "witness":"findings/read.js","evidenceIds":["e1"]}]}))
+    time.sleep(12)
 """
 
 
-def walker_fault(tmp_path):
+def walker_fault(tmp_path, case):
     source = tmp_path / "native.py"
-    source.write_text(NATIVE, encoding="utf-8")
-    setup = {"providers": providers.roles("codex"), "codexCommand": [sys.executable, str(source)],
+    source.write_text(f"mode = {case!r}\n" + NATIVE, encoding="utf-8")
+    roles = providers.roles("copilot")
+    roles["judge"].update(provider="copilot", model="fusion:balance")
+    roles["build"]["timeout"] = 3.5 if case == "walker-ceiling" else 8
+    setup = {"providers": roles, "copilotCommand": [sys.executable, str(source)],
              "lead2SilenceSeconds": {"judge": 1.5}}
     return providers.Provider(tmp_path / "calls", setup)
 
 
-def assert_walker_fault(store, notes, offer, walks):
-    from seldon.lead2.common import repeated_work as loop
+def resolve_walk(run, product, walks, case, monkeypatch, tmp_path):
+    from seldon.shared import frontdoor
 
-    assert notes["tier"] == "unchecked" and not notes.get("requiredPromises")
-    assert "walker stalled" in offer["ask"]["proposal"] and "unchecked" in offer["ask"]["proposal"]
-    assert "walker stalled" in offer["ask"]["notices"][0]
-    assert not store.records("lead2_w3_witness")
+    monkeypatch.setattr(frontdoor, "spawn", frontdoor.state)
+    from seldon.lead2.walk import walk_kit
+
+    installer = tmp_path / "offline_npm.py"
+    installer.write_text("""
+import sys
+from pathlib import Path
+root = Path(sys.argv[sys.argv.index("--prefix") + 1])
+assert Path.cwd() == root and sys.argv[-1] == "playwright-core" and "--ignore-scripts" in sys.argv
+driver = root / "node_modules" / sys.argv[-1]
+driver.mkdir(parents=True)
+(driver / "package.json").write_text("{}")
+""")
+    monkeypatch.setattr(walk_kit, "_npm", lambda: [sys.executable, str(installer)])
+    run.run()
+    state = frontdoor.state(product)
+    (ask,) = state["pendingRequests"]
+    run.run()
+    assert frontdoor.state(product)["pendingRequests"] == [ask]
+    if case.startswith("kit-"):
+        assert not list(tmp_path.rglob("playwright-core"))
+        assert not walks and "Playwright" in ask["ask"]["proposal"]
+        assert "Setup is incomplete" not in str(ask)
+        assert [o["label"] for o in ask["ask"]["groups"][0]["options"]] == [
+            "Install it now", "Skip UI checks", "Other"]
+        pick = "install" if case == "kit-install" else "field"
+    else:
+        assert len(walks) == 2 and "observed-checker" in ask["ask"]["proposal"]
+        pick = "field"
+    frontdoor.relay_answer(product, ask["request"], replyId="walk", selections=[
+        dict(groupId="round", optionId=pick)])
+
+
+def assert_walker_fault(store, notes, offer, walks, case):
+    from seldon.lead2.pages.status_read import status
+
+    calls = status(store)["timeCost"]["phases"]["walk"]["calls"]
+    assert len(calls) == len(walks)
+    for label in calls:
+        assert "observed-checker" in label and label in offer["ask"]["proposal"]
     stalls = store.records("lead2_w3_stall")
-    assert len(stalls) == len(walks) == loop.ROUTE_AFTER
+    if case == "walker-stream":
+        assert not stalls and len(walks) == 1 and "Remaining export" in offer["ask"]["proposal"]
+        return
+    assert notes["tier"] == "unchecked" and not notes.get("requiredPromises")
+    assert "unchecked" in offer["ask"]["proposal"]
+    assert offer["ask"]["notices"][0].startswith("Checks unverified")
+    assert not store.records("lead2_w3_witness")
+    assert len(stalls) == len(walks) == 2
     assert all(row["cleanupVerified"] for _, _, row in stalls)
-    item = "w3:" + stalls[-1][2]["target"]
-    attempts = loop.history(store, stalls[-1][2]["revision"], [item], work=False)
-    assert len(attempts[item]) == len(stalls)
-    for _, _, row in stalls:
-        stream = Path(row["diagnostics"]).with_name("stdout.bin").read_text(encoding="utf-8")
-        assert "reasoning" in stream and (Path(row["evidence"]) / "findings.json").is_file()
+    limit = "3.5 s overall" if case == "walker-ceiling" else "1.5 s without output"
+    assert all(limit in label for label in calls)
+    if case == "walker-silent":
+        prompt, _ = providers.render_question(walks[1])
+        for text in ("partial count", "node board.cjs --local", "Reading the counter", "read.js",
+                     Path(stalls[0][2]["evidence"]).name):
+            assert text in prompt
 
 
 def replay_journey(tmp_path, monkeypatch):

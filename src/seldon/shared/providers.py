@@ -295,7 +295,8 @@ def render_question(question, provider="codex", images=()):
     prompt, instructions = _render_question(question, provider, images)
     execution = question["execution"]
     if question["kind"] == "WORK" or execution.get("walk") and question["kind"] != "LEAD2-W3":
-        prompt += "\n\n" + desktop.WRITE_RULE
+        helper = question["facts"].get("Headless helper", "checks/kit/browser.cjs")
+        prompt += "\n\n" + desktop.WRITE_RULE.format(helper=helper)
     if provider == "copilot":
         if question["facts"].get("Exact corrections"):
             instructions = "Correct only the previous final answer using the validation errors. Do not repeat tool work."
@@ -327,6 +328,14 @@ def _render_question(question, provider="codex", images=()):
         "Answer schema\n" + encode(question["schema"]), "Example\n" + encode(question["examples"][0]),
         labelled(ordered))) + image_directions
     return prompt, instructions
+
+
+def call_timeout(provider, question):
+    if lead2_call(question) and question["kind"] != "LEAD2-W3":
+        return None
+    if hasattr(provider, "timeout_for"):
+        return provider.timeout_for(question["kind"], question["execution"])
+    return None if lead2_call(question) else 30
 
 
 class Provider:
@@ -395,8 +404,7 @@ class Provider:
         session = question.get("execution", {}).get("session")
         command = native.command(setup, {**config, "cwd": cwd}, folder, worker, session, images)
         metadata = {"command": command, "commandLine": subprocess.list2cmdline(command),
-                    "cwd": str(cwd), "timeout": None if fresh else
-                    self.timeout_for(question["kind"], question["execution"]),
+                    "cwd": str(cwd), "timeout": call_timeout(self, question),
                     "role": role, "provider": config}
         if fresh:
             metadata["silenceWindow"] = self.silence_for(question)
@@ -433,7 +441,8 @@ class Provider:
         def launch(command):
             return execute(command, invocation["cwd"], invocation["timeout"], folder / "prompt.txt",
                            env=desktop.environment(temp), output_dir=folder,
-                           silence_window=silence, native_events=True, **watch)
+                           # The independent walk can stream partial lines, stderr or ledger rows.
+                           silence_window=silence, native_events=question["kind"] != "LEAD2-W3", **watch)
 
         command = invocation["command"]
         result = launch(command)
@@ -472,7 +481,17 @@ class Provider:
                 receipt["nativeUsage"] = billing
             model = invocation["provider"]["model"]
             if copilot.fusion(model):
-                receipt.update(autoTier=copilot.tier(model), routedModel=copilot.routed_model(output))
+                receipt["autoTier"] = copilot.tier(model)
+        if walk or name == "copilot":
+            receipt["routedModel"] = copilot.routed_model(output)
+        if stall := result.get("walkStall"):
+            cause = result["processControl"]["timeoutReason"]
+            limit = (f"{invocation['timeout']} s overall" if cause == "ceiling" else
+                     f"{silence} s without output or new ledger entries")
+            size = len(result["stdout"]) + len(result["stderr"])
+            event = next((row for line in reversed(output.splitlines()) for row in claude.events(line)), {})
+            stall["lastEvent"] = event.get("type")
+            stall.update(limit=cause, reason=f"{limit} ({size} output bytes, {stall['ledgerRows']} ledger rows)")
         if silence is not None:
             if name == "codex" and total is None:
                 used = codex_delta(codex_total(session or previous), baseline)
