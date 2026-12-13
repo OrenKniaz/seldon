@@ -1689,10 +1689,11 @@ def test_spec_correction_addresses_journey(tmp_path, monkeypatch, unknown):
 def test_fresh_lead_understanding_and_expansion_journey(tmp_path):
     """Owner confirmation opens expansion, and only an explicit idea choice reaches the plan.
 
-    A plan-only test misses a hidden role, flattened surface walks, a premature lock,
-    and an idea that becomes a commitment before its edited form is accepted.
+    A plan-only test misses a lost use answer, a missing agent walk or an unedited
+    practice schedule reaching B instead of the shared capability the owner accepted.
     """
     from seldon.lead2.pages.status_read import status
+    from seldon.lead2.planning.prompts import render
     from seldon.lead2.store import SpecStore
     from seldon.shared.decisions import Waiting
 
@@ -1713,8 +1714,10 @@ def test_fresh_lead_understanding_and_expansion_journey(tmp_path):
     ], links=[], gaps=[dict(id="saved", role="lead", moment="normal", label="Which shift does practice use?", options=[
         dict(id="last", label="Yesterday's shift", price=dict(text="Uses real handoff notes.", estimated=False))])],
         outOfScope=[dict(id="payments", label="Payments")])
+    shared_job = ("Replay any saved handoff without names. The lead sees the same remaining item IDs "
+                  "that the agent gets as JSON from a script.")
     proposals = [
-        dict(title="Handoff rehearsal", story="Practise a replay of an uncompleted shift.",
+        dict(title="Practice tomorrow", story="Have both leads compare yesterday's shifts tomorrow.",
              why="A lead can spot a handoff mistake before opening.", cost="Estimate · one day.",
              people=[], surface="training", revises=""),
         dict(title="Remote witness", story="Invite a remote supervisor to observe.",
@@ -1728,18 +1731,20 @@ def test_fresh_lead_understanding_and_expansion_journey(tmp_path):
             confirmed = facts["Product understanding"]["walks"]
             assert confirmed["surfaces"] == surfaces
             people = {row["label"]: row["id"] for row in confirmed["roles"]}
-            assert "Evidence reviewer" in people
+            assert "Review agent" in people
             assert "People still missing a walk on a product surface" not in facts
             prior = facts.get("Expansion ideas and dispositions", [])
             if prior:
                 edit = next(row for row in prior if row["status"] == "editing")
                 assert edit["id"] in facts["Earlier replies"]
-                assert facts["Earlier replies"].count("Use saved handoffs, without copying customer names.") == 1
-                ideas = [{**proposals[0], "story": "Replay a saved handoff without customer names.",
-                          "revises": edit["id"]}]
+                assert facts["Earlier replies"].count("We compare saved handoffs without copying customer names.") == 1
+                assert edit["story"] == proposals[0]["story"]
+                ideas = [{**proposals[0], "title": "Handoff replay", "story": shared_job,
+                          "people": list(people.values()), "revises": edit["id"]}]
             else:
-                ideas = proposals
-            ideas = [{**idea, "people": [people["Shift lead"]]} for idea in ideas]
+                prompt, _ = render(question)
+                assert "Yesterday's shift" in prompt
+                ideas = [{**idea, "people": [people["Shift lead"]]} for idea in proposals]
             answer = dict(reason="Explore stronger handoffs", ideas=ideas, thin=["Try it with a new shift lead."])
         elif kind == "LEAD2-ALIGN":
             body = dict(
@@ -1751,14 +1756,14 @@ def test_fresh_lead_understanding_and_expansion_journey(tmp_path):
                 [reviewer] = missing
                 [lead] = [row["id"] for row in facts["Product understanding"]["walks"]["roles"]
                           if row["label"] == role["label"]]
-                complete = {**mapped, "roles": [{**role, "id": lead}, dict(id=reviewer, label="Evidence reviewer")],
+                complete = {**mapped, "roles": [{**role, "id": lead}, dict(id=reviewer, label="Review agent")],
                             "tiles": [{**tile, "role": lead} for tile in mapped["tiles"]] + [
                                 dict(id="evaluate", role=reviewer, surface="training", moment="normal",
-                                     label="Judge which handoff details the practice run preserved")]}
+                                     label="Replay a saved shift by script and read the remaining item IDs")]}
                 answer = understanding(body, mapped=complete)
             else:
                 answer = understanding(dict(**body,
-                    person=[dict(ref="lead", role=role["label"]), dict(ref="reviewer", role="Evidence reviewer")],
+                    person=[dict(ref="lead", role=role["label"]), dict(ref="reviewer", role="Review agent")],
                     story=[dict(ref="queue", story="Read the queue at shift change", title="Shared queue")],
                     link=[dict(source=ref, targets=["queue"]) for ref in ("brief", "lead")],
                 ), mapped=mapped)
@@ -1767,7 +1772,7 @@ def test_fresh_lead_understanding_and_expansion_journey(tmp_path):
                        for line in facts["Current proposal"].splitlines()
                        if line.startswith("[s")}
             assert {node["story"] for node in stories.values()} == {
-                "Read the queue at shift change", "Replay a saved handoff without customer names.",
+                "Read the queue at shift change", shared_job,
             }
             answer = dict(
                 reason="Deliver the queue and rehearsal",
@@ -1791,7 +1796,8 @@ def test_fresh_lead_understanding_and_expansion_journey(tmp_path):
         ])
         return run.user(None)
 
-    run = Run(product, tmp_path / "workers", "Plan the studio queue.", {}, provider, None)
+    run = Run(product, tmp_path / "workers", "Plan the studio queue for shift leads and a review agent.",
+              {}, provider, None)
     try:
         assert run.step() == "A"
         draft = status(run.store)
@@ -1799,7 +1805,7 @@ def test_fresh_lead_understanding_and_expansion_journey(tmp_path):
         story_id = draft["stories"][ref][0]["id"]
         assert draft["idea"]["line"] == ambition and not draft["idea"]["agreed"]
         assert not draft["trace"][ref]
-        assert draft["understanding"]["missingWalks"] == ["Evidence reviewer"]
+        assert draft["understanding"]["missingWalks"] == ["Review agent"]
         operation, practice, _ = draft["understanding"]["surfaces"]
         assert operation["roles"][0]["steps"] == [
             "Open the queue at the start of a shift", "Confirm what the next lead needs to finish"]
@@ -1815,7 +1821,7 @@ def test_fresh_lead_understanding_and_expansion_journey(tmp_path):
         refreshed = status(run.store)["understanding"]
         assert not refreshed["missingWalks"]
         assert refreshed["surfaces"][1]["roles"][1]["steps"] == [
-            "Judge which handoff details the practice run preserved"]
+            "Replay a saved shift by script and read the remaining item IDs"]
         # An answered gap on Confirm is a receipt, not a correction: the round still reaches Expand.
         confirmation = reply(run, ("round", "confirm"), ("gap:saved", "last"))
         confirmation["replyId"] = "confirm-understanding"
@@ -1833,7 +1839,7 @@ def test_fresh_lead_understanding_and_expansion_journey(tmp_path):
         run.user = lambda _: confirmation
         with pytest.raises(Waiting):
             run.step()
-        reply(run, (rehearsal, "other", "Use saved handoffs, without copying customer names."),
+        reply(run, (rehearsal, "other", "We compare saved handoffs without copying customer names."),
               (witness, "reject"), ("round", "review"))
         assert run.step() == "ALIGN"
         assert run.step() == "A"
@@ -1850,6 +1856,10 @@ def test_fresh_lead_understanding_and_expansion_journey(tmp_path):
         assert run.step() == run.step() == "B"
         planned = status(run.store)
         ref = planned["frames"][-1]["revision"]
+        graph = SpecStore(run.store).snapshot().graph
+        assert {graph.nodes[src]["role"] for src, dst in graph.links
+                if dst == ready["ideas"][0]["storyId"] and graph.nodes[src]["kind"] == "person"} == {
+                    "Shift lead", "Review agent"}
         assert planned["idea"]["agreed"]
         assert {row["id"] for row in planned["stories"][ref]} == {story_id, ready["ideas"][0]["storyId"]}
         assert {row["group"] for row in planned["trace"][ref]} == {story_id, ready["ideas"][0]["storyId"]}
