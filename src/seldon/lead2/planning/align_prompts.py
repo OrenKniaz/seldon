@@ -40,6 +40,8 @@ uses — team activities and separate later projects outside this plan. For each
 or say it needs no software. Put use answers here and any needed capability in in_scope. The team chooses
 inputs, procedure and conclusions. Stories, ideas, questions and gaps concern only the build. Ask only about
 material choices and explain recommendations. Give agents scriptable paths with machine-readable results.
+When agents use the product, propose task-specific usage guides or skills in scope and have an
+independent agent test them by completing the tasks from those instructions alone.
 Check shared paths agree on identical inputs. Give synthesis and both lists initially. Replace each changed
 one in full. [] keeps it. Preserve earlier items, exceptional outcome, ordered priorities, all quality conditions
 and open decisions unless clearly redirected. Explain changes and consequences. Act once per reply across reopens.

@@ -47,7 +47,8 @@ WAVES = """Name build stages at meaningful handoffs and changes in real access (
 Separate work that can run locally or with fixtures from checks that require outside access or input.
 Keep local work independent of those checks, including through intermediate stages. Put the access ID
 only on the stage that needs it. Name the exact acceptance check that must wait and what can proceed.
-Give unnumbered titles. Give each outcome, story refs, access IDs and a useful demo or "".
+Leave wave numbers out of titles and demos. Seldon numbers the agreed build order.
+Give each outcome, story refs, access IDs and a useful demo or "".
 Set recommend_demo from the owner's priorities and milestones, including any request to see each stage working.
 In after, give prerequisite story refs or access IDs from earlier stages. An access setup stage can deliver
 no stories directly. Use [] for no stories, prerequisites or access.
@@ -204,7 +205,7 @@ def render(question):
                                                  "Verification on hold")})
             return "\n\n".join(filter(None, (prompt, facts))), (
                 "Work here. Keep checks headless except for the product's own desktop window. "
-                "Keep generated files out of Git. Do not commit.")
+                "Leave commits to Seldon.")
         if question["kind"] == "LEAD2-W3":
             return prompt + "\n\n" + facts, prompt
         return prompt + "\n\n" + facts, "Read the supplied facts and return one typed decision."

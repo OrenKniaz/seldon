@@ -355,7 +355,7 @@ body[data-view=walk] .panels{display:flex;flex-direction:column}
     <div class="dream-scroll"></div><p class="dream-shelf"></p></details>
   <nav id="growth" aria-label="Map growth" hidden></nav>
   <section class="panel" id="reading" hidden></section>
-  <details class="panel" id="wavePlan" hidden><summary>Build waves</summary><ol></ol></details>
+  <details class="panel" id="wavePlan" hidden><summary>Build waves</summary><ul></ul></details>
   <details class="panel" id="priorities" hidden><summary>Story priorities</summary>
     <div class="priority-table"><table aria-label="Story priorities">
       <thead><tr><th scope="col">Story</th><th scope="col">Priority</th><th scope="col">Planner reason</th></tr></thead>
@@ -1238,7 +1238,7 @@ function render() {
   showReading(i);
   const waves = $("#wavePlan"), priorities = $("#priorities");
   waves.hidden = !m.work.length;
-  waves.querySelector("ol").innerHTML = m.work.map(item =>
+  waves.querySelector("ul").innerHTML = m.work.map(item =>
     `<li><strong>${esc(item.label)}</strong>${frame.demos?.includes(item.id)
       ? `<div>Demo · ${esc(item.demo)}</div>` : ""}</li>`).join("");
   priorities.hidden = !m.work.length || !m.stories.size;

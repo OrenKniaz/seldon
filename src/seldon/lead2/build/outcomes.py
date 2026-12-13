@@ -6,9 +6,13 @@ from .items import catalog
 
 REPORT = array(obj(id=STRING, status=choice("met", "not_yet", "blocked"), evidence=STRING,
                    advanced={"type": "boolean"}, progress=STRING, owner_need=STRING,
-                   environment_check=STRING))
+                   environment_check=STRING, conflicting_rule=STRING))
 
 GUIDE = """Remaining outcomes define done, including approved changes. Report each listed ID in outcomes.
+Owner-approved scope overrides generic house rules. Keep generated files out of Git unless explicitly
+approved for tracking. Stage any such ignored files by exact path for Seldon to commit. Never include
+secrets or exceed granted access. If a real conflict remains, finish independent work and report
+the rule and what it requires in conflicting_rule on the affected outcome. Otherwise leave it empty.
 Use met with evidence (tests or commands you ran and what happened), not_yet for unfinished
 work, blocked only for a specific input only the owner can provide. Put that request in
 owner_need with action, limits and duration. Leave unused fields empty. Set advanced
@@ -54,7 +58,8 @@ def collect(facts, answer, inputs):
     for key in sorted(requested.keys() | (reports.keys() & previous.keys())):
         row = reports.get(key, {})
         status = row.get("status", "not_yet")
-        if (status == "met" and not row["evidence"]) or (status == "blocked" and not row["owner_need"]):
+        rule = row.get("conflicting_rule")
+        if rule or (status == "met" and not row["evidence"]) or (status == "blocked" and not row["owner_need"]):
             status = "not_yet"
         old = previous.get(key, {})
         item = dict(label=requested.get(key, old.get("label")), status=status)
@@ -62,6 +67,8 @@ def collect(facts, answer, inputs):
             item.update(need=row["owner_need"], probe=row["environment_check"])
         if status == "not_yet":
             item["stalls"] = 0 if row.get("advanced") else old.get("stalls", 0) + 1
+            if rule:
+                item["conflicting_rule"] = rule
         if progress := row.get("progress") or old.get("progress"):
             item["progress"] = progress
         if row.get("evidence"):

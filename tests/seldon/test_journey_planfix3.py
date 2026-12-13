@@ -148,5 +148,5 @@ def test_fresh_lead_small_owner_can_split_and_see_unmatched_proof(tmp_path):
         run.run()
         offer = _align3_offer(run)
         assert offer["gate"] == "B" and not run.store.cursor().B
-        assert "1. Save" in offer["ask"]["proposal"] and "2. Share" in offer["ask"]["proposal"]
+        assert "- Wave 1 · Save\n- Wave 2 · Share" in offer["ask"]["proposal"]
         assert _align3_reply(run, ("round", "approve")) == "L2-READY"

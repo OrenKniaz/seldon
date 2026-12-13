@@ -330,12 +330,12 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
         run.step()
         approved, build = read_status()["frames"][-2:]
         assert approved["activity"] == "Plan approved at B" and approved["stage"] == 5
-        assert build["activity"] == "Ready to build" and build["chunk"] == "Safe handoff"
+        assert build["activity"] == "Ready to build" and build["chunk"] == "Wave 1 · Safe handoff"
         assert any(label.endswith(" · Building") and active == "page"
                    for _, label, active in sidebar_links(page))
         now, earlier = read_home().split('id="earlier"', 1)
         assert "Keep one shared door count" in now and "Keep one shared door count" not in earlier
-        assert 'class="chip build">Building<' in now and "Build · Safe handoff" in now
+        assert 'class="chip build">Building<' in now and "Build · Wave 1 · Safe handoff" in now
         assert 'class="seg done" title="You approve"' in now and 'class="seg cur" title="Build"' in now
 
     # Checking links alone misses a disabled Missing card still occupying the sidebar.

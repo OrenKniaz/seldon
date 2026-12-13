@@ -12,6 +12,7 @@ from seldon.shared.questions import AnswerRejected
 from seldon.shared.schema import obj
 from seldon.shared.states import LEAD2_READY, TERMINAL, advance
 from seldon.lead2.common import chat, inbox
+from seldon.lead2.common.delivery_plan import delivery_name
 from seldon.lead2.common import repeated_work as loop
 from . import align_expansion, align_prompts, alignment, brownfield, correction, planning_review, prompts, release_change, revisions
 from seldon.lead2.store.graph import review_issues
@@ -117,6 +118,7 @@ def _plan(store, spec, provider, cursor):
         facts["Proposed build order"] = [
             {
                 **row,
+                "outcome": delivery_name(row),
                 "stories": [handles[ref] for ref in row.get("stories", ()) if ref in handles],
                 "after": [handles.get(ref, ref) for ref in row.get("after", ())],
             }
@@ -159,9 +161,10 @@ def _plan(store, spec, provider, cursor):
                                 nodes=snapshot.graph.nodes, references=refs,
                                 align_phase=phase,
                                 **{k: v for k, v in facts.items() if v})
-    if existing is not None:
+    if existing or cursor.leadReturn:
         question["facts"]["Owner's words"] = initial["words"]
         brownfield.attach_sources(store, existing, question)
+    if existing:
         question["prompt"] += "\n" + (align_prompts.BROWNFIELD if kind == "LEAD2-ALIGN" else (
             "The verbatim existing project documents are the macro input. Treat the planner's reading "
             "as context. Apply the owner's explicit corrections and choices. Propose additions and changes "
@@ -237,6 +240,9 @@ def _plan(store, spec, provider, cursor):
         if field in {"screens", "drawings"}:
             return repair_screens(question, reason, draft, field)
         request, apply = correction.question(store, cycle, question, reason, draft, outstanding["issues"])
+        if "Project inspection" in question["facts"]:
+            request["facts"]["Project inspection"] = question["facts"]["Project inspection"]
+            request["prompt"] += "\n" + brownfield.INSPECT
         if not rejected:
             request["facts"]["Current proposal"] = proposal
         if field == "topics":

@@ -262,6 +262,7 @@ def lean_journey(tmp_path, monkeypatch, case):
                         reports.clear()
                     if turn == 5:
                         mark(question, export, workspace)
+                        answer["deviations"] = ["The display still uses a local counter."]
                     return json.dumps(dict(answer, outcome="blocked")), "builder"
                 if turn > 1 and not kit:
                     repair = [finding for batch in facts["Repair records"].values()
@@ -302,6 +303,7 @@ def lean_journey(tmp_path, monkeypatch, case):
             owner_questions.append(item)
             assert len(builds) == 5
             assert primary_blocker[0] in item["ask"]["proposal"]
+            assert "The display still uses a local counter." in item["ask"]["notices"]
             assert [row["id"] for row in item["ask"]["groups"][0]["options"]] == ["keep", "qa", "other"]
             return dict(request=item["request"], replyId="qa-now", selections=[
                 dict(groupId="round", optionId="qa")])

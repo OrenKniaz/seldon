@@ -223,6 +223,9 @@ def cited_revision(tmp_path, monkeypatch):
             answer = dict(reason="Review counts", findings="Ready")
         elif kind == "WORK":
             builds.append(facts["Approved spec"])
+            work = Path(q["execution"]["cwd"])
+            (work / "docs/open.md").write_text("Launch board --today")
+            (work / "PLAN.md").write_text("See docs/open.md")
             answer = dict(outcome="done", outcomes=met(facts, "Opened board"))
         elif "Proposed build order" not in facts:
             answer = dict(reason="Board then report", owner_staged=True,
@@ -248,6 +251,17 @@ def cited_revision(tmp_path, monkeypatch):
             code = (folder / "src/tally.js").read_text()
             assert code == "export const tally = 17;" and code not in prompt
             assert note in prompt and terms in prompt
+            if builds:
+                candidate = gitwork.git(project, "rev-parse", "seldon/wave-1")
+                index = root / f"tracked-{candidate}.json"
+                assert index.name in prompt and "docs/open.md" in json.loads(index.read_text())
+                guide = root / "docs/open.md"
+                assert not guide.stat().st_mode & stat.S_IWUSR
+                assert "See docs/open.md" in prompt
+                story, = facts["Proposed build order"][0]["stories"]
+                return json.dumps(dict(reason="Use the delivered command", story_edits=[
+                    dict(ref=story, acceptance=["guide"])], promise=[dict(
+                        ref="guide", action="Follow docs/open.md", result=guide.read_text(), not_met_if="Fails")]))
             term = prompt.split('Keep the "')[1].split('"')[0]
             key, = facts["Owner notes"]
             tally = facts["Proposed build order"][0]["stories"][1]
@@ -284,4 +298,116 @@ def cited_revision(tmp_path, monkeypatch):
         assert tally in second["stories"] and tally not in first["stories"]
         run.step()
         assert tally not in builds[0]["outcomes"]
+    add("Check the opening guide shipped with the board.")
+    with closing(Run.reopen(project, provider, None)) as run:
+        run.step()
+        assert "Launch board --today" in _align3_offer(run)["ask"]["proposal"]
     assert gitwork.git(project, "rev-parse", "HEAD") == base and not (project / "src/tally.js").exists()
+    assert not (project / "docs/open.md").exists()
+
+
+def approved_output(tmp_path, monkeypatch, choice):
+    from contextlib import closing
+
+    from seldon.lead2.store import SpecStore
+    from seldon.shared import owner_card_views as cards
+    from test_journey import _align3_enter_expand, _align3_offer, _align3_reply
+
+    monkeypatch.setenv("SELDON_HOME", str(tmp_path / "settings"))
+    project = tmp_path / "board"
+    base = fixture(project)
+    approved = "Track the compiled board in public/board.js"
+    rule = "Packaging policy requires source-only releases"
+    work, alignment = [], []
+
+    class Builder:
+        def invoke(self, q, started):
+            return json.dumps(answer(q)), "board-session" if q["kind"] == "WORK" else None
+
+    provider = Builder()
+
+    def answer(q):
+        kind, facts = q["kind"], q["facts"]
+        if kind == "LEAD2-EXISTING-PROJECT":
+            return dict(macro_paths=["PLAN.md"], working=[], in_progress=[], decisions=[])
+        if kind == "LEAD2-ALIGN":
+            alignment.append(render_question(q)[0])
+            return expansion() if expanding(q) else understanding(dict(
+                reason="Agents use the board", product_name="Board", size="small", size_reason="One view"))
+        if kind == "REVIEW":
+            return dict(reason="Review board", findings="Ready")
+        if kind == "LEAD2-SPEC":
+            if "Owner notes" not in facts:
+                return dict(reason="Board", story=[dict(ref="open", story="Open board", core_job=True,
+                            core_job_why="Read count")], build_order=[dict(outcome="Board", stories=["open"])])
+            if work:
+                assert rule in str(facts["Owner notes"])
+                ref, = [line.split("]")[0][1:] for line in facts["Current proposal"].splitlines()
+                        if line.startswith("[v")]
+                return dict(reason="Change packaging", story_edits=[dict(ref=ref, result="Build from source")])
+            story, = facts["Proposed build order"][0]["stories"]
+            return dict(reason="Ship compiled output", promise=[dict(ref="asset", action="Open board",
+                        result=approved, not_met_if="File absent")],
+                        story_edits=[dict(ref=story, acceptance=["asset"])])
+        assert kind == "WORK"
+        work.append(render_question(q))
+        reports = met(facts, "Read count")
+        if len(work) == 1:
+            row, = [r for r in reports if facts["Remaining outcomes"][r["id"]] == approved]
+            row.update(status="blocked", conflicting_rule=rule, owner_need="Check packaging")
+            if choice == "rule":
+                note = dict(run=str(project), words="Describe the board colours too.", now=True)
+                assert asyncio.run(frontdoor.server().call_tool("note", note)).structured_content["saved"]
+            return dict(outcomes=reports, deviations=["Asset omitted"])
+        assert list(facts["Remaining outcomes"].values()) == [approved]
+        assert approved in facts["Owner's direction"] and rule in facts["Owner's direction"]
+        assert q["execution"]["session"] == "board-session"
+        assert "approved scope overrides" in work[-1][0] and approved in work[-1][0]
+        folder = Path(q["execution"]["cwd"])
+        (folder / ".gitignore").write_text("public/\n")
+        file = folder / "public/board.js"
+        file.parent.mkdir()
+        file.write_text("show(15)")
+        gitwork.git(folder, "add", "-f", "public/board.js")
+        return dict(outcomes=reports, outcome="done")
+
+    approve = ("round", "approve")
+    with closing(Run(project, tmp_path / "work", "An agent reads the board.", {}, provider, None,
+                     existing_candidate=base)) as run:
+        run.step()
+        _align3_enter_expand(run)
+        _align3_reply(run, ("round", "review"))
+        assert _align3_reply(run, approve) == "L2-SPEC"
+        assert run.step() == "L2-REVIEW" and run.step() == run.step() == "B"
+        assert _align3_reply(run, approve) == "L2-READY"
+        saved = asyncio.run(frontdoor.server().call_tool("note", dict(run=str(project), words=approved, now=True)))
+        assert saved.structured_content["saved"]
+        run.step()
+        assert approved in _align3_offer(run)["ask"]["proposal"]
+        _align3_reply(run, approve)
+        run.step()
+    with closing(Run.reopen(project, provider, None)) as run:
+        ref = run.store.cursor().decision
+        assert ref and len(work) == 1
+        group, = frontdoor.state(project)["waitingFor"]["ask"]["groups"]
+        assert [opt["id"] for opt in group["options"]] == ["scope", "rule", "other"]
+        card = cards.offer(run.store, "board", ref, _align3_offer(run))
+        text = cards.describe(cards.compact(card))
+        assert card["gate"] == "Build progress" and approved in text and rule in text
+        assert "Other" in text and "Go to QA" not in text
+        assert "independent agent" in alignment[0] and "usage guide" in alignment[0]
+        prompt, instructions = work[0]
+        assert "approved scope overrides" in prompt and "conflicting_rule" in prompt
+        assert "Keep generated files out of Git." not in instructions
+        before = SpecStore(run.store).snapshot()
+        _align3_reply(run, ("round", choice))
+    with closing(Run.reopen(project, provider, None)) as run:
+        run.step()
+        if choice == "rule":
+            offer = _align3_offer(run)
+            assert offer["gate"] == "scope" and "Build from source" in offer["ask"]["proposal"]
+            assert SpecStore(run.store).snapshot() == before and len(work) == 1
+        else:
+            candidate = run.store.cursor().candidate
+            assert gitwork.git(project, "show", f"{candidate}:public/board.js") == "show(15)"
+            assert gitwork.git(project, "rev-parse", "HEAD") == base

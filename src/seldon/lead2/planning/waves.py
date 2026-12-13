@@ -42,6 +42,8 @@ def delivery_plan(store, provider, plan, graph):
         access = list(dict.fromkeys(key for value in row.get("access", ())
                                     if (key := value.strip().lstrip("$")) in fields))
         waves.append({**row, "outcome": delivery_name(row), "stories": members, "access": access})
+        if row.get("demo"):
+            waves[-1]["demo"] = delivery_name(row, "demo")
     if not waves:
         waves = [dict(outcome="Complete product", stories=list(stories), access=[])]
     owners = defaultdict(list)
@@ -80,7 +82,17 @@ def delivery_plan(store, provider, plan, graph):
         row["access"].extend(key for key in after if key in fields and key not in row["access"])
         parents[i] = [sources[key] for key in after if key in sources and sources[key] != i]
     try:
-        order = list(TopologicalSorter(parents).static_order())
+        # Keep the planner's order among ready waves. Batch sorting lets later independent
+        # work jump ahead of a wave as soon as its prerequisite is delivered.
+        sorter = TopologicalSorter(parents)
+        sorter.prepare()
+        order, ready = [], set()
+        while sorter.is_active():
+            ready.update(sorter.get_ready())
+            key = min(ready)
+            ready.remove(key)
+            order.append(key)
+            sorter.done(key)
     except CycleError:
         issues.append("Circular prerequisites. Review the planner’s order before approval.")
         order = range(len(waves))

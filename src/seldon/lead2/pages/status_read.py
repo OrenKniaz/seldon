@@ -2,7 +2,7 @@
 
 from seldon.lead2.planning.prompts import idea_sentences
 from seldon.lead2.planning import align_turn, alignment, dream_map
-from seldon.lead2.common.delivery_plan import delivery_name
+from seldon.lead2.common.delivery_plan import delivery_name, wave_label
 from seldon.lead2.common.chat import background_requests
 from seldon.shared.owner_card_text import clean, titled
 from seldon.shared.owner_card_views import STAGES, owner_line, passage
@@ -113,7 +113,7 @@ def status(store):
         "proof": proof,
         "understanding": understanding,
         "views": _views(store, frames),
-        "planWork": {ref: [{"id": f"delivery-{i}", "label": delivery_name(row),
+        "planWork": {ref: [{"id": f"delivery-{i}", "label": wave_label(i, row),
                            "demo": row.get("demo") or delivery_name(row), "stories": row["stories"]}
                            for i, row in enumerate(store.read(ref)["build_order"], 1)] for ref in plan_refs},
         "stories": {ref: [{**story, "agreed": story["id"] in agreed}

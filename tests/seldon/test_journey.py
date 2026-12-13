@@ -59,6 +59,15 @@ def test_fresh_lead_cited_revision_reaches_the_requested_wave(tmp_path, monkeypa
 
 
 @pytest.mark.fast
+@pytest.mark.parametrize("choice", ["scope", "rule"])
+def test_fresh_lead_approved_output_conflict(tmp_path, monkeypatch, choice):
+    """Ordinary stalls miss a reported rule conflict and can silently omit an approved file."""
+    from shared.brownfield_journey import approved_output
+
+    approved_output(tmp_path, monkeypatch, choice)
+
+
+@pytest.mark.fast
 @pytest.mark.parametrize("case", ["one-read", "repeat", "environment-across-ids", "environment-ready",
                                   "environment-partial"])
 def test_fresh_lead_w3_reaches_c_with_candidate_evidence(tmp_path, monkeypatch, case):
@@ -1324,7 +1333,7 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer):
             assert run.step() == "B"
         assert run.step() == "B"
         offered = frontdoor.state(product)["waitingFor"]["ask"]["proposal"]
-        assert f"1. {delivery}" in offered and "1. 1." not in offered
+        assert f"Wave 1 · {delivery}" in offered and "Wave 1 · 1." not in offered
         assert "### Demonstrations\nNone selected." in offered
         assert "Desk tablet — Needed for this check · Volunteer lead" in offered
         assert "field-venue-printer: Check the label printer at the venue. — Field check after delivery" in offered
@@ -1434,7 +1443,7 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer):
             waiting = reply("spec lock", ("round", "approve", {}), ("priorities", "change", {"text": override}))
         assert expected_result in waiting["ask"]["proposal"]
         assert waiting["ask"]["retained"][0]["label"] == "Show me this working"
-        assert "### Demonstrations\n- Delivery 1" in waiting["ask"]["proposal"]
+        assert "### Demonstrations\n- Wave 1" in waiting["ask"]["proposal"]
         assert run.step() == "L2-READY"
         if card_case:
             recorded = call("answer", **args)
@@ -1467,7 +1476,7 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer):
         pane = read_pane(run.store)
         latest = pane["frames"][-1]
         assert pane["frames"][-2]["activity"] == "Plan approved at B"
-        assert latest["activity"] == "Ready to build" and latest["chunk"] == delivery
+        assert latest["activity"] == "Ready to build" and latest["chunk"] == f"Wave 1 · {delivery}"
         # The revised export still appears in the approved trace after the conditional B loop.
         assert any(expected_result in row["feature"]["text"] for row in pane["trace"][latest["revision"]])
         assert gitwork.git(product, "rev-parse", "HEAD") == initial_commit
@@ -1580,8 +1589,8 @@ def test_fresh_lead_b23_wave_and_priority_journey(tmp_path):
         assert {row["priority"] for row in picks} == {"must", "should", "nice"}
         assert all(row["reason"] for row in picks)
         proposal = shown["proposal"]
-        assert [line for line in proposal.splitlines() if re.match(r"^[123]\. ", line)] == [
-            f"{i}. {title}" for i, title in enumerate(titles, 1)]
+        assert [line for line in proposal.splitlines() if line.startswith("- Wave ")] == [
+            f"- Wave {i} · {title}" for i, title in enumerate(titles, 1)]
         controls = [g for g in shown["groups"] if g["id"].startswith("delivery-")]
         assert [g["recommended"] for g in controls] == ["show", "skip", "show"]
         assert [next(o["means"] for o in g["options"] if o["id"] == "show") for g in controls] == demos
@@ -1621,7 +1630,8 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
   await page.setViewportSize({width: 375, height: 812});
   await page.getByText('Build waves', {exact:true}).click();
   await page.getByText('Demo · Review the submitted draft.', {exact:true}).waitFor();
-  assert.equal(await page.locator('#wavePlan li').count(), 3);
+  assert.deepEqual(await page.locator('#wavePlan li strong').allTextContents(),
+    ['Wave 1 · Draft handoff', 'Wave 2 · Shared review', 'Wave 3 · Confirmed delivery']);
   await page.getByText('Story priorities (42)', {exact:true}).click();
   const table = page.getByRole('table', {name:'Story priorities'});
   assert.equal(await table.getByRole('row').count(), 43);
@@ -3611,7 +3621,7 @@ def test_fresh_lead_first_demo_and_cumulative_repair(tmp_path, monkeypatch, stat
         assert page["proof"]["candidate"] == card["subject"]["candidate"] == walks[0]
         for text in (card["proposal"], offer["ask"]["proposal"]):
             assert recipe in text and "Sharing" in text and "passed" in text
-        assert state["build"]["features"]["Sharing"] == "planned"
+        assert state["build"]["features"]["Wave 2 · Sharing"] == "planned"
         assert not state["pendingRequests"]
         first, = page["proof"]["checks"].values()
         assert b"hello" in walk_page.check(run.store, first["receipt"] + "/")[1]
@@ -3791,11 +3801,13 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
                      + [dict(source=stage, targets=[f"p{i}"]) for i, stage in enumerate([*stages, "Print", "Archive"])]
                      + [dict(source=f"p{i}", targets=[f"c{i}"]) for i in range(len(results))],
                 access=[] if blocked else [dict(id="printer", need="Enable the printer", supplier="Owner", deferred=False)],
-                build_order=[dict(outcome=name, stories=[name], demo=name,
+                build_order=[dict(outcome=f"Wave {n} — {name}", stories=[name], demo=f"Wave {n}: {name}",
+                                  after=["Print"] if name == "Preview" else [],
                                   access=["printer"] if not blocked and name == "Print" else [])
-                             for name in stages]))
+                             for n, name in enumerate(stages, 1)]))
         if kind == "LEAD2-SPEC":
             assert note in facts["Owner notes"].values()
+            assert "Short date" in (Path(q["execution"]["inspectProject"]) / "labels.txt").read_text()
             ids = {json.loads(line.split("] ", 1)[1])["result"]: line[1:].split("]")[0]
                    for line in facts["Current proposal"].splitlines() if line.startswith("[v")}
             order = facts["Proposed build order"]
@@ -3812,6 +3824,13 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
                              dict(ref=archive, acceptance=["index"])]))
         if kind == "WORK":
             values = {n["result"] for n in facts["Approved spec"]["outcomes"].values() if n["kind"] == "promise"}
+            if not blocked:
+                label = "Wave 2 · Preview"
+                mission = facts["Mission"]
+                if mission["through"] == 2:
+                    assert mission["build"][0]["outcome"] == label and mission["demo"] == "Preview"
+                elif mission["through"] == 1:
+                    assert label in mission["future"]
             folder = Path(q["execution"]["cwd"])
             remaining = facts["Remaining outcomes"]
             if not blocked and len(builds) < 3:
@@ -3865,6 +3884,13 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
         return json.dumps(walker.save())
 
     def owner(item):
+        if item["gate"] == "B" and not blocked:
+            from seldon.lead2.pages.status_read import status
+
+            # A batch sort used to pull the independent third wave ahead of the requested second.
+            label = "Wave 2 · Preview"
+            assert label in item["ask"]["overview"] and label in item["ask"]["proposal"]
+            assert status(run.store)["planWork"][item["subject"]["plan"]][1]["label"] == label
         if item["gate"] in ("A", "Stack", "B"):
             return dict(request=item["request"], replyId=item["request"], selections=[
                 dict(groupId=g["id"], optionId="show" if g["id"].startswith("delivery-") else g["default"])

@@ -13,10 +13,14 @@ ACCEPTANCE = ("The builder delivers each result, its checks and a fresh-copy gui
               "Only a named investigation can end with a negative finding.")
 
 
-def delivery_name(delivery):
-    outcome = " ".join(delivery["outcome"].split())
+def delivery_name(delivery, field="outcome"):
+    outcome = " ".join(delivery[field].split())
     outcome = re.sub(r"^\d+[.)]\s+", "", outcome)
     return re.sub(r"^wave\s+#?\d+\b[\s.:,·)–—-]*", "", outcome, flags=re.I) or "Delivery"
+
+
+def wave_label(number, delivery):
+    return f"Wave {number} · {delivery_name(delivery)}"
 
 
 def demonstrations(plan, groups, picked):
@@ -44,7 +48,7 @@ def placements(graph, plan, start=1):
 
 def _deliveries(store, approval, plan_ref=None):
     plan = store.read(plan_ref or approval["subject"]["plan"])
-    order = {f"delivery-{i}": delivery_name(item) for i, item in enumerate(plan["build_order"], 1)}
+    order = {f"delivery-{i}": wave_label(i, item) for i, item in enumerate(plan["build_order"], 1)}
     return plan, order, [ref for ref in order if ref in approval["demonstrations"]]
 
 
@@ -61,7 +65,7 @@ def mission(store, revision):
     destination = next((ref for ref in list(order)[start:] if ref in selected), next(reversed(order)))
     end = list(order).index(destination) + 1
     waves = plan["build_order"]
-    demo = waves[end - 1].get("demo") or order[destination]
+    demo = waves[end - 1].get("demo") or delivery_name(waves[end - 1])
     return dict(acceptance=ACCEPTANCE, investigations=plan.get("investigations", {}),
                 choices=plan.get("choices", []), approval=cursor.B, revision=revision,
                 plan=cursor.leadPlan,
@@ -69,7 +73,17 @@ def mission(store, revision):
                 through=end, final=end == len(order), build=waves[start:end],
                 preserve=[ref for row in waves[:start] for ref in row["stories"]],
                 demo=demo if destination in selected else "",
-                future=list(order.values())[end:])
+                future=[delivery_name(row) for row in waves[end:]])
+
+
+def mission_brief(job, plan):
+    """Number the displayed waves without changing the saved assignment used for recovery."""
+    end = job["through"]
+    start = end - len(job["build"])
+    waves = plan["build_order"]
+    return dict(job, build=[dict(row, outcome=wave_label(i, row))
+                            for i, row in enumerate(job["build"], start + 1)],
+                future=[wave_label(i, row) for i, row in enumerate(waves[end:], end + 1)])
 
 
 def scope(snapshot, plan, job):

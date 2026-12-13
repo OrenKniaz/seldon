@@ -18,7 +18,8 @@ READING = "Planner's reading of the existing project"
 SECTIONS = {"working": "Existing behavior and evidence", "in_progress": "Work in progress",
             "decisions": "Open decisions"}
 INSPECT = (
-    "Inspect the owner's cited revisions as well as the pinned base before reporting anything missing. "
+    "Before reporting anything missing, search the tracked paths index of the current project and "
+    "inspect the owner's cited revisions. Read matching files, including those outside the macro input. "
     "Cite the commit and path. If a view is unavailable, say what you could not inspect. "
     "Prior source directions are context, subject to later corrections. Keep the specified regression "
     "baseline separate from existing checks."
@@ -85,6 +86,7 @@ def _project(store, base, root):
     if not root.exists():
         _export(store.project, root, manifest, index)
     view = {
+        "Commit": base,
         "Read-only project directory": str(root),
         "Tracked paths and byte sizes, including large and binary files": index,
         "Top level": sorted({path.partition("/")[0] for path in manifest}),
@@ -195,26 +197,29 @@ def alignment(record):
 
 
 def attach_sources(store, record, question):
-    """Keep the macro input alongside the complete pinned project on every planning turn."""
-    if question["kind"] == "REVIEW" and not question["facts"]["Owner's words"].strip():
+    """Inspect the same recorded Git tip as WORK, even when the owner's checkout never moved."""
+    if record and question["kind"] == "REVIEW" and not question["facts"]["Owner's words"].strip():
         question["facts"]["Source of brief"] = (
             "The brief identifies the project only. Cite the specific document or link the owner's reply.")
     cursor = store.cursor()
-    root, manifest, view = _inspection(store, record["base"])
-    question["execution"]["inspectProject"] = str(root)
+    commit = cursor.candidate if cursor.leadReturn else record["base"]
+    root, manifest, view = _inspection(store, commit)
+    question["execution"].update(inspectProject=str(root), candidate=commit)
     question["facts"]["Project inspection"] = view
     question["prompt"] += (
-        "\nRead relevant source and tests in the pinned project directory, including files outside the "
-        "macro input. Cite repository-relative paths. Stay within this view and do not run project code. "
+        "\nRead relevant source and tests in the pinned project directory. Cite repository-relative "
+        "paths. Stay within this view and do not run project code. "
         + INSPECT)
     if prior := view.pop("Prior source directions", None):
         question["facts"]["Prior source directions"] = "\n".join(prior)
+    if not record:
+        return
     documents = {}
-    for path, oid in record["sources"].items():
-        if manifest.get(path) != oid:
+    for path in record["sources"]:
+        if path not in manifest:
             continue
         file = root / path
-        row = {"blob": oid}
+        row = {"blob": manifest[path]}
         # Inline a short source when that costs less than carrying its file address.
         if not cursor.vision or file.stat().st_size <= len(str(file).encode("utf-8")):
             try:

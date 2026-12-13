@@ -5,7 +5,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from seldon.lead2.common import chat, inbox, repeated_work as loop, work_marks
-from seldon.lead2.common.delivery_plan import mission, scope
+from seldon.lead2.common.delivery_plan import mission, mission_brief, scope
 from seldon.lead2.common.field_access import access_fields
 from seldon.lead2.common.views import _details, scope_text
 from seldon.lead2.planning.release_change import approved_change, owner_words
@@ -151,7 +151,7 @@ def step(store, spec, provider, user):
     facts = {"Approved spec": {"outcomes": nodes, "links": [
         (left, right) for left, right in graph.links if left in nodes and right in nodes]}}
     facts["Headless helper"] = str(Path(desktop.__file__).with_name("kit") / "browser.cjs")
-    facts["Mission"] = job
+    facts["Mission"] = mission_brief(job, approved)
     due = outcomes.assigned(store, spec, graph, job)
     outcomes.attach(facts, due, progress if pending or grants else {}, grants, held)
     facts["Agreed scope"] = scope_text(plan)
@@ -192,10 +192,10 @@ def step(store, spec, provider, user):
     if existing:
         facts["Existing project documents"] = brownfield.citations(existing)
         prompt += (
-            "\nWork in this existing project. Read and follow its AGENTS.md and applicable project rules. "
+            "\nRead AGENTS.md and follow project rules subject to the approved scope. "
             "Use its charter, plan and work packages, keep existing behavior unless the owner agreed to change it, "
             "and update the project's plan documents with each delivery as its rules require. "
-            "Use the project's tools and tests. Keep secrets and generated files out of Git."
+            "Use the project's tools and tests."
         )
     if repairs:
         prompt += "\nFix the supplied QA findings. Keep the rest of the product working."
@@ -299,7 +299,7 @@ def _returned(store, spec, source, answer, session=None):
     ref = store.record("lead2_return", dict(
         candidate=candidate, branch=branch, workspace=workspace, revision=revision, acknowledged=revision,
         session=returned_session(store, attempt, session or execution.get("session")),
-        mission=job, attempt=attempt, deviations=answer.get("deviations", []),
+        mission=question["facts"]["Mission"], attempt=attempt, deviations=answer.get("deviations", []),
         outcome=state, outcomes=progress, marks=marks,
         launch_recipe=answer["launch_recipe"] or last.get("launch_recipe", ""),
         prepared=prepared,
@@ -313,6 +313,10 @@ def _returned(store, spec, source, answer, session=None):
         code_map=last.get("code_map", []), fixes=last.get("fixes", {})))
     store.cursor(replace(cursor, leadReturn=ref, candidate=candidate, failure=""))
     environment.record_checks(store, question, answer, ref, candidate)
+    # Bind the decision to this return before a queued note can change the assignment.
+    conflicts = {key: row for key, row in progress.items() if row.get("conflicting_rule")}
+    if conflicts:
+        _conflict(store, revision, ref, conflicts)
     if repairs and not pending and not blocked:
         _record_repair(store, source, revision, execution["repairIds"], repair_changed)
 
@@ -322,6 +326,18 @@ def _record_repair(store, source, revision, ids, changed):
     active = {key: reason for key, reason in ids.items() if key not in held}
     loop.record(store, revision, source, active, {}, tried="Returned a candidate for independent QA.",
                 failed=active, changed_work=active.keys() if changed else set())
+
+
+def _conflict(store, revision, source, conflicts):
+    notices = [f"You approved “{row['label']}”. The builder reports “{row['conflicting_rule']}”."
+               for row in conflicts.values()]
+    options = chat.options(
+        ("scope", "Follow the approved scope", "Resume the builder with the approved exception."),
+        ("rule", "Follow the rule and revise scope", "Review a proposed change before it takes effect."))
+    group = chat.group(chat.ROUND, "Which should take precedence?", options)
+    chat.request(store, GATE, revision, [group], proposal="The builder needs your decision.",
+                 summary="Approved scope conflicts with a rule", details={"notices": notices},
+                 source=source, conflicts=list(conflicts), threshold=[])
 
 
 def _ask(store, revision, stalled):
@@ -335,6 +351,7 @@ def _ask(store, revision, stalled):
         f"- {row['label']} ({key}) Â· {row['stalls']} attempts" for key, row in stalled.items())
     with store.transaction():
         request = chat.request(store, GATE, revision, [group], proposal=proposal,
+                               details={"notices": store.read(source).get("deviations", [])},
                                summary="Build progress", source=source, threshold=sorted(stalled))
         if request:
             for key, row in stalled.items():
@@ -345,7 +362,7 @@ def _reply(store, spec, provider, user, ref, item):
     reply, words, choices = chat.read_reply(store, user, ref, item)
     subject = item["subject"]
     option = choices[0]["optionId"]
-    if option == "other":
+    if option == "other" and not subject.get("conflicts"):
         words = chat.reply_text(reply, choices)
         option = loop.owner_direction(store, provider, "LEAD2-BUILD-DIRECTION",
                                       item["ask"]["groups"][0]["options"], words)["option"]
@@ -358,6 +375,11 @@ def _reply(store, spec, provider, user, ref, item):
             return
         source = subject["source"]
         raw = store.record("user_words", {**reply, "words": words, "origin": item["origin"]})
+        if subject.get("conflicts"):
+            words = "\n".join([*item["ask"]["notices"], words])
+            if option != "scope" or chat.reply_text(reply, choices):
+                store.record("owner_note", dict(words=words, now=True))
+                return
         store.record(DIRECTION, dict(
             source=source, revision=subject["lead2_revision"], option=option, words=words,
             threshold=subject["threshold"]))

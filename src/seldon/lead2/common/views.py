@@ -2,7 +2,7 @@
 
 from seldon.shared.store import encode
 from seldon.lead2.store.contracts import NODE_BODIES
-from .delivery_plan import ACCEPTANCE, delivery_name, demonstrations
+from .delivery_plan import ACCEPTANCE, delivery_name, demonstrations, wave_label
 from seldon.lead2.store.evidence import promise_status
 from .field_access import access_fields
 from seldon.lead2.store.graph import Delta, review_issues
@@ -126,7 +126,7 @@ def b_summary(graph, plan, groups, picked):
                 promises.append(f"- **{node['action']}** → {node['result']} · {rule}. "
                                 f"Fail if {node['not_met_if']}")
     selected = set(demonstrations(plan, groups, picked))
-    demos = [f"- Delivery {i} · {item.get('demo') or delivery_name(item)}"
+    demos = [f"- Wave {i} · {item.get('demo') or delivery_name(item)}"
              for i, item in enumerate(order, 1) if f"delivery-{i}" in selected]
     choices = list(plan.get("choices", []))
     defaults, access = [], []
@@ -143,7 +143,7 @@ def b_summary(graph, plan, groups, picked):
     checks = [f"- {_details(n)}" for n in graph.nodes.values() if n["kind"] == "check"]
     stages = []
     for i, row in enumerate(order, 1):
-        stages.append(f"{i}. {delivery_name(row)}")
+        stages.append(f"- {wave_label(i, row)}")
         needs = [graph.nodes[ref]["story"] for ref in row.get("after", ()) if ref in graph.story_keys
                  and ref in graph.nodes]
         if needs:
