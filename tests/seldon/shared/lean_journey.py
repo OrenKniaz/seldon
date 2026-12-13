@@ -30,6 +30,7 @@ def lean_journey(tmp_path, monkeypatch, case):
     recipe = "Run node board.cjs. Seeded demo: staff@example.test."
     counts = {"Current count": ("board", "15"), "Export readiness": ("export", "ready")}
     environment_need = "Read the shared count to check the display."
+    probe = 'Get-Command board-reader; winget list board-reader; Test-Path "$env:ProgramFiles\\Board Reader"'
     environment_case = case in {"environment-across-ids", "environment-ready"}
     ready = case == "environment-ready"
     shared_count = tmp_path / "shared-count.txt"
@@ -185,7 +186,8 @@ def lean_journey(tmp_path, monkeypatch, case):
                     if environment_case:
                         if turn == 1:
                             return json.dumps(dict(outcome="blocked", blocker_id=count_id,
-                                environment_need=environment_need, owner_question="Share the count for a minute.",
+                                environment_need=environment_need, environment_check=probe,
+                                owner_question="Share the count for a minute.",
                                 launch_recipe=recipe)), "builder"
                         assert turn == 2 and execution["session"] == "builder"
                         assert "Finish everything else without it" in prompt and environment_need in prompt
@@ -293,9 +295,12 @@ def lean_journey(tmp_path, monkeypatch, case):
             assert [o["label"] for o in view["card"]["groups"][0]["options"]] == [
                 "Make it available", "Skip for now", "Other"]
             if environment_case:
-                assert "for a minute" in view["card"]["proposal"]
+                assert access["subject"]["environment_check"] == probe and probe in access["ask"]["proposal"]
+                assert "for a minute" in view["card"]["proposal"] and probe in view["card"]["proposal"]
                 assert gitwork.git(product, "show", f"{run.store.cursor().candidate}:export.txt") == "15"
                 assert state["releaseNotes"]["requiredPromises"][required[0]]["status"] == "unexercised"
+            else:
+                assert "node board.cjs" in view["card"]["proposal"]
         if ready:
             shared_count.write_text("15")
         frontdoor.relay_answer(product, access["request"], limits if ready else None, replyId="access",

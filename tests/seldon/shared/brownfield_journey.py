@@ -59,6 +59,9 @@ def journey(tmp_path, monkeypatch):
     assert (side / "state.sqlite3").is_file()
     assert gitwork.git(project, "rev-parse", "HEAD") == base
     assert not gitwork.git(project, "status", "--porcelain")
+    (project / "draft.txt").write_text("Staged by owner")
+    gitwork.git(project, "add", "draft.txt")
+    (project / "draft.txt").write_text("Still editing")
     reading = "The count command is implemented and test_board.cjs asserts 15."
     wanted = {"Keep the count at 15": ("board.cjs", "15"), "Export count as CSV": ("export.cjs", "count\n15")}
     development = ["Run the existing count check before changing the board."]
@@ -114,7 +117,7 @@ def journey(tmp_path, monkeypatch):
         if kind == "WORK":
             assert facts["Development work"] == development
             workspace = Path(execution["cwd"])
-            assert workspace == project and (workspace / "AGENTS.md").read_bytes() == original_rule
+            assert workspace != project and (workspace / "AGENTS.md").read_bytes() == original_rule
             prompt = render_question(question)[0]
             assert "AGENTS.md" in prompt and "update the project's plan documents" in prompt
             assert (workspace / "PLAN.md").read_bytes() == DOCS["PLAN.md"].encode()
@@ -122,7 +125,7 @@ def journey(tmp_path, monkeypatch):
             (workspace / "export.cjs").write_text("console.log('count\\n15');\n", encoding="utf-8")
             with (workspace / "PLAN.md").open("a", encoding="utf-8") as plan:
                 plan.write("\nDelivered CSV export.\n")
-            return dict(outcome="done", note="CSV delivered and project plan updated.")
+            return dict(outcome="done", summary="Export the displayed count as CSV and update the plan")
         if kind == "LEAD2-W3":
             from shared.w3_fixture import Walker
 
@@ -165,9 +168,15 @@ def journey(tmp_path, monkeypatch):
     gap, = state["releaseNotes"]["gaps"]
     assert "missing tests" in gap and "modules" not in gap
     assert survey_count == 1
-    candidate = gitwork.git(project, "rev-parse", "HEAD")
+    assert gitwork.git(project, "rev-parse", "HEAD") == base
+    assert gitwork.git(project, "status", "--porcelain") == "AM draft.txt"
+    assert gitwork.git(project, "show", ":draft.txt") == "Staged by owner"
+    assert (project / "draft.txt").read_text() == "Still editing"
+    candidate = gitwork.git(project, "rev-parse", "seldon/wave-1")
+    assert state["waitingFor"]["subject"]["candidate"] == candidate
     assert gitwork.git(project, "rev-parse", f"{candidate}^") == base
     assert gitwork.git(project, "diff", "--name-only", base, candidate).splitlines() == ["PLAN.md", "export.cjs"]
-    assert gitwork.git(project, "show", "-s", "--format=%B", candidate) == "Seldon candidate"
+    assert gitwork.git(project, "show", "-s", "--format=%s", candidate) == (
+        "Export the displayed count as CSV and update the plan")
     assert (project / "AGENTS.md").read_bytes() == original_rule
     assert not (project / ".seldon").exists()

@@ -78,14 +78,33 @@ def returned_session(store, attempt, fallback):
                  if row["attempt"] == attempt), fallback)
 
 
-def _capture(workspace, *, pin=False):
+def _wave_branch(workspace, wave, last, candidate):
+    # Only advance our previous tip. An owner may have checked it out or built on it.
+    name = f"seldon/wave-{wave}"
+    refs = gitwork.git(workspace, "for-each-ref", "--format=%(refname:strip=2)%00%(objectname)%00%(worktreepath)",
+                       "refs/heads").splitlines()
+    branches = {ref: (oid, path) for ref, oid, path in (line.split("\0") for line in refs)}
+    prior = last.get("branch")
+    if (prior and last["mission"].get("through") == wave
+            and branches.get(prior) == (last["candidate"], "")):
+        gitwork.git(workspace, "branch", "-f", prior, candidate)
+        return prior
+    branch, suffix = name, 1
+    while branch in branches:
+        suffix += 1
+        branch = f"{name}-{suffix}"
+    gitwork.git(workspace, "branch", branch, candidate)
+    return branch
+
+
+def _capture(workspace, job, last, summary):
     head = gitwork.git(workspace, "rev-parse", "HEAD")
     gitwork.git(workspace, "add", "-A")
     tree = gitwork.git(workspace, "write-tree")
     candidate = head
     if tree != gitwork.git(workspace, "rev-parse", f"{head}^{{tree}}"):
-        candidate = gitwork.commit(workspace, tree, head)
+        message = summary or " / ".join(row["outcome"] for row in job["build"])
+        candidate = gitwork.commit(workspace, tree, head, message=message)
         gitwork.git(workspace, "update-ref", "HEAD", candidate, head)
-    if pin:
-        gitwork.git(workspace, "update-ref", f"refs/seldon/product/{candidate}", candidate)
-    return candidate
+    gitwork.git(workspace, "update-ref", f"refs/seldon/product/{candidate}", candidate)
+    return candidate, _wave_branch(workspace, job["through"], last, candidate)

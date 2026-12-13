@@ -31,9 +31,9 @@ def git(root, *args, data=None, env=None, binary=False):
     return result.stdout if binary else result.stdout.decode("utf-8").strip()
 
 
-def commit(root, tree, parent=None):
+def commit(root, tree, parent=None, *, message="Seldon candidate"):
     return git(root, "-c", "user.name=Seldon", "-c", "user.email=seldon@local", "commit-tree", tree,
-               *(["-p", parent] if parent else []), "-m", "Seldon candidate")
+               *(["-p", parent] if parent else []), "-F", "-", data=message.encode("utf-8"))
 
 
 def has_commit(root, revision):

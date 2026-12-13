@@ -328,7 +328,8 @@ class Views:
             store.db.execute("BEGIN")
             cursor = store.cursor()
             current = cursor.decision if cursor.state not in TERMINAL else None
-            current = current or next(iter(chat.background_requests(store)), None)
+            background = chat.background_requests(store)
+            current = current or next(iter(background), None)
             target = request or current
             entry = submission(store, target, reply_id) if target else None
             result = {"state": cursor.state, "currentRequest": current}
@@ -362,7 +363,7 @@ class Views:
             if entry:
                 result["receipt"] = clean(receipt(store, entry), store)
             if target and target == current:
-                item = store.read(target)
+                item = background.get(target) or store.read(target)
                 if fresh and "groups" in item.get("ask", {}) and bound(store, item):
                     card = offer(store, handle, target, item)
                     result["card"] = card if detail else compact(card)

@@ -212,7 +212,10 @@ def release_proposal(store, run, notes):
 
     lines = [f"Build `{notes['candidate']}` · spec revision {notes['revision']}"]
     lines.extend(f"Checker · {call}" for call in walk_calls(store, run["target"]))
-    job = store.read(run["source"]).get("mission")
+    delivery = store.read(run["source"])
+    job = delivery.get("mission")
+    if branch := delivery.get("branch"):
+        lines.append(f"Candidate branch · `{branch}`")
     if job and job["demo"]:
         lines += ["", f'### Demonstration · {job["demo"]}', f'Walk {store.read(notes["ref"])["walk"]} · {run["tier"]}']
         if run["guide_text"]:

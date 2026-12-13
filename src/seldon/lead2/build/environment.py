@@ -8,13 +8,31 @@ from seldon.shared.states import LEAD2_WALK, advance
 
 GATE = "Enable verification"
 RESULT = "lead2_environment_result"
+CONTEXT = "lead2_access_context"
 
 
-def _latest(store, revision):
-    results = {row["request"]: row for _, _, row in store.records(RESULT)}
-    return {item["subject"]["id"]: (ref, item, results.get(ref, {}))
-            for ref, _, item in store.records("decision_request")
-            if item["gate"] == GATE and item["subject"]["lead2_revision"] == revision}
+def _latest(store, revision, *, history=False):
+    results = {}
+    for _, _, row in store.records(RESULT):
+        results.setdefault(row["request"], {}).update(row)
+    updates = {row["request"]: row for _, _, row in store.records(CONTEXT) if row["revision"] == revision}
+    latest = {}
+    for ref, _, item in store.records("decision_request"):
+        if item["gate"] != GATE:
+            continue
+        subject = item["subject"]
+        result = results.get(ref, {})
+        if subject["lead2_revision"] != revision:
+            if ref in updates:
+                # Carry an answer only for a recurring need. Never carry permission or proof.
+                result = {"status": "field", "reply": result.get("reply"), "carried": True}
+            elif not history:
+                continue
+        if probe := updates.get(ref, {}).get("probe"):
+            subject["environment_check"] = probe
+            item["ask"]["proposal"] += f"\nChecked: {probe}"
+        latest[subject["id"]] = ref, item, result
+    return latest
 
 
 def pending(store, revision):
@@ -30,20 +48,31 @@ def supersede(store, revision, keys, source):
             rule_hits.resolve(store, ref, result, {subject["id"]: "superseded"})
 
 
-def ask_access(store, revision, key, need, substitute="", question="", *, temporary=False, walk_options=None):
+def ask_access(store, revision, key, need, substitute="", question="", *, probe="", change="",
+               temporary=False, walk_options=None):
     choices = walk_options or chat.options(
         ("enabled", "Make it available", "Choose when ready. Run only the stated check within your limits."),
         ("field", "Skip for now", "Use the approved stand-in if available. Keep the real check owed."),
     )
     title = "How should the walk continue?" if walk_options else "Can you make this available?"
-    text = "\n".join(filter(None, (need, question, f"Local check: {substitute}" if substitute else "")))
+    text = "\n".join(filter(None, (need, change, question, f"Local check: {substitute}" if substitute else "")))
     with store.transaction():
-        latest = _latest(store, revision).get(key)
-        if latest and latest[2].get("status") != "superseded":
-            return
+        latest = _latest(store, revision, history=True).get(key)
+        if latest:
+            ref, item, result = latest
+            subject = item["subject"]
+            same = subject["lead2_revision"] == revision
+            answered = result.get("status") in {"field", "enabled", "verified"}
+            settled = answered and not change and not walk_options and not subject.get("walkOnly")
+            if settled or (same and not result) or (same and subject.get("walkOnly")):
+                if probe or (not same and not result.get("carried")):
+                    store.record(CONTEXT, dict(request=ref, revision=revision, probe=probe))
+                return
+        if probe:
+            text += f"\nChecked: {probe}"
         ref = chat.request(store, GATE, revision, [chat.group(chat.ROUND, title, choices)],
                            proposal=text, summary=title, background=True, id=key, check=need,
-                           reason=substitute, owner_action=question, temporary=temporary,
+                           reason=substitute, owner_action=question, temporary=temporary, environment_check=probe,
                            walkOnly=bool(walk_options))
         rule_hits.hit(store, "environment-prerequisite", key, 1, "ask-owner-for-access", ref, request=ref)
         return ref
@@ -128,5 +157,9 @@ def release(store, revision):
             verified[key] = result
         else:
             why = result.get("observed") or subject["owner_action"] or "Real check still owed."
+            if probe := subject.get("environment_check"):
+                why += f" Checked: {probe}"
             fields[key] = {"check": subject["check"], "why": why}
+            if reply := result.get("reply"):
+                fields[key]["earlier_answer"] = store.read(reply)["words"] or "Answered. Keep the check on hold."
     return fields, verified

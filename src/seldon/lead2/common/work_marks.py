@@ -12,10 +12,11 @@ from seldon.shared.store import Store
 RECORD = "lead2_work_mark"
 
 
-def attach(store, question, revision, ids):
+def attach(store, question, revision, ids, access):
     cursor = store.cursor()
     question["execution"]["markTool"] = dict(
-        project=str(store.project), revision=revision, ids=sorted(ids), turn=uuid4().hex,
+        project=str(store.project), revision=revision, ids=sorted(ids.keys() | access), access=sorted(access),
+        turn=uuid4().hex,
         candidate=cursor.candidate, state=cursor.state)
 
 
@@ -37,7 +38,7 @@ def prompt(folder, scope):
     return (f"\n\nOptional ID trace: {command} ID done\n"
             f"For a check that needs unavailable access: {command} ID env "
             '--missing "what is missing and why" --enable "action, limits and time needed" '
-            '--observable "what to verify" --check "command to run"')
+            '--observable "what to verify" --check "exact checks performed and results"')
 
 
 def main(scope):
@@ -65,8 +66,14 @@ def main(scope):
             if args.status == "env":
                 from seldon.lead2.build.environment import ask_access
 
-                ask_access(store, scope["revision"], args.id, args.observable or args.missing,
-                           question=" ".join(filter(None, (args.missing if args.observable else "", args.enable))))
+                need = dict(need=args.observable or args.missing, probe=args.check,
+                            question=" ".join(filter(None, (args.missing if args.observable else "", args.enable))))
+                if scope.get("access") and args.id not in scope["access"]:
+                    # A promise can be an alias. WORK supplies the links when the builder returns.
+                    store.record(RECORD, dict(attempt=attempt, id=args.id, status="env",
+                                              revision=scope["revision"], previous=cursor.leadReturn, **need))
+                else:
+                    ask_access(store, scope["revision"], args.id, **need)
             else:
                 store.record(RECORD, dict(id=args.id, status=args.status, attempt=attempt,
                              revision=scope["revision"], candidate=scope["candidate"],

@@ -22,7 +22,8 @@ STALL = "plain-build-stall"
 DIRECTION = "lead2_build_direction"
 WORK = obj(outcome=choice("done", "blocked"), deviations=array(build_brief.STRING),
            launch_recipe=build_brief.STRING, owner_question=build_brief.STRING,
-           blocker_id=build_brief.STRING, environment_need=build_brief.STRING,
+           summary=build_brief.STRING, blocker_id=build_brief.STRING,
+           environment_need=build_brief.STRING, environment_check=build_brief.STRING, access_change=build_brief.STRING,
            fresh_copy_guide=build_brief.STRING, demo_users=build_brief.STRING,
            missing_walk_kit={"type": "boolean"}, resolved_access=REFS)
 UNIDENTIFIED_WORK = "unidentified-work"
@@ -34,11 +35,17 @@ delivery uses them. Never silently substitute an alternative. In deviations repo
 from the approved plan in one line with what was agreed, what you delivered and why. Use [] if none.
 Use the supplied headless helper for browser checks. If its Playwright dependency is missing,
 set missing_walk_kit true instead of marking env or asking for it in environment_need. Do not install it.
+Before reporting a missing tool or runtime, check PATH, standard install directories (including
+versioned folders), and the OS registry or package manager. Report the exact commands, paths
+and results in environment_check or --check. Use standard path variables in commands so local
+addresses stay private. Omit secrets. Distinguish missing from untested.
 Keep unrelated access needs separate. List in resolved_access only temporary blocker IDs no longer needed.
 At the first missing access, mark it env now or return environment_need even if otherwise done.
-Use its access ID in blocker_id, otherwise the affected check or repair ID. In owner_question say
+Use the listed access ID for both env and blocker_id, otherwise the affected check or repair ID.
+Only fill access_change to reopen an answered need when new facts change the access required.
+Describe what changed. A new attempt or revision alone changes nothing. In owner_question say
 what to make available, why, for how long and the exact action needed. Never ask for secrets.
-Reuse an open access ID. Don't probe again. Use only approved stand-ins and finish unrelated work.
+Respect earlier answers. Don't probe again. Use only approved stand-ins and finish unrelated work.
 Only run a real check when listed as granted, within the owner's limits. Never infer permission
 to open connections, change devices or reboot. Leave access setup to the owner.
 Build to the approved mock when supplied.
@@ -48,7 +55,8 @@ demo users for QA. Return the exact startup commands in launch_recipe, the track
 fresh_copy_guide and disposable demo identities in demo_users (no secrets). Say done when this delivery is ready for QA. If you cannot
 continue, return blocked and identify what blocks you. Give the supplied plan or repair ID in blocker_id.
 Leave environment_need empty for plan work. Use owner_question for any
-decision you need from the owner. Seldon captures the candidate from Git."""
+decision you need from the owner. Leave Git commits to Seldon. In summary write a short commit
+subject describing what this change actually delivers, including partial work or repairs."""
 TESTS = """
 Test the listed hard cases yourself before you return done, using disposable data. For each multi-user story,
 try simultaneous changes and check that other open sessions update without Refresh. Use the same readable local
@@ -112,13 +120,12 @@ def step(store, spec, provider, user):
 
     approved = store.read(job["plan"])
     snapshot, plan = scope(snapshot, approved, job)
-    staged = len(approved["build_order"]) > 1
     existing = brownfield.latest(store)
-    workspace = store.project if existing and not staged else Path(cursor.scratch) / "builder"
+    workspace = Path(cursor.scratch) / "builder"
     if not workspace.exists():
         gitwork.git(store.project, "worktree", "add", "--detach", str(workspace), cursor.candidate)
         session = None
-    elif workspace != store.project and gitwork.git(workspace, "rev-parse", "HEAD") != cursor.candidate:
+    elif gitwork.git(workspace, "rev-parse", "HEAD") != cursor.candidate:
         chat.pause_run(store, f"Builder HEAD changed. Reconcile {workspace} with {cursor.candidate} before resume.")
     continuation = bool(session and same_scope)
     repairs = sorted(fresh) if fresh else last.get("repairs", []) if same_scope and not handoff else []
@@ -164,9 +171,9 @@ def step(store, spec, provider, user):
     references = items.catalog(graph, nodes.keys() | tests.keys()) | repair_ids
     references.update({row["id"]: row["need"] for row in plan.get("access", ()) if row.get("id")})
     facts["Plan references"] = {key: value for key, value in references.items() if key not in held}
+    owed, _ = environment.release(store, revision)
     if held:
-        owed, _ = environment.release(store, revision)
-        facts["Verification on hold"] = {key: owed.get(key, {}).get("check", "On hold") for key in sorted(held)}
+        facts["Verification on hold"] = {key: owed.get(key, "On hold") for key in sorted(held)}
     if grants:
         facts["Granted checks"] = grants
     if same_scope and blocker not in grants and (need := last.get("environment_need")):
@@ -206,7 +213,8 @@ def step(store, spec, provider, user):
     if session:
         question["renderContext"]["resumePrompt"] = "Continue." if continuation and not grants else prompt
     inbox.attach(question, notes, building=True)
-    work_marks.attach(store, question, revision, facts["Plan references"])
+    access = {row["id"] for row in plan.get("access", ()) if row.get("id")} | owed.keys()
+    work_marks.attach(store, question, revision, facts["Plan references"], access)
     turn = question["execution"]["markTool"]["turn"]
     question["execution"].update(
         cwd=str(workspace), lead=cursor.B, mission=job, session=session, revision=revision, feedback=repairs,
@@ -227,30 +235,38 @@ def _returned(store, spec, source, answer, session=None):
     if not answer.get("needs_scope"):
         inbox.record(store, source, notes, answer)
     workspace, revision = execution["cwd"], execution["revision"]
-    job = execution.get("mission")
-    if job and (job != mission(store, spec.snapshot().revision) or
-                gitwork.git(workspace, "rev-parse", "HEAD") != job["base"]):
+    current = mission(store, spec.snapshot().revision)
+    job = execution.get("mission") or current
+    if (job != current or Path(workspace) == store.project or gitwork.git(workspace, "branch", "--show-current")
+            or gitwork.git(workspace, "rev-parse", "HEAD") != job["base"]):
         raise RuntimeError("The assignment or Git base changed. Review the saved workspace before resuming.")
-    candidate = _capture(workspace, pin=True)
+    last = store.read(cursor.leadReturn) if cursor.leadReturn else {}
+    candidate, branch = _capture(workspace, job, last, answer.get("summary"))
     changed = (candidate != cursor.candidate and gitwork.git(workspace, "rev-parse", f"{candidate}^{{tree}}")
                != gitwork.git(workspace, "rev-parse", f"{cursor.candidate}^{{tree}}"))
-    last = store.read(cursor.leadReturn) if cursor.leadReturn else {}
     repairs = execution["feedback"]
     repair_changed = changed or bool(execution["continued"] and last.get("repair_changed"))
     plan = store.read(store.read(cursor.B)["subject"]["plan"])
-    fields = deferred_fields(plan) if not job or job["final"] else {}
-    dependencies = last.get("dependencies", {}) if last.get("revision") == revision else {}
+    fields = deferred_fields(plan) if job["final"] else {}
     ids = set(execution["planIds"])
+    dependencies = {key: sorted(set(refs) & ids) for key, refs in last.get("dependencies", {}).items()
+                    if key in ids}
     for link in answer.get("dependencies", ()):
         key = link["access"].lstrip("$")
         if key in ids:
             linked = {ref.lstrip("$") for ref in link["promises"]} & ids
             dependencies[key] = sorted(set(dependencies.get(key, ())) | linked)
+    aliases = {ref: key for key, refs in dependencies.items() for ref in refs if ref not in dependencies}
+    for _, _, mark in store.records(work_marks.RECORD):
+        if (mark["status"] == "env" and mark.get("previous", "") == cursor.leadReturn
+                and mark["revision"] == revision):
+            key = aliases.get(mark["id"], mark["id"])
+            environment.ask_access(store, revision, key, mark["need"], question=mark["question"], probe=mark["probe"])
     blocker, need = "", answer.get("environment_need", "")
     if answer["outcome"] == "done":
         resolved = {key.lstrip("$") for key in answer.get("resolved_access", ())}
         if last.get("revision") == revision and last.get("outcome") == "blocked":
-            temporary = f"access-{job['destination']}" if job else ""
+            temporary = f"access-{job['destination']}"
             if last.get("blocker") == temporary:
                 resolved.add(temporary)
         environment.supersede(store, revision, resolved, source)
@@ -260,16 +276,17 @@ def _returned(store, spec, source, answer, session=None):
         if blocker not in ids:
             blocker = f"access-{job['destination']}" if need else UNIDENTIFIED_WORK
         if need:
-            blocker = next((key for key, refs in dependencies.items() if blocker in refs), blocker)
+            blocker = aliases.get(blocker, blocker)
             opened = environment.ask_access(store, revision, blocker, need, question=answer["owner_question"],
-                                            temporary=True)
+                                            probe=answer.get("environment_check", ""),
+                                            change=answer.get("access_change", ""), temporary=True)
     unavailable = bool(need or blocker in environment.held(store, revision))
     ref = store.record("lead2_return", dict(
-        candidate=candidate, workspace=workspace, revision=revision, acknowledged=revision,
+        candidate=candidate, branch=branch, workspace=workspace, revision=revision, acknowledged=revision,
         needs_scope=list(notes) if answer.get("needs_scope") else [],
         session=returned_session(store, attempt, session or execution.get("session")),
-        mission=job or {}, attempt=attempt, deviations=answer.get("deviations", []),
-        outcome="demo" if job and not job["final"] and answer["outcome"] == "done" else answer["outcome"],
+        mission=job, attempt=attempt, deviations=answer.get("deviations", []),
+        outcome="demo" if not job["final"] and answer["outcome"] == "done" else answer["outcome"],
         owner_question=answer["owner_question"] or (
             last.get("owner_question", "") if blocker == last.get("blocker") else ""),
         launch_recipe=answer["launch_recipe"] or last.get("launch_recipe", ""),
@@ -277,6 +294,7 @@ def _returned(store, spec, source, answer, session=None):
         demo_users=answer.get("demo_users") or last.get("demo_users", ""),
         missing_walk_kit=answer.get("missing_walk_kit", False),
         blocker=blocker, environment_blocked=unavailable, environment_need=need if opened else "",
+        environment_check=answer.get("environment_check", ""),
         dependencies=dependencies, field_checks=[dict(id=key, **row) for key, row in fields.items()],
         repairs=repairs, feedback=sorted(set(last.get("feedback", ())) | set(repairs)),
         repair_ids=execution["repairIds"], repair_changed=repair_changed,

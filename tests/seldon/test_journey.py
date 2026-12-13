@@ -85,8 +85,9 @@ def test_fresh_lead_reopens_legacy_q_journey(tmp_path, monkeypatch):
 
 
 @pytest.mark.fast
-def test_fresh_lead_day_two_keeps_prior_behavior_on_the_changed_build(tmp_path, monkeypatch):
-    """An approval covers one displayed edit; the fresh walk catches a same-story regression."""
+@pytest.mark.parametrize("with_access", [False, True])
+def test_fresh_lead_day_two_keeps_prior_behavior_on_the_changed_build(tmp_path, monkeypatch, with_access):
+    """Reopen after an edit. Same-revision checks miss repeated asks and stale access grants."""
     import asyncio
     import os
     import subprocess
@@ -100,6 +101,8 @@ def test_fresh_lead_day_two_keeps_prior_behavior_on_the_changed_build(tmp_path, 
     change = "Show an export button beside the current count."
     retained_result = "Always shows a count of 15"
     changed_result = "An export button is visible"
+    failure = "Missing export button" if with_access else "The board shows 14 in place of 15."
+    replacement = "The replacement reader needs a different driver."
     product = tmp_path / "product"
     side = frontdoor.side(product)
     side.mkdir()
@@ -144,7 +147,10 @@ def test_fresh_lead_day_two_keeps_prior_behavior_on_the_changed_build(tmp_path, 
                         walk=[dict(ref="see-count", scenario="Read the populated board",
                                    interruption="Reopen the board")],
                         link=[dict(source="s1", targets=["count"]), dict(source="count", targets=["see-count"])],
-                        build_order=[dict(outcome="Show the board", stories=["s1"])])
+                        access=[dict(id="reader", need="Check the physical reader", supplier="Owner",
+                                     stand_in="Local board", deferred=False)] if with_access else [],
+                        build_order=[dict(outcome="Show the board", stories=["s1"],
+                                          access=["reader"] if with_access else [])])
         if kind == "REVIEW":
             return dict(reason="Count board review", findings="One visible board.")
         if kind == "LEAD2-W3":
@@ -157,7 +163,7 @@ def test_fresh_lead_day_two_keeps_prior_behavior_on_the_changed_build(tmp_path, 
                     continue
                 expected = "<h1>15</h1>" if row["result"] == retained_result else "<button>Export</button>"
                 walker.record(ref, walker.scenarios(ref), observed=expected if expected in board else board,
-                              expected=expected, failure="The board shows 14 in place of 15.")
+                              expected=expected, failure=failure)
                 if expected in board:
                     reopened = (walker.product / "board.html").read_text(encoding="utf-8")
                     walker.record(ref + "-again", walker.scenarios(ref), phase="recovery",
@@ -166,6 +172,19 @@ def test_fresh_lead_day_two_keeps_prior_behavior_on_the_changed_build(tmp_path, 
         if kind == "WORK":
             workspace = Path(execution["cwd"])
             builds.append(gitwork.git(workspace, "rev-parse", "HEAD"))
+            if with_access:
+                from seldon.lead2.common.work_marks import launcher
+
+                assert "Granted checks" not in facts
+                if len(builds) == 1:
+                    count = next(k for k, v in facts["Plan references"].items() if v == retained_result)
+                    command = launcher(tmp_path, execution["markTool"])
+                    subprocess.run([*command, count, "env", "--missing", "Reader driver unavailable",
+                                    "--check", "pkg list reader"], cwd=workspace, check=True)
+                    assert len(frontdoor.state(product)["pendingRequests"]) == 1
+                else:
+                    assert "reader" in facts["Verification on hold"]
+                    assert not frontdoor.state(product)["pendingRequests"]
             if len(builds) == 2:
                 assert (workspace / "board.html").read_text() == "<h1>15</h1>"
                 assert facts["Owner's change"] == change
@@ -175,13 +194,20 @@ def test_fresh_lead_day_two_keeps_prior_behavior_on_the_changed_build(tmp_path, 
             if len(builds) == 3:
                 batch, = facts["Repair records"].values()
                 finding, = batch["findings"].values()
-                assert finding["reproduction"]["observed"].startswith("The board shows 14")
+                assert finding["reproduction"]["observed"].startswith(failure)
                 assert finding["candidate"] == builds[-1] and finding["promises"]
             (workspace / "TRY.md").write_text("Open board.html and check the count.")
-            (workspace / "board.html").write_text(
-                ("<h1>14</h1>" if len(builds) == 2 else "<h1>15</h1>")
-                + ("<button>Export</button>" if len(builds) > 1 else ""), encoding="utf-8")
-            return dict(outcome="done", note="Board ready", acknowledged=True)
+            board = "<h1>14</h1>" if len(builds) == 2 and not with_access else "<h1>15</h1>"
+            if len(builds) == 3 or (len(builds) == 2 and not with_access):
+                board += "<button>Export</button>"
+            (workspace / "board.html").write_text(board, encoding="utf-8")
+            if with_access and len(builds) == 1:
+                return dict(outcome="done", dependencies=[dict(access="reader", promises=[count])])
+            if with_access:
+                return dict(outcome="done", blocker_id="reader", environment_need="Test the device",
+                            access_change=replacement if len(builds) == 3 else "",
+                            summary="Add export to the count board")
+            return dict(outcome="done", summary="Show the count and export control", acknowledged=True)
         raise AssertionError(kind)
 
     class Provider:
@@ -216,11 +242,17 @@ def test_fresh_lead_day_two_keeps_prior_behavior_on_the_changed_build(tmp_path, 
 
     setup = {"ownerCards": True}
     with closing(Run(product, tmp_path / "workers", "Keep a count visible.", setup, provider, initial)) as run:
+        if with_access:
+            run.run()
+            access, = frontdoor.state(product)["pendingRequests"]
+            assert "pkg list reader" in access["ask"]["proposal"]
+            send(access["request"], "skip-reader", option="field")
         assert run.run().state == "C", run.store.records("lead2_fault")
         initial_pins = SpecStore(run.store).pins()
     state = frontdoor.state(str(product))
     first = state["waitingFor"]
-    assert all(row["status"] == "passed" for row in state["releaseNotes"]["requiredPromises"].values())
+    initial_status = "unexercised" if with_access else "passed"
+    assert [row["status"] for row in state["releaseNotes"]["requiredPromises"].values()] == [initial_status]
     address = first["request"]
     send(address, "accepted-v1", option="approve")
     assert drive().state == "ACCEPTED"
@@ -257,7 +289,15 @@ print(json.dumps(state(sys.argv[1])))
         assert spec.snapshot().revision == first["subject"]["lead2_revision"]
         assert run.store.cursor().candidate == first["subject"]["candidate"]
         assert len(spec.proposals()) == 2
+    if with_access:
+        gitwork.git(product, "switch", "seldon/wave-1")
     send(offer["request"], "approve-change", option="approve")
+    if with_access:
+        with closing(Run.reopen(product, provider, queued)) as run:
+            assert run.run().state == "L2-WALK" and not run.store.records("lead2_fault")
+        changed, = frontdoor.state(product)["pendingRequests"]
+        assert replacement in changed["ask"]["proposal"] and len(builds) == 3
+        send(changed["request"], "skip-replacement", option="field")
     assert drive().state == "C"
     final = frontdoor.state(str(product))
     assert final["waitingFor"]["subject"]["candidate"] != first["subject"]["candidate"]
@@ -265,10 +305,22 @@ print(json.dumps(state(sys.argv[1])))
     with closing(Run.reopen(product, None, None)) as run:
         assert not run.store.records("lead2_replay")
         assert SpecStore(run.store).pins() == initial_pins
-    assert final["releaseNotes"]["recommendAccept"]
+    if with_access:
+        assert gitwork.git(product, "rev-parse", "HEAD") == builds[1]
+        assert (product / "board.html").read_text() == "<h1>15</h1>"
+        assert gitwork.git(product, "rev-parse", "seldon/wave-1-2") == final["waitingFor"]["subject"]["candidate"]
+        assert "seldon/wave-1-2" in final["waitingFor"]["ask"]["proposal"]
+        assert set(final["releaseNotes"]["ownerFieldChecks"]) == {"reader"}
+        assert not final["releaseNotes"]["recommendAccept"]
+        with closing(Run.reopen(product, None, None)) as run:
+            assert [ref for ref, _, item in run.store.records("decision_request")
+                    if item["gate"] == access["gate"]] == [access["request"], changed["request"]]
+    else:
+        assert final["releaseNotes"]["recommendAccept"]
     assert {row["label"] for row in final["releaseNotes"]["requiredPromises"].values()} == {
         retained_result, changed_result}
-    assert {row["status"] for row in final["releaseNotes"]["requiredPromises"].values()} == {"passed"}
+    assert {row["label"]: row["status"] for row in final["releaseNotes"]["requiredPromises"].values()} == {
+        retained_result: initial_status, changed_result: "passed"}
 
 
 @pytest.mark.fast
@@ -3367,6 +3419,7 @@ def test_fresh_lead_first_demo_and_cumulative_repair(tmp_path, monkeypatch, stat
                 checks.append(dict(id="field-channel", observed=received, passed=received == "available",
                                    file=proof.name))
             return dict(outcome="done", launch_recipe=recipe, real_checks=checks,
+                        summary="Restore saved notes on restart" if checks else "Save notes locally",
                         dependencies=[dict(access="field-channel", promises=share)] if share else [])
         assert kind == "LEAD2-W3"
         walker = Walker(question)
@@ -3489,6 +3542,9 @@ def test_fresh_lead_first_demo_and_cumulative_repair(tmp_path, monkeypatch, stat
         assert row.state == "C", run.store.records("lead2_fault")
         final = frontdoor.state(product)
         assert builds[1:] == walks[:2] and len(set(walks)) == len(walks) == 3
+        assert gitwork.git(product, "rev-parse", "seldon/wave-1") == walks[0]
+        assert gitwork.git(product, "rev-parse", "seldon/wave-2") == walks[2]
+        assert gitwork.git(product, "show", "-s", "--format=%s", walks[2]) == "Restore saved notes on restart"
         assert not final["pendingRequests"] and final["waitingFor"]["subject"]["candidate"] == walks[2]
         assert [r["status"] for r in final["releaseNotes"]["requiredPromises"].values()] == ["passed"] * 2
         assert "lost after restart" in final["waitingFor"]["ask"]["proposal"]
