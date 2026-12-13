@@ -144,9 +144,6 @@ def _plan(store, spec, provider, cursor):
                                 nodes=snapshot.graph.nodes, references=refs,
                                 align_phase=phase,
                                 **{k: v for k, v in facts.items() if v})
-    if look and look["choice"] == "choose":
-        question["schema"] = obj(answer=obj(reason=prompts.TEXT, pick=prompts.PICK))
-        question["prompt"] = "Choose one of the shown looks by ID and explain why in pick."
     if existing is not None:
         question["facts"]["Owner's words"] = initial["words"]
         brownfield.attach_sources(store, existing, question)
@@ -158,6 +155,16 @@ def _plan(store, spec, provider, cursor):
         ))
         if kind == "LEAD2-ALIGN":
             question["renderContext"]["brownfieldDirection"] = True
+    if look:
+        if look["choice"] == "choose":
+            question["schema"] = obj(answer=obj(reason=prompts.TEXT, pick=prompts.PICK))
+            question["prompt"] = "Choose one of the shown looks by ID and explain why in pick."
+        else:
+            question["schema"] = obj(answer=obj(reason=prompts.TEXT, **prompts.VISUALS))
+            question["prompt"] = (
+                "Redraw the looks using the owner's reply. Keep the agreed work and story IDs. "
+                "Return replacement mockups and their drawings, even when only one screen changes.\n"
+                + prompts.LOOK_GUIDE)
     cycle = correction.scope(store)
     pending = correction.prepare(store, snapshot.revision, cycle)
     issues = pending.get("issues")
@@ -186,8 +193,8 @@ def _plan(store, spec, provider, cursor):
         if rejected:
             correction.failed(store, cycle, attempt, field, reason, draft, rejected)
         outstanding = correction.prepare(store, snapshot.revision, cycle)
-        if field == "screens":
-            return repair_screens(question, reason, draft)
+        if field in {"screens", "drawings"}:
+            return repair_screens(question, reason, draft, field)
         request, apply = correction.question(store, cycle, question, reason, draft, outstanding["issues"])
         if not rejected:
             request["facts"]["Current proposal"] = proposal

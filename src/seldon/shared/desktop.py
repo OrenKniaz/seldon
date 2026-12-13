@@ -127,7 +127,8 @@ def save_mocks(scratch, source, mocks):
             if html:
                 name = files[ref] if len(screens) == 1 else f"{stem}-screen-{index}.html"
                 write_mock(root / name, html)
-            gallery.append({"id": screen["id"], "label": screen["label"], "stories": screen["stories"], "file": name})
+            gallery.append({**{k: screen[k] for k in ("id", "label", "stories", "width", "height")
+                               if k in screen}, "file": name})
             if name == files[ref]:
                 continue  # The single screen is the builder's document.
             preview = (f'<iframe title="{label}" sandbox srcdoc="{escape(MOCK_HEAD + html)}"></iframe>'

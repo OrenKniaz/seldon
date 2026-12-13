@@ -2,7 +2,7 @@
 
 from dataclasses import replace
 
-from seldon.shared import decisions, desktop
+from seldon.shared import decisions
 from seldon.lead2.common import chat
 from . import alignment, align_questions, brownfield, release_change, review_options
 from seldon.lead2.common.delivery_plan import demonstrations
@@ -10,7 +10,7 @@ from seldon.lead2.common.priorities import overrides
 from seldon.lead2.store.contracts import normalise_edits
 from seldon.lead2.store.spec import accepted_defaults
 from .planning_edits import _add_words, _finish_plan
-from .planning_look import _approve_look
+from .planning_look import answer_look
 from .planning_review import _finish_review
 from seldon.shared.states import advance
 from seldon.lead2.common.views import b_summary, changed_promises, planning_facts
@@ -111,23 +111,7 @@ def _answer(store, spec, user, cursor):
             else:
                 _finish_review(store, revision, subject["review"], source=approval)
         elif gate == "Mockups":
-            choice = picked.get("mockup", {})
-            name = subject.get("mock_files", {}).get(choice.get("optionId"))
-            source = subject.get("mock_answer")
-            design = store.read(source).get("answer", {}) if source else {}
-            look = store.record(
-                "lead2_look_reply",
-                dict(
-                    approval=approval,
-                    choice=choice.get("optionId"),
-                    words=words,
-                    mocks=desktop.shown_mocks(cursor.scratch, item),
-                    design={key: design[key] for key in ("screens", "screen_css", "mock_content", "mockups") if key in design},
-                ),
-            )
-            if not _approve_look(store, revision, approval, name, choice.get("label"),
-                                 screens=subject.get("mock_screens", {}).get(choice.get("optionId"), ())):
-                advance(store, "revise", look)
+            answer_look(store, cursor, item, approval, picked.get("mockup", {}), "\n".join(notes) or words)
         elif gate == "Stack" and approve:
             stack = store.read(subject["stack"])["answer"]["stack"]
             _, _, references = planning_facts(spec.snapshot().graph, brownfield.seed(store.read(cursor.kickoff)))

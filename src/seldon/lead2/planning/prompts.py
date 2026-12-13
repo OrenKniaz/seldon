@@ -15,8 +15,32 @@ SIZES = {"micro": "Minutes of agent work.", "small": "An hour or two of agent wo
 QUESTION_FIELDS = dict(question=TEXT, recommended=TEXT, recommended_means=TEXT,
                        alternative=TEXT, alternative_means=TEXT)
 QUESTIONS = array(obj(**QUESTION_FIELDS))
-MOCKUPS = array(obj(id=TEXT, label=TEXT, means=TEXT, css=TEXT))
-SCREENS = array(obj(id=TEXT, stories=REFS, html=TITLE))
+MOCKUPS = array(obj(id=TEXT, label=TEXT, means=TEXT, css=TITLE))
+PIXELS = {"type": "integer", "minimum": 1}
+SCREENS = array(obj(id=TEXT, stories=REFS, width=PIXELS, height=PIXELS,
+                    drawings=array(obj(look=TEXT, html=TITLE))))
+VISUALS = dict(mockups=MOCKUPS, screens=SCREENS, screen_css=TITLE)
+LOOK_GUIDE = """Design a bold, polished product in use. Follow the owner's references and usage conditions.
+For each confirmed Product surface ID (main without a map), choose its key decision and placed story refs.
+Give the intended viewport width and height in CSS pixels, e.g. desktop 1440×900, tablet 1024×768,
+phone 390×844. Fill the canvas edge to edge. Check box sizes, reset body margin and fit the first view.
+Show the normal job already underway with rich, realistic sample records and a clear next action.
+Lead with what the person uses to decide. Give that artifact most of the space. Replace slogans,
+disclaimers and lists of features with the actual work. Keep warnings at the affected control. The
+gallery labels illustrative data once. Never claim access or real results. Keep reason to one line.
+Design each mockup from a blank canvas. Start with a different organizing idea for each workflow:
+a dense instrument with a working matrix and linked detail, a calm guided flow built around one
+annotated comparison, a daring data-first composition with oversized figures and a panoramic graphic.
+Adapt to the product. Make them unmistakable in grayscale, even on the smallest surface. Vary the
+central visualization, navigation, reading order, type and geometry. Avoid repeating the same shell.
+Keep facts consistent across looks. For analysis, draw the full working view in inline SVG and HTML:
+readable plots with numeric ticks on both axes, units, legend, selected values and a populated matrix
+or table for comparison. For other products give the core artifact the same specificity and craft.
+For each screen supply separate HTML in drawings for each mockup ID (look).
+Use self-contained static HTML and CSS, no scripts or external assets. Each mockup runs in isolation.
+Give it a complete independent stylesheet in css, including body colours and type. Put only basic
+resets in screen_css. Check contrast, selector matches and SVG fills. Describe the practical tradeoff
+in means. Only the owner approves."""
 PICK = obj(id={"type": "string"}, reason={"type": "string"})
 DELIVERY = array(obj(outcome=TEXT, stories=REFS, after=REFS, access=REFS, demo=TITLE, recommend_demo=YES_NO))
 WAVES = """Name build stages at meaningful handoffs and changes in real access (equipment, services, people).
@@ -41,19 +65,7 @@ Incorporate the latest reply. Offer alternatives only when the answer changes th
 Use Development work for constraints and sequence. Team activities outside the plan are context only.
 Give a core_job why then boolean for each story. Saving bakery orders is core; icons are nice, search is should.
 For core use nice_why "" and nice false. Keep the reason for the chosen priority to one line.
-""" + WAVES + """
-For a visual product, draw one key screen for every confirmed Product surface ID (main if no map).
-Choose what each screen shows from its placed stories. Return screens with the surface id, the story refs
-it serves, and a populated HTML fragment. Use representative records, controls, charts or other views the
-stories need, with realistic actions and relevant waiting, error or recovery states.
-Fit the agreed surfaces and usage conditions. Use static HTML and CSS.
-Return shared screen_css once and two or three contrasting mockups. Each mockup's css is only CSS custom
-property declarations used by screen_css for colour, typography, spacing and other aspects of the direction.
-The same screens and content appear in every look. In means, describe the visual direction and any estimated
-extra work. For a product without a screen, leave screens and mockups empty.
-Redraw affected screens and revise directions after an owner's revision. When asked to choose,
-return a shown id and why in pick, leaving screens and mockups empty.
-Only the owner's reply approves a look.""",
+""" + WAVES + "\n" + LOOK_GUIDE + "\nFor a product without a screen leave screens and mockups empty.",
     "REVIEW": """Trace each commitment from the owner's words and choices to a working result,
 its delivery, dependencies, design and a check that would fail without it. Try the counterexample.
 Amend weak tests directly. Show any changed obligation or gap and the cheapest earlier slice for choice.
@@ -131,10 +143,7 @@ def question(kind, words, current, *, nodes, references, qualification=None, own
             fields, prompt = STACK["properties"], TASK[kind]
         else:
             prompt = TASK[kind]
-            extra = REVIEW["properties"] if kind == "REVIEW" else {
-                "screens": SCREENS, "screen_css": TITLE, "mockups": MOCKUPS,
-                **({"pick": PICK} if "She asked you to choose the look" in facts else {}),
-            }
+            extra = REVIEW["properties"] if kind == "REVIEW" else VISUALS
             fields = {**extra, **SPEC_EDITS, "access": ACCESS}
             if kind == "LEAD2-SPEC":
                 fields.update(story=SPEC_STORY, build_order=DELIVERY, owner_staged=YES_NO)

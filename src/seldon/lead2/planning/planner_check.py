@@ -108,6 +108,20 @@ def people_merges(graph, answer, references):
 def planning_reply(draft, schema):
     reply = typed_reply(draft, schema)
     answer = reply["answer"]
+    if isinstance(answer, dict) and isinstance(answer.get("screens"), list):
+        fields = schema["properties"]["answer"]["properties"]
+        if "drawings" in fields["screens"]["items"]["properties"]:
+            for row in answer["screens"]:
+                if not isinstance(row, dict):
+                    continue
+                row.setdefault("width", 1440)
+                row.setdefault("height", 900)
+                if "html" in row and "drawings" not in row and isinstance(answer.get("mockups"), list):
+                    html = row.pop("html")
+                    # Keep a shared draft available to direction repair even if its palette list is absent.
+                    looks = answer["mockups"] or [{"id": "main"}]
+                    row["drawings"] = [{"look": m.get("id"), "html": html}
+                                       for m in looks if isinstance(m, dict)]
     if isinstance(answer, dict) and "lock_intent" in answer:
         answer["lock_intent"] = answer["lock_intent"] or "unchanged"
         if isinstance(answer.get("named"), list):

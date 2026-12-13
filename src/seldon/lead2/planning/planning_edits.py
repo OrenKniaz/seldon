@@ -56,6 +56,10 @@ def _propose(store, spec, snapshot, answer_ref, answer, size, context, look, ali
             stack=stack_ref,
         )
         return
+    if look:
+        screens = prepare_screens(store, answer_ref, answer, align, snapshot.graph, context["references"])
+        resolve_look(store, cursor, snapshot.revision, answer_ref, answer, screens)
+        return
     reviewing = cursor.state == "L2-REVIEW" and not cursor.requestedChange
 
     proposed = snapshot

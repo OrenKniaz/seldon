@@ -3053,10 +3053,20 @@ require(process.argv[1])('about:blank', async ({page}) => {
   const gallery = page.locator('#mockOptions');
   for (const [width, height] of [[1280, 900], [390, 844]]) {
     await page.setViewportSize({width, height});
-    await gallery.getByRole('heading', {name: 'Clear', exact: true}).waitFor();
+    await gallery.getByRole('heading', {name: 'Dispatch board', exact: true}).waitFor();
     for (const theme of ['Clear', 'Warm']) {
       const dispatch = gallery.frameLocator(`iframe[title="${theme} · Dispatch board"]`);
-      await dispatch.getByRole('button', {name: 'Assign van'}).waitFor();
+      const assign = dispatch.getByRole('button', {name: 'Assign van'});
+      await assign.waitFor();
+      assert.equal(await assign.evaluate(el => el.ownerDocument.defaultView.innerWidth), 1440);
+      const thumb = gallery.locator(`iframe[title="${theme} · Dispatch board"]`);
+      await page.waitForFunction(frame => {
+        const outer = frame.parentElement.getBoundingClientRect();
+        const inner = frame.getBoundingClientRect();
+        return Math.abs(inner.width - outer.width) < 1 && Math.abs(inner.height - outer.height) < 1;
+      }, await thumb.elementHandle());
+      const box = await thumb.boundingBox();
+      assert.ok(box.width < width && Math.abs(box.height / box.width - 900 / 1440) < .001);
       const stock = gallery.frameLocator(`iframe[title="${theme} · Stock room"]`);
       await stock.getByText('Reserve stock').waitFor();
     }
@@ -3064,6 +3074,16 @@ require(process.argv[1])('about:blank', async ({page}) => {
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
   }
 
+  const opened = page.waitForEvent('popup');
+  await gallery.getByRole('link', {name:'Open full size Warm · Stock room'}).click();
+  const tab = await opened;
+  const selected = tab.frameLocator('iframe').getByText('Reserve stock');
+  await selected.waitFor();
+  assert.deepEqual(await selected.evaluate(el => {
+    const win = el.ownerDocument.defaultView;
+    return [win.innerWidth, win.innerHeight];
+  }), [390, 844]);
+  await tab.close();
   await page.evaluate(({card, previews}) => {
     const frame = document.createElement('iframe');
     frame.width = '100%'; frame.height = '800';
@@ -3100,7 +3120,7 @@ require(process.argv[1])('about:blank', async ({page}) => {
 
 @pytest.mark.fast
 def test_fresh_lead_gallery_follows_confirmed_surfaces(tmp_path):
-    """An owner can compare the same story screens, even after an incomplete redraw."""
+    """A matching label can hide a reflowed preview or stale redraw. Follow real offers into tabs and approval."""
     import asyncio
 
     from mcp.server import MCPServer
@@ -3128,31 +3148,41 @@ def test_fresh_lead_gallery_follows_confirmed_surfaces(tmp_path):
         link=[dict(source=source, targets=[key for key, _, _, _ in jobs]) for source in ("brief", "lead")])
     initial["map"] = mapped
 
+    changes = []
+    directions = [dict(id="clear", label="Clear", means="Scan jobs in daylight.",
+                       css="main{display:grid;color:#123454}"),
+                  dict(id="warm", label="Warm", means="Read jobs in a low-lit room.",
+                       css="aside{float:right}h1{color:#7b3026}")]
+
     def plan(question):
-        if "Shared CSS" in question["facts"]:
+        facts = question["facts"]
+        if "Shared CSS" in facts:
+            if "Existing screens" in facts:
+                return dict(drawings=[dict(surface="stock", look="warm",
+                                           html="<main><h1>Stock room</h1><p>9 crates available</p></main>")])
+            if "mockups" in question["schema"]["properties"]["answer"]["properties"]:
+                return dict(screens=[], mockups=directions, correction_note="")
             assert "returns" in question["prompt"]
             return dict(screens=[], correction_note="")
+        if "Owner's look reply" in facts:
+            changes.append(facts["Owner's look reply"])
         handles = {text: next(line[1:].split("] ", 1)[0] for line in question["facts"]["Current proposal"].splitlines()
                               if text in line and '"kind":"story"' in line)
                    for _, _, text, _ in jobs}
         screens = [dict(id=key, stories=[handles[story]],
-                        html=f"<main><header>Crate exchange / Shift A</header><h1>{label}</h1>"
-                             f"<p>{story}</p><section>{control}</section></main>")
+                        width=390 if key == "stock" else 1440, height=844 if key == "stock" else 900,
+                        drawings=[dict(look="clear", html=f"<main><h1>{label}</h1>{control}</main>"),
+                                  dict(look="warm", html=f"<aside>{control}</aside><h1>{label}</h1>"
+                                       f"<p>{story} · Revision {len(changes)}</p>")])
                    for key, label, story, control in jobs]
-        screens.pop()  # The planner omits the returns desk, even after correction.
+        if len(changes) == 2:
+            screens[1]["drawings"].pop()  # Only one composition needs repair.
+            screens[1]["stories"].append(handles[jobs[0][2]])  # Extra ref belongs to dispatch.
+        else:
+            screens.pop()  # The planner omits the returns desk, even after correction.
         return dict(reason="Compare directions on the daily jobs", screens=screens,
-                    screen_css=("body{margin:0;font:15px system-ui;color:var(--ink);background:var(--paper)}"
-                                "main{max-width:670px;margin:auto;padding:18px}"
-                                "header{font-size:12px;font-weight:650}"
-                                "h1{font:700 24px var(--title);margin:12px 0 2px}"
-                                "p{margin:.45em 0}section{background:var(--card);border-radius:var(--round);"
-                                "margin-top:14px;padding:12px 14px}meter{display:block;width:min(100%,250px)}"
-                                "button{font:inherit;background:var(--ink);color:white;border:0;"
-                                "border-radius:var(--round);min-height:44px;padding:0 12px}"),
-                    mockups=[dict(id="clear", label="Clear", means="Scan jobs in daylight.",
-                                  css="--ink:#123454;--paper:#edf5fb;--card:white;--round:5px;--title:system-ui;"),
-                             dict(id="warm", label="Warm", means="Read jobs in a low-lit room.",
-                                  css="--ink:#7b3026;--paper:#fbf1e4;--card:#fffaf3;--round:10px;--title:Georgia;")],
+                    screen_css="body{margin:0;font:15px system-ui}",
+                    mockups=[] if len(changes) == 1 else directions,
                     build_order=[dict(outcome="Run the shift", stories=list(handles.values()))])
 
     run = _align3_run(tmp_path, initial, lambda _: expansion(), plan=plan)
@@ -3161,6 +3191,22 @@ def test_fresh_lead_gallery_follows_confirmed_surfaces(tmp_path):
         assert _align3_reply(run, ("round", "review")) == "A"
         assert _align3_reply(run, ("round", "approve")) == "L2-SPEC"
         run.step()
+        # A redraw with a missing direction list must keep the new drawings through repair.
+        assert _align3_reply(run, ("mockup", "redraw", "Lead with the van")) == "L2-SPEC"
+        run.step()
+        assert "Revision 1" in status(run.store)["mockups"][1]["screens"][0]["html"]
+        assert _align3_reply(run, words="Make the counts clearer") == "L2-SPEC"
+        run.step()
+        clear, warm = status(run.store)["mockups"]
+        assert "9 crates available" in warm["screens"][1]["html"]
+        assert "Reserve stock" in clear["screens"][1]["html"]
+        assert len(warm["screens"][1]["stories"]) == 1
+        assert _align3_reply(run, ("mockup", "unclear", "Emphasize returns")) == "L2-SPEC"
+        assert "Keep exploring" in _align3_offer(run)["ask"]["proposal"]
+        assert changes == ["Lead with the van", "Make the counts clearer"]
+        _align3_reply(run, ("mockup", "redraw"))
+        run.step()
+        assert "Emphasize returns" in changes[-1]
         payload = status(run.store)
         looks = payload["mockups"]
         assert [look["id"] for look in looks] == ["clear", "warm"]
@@ -3175,10 +3221,7 @@ def test_fresh_lead_gallery_follows_confirmed_surfaces(tmp_path):
                     assert label in screen["html"] and control in screen["html"]
                     [story_id] = screen["stories"]
                     assert graph.nodes[story_id]["surface"] == key
-        for clear, warm in zip(looks[0]["screens"], looks[1]["screens"], strict=True):
-            assert clear["html"].partition("}")[2] == warm["html"].partition("}")[2]
-            if clear["html"]:
-                assert "--ink:#123454" in clear["html"] and "--ink:#7b3026" in warm["html"]
+        assert "Revision 3" in looks[1]["screens"][0]["html"]
         app = MCPServer("Gallery fixture")
         views = Views(app, frontdoor.opened, frontdoor.Refusal)
         state = views.state(str(tmp_path / "queue"), None, None)
@@ -3193,6 +3236,7 @@ def test_fresh_lead_gallery_follows_confirmed_surfaces(tmp_path):
         assert _align3_reply(run, ("mockup", "warm")) == "L2-REVIEW"
         [approved] = status(run.store)["mockups"]
         assert approved["approved"] and [row["id"] for row in approved["screens"]] == [key for key, *_ in jobs]
+        assert "Revision 3" in approved["screens"][0]["html"]
         approved_html = (Path(run.store.cursor().scratch) / MOCK).read_text(encoding="utf-8")
         _check_look_gallery_browser(tmp_path, payload, state, previews, card_html, approved_html)
     finally:

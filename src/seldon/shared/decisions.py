@@ -28,6 +28,8 @@ def picked_options(groups, selections, *, gate):
     picked = {}
     for selection in selections:
         group, choice, text = (selection.get(k, "") for k in ("groupId", "optionId", "text"))
+        if gate == "Mockups" and group == "mockup" and choice == "unclear":
+            choice = "other" if text else "redraw"
         known = group in options and (choice == "other" or choice in options[group])
         note = gate in {"A", "Stack"} or known and options[group].get(choice, {}).get("note")
         valid = (isinstance(text, str) and bool(text.strip()) if choice == "other"

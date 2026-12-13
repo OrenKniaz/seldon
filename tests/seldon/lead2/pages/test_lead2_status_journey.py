@@ -261,11 +261,21 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
     await heading.waitFor();
     assert.equal(await heading.evaluate(node => getComputedStyle(node).color), color);
   }
-  await page.getByRole('button', {name: 'Expand Bold · Door count'}).click();
-  const dialog = page.getByRole('dialog', {name: 'Bold · Door count'});
-  await dialog.frameLocator('iframe').getByText('Safe handoff', {exact:true}).waitFor();
-  await page.keyboard.press('Escape');
-  assert.equal(await dialog.isVisible(), false);
+  await page.getByRole('checkbox', {name:'Refined'}).uncheck();
+  const pair = page.locator('#mockOptions iframe:visible');
+  assert.equal(await pair.count(), 2);
+  const [left, right] = await Promise.all([pair.first().boundingBox(), pair.last().boundingBox()]);
+  assert.ok(left.x < right.x && left.y === right.y);
+  const opened = page.waitForEvent('popup');
+  await page.getByRole('link', {name: 'Open full size Bold · Door count'}).click();
+  const tab = await opened;
+  const title = tab.frameLocator('iframe').getByText('Safe handoff', {exact:true});
+  await title.waitFor();
+  assert.deepEqual(await title.evaluate(el => {
+    const win = el.ownerDocument.defaultView;
+    return [win.innerWidth, win.innerHeight, win.getComputedStyle(el).color];
+  }), [1440, 900, 'rgb(128, 0, 0)']);
+  await tab.close();
   await page.waitForFunction(() => document.querySelector('#title').textContent === 'Door count');
   await page.locator('#waitpill').getByText(/Waiting on you \\([1-9]/).waitFor();
 }).catch(error => { console.error(error); process.exitCode = 1; });
@@ -295,7 +305,7 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
         story = next(ref for ref, row in graph.nodes.items() if row.get("story") == "Take over the live count")
         section = spec.read_slice(story)[1]
         promises = {b for a, b in section.links if a == story and section.nodes[b]["kind"] == "promise"}
-        assert promises
+        assert len(promises) == 1  # A visual revision cannot add a second copy of the promise.
         offered = read_status()
         frames = offered["frames"]
         assert {0, 1, 3, 4, 5} <= {frame["stage"] for frame in frames}
@@ -448,8 +458,8 @@ require(process.argv[1])(base + 'walk', async ({page}) => {
   await page.locator('#walkHero').getByText('Qualified release offer', {exact:true}).waitFor();
   assert.match(await page.locator('#walkHero').innerText(), /1 passed/);
   await page.goto(base + 'proof');
-  // Redrawing created two distinct required promises per story. Only the handoff was tried.
-  await page.locator('#proofBuild').filter({hasText: '2/4 required promises tried · 2 passed'}).waitFor();
+  // Only the handoff was tried. The redraw leaves the two agreed promises intact.
+  await page.locator('#proofBuild').filter({hasText: '1/2 required promises tried · 1 passed'}).waitFor();
   await page.locator('#proofView').getByText(/Missing code or test links/).first().waitFor();
   const results = page.locator('#proofView section').filter({has: page.getByRole('heading', {name: 'Required check results'})});
   await results.getByText('Passed', {exact:true}).first().waitFor();
