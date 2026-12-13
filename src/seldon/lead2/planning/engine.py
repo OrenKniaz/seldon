@@ -110,7 +110,9 @@ def _plan(store, spec, provider, cursor):
             facts["Earlier caveats"] = [r["text"] for r in align.get("challenges", [])]
         facts["Product surfaces"] = align.get("map", {}).get("surfaces")
     if cursor.leadPlan and kind != "LEAD2-ALIGN":
-        plan = store.read(store.read(cursor.B)["subject"]["plan"] if cursor.B else cursor.leadPlan)
+        # The plan has absorbed the initial synthesis. Later turns use the current decisions.
+        plan = store.read(cursor.leadPlan)
+        facts["Owner-settled choices"] = plan.get("choices", [])
         handles = {ref: label for label, ref in refs.items()}
         facts["Proposed build order"] = [
             {
@@ -125,18 +127,9 @@ def _plan(store, spec, provider, cursor):
             for number, row in enumerate(facts["Proposed build order"], 1):
                 row.update(wave=number, delivered=number <= through, next_wave=number == through + 1)
         facts["Proposed access needs"] = plan.get("access")
-        if kind == "LEAD2-SPEC":
-            consent = spec.scope_revision()
-            since = spec.decision("scope", consent) if consent else cursor.A
-            facts["Owner requests since consent"] = [
-                row["words"] for ref, _, row in store.records("user_words")
-                if int(ref[1:]) > int(since[1:]) and not row.get("rejected")
-                and (row.get("effect") == "direct" or any(
-                    pick["optionId"] == "other" for pick in row.get("selections", ())))
-            ]
-            facts["Previously unapplied"] = plan.get("unapplied")
         if requested and store.read(requested).get("splitWaves"):
             facts["Split into waves"] = True
+            facts["Owner-settled choices"] = alignment.settled(align)
     if kind == "REVIEW":
         facts["Missing proof links"] = review_issues(snapshot.graph)
         if cursor.review:
@@ -148,15 +141,14 @@ def _plan(store, spec, provider, cursor):
             if direction := planning_review.direction(store):
                 facts["Owner direction"] = direction
     look = None
-    if cursor.state == LEAD2_READY:
-        facts["Build in progress"] = True
-        context = check_context(spec, snapshot, refs, None, align)
+    if cursor.state == LEAD2_READY or change:
+        if change:
+            facts.update(release_change.facts(store, change, refs, requested))
+            refs |= {ref: ref for ref in refs.values()}
+        else:
+            facts["Build in progress"] = True
+        context = check_context(spec, snapshot, refs, requested, align)
         context["mode"] = "scope-proposal"
-        consume = partial(release_change.build_proposal, store, spec, snapshot, context=context)
-    elif change:
-        facts.update(release_change.facts(store, change, refs, requested))
-        refs |= {ref: ref for ref in refs.values()}
-        context = check_context(spec, snapshot, refs, requested, align) | {"agreed": sorted(snapshot.graph.nodes)}
         consume = partial(release_change.propose, store, spec, snapshot, context=context)
     else:
         look = _prompt_facts(store, cursor, kind, facts)
@@ -204,7 +196,16 @@ def _plan(store, spec, provider, cursor):
             store, planning_review.scope(store), focused_findings(store), question["prompt"], question["facts"])
     question["renderContext"]["answerCheck"] = context
     notes = inbox.unread(store)
-    inbox.attach(question, notes)
+    requests = {ref: row["words"] for ref, row in notes.items()}
+    if requests and not look and kind != "LEAD2-STACK":
+        question["facts"][inbox.INPUT] = requests.copy()
+        question["prompt"] += "\nInterpret each note in context. A note never approves a change."
+    if requested:
+        requests[requested] = store.read(store.read(requested)["userWords"])["words"]
+    elif kind == "LEAD2-ALIGN" and align.get("newDirection"):
+        requests[align["trigger"]] = store.read(align["trigger"])["words"]
+        question["facts"]["Owner answer ID"] = align["trigger"]
+    context.update(requests=requests, revision=snapshot.revision)
     if notes and kind == "LEAD2-ALIGN":
         context["align"]["newDirection"] = True
     if notes and not inbox.urgent(notes):
@@ -222,7 +223,6 @@ def _plan(store, spec, provider, cursor):
             # These turns go straight to a card. Fold late input into the draft first.
             store.record("owner_note_draft", dict(note=next(iter(arrived)), answer=source))
             return
-        inbox.record(store, source, notes, answer)
         consume(source, answer)
         correction.accepted(store, cycle, source)
         if store.cursor().failure:

@@ -1,6 +1,7 @@
-"""Owner input between decisions. A note is read only when its turn commits."""
+"""C8/C10. Bind each request to saved fields. Only the displayed revision can show its effect."""
 
-from seldon.shared.schema import obj
+from seldon.lead2.store.contracts import story_fields
+from .delivery_plan import placements
 
 HINT = "Add a note any time: say 'note: ...'"
 HEADING = "Your notes since the last card"
@@ -18,46 +19,75 @@ def urgent(notes):
     return next((ref for ref, row in notes.items() if row["now"]), None)
 
 
-def attach(question, notes, *, building=False):
-    if not notes:
-        return
-    question["facts"][INPUT] = {ref: row["words"] for ref, row in notes.items()}
-    fields = dict(inbox_effects=obj(**{ref: {"type": "string"} for ref in notes}))
-    guide = ("\nInterpret these owner notes in context. In inbox_effects explain to the owner what "
-             "each changed or which decision it needs. A note never approves a change.")
-    schema = question["schema"]
-    if building:
-        guide += (" Stay within the approved plan. If a note needs a change to it, leave that "
-                  "change unbuilt and set needs_scope to ask the planner.")
-        question["schema"] = obj(**schema["properties"], **fields, needs_scope={"type": "boolean"})
-        context = question["renderContext"]
-        if "resumePrompt" in context:
-            context["resumePrompt"] += guide
-    else:
-        guide += (" Update the living synthesis with the intent, preserving exact values. "
-                  "For a changed commitment propose a revision for the owner to choose, "
-                  "setting needs_choice true where available.")
-        question["schema"] = obj(answer=obj(**schema["properties"]["answer"]["properties"], **fields))
-    question["prompt"] += guide
+def record(store, source, context, answer, refs, revision):
+    requests = context.get("requests", {})
+    for key, words in requests.items():
+        edits = []
+        for row, field, value in story_fields(answer):
+            if row.get("request") != key and (row.get("request") or len(requests) != 1):
+                continue
+            ref = refs.get(row["ref"].strip().lstrip("$"))
+            if field == "acceptance":
+                value = refs.get(value.strip().lstrip("$"))
+            edits.append((ref, field, value))
+        store.record("owner_note_effect", dict(note=key, source=source, words=words, edits=edits,
+                     before=context["revision"], after=revision, plan=store.cursor().leadPlan))
 
 
-def record(store, source, notes, answer):
-    for ref in notes:
-        effect = answer.get("inbox_effects", {}).get(ref, "").strip()
-        store.record("owner_note_effect", dict(note=ref, source=source, effect=effect))
+def _effect(store, spec, row, revision, plan):
+    before, after = spec.snapshot(row["before"]), spec.snapshot(revision)
+    prior = store.read(row["plan"]) if row["plan"] else {}
+    old = placements(before.graph, prior)
+    point = store.cursor().checkin
+    start = store.read(point)["through"] + 1 if point else 1
+    new = placements(after.graph, plan, start)
+    saved = spec.snapshot(row["after"]).graph
+    lines = []
+    for ref, field, value in row["edits"]:
+        if field == "defer":
+            lines.append("Not applied: " + value)
+            continue
+        left, right = before.graph.nodes.get(ref, {}), after.graph.nodes.get(ref, {})
+        node = right or left
+        title = node.get("title") or node.get("story") or node.get("action") or node.get("decision", "Request")
+        target = value if field == "acceptance" else ref
+        wave = new.get(target, max(start, old[target]) if target in old else None)
+        where = f"Wave {wave}" if wave else "No wave assigned"
+        if field == "acceptance":
+            was = (ref, value) in before.graph.links
+            changed = not was and (ref, value) in saved.links and (ref, value) in after.graph.links
+            delta = "unlinked → " + after.graph.nodes.get(value, {}).get("result", "")
+        elif field == "remove":
+            changed = left and ref not in saved.nodes and not right
+            delta = (left.get("result") or title) + " → removed"
+        elif field == "wave":
+            changed = old.get(ref) != new.get(ref) == value and saved.nodes.get(ref, {}).get(field) == value
+            delta = f"Wave {old[ref]} → {where}" if ref in old else f"Unassigned → {where}"
+        else:
+            changed = left.get(field) != right.get(field) == value and saved.nodes.get(ref, {}).get(field) == value
+            delta = f"{left.get(field, 'unset')} → {value}"
+        status = "Applied" if after.accepted else "Proposed"
+        if not changed:
+            delta = f"Not applied: no matching saved {field} change"
+        else:
+            delta = f"{status} · {delta}"
+        lines.append(f"{title} · {field} · {delta}" + (f" · {where}" if field != "wave" or not changed else ""))
+    return " · ".join(lines) or "Not applied: no story edit was saved for this request."
 
 
-def since_card(store):
-    notes = store.records("owner_note")
-    if not notes:
-        return []
+def since_card(store, revision, plan_ref):
+    from seldon.lead2.store import SpecStore
+
     cards = store.records("decision_request")
     previous = int(cards[-1][0][1:]) if cards else 0
-    effects = {row["note"]: row["effect"] or "No explanation was returned."
-               for ref, _, row in store.records("owner_note_effect") if int(ref[1:]) > previous}
+    effects = {row["note"]: row for ref, _, row in store.records("owner_note_effect")
+               if int(ref[1:]) > previous and "edits" in row}
+    words = {ref: row["words"] for ref, _, row in store.records("owner_note") if int(ref[1:]) > previous}
+    words.update({key: row["words"] for key, row in effects.items()})
+    spec = SpecStore(store, readonly=True)
+    plan = store.read(plan_ref) if effects and plan_ref else {}
     rows = []
-    for ref, _, row in notes:
-        if ref in effects or int(ref[1:]) > previous:
-            effect = effects.get(ref, "Queued for the next turn.")
-            rows.append(dict(title=row["words"], summary=effect, text=effect))
+    for key, text in words.items():
+        effect = (_effect(store, spec, effects[key], revision, plan) if key in effects else "Queued for the next turn.")
+        rows.append(dict(title=text, summary=effect, text=effect))
     return rows

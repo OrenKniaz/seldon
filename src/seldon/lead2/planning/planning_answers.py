@@ -125,8 +125,6 @@ def _answer(store, spec, user, cursor):
         elif approve:
             spec.bind_decision(gate, revision, approval)
             if gate == "scope":
-                if proposed_plan := subject.get("proposed_plan"):
-                    store.cursor(replace(store.cursor(), leadPlan=proposed_plan))
                 if reviewed := subject.get("review"):
                     groups = subject.get("review_groups", [])
                     if options := subject.get("options"):
@@ -149,10 +147,10 @@ def _answer(store, spec, user, cursor):
         else:
             if notes and gate != "B":
                 _add_words(spec, expected, "\n".join(notes), "Record the owner's reply")
-            if gate == "scope" and cursor.requestedChange:
+            if gate == "scope" and cursor.requestedChange and not notes:
                 _finish_plan(store, expected, approval)
             else:
-                requested = approval if gate == "B" and changes else None
+                requested = approval if gate in {"B", "scope"} and changes else None
                 advance(store, "revise", approval, requestedChange=requested)
 
 

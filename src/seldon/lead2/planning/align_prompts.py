@@ -10,9 +10,8 @@ NAMED = array(obj(id=TEXT, kind=choice("user", "topic", "step", "question"),
                   quote=TEXT, person=TITLE, reason=TITLE, source=TITLE))
 REVISIONS = array(obj(before=TEXT, after=TEXT, why=TEXT, needs_choice={"type": "boolean"}))
 CONTINUITY = """Later answers add to earlier ones unless the owner explicitly redirects. Compare with the
-previous offer. In revisions list every changed commitment, scope or design, including removals and deferrals.
-Give the short before (use its recorded decision ID when available), after and concrete reason. Skip rewordings.
-To change an owner commitment without their direction, set needs_choice true and keep the original in the plan.
+previous offer. Use revisions only for a proposed reversal that requires a choice. Give the recorded
+decision ID in before, the alternative in after, explain why, set needs_choice true and keep the original.
 The card will ask for you. Keep that turn to the decision, with no parallel edits or duplicate questions.
 Use [] when nothing changed.
 Give a caveat once, then refer back briefly. Lead with the lightest design that meets the owner's words.

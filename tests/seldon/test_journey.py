@@ -140,8 +140,8 @@ def test_fresh_lead_day_two_keeps_prior_behavior_on_the_changed_build(tmp_path, 
                                           not_met_if="There is no Export button")],
                             walk=[dict(ref="view-export", scenario="Open the board to export",
                                        interruption="Reopen the board")],
-                            link=[dict(source="s1", targets=["export"]),
-                                  dict(source="export", targets=["view-export"])])
+                            story_edits=[dict(ref="s1", acceptance=["export"])],
+                            link=[dict(source="export", targets=["view-export"])])
             return dict(reason="Make the count visible",
                         promise=[dict(ref="count", action="Open the board", result=retained_result,
                                       not_met_if="The display changes from 15")],
@@ -298,6 +298,7 @@ print(json.dumps(state(sys.argv[1])))
     assert drive().state == "L2-SPEC"
     assert len(builds) == 1 and retained_result in offer["ask"]["proposal"]
     assert changed_result in offer["ask"]["proposal"]
+    assert f"unlinked → {changed_result} · Wave 1" in str(offer["ask"]["changes"])
     with closing(Run.reopen(product, None, None)) as run:
         spec = SpecStore(run.store)
         assert spec.snapshot().revision == first["subject"]["lead2_revision"]
@@ -941,9 +942,9 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer):
                 assert condition == qualification
                 export = next(line.split("]")[0][1:] for line in proposal.splitlines()
                               if "An export lists each outstanding claim" in line)
-                patch = dict(ref=export, **amendment)
+                patch = [dict(ref=export, **amendment)]
                 return json.dumps({"answer": dict(reason="Preserve the correction reason",
-                                                   amendments=[patch], retire=[story], build_order=[])})
+                                                   story_edits=patch, retire=[story], build_order=[])})
             assert any("Share a live list" in row for row in facts["Owner-settled choices"])
             if loose_answer:
                 assert "Use PostgreSQL for claims" in proposal
@@ -3693,14 +3694,13 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
             archive, = order[-1]["stories"]
             old, count = ids["Short date"], ids["Page count"]
             return json.dumps(dict(reason="Revise the labels",
-                inbox_effects={next(iter(facts["Owner notes"])): "Updated labels and archive."},
-                retire=[old, count, ids["Archive listing"]],
+                retire=[old, ids["Archive listing"]],
                 replaces=[dict(source=old, targets=["$date"]), dict(source=ids["Archive listing"], targets=["index"])],
                 promise=[promise("date", "Full date"), promise("index", "Searchable index")],
                 link=[dict(source=archive, targets=["date", "index"])],
-                requests=[dict(asked="Fix printing", changed="Show the year", story=printed, promises=["$date"]),
-                          dict(asked="Drop the count", changed="Remove page totals", story=printed, promises=[]),
-                          dict(asked="Find old labels", changed="Index the archive", story=archive, promises=["index"])]))
+                story_edits=[dict(ref=printed, acceptance=["$date"]),
+                             dict(ref=count, remove=True),
+                             dict(ref=archive, acceptance=["index"])]))
         if kind == "WORK":
             values = {n["result"] for n in facts["Approved spec"]["outcomes"].values() if n["kind"] == "promise"}
             folder = Path(q["execution"]["cwd"])
@@ -3794,10 +3794,10 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
         offer = card(run)
         assert offer["gate"] == "scope" and SpecStore(run.store).snapshot() == before
         text = owner_card_views.short_description(owner_card_views.compact(offer))
-        assert "You asked → What changed" in text
-        assert "Fix printing → Show the year · Wave 2" in text
-        assert "Drop the count → Remove page totals · Wave 2" in text
-        assert "Find old labels → Index the archive · Wave 3" in text
+        assert note in text
+        assert "unlinked → Full date · Wave 2" in text
+        assert "Page count → removed · Wave 2" in text
+        assert "unlinked → Searchable index · Wave 3" in text
         assert "Retired · Page count" in text and "Retired · Short date" not in text
         assert "Short date → replaced by Full date" in offer["proposal"]
         replies[offer["request"]] = "approve"
@@ -3866,9 +3866,7 @@ def test_fresh_lead_owner_inbox(tmp_path, monkeypatch):
                     assert idea in prompt and "Obsolete audience" not in prompt
                     answer = understanding(dict(reason="Keep shift records", product_name="Desk",
                                                 size="small", size_reason="One desk",
-                                                in_scope=["Shift leads save a log"],
-                                                inbox_effects=dict(zip(notes, ["Named the shift log.",
-                                                                             "Changed the audience to leads."], strict=True))))
+                                                in_scope=["Shift leads save a log"]))
             elif kind == "LEAD2-ALIGN":
                 assert urgent not in prompt
                 answer = expansion()
@@ -3882,7 +3880,7 @@ def test_fresh_lead_owner_inbox(tmp_path, monkeypatch):
             elif kind == "REVIEW":
                 assert all(words in prompt for words in ordinary)
                 answer = dict(reason="Check timestamps", findings="Ready.",
-                              inbox_effects=dict(zip(notes, ["Checked date retention.", "Included the time."], strict=True)))
+                              inbox_effects={key: "Applied" for key in notes})
             elif kind == "WORK":
                 folder = Path(q["execution"]["cwd"])
                 if not builds:
@@ -3892,24 +3890,25 @@ def test_fresh_lead_owner_inbox(tmp_path, monkeypatch):
                     assert detail in prompt and q["execution"]["session"] == "desk-builder"
                     (folder / "format.txt").write_text("HH:mm")
                     call("note", words=correction, now=True)
-                    answer = dict(outcome="done", inbox_effects={next(iter(notes)): "Used HH:mm."})
+                    answer = dict(outcome="done")
                 else:
-                    assert "Format in the local zone." in prompt and change in prompt
-                    answer = dict(outcome="blocked", needs_scope=True)
+                    assert "Format in the local zone." in prompt
+                    call("note", words=change)
+                    answer = dict(outcome="done")
                 builds.append(folder)
                 answer["outcomes"] = met(facts, "Read format.txt")
                 return json.dumps(answer), "desk-builder"
+            elif kind == "LEAD2-SPEC" and detail in prompt:
+                answer = dict(reason=detail)
             elif kind == "LEAD2-SPEC" and correction in prompt:
-                call("note", words=change)
-                answer = dict(reason="Format in the local zone.",
-                              inbox_effects={next(iter(notes)): "Directed the builder to use local time."})
+                answer = dict(reason="Format in the local zone.")
             else:
                 assert kind == "LEAD2-SPEC" and change in prompt and detail not in prompt
                 assert (builds[-1] / "format.txt").read_text() == "HH:mm"
                 ref = next(line[1:].split("]")[0] for line in facts["Current proposal"].splitlines()
                            if line.startswith("[v"))
-                answer = dict(reason="Ask before sharing", inbox_effects={next(iter(notes)): "Proposed a shared copy."},
-                              promise=[dict(ref=ref, action="Save", result="Copy sent", not_met_if="Copy missing")])
+                answer = dict(reason="Ask before sharing", story_edits=[
+                    dict(ref=ref, result="Copy sent", not_met_if="Copy missing")])
             return json.dumps(answer), None
 
     with closing(Run(product, tmp_path / "work", "Save a log.", {"ownerCards": True}, Provider(), None)) as run:
@@ -3920,14 +3919,14 @@ def test_fresh_lead_owner_inbox(tmp_path, monkeypatch):
         address = first.structured_content["card"]["run"]
         assert "Shift leads save a log" in first.content[0].text and "Obsolete" not in first.content[0].text
         assert "Add a note any time: say 'note: ...'" in first.content[0].text
-        assert "Changed the audience to leads." in first.content[0].text
+        assert idea in first.content[0].text and urgent in first.content[0].text
         approve_alignment(run, reply)
         assert run.step() == "L2-SPEC"
         assert run.step() == "L2-REVIEW"
         assert run.step() == run.step() == "B"
         text = call("state").content[0].text
         assert "Your notes since the last card" in text and urgent not in text
-        assert all(line in text for line in [*ordinary, "Checked date retention.", "Included the time."])
+        assert all(line in text for line in ordinary) and text.count("Not applied:") == 2
         reply("approve")
         assert run.step() == "L2-READY"
         before = SpecStore(run.store).snapshot()
@@ -3939,7 +3938,8 @@ def test_fresh_lead_owner_inbox(tmp_path, monkeypatch):
         assert not run.run().failure, run.store.records("lead2_fault")
         card = call("state").structured_content["card"]
         assert card["gate"] == "scope" and SpecStore(run.store).snapshot() == before
-        assert all(line in str(card["changes"]) for line in [detail, "Used HH:mm.", change, "Proposed a shared copy."])
+        assert all(line in str(card["changes"]) for line in [
+            detail, "Not applied:", change, "Log retained → Copy sent", "Lost → Copy missing"])
 
 
 @pytest.mark.fast
@@ -4830,10 +4830,10 @@ def test_fresh_lead_revises_priorities_and_exposes_indirect_access_in_chat(tmp_p
         elif kind == "REVIEW":
             answer = dict(reason="Check the plan", findings="Check all published entries.")
         elif "B condition" in facts:
-            assert request in facts["Owner requests since consent"]
+            assert request == facts["B condition"]
             preview = facts["Proposed build order"][-1]["stories"][0]
-            answer = dict(reason="Prioritize preview", unapplied=[outstanding],
-                          priority_changes=[dict(ref=preview, priority="must", priority_reason="Requested for launch.")])
+            answer = dict(reason="Prioritize preview", story_edits=[
+                dict(ref=preview, priority="must", defer=outstanding)])
         else:
             names = ["Draft", "Print", "Export", "Preview"]
             answer = dict(reason="Prepare a draft and proofs",

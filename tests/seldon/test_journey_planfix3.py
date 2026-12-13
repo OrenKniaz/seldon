@@ -51,7 +51,7 @@ def test_fresh_lead_keeps_locked_scope_choices_and_review_through_qualified_b(tm
             if "B condition" in facts:
                 assert facts["B condition"] == condition
                 ref = next(line[1:].split("]")[0] for line in proposal.splitlines() if "Shared" in line)
-                return dict(reason="Change acceptance", amendments=[
+                return dict(reason="Change acceptance", story_edits=[
                     dict(ref=ref, result=revised, not_met_if="Reading needs a connection")])
             return dict(reason="Plan both milestones", owner_staged=True,
                         story=[_story("s1", replacement), _story("share", "Share a version")],

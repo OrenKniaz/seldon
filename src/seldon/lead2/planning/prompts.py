@@ -5,7 +5,7 @@ import re
 from seldon.shared.questions import labelled
 from seldon.shared.schema import REFS, TEXT, array, choice, obj
 from seldon.lead2.common.repeated_work import RETURN_FIELDS
-from seldon.lead2.store.contracts import OPTION_FIELDS, PRIORITY, SPEC_EDITS, SPEC_STORY, TITLE, YES_NO, bind_edit_references
+from seldon.lead2.store.contracts import OPTION_FIELDS, STORY_EDIT, SPEC_EDITS, SPEC_STORY, TITLE, YES_NO, bind_edit_references
 from seldon.lead2.store.graph import CONTEXT, LINEAGE
 from . import align_prompts
 from .prices import DELIVERY_PRICES
@@ -119,39 +119,21 @@ def question(kind, words, current, *, nodes, references, qualification=None, own
     if "Split into waves" in facts:
         fields = dict(build_order=DELIVERY)
         prompt = WAVES + "\nThe owner chose to split the displayed plan. Return its stage boundaries."
-    elif qualification:
-        fields = dict(priority_changes=array(obj(ref=TEXT, priority=PRIORITY, priority_reason=TEXT)),
-                      amendments=array(obj(ref=TEXT, result=TEXT, not_met_if=TEXT)),
-                      assumptions=array(obj(ref=TEXT, decision=TEXT)), retire=REFS, owner_answer=TITLE,
-                      access=ACCESS, build_order=DELIVERY)
-        prompt = (WAVES + "\nApply requested priority changes by story ref in priority_changes with a short "
-                  "priority_reason. A wave title alone cannot change a story priority. "
-                  "For a request about sequence, splitting or demonstrations, return the revised "
-                  "build_order for the existing stories. Keep amendments, assumptions, retire and access empty. "
-                  "When the order is unchanged return build_order []. Propose separate acceptance changes only "
-                  "if explicitly requested. Use shown refs for changed promises and assumptions. Put the change "
-                  "in their result and failure condition or revised decision. For an explicit removal, give its "
-                  "ref in retire and cite the Owner answer ID. Keep unrelated clauses verbatim. "
-                  "If the reply changes field access, update only those shown access IDs, naming "
-                  "the prerequisites of any setup the owner elects now.")
-        facts["B condition"] = qualification
-    elif "Build in progress" in facts:
-        fields = dict(SPEC_EDITS)
-        prompt = ("Replan from the owner notes. For a change to the agreement, propose the smallest "
-                  "spec edits for approval. Otherwise leave edits empty and give the builder precise "
-                  "direction within the agreed plan in reason.\n\n" + PROMISE_GUIDE + "\n" + EDIT_GUIDE)
-    elif "Release change" in facts:
-        fields = {**SPEC_EDITS, "owner_answer": TITLE}
-        prompt = ("Propose the smallest spec edit that delivers the owner's change against this release. "
-                  "Amend an existing promise under its ID when its obligation changes. "
-                  "Add an ID for a genuinely new obligation. Omitting a node keeps it and its links. "
-                  "Retire only an obligation the owner explicitly removes. "
-                  "Keep the working path and its applicable safeguards.\n\n" + PROMISE_GUIDE + "\n" + EDIT_GUIDE)
-    elif "Owner answer ID" in facts:
-        fields = {**SPEC_EDITS, "owner_answer": TITLE, "access": ACCESS}
-        prompt = ("Apply only the owner's reply and cite its ID in owner_answer for any explicit removal. Preserve recorded choices "
-                  "and unrelated nodes and links. Change access only for shown field IDs affected by the reply.\n\n"
-                  + EDIT_GUIDE)
+    elif qualification or "Owner answer ID" in facts or "Build in progress" in facts:
+        fields = {} if qualification else dict(SPEC_EDITS)
+        prompt = """Propose the smallest change to the displayed agreement. Keep unrelated clauses verbatim.
+For in-scope build advice leave edits empty and give the builder direction in reason.
+Keep existing obligation IDs. Use a new promise only for new work. Link corrections to the delivered
+story that needs them, even when a later story also uses them. Preserve applicable safeguards.\n"""
+        if qualification:
+            facts["B condition"] = qualification
+            fields["build_order"] = DELIVERY
+            prompt += "\nReturn build_order [] unless restructuring stages or demos.\n" + WAVES
+        else:
+            prompt += EDIT_GUIDE
+        if "Build in progress" not in facts and "Release change" not in facts:
+            fields["access"] = ACCESS
+            prompt += "\nChange only affected access IDs and name prerequisites for requested setup."
     else:
         if kind == "LEAD2-ALIGN":
             fields, prompt = align_prompts.framing(align_phase, SIZES)
@@ -174,24 +156,17 @@ def question(kind, words, current, *, nodes, references, qualification=None, own
         if owner_cards:
             prompt += ("\nGive each owner option a concrete consequence in its means field. "
                        "Explicitly label any forecast in means as an estimate.")
-    if "Build in progress" in facts or "Release change" in facts:
-        fields["requests"] = array(obj(asked=TEXT, changed=TEXT, story=TITLE, promises=REFS))
+    if kind != "LEAD2-STACK":
+        fields["story_edits"] = array(STORY_EDIT)
         prompt += """
-In requests give one short row per owner request, splitting multi-part notes. In the owner's
-language say what they asked and what changed in the proposal, including any deferral or gap.
-Give the affected story ref and the resulting promise refs. This links those promises to that story.
-For a correction to delivered work use its delivered story, even if a later story also needs it.
-It goes into the next build by default. Use a future story for a future request or explicit deferral.
-Leave refs empty for requests without planned work. Omit IDs and wave numbers from the prose."""
+Use story_edits for owner corrections. Give request (Owner notes ID or Owner answer ID, else "")
+and ref (shown handle). Set priority directly to must, should or nice. Use displayed wave numbers.
+Edit acceptance by promise ref with action, result or not_met_if. To attach promises list their refs
+in acceptance on the story. Set remove only for explicit removal, decision for an assumption, defer
+for a gap and its reason. Leave unchanged fields "", 0, false or []. Never report success in prose."""
     if kind != "LEAD2-ALIGN" and ("story" in fields or "option_story" in fields):
         prompt += ("\nFor each story you add or edit, set surface to its one primary ID from Product surfaces. "
                    "Keep the current ID if it still applies, or use an empty string if no surface applies.")
-    if kind == "LEAD2-SPEC" and "Release change" not in facts:
-        fields["unapplied"] = REFS
-        prompt += """
-After each revision check every owner request since the last consent against the whole revised plan,
-including priorities, order, dependencies, demos and checks. Apply each everywhere it matters.
-In unapplied list each request you could not fully apply and why, in plain words. Use [] if none."""
     if "build_order" in fields:
         hours = {"type": "integer", "minimum": 0}
         fields.update(story_effort=array(obj(story=TEXT, low=hours, high=hours)),

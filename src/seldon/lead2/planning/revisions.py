@@ -10,12 +10,11 @@ def previous_stack(store):
                  if r["gate"] == "Stack"), None)
 
 
-def comparison(title, before, after, reason):
-    """Keep the two offers intact when a planner supplied no semantic links."""
+def comparison(title, before, after):
     if before == after:
         return []
-    text = "\n".join(["Previously", *before, "Now", *after, reason])
-    return [dict(title=title + " updated", summary=reason, text=text)]
+    text = " · ".join(before or ["None"]) + " → " + " · ".join(after or ["None"])
+    return [dict(title=title + " updated", summary=text, text=text)]
 
 
 def present(answer, current, source):
@@ -33,5 +32,5 @@ def present(answer, current, source):
             if ref in prior:
                 links.append(dict(question=key, decision=ref, action="reopen", why=why))
             title = "Proposed · " + title
-        rows.append(dict(title=title, summary=why, text=why))
+            rows.append(dict(title=title, summary=why, text=why))
     return rows, questions, links

@@ -1,13 +1,13 @@
 """C8/C9/C19: the living spec's SQLite writer and decision bindings."""
 
 import json
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 
 from seldon.shared.schema import validate
 from seldon.shared.store import Store, encode
 from seldon.lead2.common.build_status import build_status
-from .contracts import BATCH_SCHEMA, NODE_BODIES
+from .contracts import BATCH_SCHEMA, NODE_BODIES, normalise_edits
 from .graph import Delta, Graph, edited
 from .spec_observations import OBSERVATION_BODY as OBSERVATION_BODY
 from .spec_observations import OBSERVATIONS, Observation, read_observations, record_observation
@@ -166,6 +166,8 @@ class SpecStore:
                 if snapshot.mode != "scope-proposal" or snapshot.accepted:
                     raise ValueError("Bind scope approval to a pending proposal.")
                 self._require_head(self.snapshot(snapshot.parent), current)
+                if plan := request["subject"].get("proposed_plan"):
+                    self._store.cursor(replace(self._store.cursor(), leadPlan=plan))
             else:
                 pins = self.pins()
                 if revision == 0 or gate in pins or (gate == "B" and "A" not in pins):
@@ -179,15 +181,20 @@ class SpecStore:
                     request, self._store.read(approval).get("choices", {}))):
                 revision = self.apply(dict(revision=revision, mode="substantive", edits=edits,
                                            reason="Record defaults accepted at A"), author="owner").revision
-            if gate == "B":
-                nodes = snapshot.graph.nodes
-                priorities = self._store.read(approval).get("priorities", {})
-                edits = [dict(op="amend", id=ref, node={**nodes[ref], "priority": priority, "planner_priority": pick})
-                         for ref, priority in priorities.items()
-                         if (pick := nodes[ref].get("priority", "must")) != priority]
-                if edits:
-                    revision = self.apply(dict(revision=revision, reason="Record the owner's story priorities",
-                                               edits=edits, mode="substantive"), author="owner").revision
+            if gate == "B" and (priorities := self._store.read(approval).get("priorities")):
+                from seldon.lead2.common import inbox
+
+                answer = dict(story_edits=[dict(ref=k, priority=v) for k, v in priorities.items()])
+                refs = {ref: ref for ref in priorities}
+                edits, errors = normalise_edits(snapshot.graph, answer, refs)
+                if errors:
+                    raise ValueError(errors[0])
+                for edit in edits:
+                    edit["node"]["planner_priority"] = snapshot.graph.nodes[edit["id"]].get("priority", "must")
+                revision = self.apply(dict(revision=revision, reason="Record the owner's story priorities",
+                                           edits=edits, mode="substantive"), author="owner").revision
+                context = dict(requests={approval: "Your priority choices"}, revision=snapshot.revision)
+                inbox.record(self._store, approval, context, answer, refs, revision)
             self._store.db.execute("INSERT INTO lead2_spec_decision VALUES (?, ?, ?)",
                                    (gate, revision, approval))
 

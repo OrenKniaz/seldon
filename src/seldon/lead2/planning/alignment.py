@@ -171,7 +171,7 @@ def offer(store, snapshot, source, answer, references, chosen_size, current):
         advance(store, "aligned", source)
         return _request(store, current, phase, summary)
     latest = current.get("trigger", "brief")
-    if answer["synthesis"] and (current.get("synthesisThrough") != latest or answer.get("inbox_effects")):
+    if answer["synthesis"] and (current.get("synthesisThrough") != latest or answer.get("story_edits")):
         intent = answer["synthesis"][0]
         current.update(ambition=intent["outcome"], quality=intent["quality"], settled=intent["priorities"],
                        openDecisions=intent["open_decisions"], synthesisBy=source,
@@ -195,7 +195,7 @@ def offer(store, snapshot, source, answer, references, chosen_size, current):
                       "person": references.get(row["person"].strip().lstrip("$"), "")}
     current = {**current, "revision": snapshot.revision,
                "named": [{**r, "person": references.get(r["person"], r["person"])} for r in named.values()]}
-    changed = current.get("newChoices") or current.get("newDirection") or answer.get("inbox_effects")
+    changed = current.get("newChoices") or current.get("newDirection") or answer.get("story_edits")
     reopen = answer.get("reopenUnderstanding", "").strip() if changed else ""
     if phase == "understand":
         nodes = snapshot.graph.nodes
@@ -260,9 +260,9 @@ def _request(store, current, stage, summary, changes=()):
     nodes = SpecStore(store, readonly=True).snapshot(current["revision"]).graph.nodes
     details = {"corrections": map_view.corrections(current, nodes)}
     rows = current.pop("revisions", [])
-    if not rows and current.get("previous"):
+    if current.get("previous"):
         prior = store.read(store.read(current["previous"])["subject"]["alignment"])
-        rows = revisions.comparison("Scope", prior["inScope"], current["inScope"], summary)
+        rows += revisions.comparison("Scope", prior["inScope"], current["inScope"])
     if rows:
         details["changes"] = {revisions.HEADING: rows}
         current.setdefault("changes", []).extend(r["title"] for r in rows)

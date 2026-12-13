@@ -24,8 +24,26 @@ def demonstrations(plan, groups, picked):
             and picked.get(g["id"], {}).get("optionId") == "show"]
 
 
-def _deliveries(store, approval):
-    plan = store.read(approval["subject"]["plan"])
+def place(graph, order, start=1, previous=None):
+    """Move only explicitly placed stories. Keep the approved stage and demo identities."""
+    moves = {ref: max(start, n) for ref, node in graph.nodes.items()
+             if (n := node.get("wave")) and n <= len(order) and
+             (previous is None or previous.nodes.get(ref, {}).get("wave") != n)}
+    return [dict(row, stories=[ref for ref in row["stories"] if ref in graph.nodes and ref not in moves]
+                 + [ref for ref, wave in moves.items() if wave == i]) for i, row in enumerate(order, 1)]
+
+
+def placements(graph, plan, start=1):
+    waves = {ref: max(start, i) for i, row in enumerate(plan.get("build_order", ()), 1)
+             for ref in row["stories"] if ref in graph.nodes}
+    for story, promise in graph.links:
+        if story in waves and graph.nodes[promise]["kind"] == "promise":
+            waves[promise] = min(waves.get(promise, waves[story]), waves[story])
+    return waves
+
+
+def _deliveries(store, approval, plan_ref=None):
+    plan = store.read(plan_ref or approval["subject"]["plan"])
     order = {f"delivery-{i}": delivery_name(item) for i, item in enumerate(plan["build_order"], 1)}
     return plan, order, [ref for ref in order if ref in approval["demonstrations"]]
 
@@ -37,7 +55,7 @@ def _next_delivery(order, shown=()):
 def mission(store, revision):
     cursor = store.cursor()
     approval = store.read(cursor.B)
-    plan, order, selected = _deliveries(store, approval)
+    plan, order, selected = _deliveries(store, approval, cursor.leadPlan)
     previous = store.read(cursor.checkin) if cursor.checkin else {}
     start = previous.get("through", 0)
     destination = next((ref for ref in list(order)[start:] if ref in selected), next(reversed(order)))
@@ -46,7 +64,7 @@ def mission(store, revision):
     demo = waves[end - 1].get("demo") or order[destination]
     return dict(acceptance=ACCEPTANCE, investigations=plan.get("investigations", {}),
                 choices=plan.get("choices", []), approval=cursor.B, revision=revision,
-                plan=approval["subject"]["plan"],
+                plan=cursor.leadPlan,
                 base=cursor.candidate, previous=cursor.checkin, destination=destination,
                 through=end, final=end == len(order), build=waves[start:end],
                 preserve=[ref for row in waves[:start] for ref in row["stories"]],

@@ -17,6 +17,11 @@ TITLED = {"story": "title", "promise": "title", "walk": "title", "person": "name
 TITLE = {"type": "string"}
 PRIORITY = choice("must", "should", "nice")
 YES_NO = {"type": "boolean"}
+WAVE = {"type": "integer", "minimum": 1}
+STORY_EDIT = obj(request=TITLE, ref=TITLE, priority=choice("", *PRIORITY["enum"]),
+                 wave={"type": "integer", "minimum": 0}, story=TITLE, acceptance=REFS,
+                 action=TITLE, result=TITLE, not_met_if=TITLE, decision=TITLE, remove=YES_NO, defer=TITLE)
+EMPTY_EDIT = dict.fromkeys(STORY_EDIT["properties"], "") | dict(wave=0, acceptance=[], remove=False)
 SPEC_EDITS = {
     **{kind: array(obj(ref=TEXT, **body["properties"], **({TITLED[kind]: TITLE} if kind in TITLED else {})))
        for kind, body in NODE_BODIES.items() if kind != "dream"},
@@ -38,7 +43,7 @@ for kind, contract in zip(NODE_BODIES, NODE["anyOf"], strict=True):
     if kind in TITLED:
         contract["properties"][TITLED[kind]] = TITLE
     if kind == "story":
-        contract["properties"].update(priority=PRIORITY, planner_priority=PRIORITY, priority_reason=TITLE, surface=TITLE)
+        contract["properties"].update(priority=PRIORITY, wave=WAVE, planner_priority=PRIORITY, priority_reason=TITLE, surface=TITLE)
     if kind == "design":
         contract["properties"]["owner_choice"] = YES_NO
 
@@ -83,11 +88,13 @@ def typed_reply(body, schema):
         fields = schema["properties"]["answer"]["properties"]
         answer = {key: answer.get(key, []) if field.get("type") == "array" else answer.get(key)
                   for key, field in fields.items()}
-        if "inbox_effects" in fields:
-            effects = answer["inbox_effects"]
-            effects = effects if isinstance(effects, dict) else {}
-            answer["inbox_effects"] = {ref: effects[ref] if isinstance(effects.get(ref), str) else ""
-                                      for ref in fields["inbox_effects"]["properties"]}
+        if isinstance(answer.get("story_edits"), list):
+            for row in answer["story_edits"]:
+                if isinstance(row, dict):
+                    for key, default in EMPTY_EDIT.items():
+                        row.setdefault(key, default)
+                    if isinstance(row["priority"], str):
+                        row["priority"] = row["priority"].strip().lower()
         if "findings" in fields and isinstance(answer["questions"], list):
             # An unqualified option reference is usable only when one question owns it.
             owners = {}
@@ -152,6 +159,14 @@ def typed_reply(body, schema):
                 ]
     return {"answer": answer}
 
+def story_fields(answer):
+    for row in answer.get("story_edits", ()):
+        for key, value in row.items():
+            if value and key not in {"request", "ref"}:
+                for item in value if key == "acceptance" else [value]:
+                    yield row, key, item
+
+
 def normalise_edits(graph, answer, references, *, prefix="", steps=()):
     """Resolve shown references and identify edits that cannot be applied."""
     from .graph import CONTEXT, LINEAGE, PROOF
@@ -159,21 +174,6 @@ def normalise_edits(graph, answer, references, *, prefix="", steps=()):
     def resolve(label):
         name = _reference(label)
         return references.get(name, "$" + prefix + name) if name else "$"
-
-    if "amendments" in answer:
-        edits, errors = normalise_edits(graph, {"retire": answer.get("retire", ())}, references) if answer.get("owner_answer") else ([], [])
-        for field, tag, value in (("amendments", "kind", "promise"), ("assumptions", "owner_choice", False),
-                                  ("priority_changes", "kind", "story")):
-            for row in answer.get(field, ()):
-                ref = resolve(row["ref"])
-                if graph.nodes.get(ref, {}).get(tag) != value:
-                    errors.append(f"{row['ref']!r}: use an existing {'assumption' if value is False else value} ID.")
-                    continue
-                updated = {**graph.nodes[ref], **{k: v for k, v in row.items() if k != "ref"}}
-                if field == "assumptions":
-                    updated.update(owner_choice=True, words=row["decision"])
-                edits.append(dict(op="amend", id=ref, node=updated))
-        return edits, errors
 
     kinds = {ref: node["kind"] for ref, node in graph.nodes.items()}
     fixed = {ref for ref, node in graph.nodes.items() if node["kind"] == "dream" or "owner_choice" in node}
@@ -190,24 +190,47 @@ def normalise_edits(graph, answer, references, *, prefix="", steps=()):
             seen.add(ref)
             node = {"kind": kind, **{key: row[key] for key in fields["properties"]}}
             if kind == "story":
-                node["priority"] = graph.nodes.get(ref, {}).get("priority", "must")
-                if "surface" in row:
+                node = {"priority": "must", **graph.nodes.get(ref, {}), **node}
+                if row.get("surface"):
                     node["surface"] = row["surface"]
-                elif "surface" in graph.nodes.get(ref, {}):
-                    node["surface"] = graph.nodes[ref]["surface"]
-                if "core_job" in row:
+                if "core_job" in row and ref not in graph.nodes:
                     node["priority"] = "must" if row["core_job"] else "nice" if row["nice"] else "should"
                     reason = row["nice_why"] if node["priority"] == "nice" else row["core_job_why"]
                     node["priority_reason"] = " ".join(reason.split())
-                else:
-                    node.update({k: v for k, v in graph.nodes.get(ref, {}).items()
-                                 if k in {"priority_reason", "planner_priority"}})
             if (key := TITLED.get(kind)) and (value := row.get(key, "").strip() or graph.nodes.get(ref, {}).get(key)):
                 node[key] = value
             edits.append(dict(op="amend", id=ref, node=node) if ref in kinds else
                          dict(op="add", name=ref, node=node))
             kinds[ref] = kind
-    for label in answer.get("retire", ()):
+    # Merge field edits on each node before writing a single complete amendment.
+    changed = {e.get("id", e.get("name")): e["node"] for e in edits}
+    retire = list(answer.get("retire", ()))
+    for row, field, value in story_fields(answer):
+        ref = resolve(row["ref"])
+        kind = kinds.get(ref)
+        if field == "defer":
+            continue
+        if field == "remove":
+            retire.append(row["ref"])
+            continue
+        if field == "acceptance" and kind == "story" and kinds.get(resolve(value)) == "promise":
+            edits.append(dict(op="link", source=ref, target=resolve(value)))
+            continue
+        node = changed.get(ref, graph.nodes.get(ref, {}))
+        if not (kind == "story" and field in {"story", "priority", "wave"}
+                or kind == "promise" and field in NODE_BODIES["promise"]["properties"]
+                or field == "decision" and node.get("owner_choice") is False):
+            errors.append(f"Use a matching story, promise or assumption ID for {field}.")
+            continue
+        if ref not in changed:
+            node = changed[ref] = node.copy()
+            edits.append(dict(op="amend", id=ref, node=node))
+        if field == "priority" and node.get(field) != value:
+            node.pop("priority_reason", None)
+        if field == "decision":
+            node.update(owner_choice=True, words=value)
+        node[field] = value
+    for label in dict.fromkeys(retire):
         ref = resolve(label)
         if ref in kinds and ref not in fixed:
             edits.append(dict(op="retire", id=ref))
@@ -229,13 +252,6 @@ def normalise_edits(graph, answer, references, *, prefix="", steps=()):
                              and graph.kinds((source, target)) in PROOF)
             else:
                 errors.append(f"Replacement {label!r}: use a declared promise ID.")
-    # The cumulative delivery already includes each delivered story. Add just its correction,
-    # even if a separate link also places the promise under a later story.
-    for row in answer.get("requests", ()):
-        story = resolve(row["story"])
-        if kinds.get(story) == "story":
-            edits.extend(dict(op="link", source=story, target=promise) for label in row["promises"]
-                         if kinds.get(promise := resolve(label)) == "promise")
     steps = {resolve(key) for key in steps} - graph.nodes.keys() - kinds.keys()
     steps |= {ref for row in answer.get("placements", ()) if resolve(row["tile"]) in steps
               for label in row["stories"] if kinds.get(ref := resolve(label)) == "story"}

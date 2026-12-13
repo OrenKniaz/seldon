@@ -55,10 +55,7 @@ def validate(answer, snapshot, apply=None):
         moved = [(merges.get(a, a), merges.get(b, b)) for a, b in graph.links if a in merges or b in merges]
         edits = [*(dict(op="link", source=a, target=b) for a, b in moved), *edits,
                  *(dict(op="retire", id=ref) for ref in merges)]
-    owner_answer = answer.get("owner_answer")
-    if owner_answer and owner_answer != snapshot["owner_answer"]:
-        errors.append("Use the ID of the current owner's answer.")
-        owner_answer = None
+    owner_answer = snapshot["owner_answer"]
     offered = {question[key].strip() for question in answer.get("questions", ())
                for key in ("recommended_id", "alternative_id") if question.get(key)}
     attached = {references.get(row["ref"].strip().lstrip("$")) for row in answer.get("option_retire", ())
@@ -66,10 +63,7 @@ def validate(answer, snapshot, apply=None):
     edits = [edit for edit in edits if edit["op"] != "retire" or edit["id"] not in attached]
     retired = {edit["id"] for edit in edits if edit["op"] == "retire" and edit["id"] in snapshot["agreed"]
                and graph.nodes[edit["id"]]["kind"] in {"story", "promise"}}
-    if snapshot.get("mode") == "scope-proposal":
-        # The owner sees the proposed promise removals before the revision can become active.
-        retired = {ref for ref in retired if graph.nodes[ref]["kind"] == "story"}
-    if retired and not owner_answer:
+    if retired and not owner_answer and snapshot.get("mode") != "scope-proposal":
         names = ", ".join(label for label, ref in references.items() if ref in retired)
         raise Mismatch("retire", f"Keep the agreed behavior at {names}. Ask the owner to choose between keeping it and changing it.")
     if edits:

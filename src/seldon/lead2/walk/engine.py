@@ -73,7 +73,7 @@ def step(store, spec, provider, user):
 def _walk(store, snapshot, provider, target, request):
     last = store.read(request["delivery"])
     job = last.get("mission")
-    plan = store.read(store.read(store.cursor().B)["subject"]["plan"])
+    plan = store.read(job["plan"] if job else store.cursor().leadPlan)
     snapshot, plan = scope(snapshot, plan, job)
     stories = coverage.stories(snapshot.graph)
     prior_ref = request.get("prior")

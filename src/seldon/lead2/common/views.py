@@ -97,8 +97,6 @@ def promise_sections(promises, *, kept=False):
 def b_changes(before, after, prior, current):
     yield from change_rows(before, after)
     for ref, node in after.nodes.items():
-        if node["kind"] == "dream" and ref not in before.nodes:
-            yield dict(title="Your request", summary=node["words"], text=node["words"])
         if node.get("owner_choice") and node != before.nodes.get(ref):
             yield dict(title="Updated choice", summary=node["decision"], text=_details(node))
     labels = {"build_order": "Build order", "build_work": "Development work",

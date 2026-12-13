@@ -5,7 +5,9 @@ from dataclasses import replace
 from seldon.shared import inference
 from . import alignment, required_proof, revisions
 from .planner_check import validate
-from seldon.lead2.common import chat
+from seldon.lead2.common import chat, inbox
+from seldon.lead2.common.delivery_plan import place
+from .align_questions import decisions, display
 from seldon.lead2.common.field_access import access_fields, merge_access
 from .planning_look import prepare_screens, resolve_look
 from .planning_review import _finish_review
@@ -15,15 +17,8 @@ from seldon.lead2.common.views import changed_promises
 
 
 def _add_words(spec, revision, words, reason):
-    spec.apply(
-        {
-            "revision": revision,
-            "reason": reason,
-            "mode": "substantive",
-            "edits": [{"op": "add", "name": None, "node": {"kind": "dream", "words": words}}],
-        },
-        author="owner",
-    )
+    spec.apply(dict(revision=revision, reason=reason, mode="substantive",
+                    edits=[dict(op="add", name=None, node=dict(kind="dream", words=words))]), author="owner")
 
 
 def _propose(store, spec, snapshot, answer_ref, answer, size, context, look, align):
@@ -33,9 +28,9 @@ def _propose(store, spec, snapshot, answer_ref, answer, size, context, look, ali
         prior = revisions.previous_stack(store)
         stack_ref = prior if prior and choices else answer_ref
         stack = store.read(stack_ref)["answer"]["stack"]
-        if prior and not rows:
-            rows = revisions.comparison("Stack", [r["decision"] for r in store.read(prior)["answer"]["stack"]],
-                                        [r["decision"] for r in stack], answer["reason"])
+        if prior:
+            rows += revisions.comparison("Stack", [r["decision"] for r in store.read(prior)["answer"]["stack"]],
+                                        [r["decision"] for r in stack])
         proposal = "\n".join(f"- {row['decision']} — {row['reason']}" for row in stack)
         if not prior and (changes := store.read(cursor.A).get("changes", [])):
             proposal = "\n".join(
@@ -62,28 +57,27 @@ def _propose(store, spec, snapshot, answer_ref, answer, size, context, look, ali
         return
     reviewing = cursor.state == "L2-REVIEW" and not cursor.requestedChange
 
-    proposed = snapshot
+    updated = snapshot
 
     def apply(edits, owner_answer):
-        nonlocal proposed
-        scope_edit = "amendments" in answer and any(answer.get(k) for k in ("amendments", "assumptions", "retire"))
-        batch = {
-            "revision": snapshot.revision,
-            "reason": answer["reason"].strip() or "Plan the product",
-            "mode": "scope-proposal" if scope_edit else "substantive",
-            "edits": edits,
-        }
-        if "amendments" in answer:
-            reply = store.read(store.read(cursor.requestedChange)["userWords"])
-            batch["edits"] = [*edits, dict(op="add", name=None, node=dict(kind="dream", words=reply["words"]))]
+        nonlocal updated
+        qualification = cursor.state == "L2-SPEC" and cursor.requestedChange
+        scope_edit = qualification and any(e["op"] == "retire" or e.get("node", {}).get("kind")
+                                           in {"promise", "design"} for e in edits)
+        if qualification:
+            words = context["requests"][cursor.requestedChange]
+            edits = [*edits, dict(op="add", name=None, node=dict(kind="dream", words=words))]
+        batch = dict(revision=snapshot.revision, reason=answer["reason"].strip() or "Plan the product",
+                     mode="scope-proposal" if scope_edit else "substantive", edits=edits)
         result = spec.apply(batch, author="reviewer" if reviewing else "planner", owner_answer=owner_answer)
-        proposed = spec.snapshot(result.revision)
-        return proposed.graph, result.names
+        updated = spec.snapshot(result.revision)
+        return updated.graph, result.names
 
     if cursor.state == "ALIGN" and align.get("previous") and any(r["needs_choice"] for r in answer["revisions"]):
+        inbox.record(store, answer_ref, context, {}, {}, snapshot.revision)
         return alignment.offer(store, snapshot, answer_ref, answer, context["references"], size, align)
     references, groups, order, errors = validate(answer, context, apply)
-    updated = proposed
+    inbox.record(store, answer_ref, context, answer, references, updated.revision)
     if cursor.state == "ALIGN":
         owner = references.get(answer.get("owner_person", "").strip().lstrip("$"))
         if updated.graph.nodes.get(owner, {}).get("kind") == "person":
@@ -93,12 +87,11 @@ def _propose(store, spec, snapshot, answer_ref, answer, size, context, look, ali
         return
     plan_ref = cursor.leadPlan
     previous = store.read(plan_ref) if plan_ref else {}
-    stack_notes = [note for _, _, row in store.records("approval") for note in row.get("stack_direction", ())]
+    stack = next((r for _, _, r in reversed(store.records("approval")) if r.get("stack_direction")), {})
     plan = {
-        "choices": [*alignment.settled(align), *stack_notes],
-        **{key: align.get(key, []) for key in ("build_work", "inScope", "uses") if align.get(key) or key in previous},
+        "choices": [*(display(row) for _, row in decisions(align).values()), *stack.get("stack_direction", [])],
+        **{key: align[key] for key in ("build_work", "inScope", "uses") if align.get(key)},
         "build_order": previous.get("build_order", []),
-        "unapplied": answer.get("unapplied", previous.get("unapplied", [])),
         "access": merge_access(previous, answer.get("access", [])),
     }
     if reviewing:
@@ -114,8 +107,7 @@ def _propose(store, spec, snapshot, answer_ref, answer, size, context, look, ali
                       access=list(dict.fromkeys(key for row in order for key in row["access"])),
                       recommend_demo=any(row["recommend_demo"] for row in order),
                       demo="; ".join(row["demo"] for row in order if row["demo"]))]
-    if order:
-        plan["build_order"] = order
+    plan["build_order"] = place(updated.graph, order or plan["build_order"], previous=snapshot.graph if plan_ref else None)
     due = {label.strip().lstrip("$") for wave in plan["build_order"]
            for label in (*wave.get("access", ()), *wave.get("after", ()))}
     plan["access"] = [dict(row, deferred=False) if key in due else row

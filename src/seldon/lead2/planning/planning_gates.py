@@ -91,8 +91,6 @@ def _offer_b(store, spec, cursor, provider, *, refresh=False):
                       if row.get("subject") == prior and "priorities" in row), {})
         retained = [dict(group="priority-" + row["id"], optionId=picks[row["id"]], label=row["story"])
                     for row in priorities if row["id"] in picks and row["priority"] != picks[row["id"]]]
-    notices = [f"Planner could not fully apply this request · {text}" for text in plan.get("unapplied", [])]
-    notices.extend(plan["access_warnings"])
     with store.transaction():
         if store.cursor() != cursor or spec.snapshot().revision != snapshot.revision:
             return
@@ -102,7 +100,7 @@ def _offer_b(store, spec, cursor, provider, *, refresh=False):
             store, "B", snapshot.revision, [*groups, chat.gate_group("B")],
             proposal=b_summary(snapshot.graph, plan, groups, {}),
             summary=note or "Reviewed spec", plan=plan_ref, review=cursor.review,
-            details={"overview": overview(snapshot.graph, plan), "priorities": priorities, "notices": notices,
+            details={"overview": overview(snapshot.graph, plan), "priorities": priorities, "notices": plan["access_warnings"],
                      "changes": {title: rows for title, rows in sections.items() if rows},
                      "retained": retained,
                      **({"prices": plan["prices"]} if plan.get("prices") else {})},
