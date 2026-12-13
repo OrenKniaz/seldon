@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import stat
 import subprocess
 from pathlib import Path
 
@@ -182,3 +183,105 @@ def journey(tmp_path, monkeypatch):
         "Export the displayed count as CSV and update the plan")
     assert (project / "AGENTS.md").read_bytes() == original_rule
     assert not (project / ".seldon").exists()
+
+
+def cited_revision(tmp_path, monkeypatch):
+    from contextlib import closing
+
+    from test_journey import _align3_enter_expand, _align3_offer, _align3_reply
+
+    monkeypatch.setenv("SELDON_HOME", str(tmp_path / "settings"))
+    project = tmp_path / "board"
+    base = fixture(project)
+
+    def blob(path, data):
+        return path, "100644", gitwork.git(project, "hash-object", "-w", "--stdin", data=data)
+
+    old, tagged, tip, private = gitwork.import_commits(project, base, [
+        [blob("count.txt", b"12")], [blob("count.txt", b"14")],
+        [blob("count.txt", b"17"), blob("src/tally.js", b"export const tally = 17;"),
+         blob("sealed/example", b"excluded")], [blob("unrequested", b"other work")]])
+    gitwork.git(project, "branch", "team/tally", tip)
+    gitwork.git(project, "branch", "team/tally-next", private)
+    gitwork.git(project, "-c", "user.name=Owner", "-c", "user.email=owner@example.test",
+                "tag", "-a", "counts.1", "-m", "Previous counts", tagged)
+    note = f"Compare team/tally with {old[:9]}."
+    terms = 'Keep the "closing count checks" against the branch output.'
+    builds = []
+
+    def provider(q):
+        kind, facts = q["kind"], q["facts"]
+        if kind == "LEAD2-EXISTING-PROJECT":
+            view = facts["Project inspection"]["Cited revisions"]["refs/tags/counts.1"]
+            assert (Path(view["Read-only project directory"]) / "count.txt").read_bytes() == b"14"
+            assert not list(Path(q["execution"]["inspectProject"]).rglob("tally.js"))
+            return json.dumps(dict(macro_paths=["PLAN.md"], working=[], in_progress=[], decisions=[]))
+        if kind == "LEAD2-ALIGN":
+            answer = expansion() if expanding(q) else understanding(dict(
+                reason="Keep the board", product_name="Board", size="small", size_reason="Two commands"))
+        elif kind == "REVIEW":
+            answer = dict(reason="Review counts", findings="Ready")
+        elif kind == "WORK":
+            builds.append(facts["Approved spec"])
+            answer = dict(outcome="done", outcomes=met(facts, "Opened board"))
+        elif "Proposed build order" not in facts:
+            answer = dict(reason="Board then report", owner_staged=True,
+                          story=[dict(ref=s, story=s, title=s, core_job=True, core_job_why=s)
+                                 for s in ("Open", "Tally", "Report")],
+                          build_order=[dict(outcome="Board", stories=["Open", "Tally"], demo="Open"),
+                                       dict(outcome="Report", stories=["Report"], demo="Report")])
+        else:
+            assert kind == "LEAD2-SPEC"
+            prompt = render_question(q)[0]
+            root = Path(q["execution"]["inspectProject"])
+            assert not (root / "src/tally.js").exists()
+            assert "team/tally-next" in prompt and not list(root.rglob("unrequested"))
+            views = facts["Project inspection"]["Cited revisions"]
+            output = []
+            for ref in ("refs/tags/counts.1", old[:9], "refs/heads/team/tally"):
+                folder = Path(views[ref]["Read-only project directory"])
+                assert folder.is_relative_to(root) and not (folder / ".git").exists()
+                output.append((folder / "count.txt").read_text())
+            assert output == ["14", "12", "17"]
+            assert not (folder / "sealed/example").exists()
+            assert not (folder / "src/tally.js").stat().st_mode & stat.S_IWUSR
+            code = (folder / "src/tally.js").read_text()
+            assert code == "export const tally = 17;" and code not in prompt
+            assert note in prompt and terms in prompt
+            term = prompt.split('Keep the "')[1].split('"')[0]
+            key, = facts["Owner notes"]
+            tally = facts["Proposed build order"][0]["stories"][1]
+            answer = dict(reason="Preserve the tally", story_edits=[
+                dict(request=key, ref=tally, wave=2, acceptance=["count"])],
+                promise=[dict(ref="count", action="Run tally",
+                              result=f"{term} match {code.split()[-1].strip(';')} from src/tally.js",
+                              not_met_if="Count differs")])
+        return json.dumps(answer)
+
+    def add(text):
+        saved = asyncio.run(frontdoor.server().call_tool("note", dict(run=str(project), words=text, now=True)))
+        assert saved.structured_content["saved"]
+
+    approve = ("round", "approve")
+    with closing(Run(project, tmp_path / "work", "Retain counts.1", {}, provider, None,
+                     existing_candidate=base)) as run:
+        run.step()
+        add(note)
+        add(terms)
+        _align3_enter_expand(run)
+        _align3_reply(run, ("round", "review"))
+        assert _align3_reply(run, approve) == "L2-SPEC"
+        assert run.step() == "L2-REVIEW" and run.step() == run.step() == "B"
+        tally = next(r["id"] for r in _align3_offer(run)["ask"]["priorities"] if r["story"] == "Tally")
+        assert _align3_reply(run, ("delivery-1", "show"), approve) == "L2-READY"
+        add("Move Tally to wave 2 with its regression.")
+        run.step()
+        proposal = _align3_offer(run)["ask"]["proposal"]
+        assert "closing count checks match 17 from src/tally.js" in proposal and "missing" not in proposal.lower()
+        _align3_reply(run, approve)
+    with closing(Run.reopen(project, provider, None)) as run:
+        first, second = run.store.read(run.store.cursor().leadPlan)["build_order"]
+        assert tally in second["stories"] and tally not in first["stories"]
+        run.step()
+        assert tally not in builds[0]["outcomes"]
+    assert gitwork.git(project, "rev-parse", "HEAD") == base and not (project / "src/tally.js").exists()

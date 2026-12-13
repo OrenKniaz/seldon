@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import subprocess
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
@@ -16,6 +17,12 @@ SOURCES = "Existing project source documents (macro input)"
 READING = "Planner's reading of the existing project"
 SECTIONS = {"working": "Existing behavior and evidence", "in_progress": "Work in progress",
             "decisions": "Open decisions"}
+INSPECT = (
+    "Inspect the owner's cited revisions as well as the pinned base before reporting anything missing. "
+    "Cite the commit and path. If a view is unavailable, say what you could not inspect. "
+    "Prior source directions are context, subject to later corrections. Keep the specified regression "
+    "baseline separate from existing checks."
+)
 
 
 def seed(kickoff):
@@ -60,7 +67,7 @@ def _export(project, root, manifest, index):
         staged.rename(root)
 
 
-def _project(store, base):
+def _project(store, base, root):
     manifest, omitted = {}, []
     for entry in gitwork.tree_entries(store.project, base):
         header, raw = entry.split(b"\t", 1)
@@ -74,7 +81,6 @@ def _project(store, base):
             manifest[gitwork.safe_path(path)] = oid
         except ValueError:
             omitted.append(path)
-    root = Path(store.cursor().scratch) / f"planning-{base}"
     index = f"tracked-{base}.json"
     if not root.exists():
         _export(store.project, root, manifest, index)
@@ -84,12 +90,67 @@ def _project(store, base):
         "Top level": sorted({path.partition("/")[0] for path in manifest}),
         "Excluded paths (environment, sealed, unsafe or non-regular)": omitted,
     }
+    return manifest, view
+
+
+def _citations(store, refs):
+    # Match only Git IDs in owner records, including notes already consumed by the inbox.
+    kickoff = store.cursor().kickoff
+    words = {ref: row.get("ownerWords", row["words"]) for kind in ("owner_note", "user_words")
+             for ref, _, row in store.records(kind) if not row.get("rejected")}
+    words[kickoff] = store.read(kickoff)["words"]
+    mentions = {key: set(re.findall(r"\b[0-9a-fA-F]{4,64}\b", text)) for key, text in words.items()}
+    for name in refs:
+        short = name.split("/", 2)[2]
+        pattern = re.compile(rf"(?<![\w./-])(?:{re.escape(name)}|{re.escape(short)})(?![\w/-]|\.\w)")
+        for key, text in words.items():
+            if pattern.search(text):
+                mentions[key].add(name)
+
+    # Peel tags and resolve short hashes in one call. Git sees object IDs only.
+    names = sorted(set().union(*mentions.values()))
+    if not names:
+        return {}, []
+    queries = "".join(f"{refs.get(name, name)}^{{commit}}\n" for name in names)
+    results = gitwork.git(store.project, "cat-file", "--batch-check", data=queries.encode())
+    commits = {name: row.split()[0] for name, row in zip(names, results.splitlines(), strict=True)
+               if re.fullmatch(r"[0-9a-f]+ commit \d+", row)}
+
+    # A sibling note handled in the same answer can define what to preserve from the source.
+    groups = {row["note"]: row["source"] for _, _, row in store.records("owner_note_effect")}
+    turns = {groups.get(key, key) for key, ids in mentions.items() if ids & commits.keys()}
+    prior = [f"{key} {text}" for key, text in words.items()
+             if key != kickoff and groups.get(key, key) in turns]
+    return commits, prior
+
+
+def _inspection(store, base):
+    root = Path(store.cursor().scratch) / f"planning-{base}"
+    manifest, view = _project(store, base, root)
+    listing = gitwork.git(store.project, "for-each-ref", "--format=%(refname) %(objectname)",
+                          "refs/heads", "refs/tags")
+    refs = dict(line.split() for line in listing.splitlines())
+    view["Local branches and tags"] = refs
+    commits, prior = _citations(store, refs)
+    if prior:
+        view["Prior source directions"] = prior
+    if commits:
+        # safe_path reserves .seldon. Keep all views within the provider's inspection directory.
+        sources = {base: {"Read-only project directory": str(root)}}
+        for commit in set(commits.values()) - {base}:
+            folder = root / ".seldon" / commit
+            try:
+                folder.parent.mkdir(exist_ok=True)
+                _, sources[commit] = _project(store, commit, folder)
+            except (OSError, RuntimeError, EOFError, UnicodeError, subprocess.SubprocessError) as error:
+                sources[commit] = {"Inspection unavailable": str(error)}
+        view["Cited revisions"] = {name: {"commit": oid, **sources[oid]} for name, oid in commits.items()}
     return root, manifest, view
 
 
 def survey(store, provider, kickoff):
     base = kickoff["existingBase"]
-    root, manifest, view = _project(store, base)
+    root, manifest, view = _inspection(store, base)
     question = build_brief.question(
         KIND, obj(macro_paths=REFS, **dict.fromkeys(SECTIONS, REFS)),
         "Read the existing project to identify its authoritative macro inputs: charter, plan, work packages, "
@@ -99,7 +160,7 @@ def survey(store, provider, kickoff):
         "Give a short, separate reading of current behavior with evidence paths, work in progress, and open "
         "decisions. Distinguish inspected evidence from behavior independently exercised. "
         "Inspect only the listed project files. Do not write files, run the product or tests, launch providers, "
-        "or read .env files or sealed directories.",
+        "or read .env files or sealed directories. Quote the owner's terms for requirements. " + INSPECT,
         **{"Pinned Git files (path to blob hash)": manifest, "Additional owner direction": kickoff["words"],
            "Project inspection": view},
     )
@@ -139,12 +200,15 @@ def attach_sources(store, record, question):
         question["facts"]["Source of brief"] = (
             "The brief identifies the project only. Cite the specific document or link the owner's reply.")
     cursor = store.cursor()
-    root, manifest, view = _project(store, record["base"])
+    root, manifest, view = _inspection(store, record["base"])
     question["execution"]["inspectProject"] = str(root)
     question["facts"]["Project inspection"] = view
     question["prompt"] += (
         "\nRead relevant source and tests in the pinned project directory, including files outside the "
-        "macro input. Cite repository-relative paths. Stay within this view and do not run project code.")
+        "macro input. Cite repository-relative paths. Stay within this view and do not run project code. "
+        + INSPECT)
+    if prior := view.pop("Prior source directions", None):
+        question["facts"]["Prior source directions"] = "\n".join(prior)
     documents = {}
     for path, oid in record["sources"].items():
         if manifest.get(path) != oid:

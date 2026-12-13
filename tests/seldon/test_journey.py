@@ -51,6 +51,14 @@ def test_fresh_lead_brownfield_keeps_project_sources_and_reaches_c(tmp_path, mon
 
 
 @pytest.mark.fast
+def test_fresh_lead_cited_revision_reaches_the_requested_wave(tmp_path, monkeypatch):
+    """Base-only planning loses a consumed source note and can assign its regression to today's build."""
+    from shared.brownfield_journey import cited_revision
+
+    cited_revision(tmp_path, monkeypatch)
+
+
+@pytest.mark.fast
 @pytest.mark.parametrize("case", ["one-read", "repeat", "environment-across-ids", "environment-ready",
                                   "environment-partial"])
 def test_fresh_lead_w3_reaches_c_with_candidate_evidence(tmp_path, monkeypatch, case):

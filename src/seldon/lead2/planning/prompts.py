@@ -125,8 +125,9 @@ def question(kind, words, current, *, nodes, references, qualification=None, own
         fields = {} if qualification else dict(SPEC_EDITS)
         prompt = """Propose the smallest change to the displayed agreement. Keep unrelated clauses verbatim.
 For in-scope build advice leave edits empty and give the builder direction in reason.
-Keep existing obligation IDs. Use a new promise only for new work. Link corrections to the delivered
-story that needs them, even when a later story also uses them. Preserve applicable safeguards.\n"""
+Keep existing obligation IDs and applicable safeguards. Use a new promise only for new work.
+Unless the owner specifies another wave, link fixes to the delivered story that needs them,
+even if a later story also uses them.\n"""
         if qualification:
             facts["B condition"] = qualification
             fields["build_order"] = DELIVERY
@@ -158,11 +159,14 @@ story that needs them, even when a later story also uses them. Preserve applicab
         if owner_cards:
             prompt += ("\nGive each owner option a concrete consequence in its means field. "
                        "Explicitly label any forecast in means as an estimate.")
+    prompt += "\nQuote the owner's own terms for requirements instead of paraphrasing them."
     if kind != "LEAD2-STACK":
         fields["story_edits"] = array(STORY_EDIT)
         prompt += """
 Use story_edits for owner corrections. Give request (Owner notes ID or Owner answer ID, else "")
-and ref (shown handle). Set priority directly to must, should or nice. Use displayed wave numbers.
+and ref (shown handle). Set priority directly to must, should or nice. Set story_edits.wave to the
+owner's target wave number from the displayed build order. For work due later, attach acceptance
+to a story in that wave, creating one if needed. Keep unrelated current work in its own wave.
 Edit acceptance by promise ref with action, result or not_met_if. To attach promises list their refs
 in acceptance on the story. Set remove only for explicit removal, decision for an assumption, defer
 for a gap and its reason. Leave unchanged fields "", 0, false or []. Never report success in prose."""
