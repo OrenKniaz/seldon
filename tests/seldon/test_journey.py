@@ -3262,7 +3262,7 @@ def test_fresh_lead_gallery_follows_confirmed_surfaces(tmp_path):
         run.close()
 
 @pytest.mark.fast
-def test_fresh_lead_first_demo_and_cumulative_repair(tmp_path, monkeypatch):
+def test_fresh_lead_first_demo_and_cumulative_repair(tmp_path, monkeypatch, status_process):
     """A final-only journey misses a repeated K1, forgotten acceptance and a later restart regression."""
     from contextlib import closing
     from shared.w3_fixture import Walker
@@ -3332,7 +3332,12 @@ def test_fresh_lead_first_demo_and_cumulative_repair(tmp_path, monkeypatch):
             elif len(builds) == 1:
                 assert not execution["session"] and base == walks[0] and base in prompt
                 assert failures[1] in prompt and "Local outbox" in prompt
-                assert frontdoor.state(product)["pendingRequests"][0]["subject"]["id"] == "field-channel"
+                access = frontdoor.state(product)["pendingRequests"][0]
+                assert access["subject"]["id"] == "field-channel"
+                page = frontdoor.display(product)["statusPage"]
+                wake = subprocess.check_output([sys.executable, "-m", "seldon.shared.cli", "wait",
+                                                str(product), "--timeout", "0"], text=True)
+                assert access["request"] in wake.split() and page in wake
                 assert launch(folder, "save", "cold") == "" and launch(folder, "read") == "cold"
             else:
                 assert execution["session"] == "notes-writer" and base == walks[-1]
@@ -4023,6 +4028,68 @@ def test_fresh_lead_phone_status(tmp_path, monkeypatch, status_process):
     with pytest.raises(URLError) as closed:
         read(phone)
     assert isinstance(closed.value.reason, ConnectionRefusedError)
+
+
+@pytest.mark.fast
+def test_fresh_lead_background_wait(tmp_path, monkeypatch, status_process):
+    """An in-call answer alone misses chats asleep when the next decision arrives."""
+    import asyncio
+    from contextlib import ExitStack
+
+    from seldon.shared import frontdoor, providers
+
+    project = tmp_path / "Owner's desk"
+    monkeypatch.setenv("SELDON_ON", "cards")
+    monkeypatch.setattr(frontdoor, "WAIT_SECONDS", 0)
+    app = frontdoor.server(lambda: dict(providers=providers.roles()))
+
+    def call(tool, **args):
+        reply = asyncio.run(app.call_tool(tool, args))
+        assert not reply.is_error, reply
+        if args.get("full_spec"):
+            assert reply.structured_content["next"] in reply.content[0].text
+        return reply.structured_content or json.loads(reply.content[0].text)
+
+    def planner(question):
+        return json.dumps(dict(answer=_align3_understanding(questions=[_align3_question(1)])))
+
+    def start(folder):
+        nonlocal run
+        run = stack.enter_context(closing(Run.reopen(folder, planner, None)))
+        return frontdoor.state(folder)
+
+    def wait(*args):
+        return subprocess.run([sys.executable, "-m", "seldon.shared.cli", "wait", str(project), *args],
+                              text=True, capture_output=True, timeout=15)
+
+    run = None
+    with ExitStack() as stack:
+        monkeypatch.setattr(frontdoor, "spawn", start)
+        started = call("start", folder=str(project), dream="Close each shift.")
+        page = started["statusPage"]
+        progress = call("state", run=str(project), full_spec=True)
+        assert started["status"] == "RUNNING" and started["next"] == progress["next"]
+        command = progress["next"].split("`")[1]
+        shell = ["powershell.exe", "-NoProfile", "-Command"] if os.name == "nt" else ["sh", "-c"]
+        env = os.environ.copy()
+        env.pop("PYTHONPATH", None)
+        with subprocess.Popen([*shell, command + " --timeout 20"], cwd=tmp_path, env=env,
+                              stdout=subprocess.PIPE, text=True) as watcher:
+            expired = wait("--timeout", "1")
+            assert expired.returncode == 3 and "timeout" in expired.stdout and page in expired.stdout
+            assert watcher.poll() is None
+            assert run.step() == "A"
+            line, _ = watcher.communicate(timeout=15)
+            assert watcher.returncode == 0 and len(line.splitlines()) == 1
+        card = call("state", run=str(project))["card"]
+        assert "needs-owner" in line and card["request"] in line.split() and page in line
+        receipt = call("answer", run=card["run"], request=card["request"], replyId="shift",
+                       words="The lead closes the shift.")
+        note = call("note", run=card["run"], words="Keep the audit.")
+        assert command in receipt["next"] and command in note["next"]
+    assert call("stop", run=str(project))["status"] == "STOPPED"
+    finished = wait()
+    assert finished.returncode == 1 and "finished" in finished.stdout and page in finished.stdout
 
 
 @pytest.mark.fast

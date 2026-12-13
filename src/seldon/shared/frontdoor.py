@@ -508,12 +508,16 @@ def server(setup=None, *, paths=None):
                 value.update(links(Path(views.path(run))))
             offer = value.get("card")
             summary = value["state"]
+            if progress and progress["status"] == "RUNNING":
+                value["next"] = progress["next"]
             if progress and include_spec:
                 progress.pop("run", None)
                 if "card" in value:
                     progress.pop("waitingFor", None)
                 with opened(run, readonly=True) as store:
                     value["progress"] = progress = clean(progress, store)
+                if "next" in value:
+                    progress["next"] = value["next"]
             if progress and not offer:
                 summary = progress_text(progress)
             elif value.get("receipt"):
@@ -533,16 +537,22 @@ def server(setup=None, *, paths=None):
         """Save the owner's exact words without answering a card. Set now to replan at the next safe point."""
         if not words.strip():
             raise Refusal("Give the idea or correction in the owner's words.")
-        with opened(views.path(run) if views else run) as store, store.transaction():
+        path = views.path(run) if views else run
+        with opened(path) as store, store.transaction():
             cursor = store.cursor()
             if cursor.state in TERMINAL or store.read(cursor.kickoff).get("mode") != chat.MODE:
                 raise Refusal("Open an ongoing run to add a note.")
             ref = store.record("owner_note", dict(words=words, now=now))
             message = ("Saved for replanning at the next safe point." if now else
                        "Saved for the next planning or build turn.")
-            if cursor.decision:
-                message += " The current question still needs your answer."
-            return result(dict(note=ref, now=now, saved=True, request=cursor.decision), message)
+        saved = dict(note=ref, now=now, saved=True, request=cursor.decision)
+        progress = state(path)
+        if progress["waitingFor"]:
+            message += " The current question still needs your answer."
+        elif progress["status"] == "RUNNING":
+            saved["next"] = progress["next"]
+            message += " " + progress["next"]
+        return result(saved, message)
 
     @tool
     def start(folder: str, dream: str = "", existing: bool = False):
@@ -564,6 +574,8 @@ def server(setup=None, *, paths=None):
                     current = views.state(run, None, None, detail=False)
                     if card := current.get("card"):
                         return result({**response, **current}, owner_card_views.describe(card))
+                if progress["status"] == "RUNNING":
+                    response["next"] = progress["next"]
                 return result(response, progress_text(progress))
             return result(response, owner_card_views.acknowledgement(response))
         return relay_answer(run, request, words, replyId, selections)

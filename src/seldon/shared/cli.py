@@ -2,9 +2,53 @@
 
 import argparse
 import json
+import sqlite3
+import sys
+import time
 import uuid
+from pathlib import Path
 
-from .frontdoor import Refusal, display, drive, models_run, relay_answer, resume_run, server, start_run, state
+from .frontdoor import (Refusal, display, drive, models_run, opened, relay_answer, resume_run, running,
+                        server, start_run, state)
+from .states import TERMINAL
+
+
+def wait(run, timeout):
+    """Recheck canonical progress on commits or loss of the controller lease."""
+    from seldon.lead2.pages.status_page import links
+
+    deadline = None if timeout is None else time.monotonic() + timeout
+    previous = None
+    with opened(run, readonly=True) as store:
+        if store.cursor() is None:
+            raise Refusal("No run in this store")
+        while True:
+            version = store.db.execute("PRAGMA data_version").fetchone()
+            if version != previous or not running(store):
+                previous = version
+                progress = state(run)
+                if progress["state"] in TERMINAL:
+                    code, message = 1, "finished " + progress["status"]
+                    break
+                request = progress["waitingFor"] or next(iter(progress["pendingRequests"]), None)
+                if request:
+                    title = request["ask"].get("delta", "")
+                    message = f"needs-owner {request['request']} {request['gate']} {title}"
+                    code = 0
+                    break
+                if progress["status"] != "RUNNING":
+                    code, message = 0, "needs-owner paused " + (progress["reason"] or "Check state to resume.")
+                    break
+            remaining = 1 if deadline is None else deadline - time.monotonic()
+            if remaining <= 0:
+                code, message = 3, "timeout still running"
+                break
+            time.sleep(min(1, remaining))
+    page = links(Path(run).resolve())
+    if sys.platform == "win32":
+        sys.stdout.reconfigure(errors="replace")
+    print(" ".join(message.split())[:160], page.get("statusPage") or page["statusError"])
+    return code
 
 
 def cli_answer(run, choice, request):
@@ -41,6 +85,13 @@ def main():
     commands.add_parser("status", help="show run state").add_argument("run")
     commands.add_parser("resume").add_argument("run")
     commands.add_parser("state", help="show run state and its read-only status page").add_argument("run")
+    watch = commands.add_parser(
+        "wait", help="wait for the owner or completion",
+        description="Run in the background. On exit call state and show the owner the card or status. "
+                    "Exit 0 needs owner, 1 finished, 2 error, 3 timeout.",
+    )
+    watch.add_argument("run", help="run folder")
+    watch.add_argument("--timeout", type=int, metavar="N", help="seconds, default unlimited, 0 checks once")
     start = commands.add_parser("start")
     start.add_argument("dream", nargs="?", default="", help="Dream, or optional direction for an existing project")
     start.add_argument("--folder", required=True)
@@ -60,6 +111,13 @@ def main():
     args = parser.parse_args()
     if args.command == "mcp":
         server().run()
+    elif args.command == "wait":
+        if args.timeout is not None and args.timeout < 0:
+            parser.exit(2, "error --timeout must be nonnegative\n")
+        try:
+            raise SystemExit(wait(args.run, args.timeout))
+        except (ValueError, OSError, sqlite3.Error) as error:
+            parser.exit(2, f"error {' '.join(str(error).split())}\n")
     elif args.command == "status":
         print(json.dumps(state(args.run), ensure_ascii=False))
     elif args.command in {"start", "state", "answer", "models", "resume"}:

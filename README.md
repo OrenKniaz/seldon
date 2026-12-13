@@ -113,16 +113,17 @@ Expected output
 
 ```text
 usage: seldon [-h]
-              {mcp,status,resume,state,start,answer,models,drive,check-answer}
+              {mcp,status,resume,state,wait,start,answer,models,drive,check-answer}
               ...
 
 Seldon front door
 
 positional arguments:
-  {mcp,status,resume,state,start,answer,models,drive,check-answer}
+  {mcp,status,resume,state,wait,start,answer,models,drive,check-answer}
     mcp                 serve chat tools over stdio
     status              show run state
     state               show run state and its read-only status page
+    wait                wait for the owner or completion
     models              view or change the role setup
     check-answer        check a planner draft without changing it
 
@@ -137,6 +138,22 @@ codex mcp add seldon -- seldon mcp     # or: claude mcp add seldon -- seldon mcp
 ```
 
 Then tell the agent your dream.
+
+### Get the next card after a long build
+
+Start, answer and state can wait up to eight minutes for the next question. If work continues,
+use the command in `next` from start, answer, state or note. Run it once per run in the
+background on a host that wakes the chat when a command exits. On exit, call state and show the
+owner the current card or status. A host with a notification tool may also alert the owner's phone.
+On other hosts, call state again manually.
+
+You can also run `seldon wait "/path/to/run"` in a terminal. On Windows, for example, use
+`seldon wait "C:\My project"`. It watches the local store without calling a provider.
+It prints one line with the status page and the request ID when there is a request.
+Exit 0 means the owner is needed for a decision, access request or interrupted run.
+Exit 1 means the run finished or stopped. Exit 2 signals an error.
+Use `--timeout N` to exit with code 3 after N seconds, or `--timeout 0` to check once.
+By default it waits indefinitely. Ending the wait leaves the run alone.
 
 ## Tests
 

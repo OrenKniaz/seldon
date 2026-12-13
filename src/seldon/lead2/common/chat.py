@@ -1,5 +1,8 @@
 """C8/C20: present fresh Lead choices through the existing bound chat records."""
 
+import os
+import shlex
+import sys
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -23,9 +26,28 @@ SIZE = "size"
 APPROVE = "approve"
 REVISE = "revise"
 CHANGE = "change"
-FOLLOW = "Still working. Call state again to get the next question."
 RELAY = ("Show the proposal and options. Relay exact choices and words with a fresh replyId reused on retry. "
          "Relay approval as Approve, with the exact condition if qualified.")
+
+
+def follow_next(run):
+    # A background shell may start outside the checkout with no MCP environment.
+    source = str(Path(__file__).resolve().parents[3])
+    if os.name == "nt":
+        def quote(path):
+            return "'" + path.replace("'", "''") + "'"
+
+        shell = "PowerShell"
+        command = (f"$env:PYTHONPATH={quote(source)}; & {quote(sys.executable)} "
+                   f"-P -m seldon.shared.cli wait {quote(run)}")
+    else:
+        shell = "sh"
+        args = [sys.executable, "-P", "-m", "seldon.shared.cli", "wait", run]
+        command = f"PYTHONPATH={shlex.quote(source)} {shlex.join(args)}"
+    return (f"Still working. Run `{command}` as a background command ({shell}) if your host "
+            "wakes you on exit and no wait is active for this run. When it exits, call state again "
+            "and show the owner the card or status. If your host has a notification tool, you may "
+            "notify the owner on their phone. Without background support, call state again.")
 
 
 def legacy_b(item):
@@ -129,7 +151,9 @@ def state(store, cursor, run, active, submitted=False, full_spec=False):
     else:
         if active:
             _show_attempt(store, cursor, result, attempts)
-            result["next"] = FOLLOW + " Use pause to pause this run."
+            pending = result["pendingRequests"]
+            result["next"] = (f"{RELAY} Use answer with request {pending[0]['request']}." if pending
+                              else follow_next(result["run"]) + " Use pause to pause this run.")
         else:
             try:
                 reconcile_call(store)
