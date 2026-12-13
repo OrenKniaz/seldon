@@ -4,7 +4,7 @@ from dataclasses import replace
 
 from seldon.shared import inference
 from seldon.lead2.common import chat
-from seldon.lead2.common.views import promise_sections
+from seldon.lead2.common.views import promise_notices, promise_sections
 from seldon.lead2.store.graph import Delta, edited
 from .planner_check import validate
 from seldon.shared.states import advance
@@ -20,8 +20,32 @@ def approved_change(store, spec, snapshot):
     return store.read(ref)["subject"].get("change") if ref else None
 
 
+def scope_notices(store, after, promises, answer, refs):
+    """Show the earliest actual delivery for each requested outcome, including shared promises."""
+    cursor = store.cursor()
+    order = store.read(store.read(cursor.B)["subject"]["plan"])["build_order"]
+    start = store.read(cursor.checkin)["through"] + 1 if cursor.checkin else 1
+    waves = {story: max(start, i) for i, row in enumerate(order, 1) for story in row["stories"]}
+    for story, promise in after.links:
+        if story in waves and after.nodes[promise]["kind"] == "promise":
+            waves[promise] = min(waves.get(promise, len(order)), waves[story])
+
+    lines = []
+    if requests := answer.get("requests"):
+        lines.append("You asked → What changed")
+        for row in requests:
+            labels = row["promises"] or [row["story"]]
+            placements = {waves[ref] for label in labels if (ref := refs.get(label.strip().lstrip("$"))) in waves}
+            where = " · ".join(f"Wave {n}" for n in sorted(placements)) or "No wave assigned"
+            lines.append(" ".join(f"{row['asked']} → {row['changed']} · {where}".split()))
+    lines.extend(promise_notices(promises))
+    return lines
+
+
 def build_proposal(store, spec, before, source, answer, context):
-    """Leave changed commitments for the build's existing scope question."""
+    """Present the build's existing scope question with the planner's request mapping."""
+    from seldon.lead2.build.build_tasks import _scope_question
+
     proposed = None
 
     def apply(edits, owner_answer):
@@ -30,11 +54,15 @@ def build_proposal(store, spec, before, source, answer, context):
                                    reason=answer["reason"], edits=edits), author="planner")
         return spec.snapshot(proposed.revision).graph, proposed.names
 
-    _, _, _, errors = validate(answer, context, apply)
+    refs, _, _, errors = validate(answer, context, apply)
     inference.correct(store, source, answer, errors)
     if not proposed or proposed.accepted:
         store.record("lead2_build_direction", dict(source=store.cursor().leadReturn, revision=before.revision,
                                                    option="keep", words=answer["reason"], planner=source))
+    else:
+        after = spec.snapshot(proposed.revision).graph
+        promises = Delta(before.graph, after).promises()
+        _scope_question(store, spec, scope_notices(store, after, promises, answer, refs))
 
 
 def owner_words(store, receipt):
@@ -85,7 +113,7 @@ def propose(store, spec, before, source, answer, context):
         proposed = spec.snapshot(result.revision)
         return proposed.graph, result.names
 
-    _, _, _, errors = validate(answer, context, apply)
+    refs, _, _, errors = validate(answer, context, apply)
     if proposed is None:
         apply([], change)
     inference.correct(store, source, answer, errors)
@@ -99,7 +127,8 @@ def propose(store, spec, before, source, answer, context):
         ("keep", "Keep the current release", "Return to the release you started from."),
     )
     chat.request(store, "scope", proposed.revision, [chat.group(chat.ROUND, "How should we continue?", choices)],
-                 proposal="\n".join(lines), summary=answer["reason"], change=change, plan_answer=source)
+                 proposal="\n".join(lines), summary=answer["reason"], change=change, plan_answer=source,
+                 details={"notices": scope_notices(store, proposed.graph, promises, answer, refs)})
 
 
 def reply(store, spec, cursor, item, envelope, words, picks):
@@ -134,4 +163,4 @@ def reply(store, spec, cursor, item, envelope, words, picks):
             store.cursor(replace(cursor, decision=None))
             chat.request(store, "scope", revision, item["ask"]["groups"], proposal=item["ask"]["proposal"],
                          summary="What should change in this proposal?", change=subject["change"],
-                         plan_answer=subject["plan_answer"])
+                         plan_answer=subject["plan_answer"], details={"notices": item["ask"].get("notices", [])})

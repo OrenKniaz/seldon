@@ -9,7 +9,7 @@ from seldon.lead2.build import environment
 from seldon.lead2.common import chat
 from seldon.lead2.common.delivery_plan import scope
 from seldon.lead2.common import repeated_work as loop
-from seldon.lead2.common.views import promise_sections
+from seldon.lead2.common.views import promise_notices, promise_sections
 from seldon.lead2.store import SpecStore
 from . import coverage, filmstrip, w3, walk_digest
 from .observations import historical_hunt
@@ -159,6 +159,7 @@ def _offer(store, run, notes, gate="C", options=None, question="How should we co
     if gate in (DEMO, "C"):
         deviations = [item for item in notes["items"] if item.get("deviation")]
         notices = [_check_line(notes, deviations)]
+        notices.extend(promise_notices(notes["changes"]))
         if deviations:
             notices.extend("Plan deviation — " + " ".join(item["text"].split()) for item in deviations)
             question = "Keep the changes to the plan or rebuild?"

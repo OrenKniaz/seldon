@@ -66,6 +66,9 @@ def validate(answer, snapshot, apply=None):
     edits = [edit for edit in edits if edit["op"] != "retire" or edit["id"] not in attached]
     retired = {edit["id"] for edit in edits if edit["op"] == "retire" and edit["id"] in snapshot["agreed"]
                and graph.nodes[edit["id"]]["kind"] in {"story", "promise"}}
+    if snapshot.get("mode") == "scope-proposal":
+        # The owner sees the proposed promise removals before the revision can become active.
+        retired = {ref for ref in retired if graph.nodes[ref]["kind"] == "story"}
     if retired and not owner_answer:
         names = ", ".join(label for label, ref in references.items() if ref in retired)
         raise Mismatch("retire", f"Keep the agreed behavior at {names}. Ask the owner to choose between keeping it and changing it.")

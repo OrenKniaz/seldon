@@ -110,7 +110,7 @@ def _plan(store, spec, provider, cursor):
             facts["Earlier caveats"] = [r["text"] for r in align.get("challenges", [])]
         facts["Product surfaces"] = align.get("map", {}).get("surfaces")
     if cursor.leadPlan and kind != "LEAD2-ALIGN":
-        plan = store.read(cursor.leadPlan)
+        plan = store.read(store.read(cursor.B)["subject"]["plan"] if cursor.B else cursor.leadPlan)
         handles = {ref: label for label, ref in refs.items()}
         facts["Proposed build order"] = [
             {
@@ -120,6 +120,10 @@ def _plan(store, spec, provider, cursor):
             }
             for row in plan["build_order"]
         ]
+        if cursor.B:
+            through = store.read(cursor.checkin)["through"] if cursor.checkin else 0
+            for number, row in enumerate(facts["Proposed build order"], 1):
+                row.update(wave=number, delivered=number <= through, next_wave=number == through + 1)
         facts["Proposed access needs"] = plan.get("access")
         if kind == "LEAD2-SPEC":
             consent = spec.scope_revision()
@@ -147,6 +151,7 @@ def _plan(store, spec, provider, cursor):
     if cursor.state == LEAD2_READY:
         facts["Build in progress"] = True
         context = check_context(spec, snapshot, refs, None, align)
+        context["mode"] = "scope-proposal"
         consume = partial(release_change.build_proposal, store, spec, snapshot, context=context)
     elif change:
         facts.update(release_change.facts(store, change, refs, requested))

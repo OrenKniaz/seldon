@@ -1,7 +1,6 @@
 """C8/C15: every promised outcome needs evidence, including an agreed investigation."""
 
 from seldon.lead2.store import SpecStore
-from seldon.lead2.store.graph import Delta
 
 
 def reviewed(answer, references, graph):
@@ -15,9 +14,9 @@ def for_revision(store, snapshot, plan):
     """Owner-approved release changes carry proof for their new and changed promises."""
     spec = SpecStore(store, readonly=True)
     base = spec.pins().get("B")
-    required = dict.fromkeys(plan.get("required_proof", ()))
+    required = set(plan.get("required_proof", ()))
     if base is not None and snapshot.revision != base:
         original = spec.snapshot(base)
-        changes = Delta(original.graph, snapshot.graph).promises()
-        required.update(dict.fromkeys((*changes["added"], *changes["changed"])))
-    return required.keys() & snapshot.graph.nodes.keys()
+        required.update(ref for ref, node in snapshot.graph.nodes.items()
+                        if node["kind"] == "promise" and node != original.graph.nodes.get(ref))
+    return required & snapshot.graph.nodes.keys()

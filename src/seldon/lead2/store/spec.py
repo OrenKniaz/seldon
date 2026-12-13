@@ -92,7 +92,7 @@ class SpecStore:
         parent, body, mode, author, reason, time, accepted = row
         graph = json.loads(body)
         return Snapshot(revision, parent, Graph(graph["nodes"], tuple(map(tuple, graph["links"])),
-                                               graph.get("story_keys", {})),
+                                               graph.get("story_keys", {}), graph.get("replacements", {})),
                         mode, author, reason, time, bool(accepted))
 
     def read_slice(self, node: str, revision: int | None = None) -> tuple[int, Graph]:

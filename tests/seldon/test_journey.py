@@ -3565,6 +3565,125 @@ def test_fresh_lead_alignment_history_after_partial_reply(tmp_path):
 
 
 @pytest.mark.fast
+def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch):
+    """A final-only walk misses phantom retirements and corrections parked behind future work.
+    One urgent note also tests the per-request summary that one effect per note cannot supply.
+    """
+    import asyncio
+    from shared.w3_fixture import Walker
+    from seldon.lead2.store import SpecStore
+    from seldon.shared import frontdoor, owner_card_views
+    from seldon.shared.decisions import Waiting
+
+    product = tmp_path / "labels"
+    monkeypatch.setenv("SELDON_HOME", str(tmp_path / "settings"))
+    stages = ["Print", "Preview", "Archive"]
+    results = ["Short date", "Preview available", "Archive retained", "Page count", "Archive listing"]
+    builds, walks, replies = [], [], {}
+    note = "Fix the printed date, drop the page count and keep the archive searchable."
+
+    def promise(ref, text):
+        return dict(ref=ref, action="Read the label", result=text, not_met_if="Missing " + text)
+
+    def provider(q):
+        kind, facts = q["kind"], q["facts"]
+        if kind == "LEAD2-ALIGN":
+            return json.dumps(expansion() if expanding(q) else understanding(dict(
+                reason="Label documents", product_name="Labels", size="medium", size_reason="Three stages")))
+        if kind == "LEAD2-STACK":
+            return json.dumps(dict(reason="Local files", stack=[
+                dict(ref="file", decision="Plain text", reason="Readable", words="Labels")]))
+        if kind == "REVIEW":
+            return json.dumps(dict(reason="All stages covered", findings="Ready."))
+        if kind == "LEAD2-SPEC" and not builds:
+            return json.dumps(dict(reason="Three separate deliveries",
+                story=[dict(ref=name, story=name, core_job=True, core_job_why="Requested", nice=False,
+                            nice_why="") for name in stages],
+                promise=[promise(f"p{i}", text) for i, text in enumerate(results)],
+                check=[dict(ref=f"c{i}", action="Read", expected=text) for i, text in enumerate(results)],
+                link=[dict(source="brief", targets=stages)]
+                     + [dict(source=stage, targets=[f"p{i}"]) for i, stage in enumerate([*stages, "Print", "Archive"])]
+                     + [dict(source=f"p{i}", targets=[f"c{i}"]) for i in range(len(results))],
+                build_order=[dict(outcome=name, stories=[name], demo=name) for name in stages]))
+        if kind == "LEAD2-SPEC":
+            assert note in facts["Owner notes"].values()
+            ids = {json.loads(line.split("] ", 1)[1])["result"]: line[1:].split("]")[0]
+                   for line in facts["Current proposal"].splitlines() if line.startswith("[v")}
+            order = facts["Proposed build order"]
+            printed, = next(row["stories"] for row in order if row["delivered"])
+            archive, = order[-1]["stories"]
+            old, count = ids["Short date"], ids["Page count"]
+            return json.dumps(dict(reason="Revise the labels",
+                inbox_effects={next(iter(facts["Owner notes"])): "Updated labels and archive."},
+                retire=[old, count, ids["Archive listing"]],
+                replaces=[dict(source=old, targets=["$date"]), dict(source=ids["Archive listing"], targets=["index"])],
+                promise=[promise("date", "Full date"), promise("index", "Searchable index")],
+                link=[dict(source=archive, targets=["date", "index"])],
+                requests=[dict(asked="Fix printing", changed="Show the year", story=printed, promises=["$date"]),
+                          dict(asked="Drop the count", changed="Remove page totals", story=printed, promises=[]),
+                          dict(asked="Find old labels", changed="Index the archive", story=archive, promises=["index"])]))
+        if kind == "WORK":
+            values = {n["result"] for n in facts["Approved spec"]["outcomes"].values() if n["kind"] == "promise"}
+            builds.append(values)
+            folder = Path(q["execution"]["cwd"])
+            (folder / "labels.txt").write_text("\n".join(sorted(values)))
+            (folder / "TRY.md").write_text("Read labels.txt")
+            return json.dumps(dict(outcome="done", launch_recipe="Read labels.txt"))
+        assert kind == "LEAD2-W3"
+        walker = Walker(q)
+        actual = (walker.product / "labels.txt").read_text().splitlines()
+        walks.append({n["result"] for n in facts["Approved plan"]["nodes"].values() if n["kind"] == "promise"})
+        for phase in ("ordinary", "recovery"):
+            walker.record(phase, list(walker.nodes), phase=phase, observed=actual, expected=sorted(walks[-1]))
+        return json.dumps(walker.save())
+
+    def owner(item):
+        if item["gate"] in ("A", "Stack", "B"):
+            return dict(request=item["request"], replyId=item["request"], selections=[
+                dict(groupId=g["id"], optionId="show" if g["id"].startswith("delivery-") else g["default"])
+                for g in item["ask"]["groups"] if item["gate"] != "A" or g["id"] == "round"])
+        if option := replies.get(item["request"]):
+            return dict(request=item["request"], replyId=item["request"],
+                        selections=[dict(groupId="round", optionId=option)])
+        raise Waiting()
+
+    def card(run):
+        row = run.run()
+        assert row.decision and not row.failure, run.store.records("lead2_fault")
+        return owner_card_views.offer(run.store, "labels", row.decision, run.store.read(row.decision))
+
+    with closing(Run(product, tmp_path / "work", "Print, preview and archive labels.", {}, provider, owner)) as run:
+        demo = card(run)
+        assert builds == walks == [{"Short date", "Page count"}]
+        before = SpecStore(run.store).snapshot()
+        saved = asyncio.run(frontdoor.server().call_tool("note", dict(run=str(product), words=note, now=True)))
+        assert saved.structured_content["saved"]
+        replies[demo["request"]] = "continue"
+    with closing(Run.reopen(product, provider, owner)) as run:
+        offer = card(run)
+        assert offer["gate"] == "scope" and SpecStore(run.store).snapshot() == before
+        text = owner_card_views.short_description(owner_card_views.compact(offer))
+        assert "You asked → What changed" in text
+        assert "Fix printing → Show the year · Wave 2" in text
+        assert "Drop the count → Remove page totals · Wave 2" in text
+        assert "Find old labels → Index the archive · Wave 3" in text
+        assert "Retired · Page count" in text and "Retired · Short date" not in text
+        assert "Short date → replaced by Full date" in offer["proposal"]
+        replies[offer["request"]] = "approve"
+    with closing(Run.reopen(product, provider, owner)) as run:
+        second = card(run)
+        assert second["gate"] == demo["gate"]
+        assert builds[1:] == walks[1:] == [{"Full date", "Preview available"}]
+        assert "Short date → replaced by Full date" in second["proposal"]
+        assert "Archive listing → replaced by Searchable index" in second["proposal"]
+        retired = frontdoor.state(product)["releaseNotes"]["changes"]["retired"]
+        assert [node["result"] for node in retired.values()] == ["Page count"]
+        replies[second["request"]] = "continue"
+        assert card(run)["gate"] == "C"
+        assert builds[-1] == walks[-1] == {"Full date", "Preview available", "Archive retained", "Searchable index"}
+
+
+@pytest.mark.fast
 def test_fresh_lead_owner_inbox(tmp_path, monkeypatch):
     """Card replies miss input arriving inside a call, stale offers and a done builder skipping new work."""
     import asyncio

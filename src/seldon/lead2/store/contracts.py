@@ -50,7 +50,7 @@ BATCH_SCHEMA = obj(
         obj(op=choice("add"), name={"anyOf": [TEXT, {"type": "null"}]}, node=NODE),
         obj(op=choice("amend"), id=TEXT, node=NODE),
         obj(op=choice("retire"), id=TEXT),
-        obj(op=choice("link", "unlink"), source=TEXT, target=TEXT),
+        obj(op=choice("link", "unlink", "replace"), source=TEXT, target=TEXT),
     ]}, 1),
 )
 """References are stable IDs or batch-local $names. Amend supplies the full node of the same kind."""
@@ -222,11 +222,20 @@ def normalise_edits(graph, answer, references, *, prefix="", steps=()):
         for label in row["targets"]:
             replacement = resolve(label)
             if kinds.get(replacement) == "promise":
+                if original not in kinds:
+                    edits.append(dict(op="replace", source=original, target=replacement))
                 edits.extend(dict(op="link", source=replacement, target=target)
                              for source, target in graph.links if source == original and target in kinds
                              and graph.kinds((source, target)) in PROOF)
             else:
                 errors.append(f"Replacement {label!r}: use a declared promise ID.")
+    # The cumulative delivery already includes each delivered story. Add just its correction,
+    # even if a separate link also places the promise under a later story.
+    for row in answer.get("requests", ()):
+        story = resolve(row["story"])
+        if kinds.get(story) == "story":
+            edits.extend(dict(op="link", source=story, target=promise) for label in row["promises"]
+                         if kinds.get(promise := resolve(label)) == "promise")
     steps = {resolve(key) for key in steps} - graph.nodes.keys() - kinds.keys()
     steps |= {ref for row in answer.get("placements", ()) if resolve(row["tile"]) in steps
               for label in row["stories"] if kinds.get(ref := resolve(label)) == "story"}

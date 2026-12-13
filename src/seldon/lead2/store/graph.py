@@ -21,6 +21,7 @@ class Graph:
 
     # Keep retired numbers reserved. JSON key order must never assign planner handles.
     story_keys: dict[str, str] = field(default_factory=dict)
+    replacements: dict[str, list[str]] = field(default_factory=dict)
 
     def __post_init__(self):
         for ref, node in self.nodes.items():
@@ -93,6 +94,7 @@ def review_issues(graph, *, planner=True):
 def edited(graph: Graph, batch: dict) -> tuple[Graph, dict[str, str]]:
     nodes = graph.nodes.copy()
     links = set(graph.links)
+    successors = {}
     names: dict[str, str] = {}
     additions = {}
     for index, edit in enumerate(batch["edits"]):
@@ -125,6 +127,10 @@ def edited(graph: Graph, batch: dict) -> tuple[Graph, dict[str, str]]:
             nodes[ref] = edit["node"]
         elif op == "retire":
             nodes.pop(resolve(edit["id"]), None)
+        elif op == "replace":
+            source, target = resolve(edit["source"]), resolve(edit["target"])
+            if kinds[source] == kinds[target] == "promise":
+                successors.setdefault(source, []).append(target)
         elif op in {"link", "unlink"}:
             source, target = resolve(edit["source"]), resolve(edit["target"])
             pair = (kinds[source], kinds[target])
@@ -137,8 +143,14 @@ def edited(graph: Graph, batch: dict) -> tuple[Graph, dict[str, str]]:
                 links.add((source, target))
             else:
                 links.discard((source, target))
+    # Follow reissues across successive accepted revisions between walks.
+    replacements = {}
+    for old, targets in (graph.replacements | successors).items():
+        active = [ref for target in targets for ref in successors.get(target, [target]) if ref in nodes]
+        if old not in nodes and active:
+            replacements[old] = list(dict.fromkeys(active))
     return Graph(nodes, tuple(sorted(link for link in links if set(link) <= nodes.keys())),
-                 graph.story_keys.copy()), names
+                 graph.story_keys.copy(), replacements), names
 
 
 @dataclass(frozen=True)
@@ -164,10 +176,14 @@ class Delta:
         old, new = ({ref: node for ref, node in graph.nodes.items() if node["kind"] == "promise"}
                     for graph in (self.before, self.after))
         shared = old.keys() & new.keys()
+        removed = old.keys() - new.keys()
+        replaced = {ref: dict(old[ref], successors={key: new[key]["result"] for key in targets})
+                    for ref in sorted(removed) if (targets := self.after.replacements.get(ref))}
         return {
             "added": {ref: new[ref] for ref in sorted(new.keys() - old.keys())},
             "changed": {ref: new[ref] for ref in sorted(shared & self.nodes)},
-            "retired": {ref: old[ref] for ref in sorted(old.keys() - new.keys())},
+            "replaced": replaced,
+            "retired": {ref: old[ref] for ref in sorted(removed - replaced.keys())},
             "kept": {ref: new[ref] for ref in sorted(shared - self.nodes)},
         }
 
@@ -178,6 +194,9 @@ class Delta:
             label = f" {ref}" if references else ""
             if old is None:
                 changes.append(f"Added {new['kind']}{label}: {_body(new)}")
+            elif targets := self.after.replacements.get(ref):
+                names = ", ".join(_label(self.after, key, references) for key in targets)
+                changes.append(f"Promise{label} replaced by {names}")
             elif new is None:
                 changes.append(f"Retired {old['kind']}{label}: {_body(old)}")
             else:

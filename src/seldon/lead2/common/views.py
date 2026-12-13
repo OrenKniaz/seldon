@@ -48,9 +48,25 @@ def render_person(spec: SpecStore, *, revision: int | None = None, commit: str |
     return "\n".join(lines)
 
 
+def replacement_line(node):
+    return node["result"] + " → replaced by " + " · ".join(node["successors"].values())
+
+
+def promise_notices(changes):
+    yield from (replacement_line(n) for n in changes.get("replaced", {}).values())
+    for node in changes.get("retired", {}).values():
+        yield f"Retired · {node['result']}"
+
+
 def change_rows(prior, current):
     fields = {"story": "story", "promise": "result", "check": "expected", "walk": "interruption"}
-    for ref in sorted(Delta(prior, current).nodes, key=lambda ref: (ref in prior.nodes, ref)):
+    delta = Delta(prior, current)
+    replacements = delta.promises()["replaced"]
+    for ref in sorted(delta.nodes, key=lambda ref: (ref in prior.nodes, ref)):
+        if ref in replacements:
+            line = replacement_line(replacements[ref])
+            yield dict(title="Reissued", summary=line, text=line)
+            continue
         old, new = prior.nodes.get(ref), current.nodes.get(ref)
         node = new or old
         field = fields.get(node["kind"])
@@ -68,6 +84,8 @@ def changed_promises(prior, current, *, detailed=False):
 
 
 def promise_sections(promises, *, kept=False):
+    if replaced := promises.get("replaced"):
+        yield from ("", "### Reissued outcomes", *(f"- {replacement_line(n)}" for n in replaced.values()))
     headings = {"added": "New outcomes", "changed": "Changed outcomes", "retired": "Retired outcomes"}
     if kept:
         headings["kept"] = "What must still work"

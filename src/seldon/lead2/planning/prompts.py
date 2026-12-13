@@ -100,8 +100,9 @@ Return only changed records and links. Leave unchanged arrays empty.
 Keep every agreed behavior through edits, including side jobs and recovery. If you recommend dropping or
 narrowing one, keep it in the plan and ask a specific review question with keep and change options. Attach the
 change only to its option. General plan approval is not a choice to remove a particular behavior.
-Retire once and leave old links alone. To copy a shown promise's proof links to a declared replacement,
-use replaces: {{"source":"v1","targets":["new-save"]}}. Otherwise use []."""
+Keep a promise's ID when revising it. If reissuing under new IDs, retire the old ID once and
+declare replaces: {{"source":"v1","targets":["new-save"]}}. This carries its proof links.
+Leave old links alone. Retire without a replacement only for an explicit removal by the owner."""
 PROMISE_GUIDE = """Carry each choice into delivery or make the deferral explicit. Link the actual brief or
 reply to its story and each design to the promises it serves. The builder owns implementation, checks
 and a fresh-copy guide. Plan an independent cumulative walk across the interfaces and roles involved.
@@ -135,7 +136,7 @@ def question(kind, words, current, *, nodes, references, qualification=None, own
                   "the prerequisites of any setup the owner elects now.")
         facts["B condition"] = qualification
     elif "Build in progress" in facts:
-        fields = SPEC_EDITS
+        fields = dict(SPEC_EDITS)
         prompt = ("Replan from the owner notes. For a change to the agreement, propose the smallest "
                   "spec edits for approval. Otherwise leave edits empty and give the builder precise "
                   "direction within the agreed plan in reason.\n\n" + PROMISE_GUIDE + "\n" + EDIT_GUIDE)
@@ -173,6 +174,15 @@ def question(kind, words, current, *, nodes, references, qualification=None, own
         if owner_cards:
             prompt += ("\nGive each owner option a concrete consequence in its means field. "
                        "Explicitly label any forecast in means as an estimate.")
+    if "Build in progress" in facts or "Release change" in facts:
+        fields["requests"] = array(obj(asked=TEXT, changed=TEXT, story=TITLE, promises=REFS))
+        prompt += """
+In requests give one short row per owner request, splitting multi-part notes. In the owner's
+language say what they asked and what changed in the proposal, including any deferral or gap.
+Give the affected story ref and the resulting promise refs. This links those promises to that story.
+For a correction to delivered work use its delivered story, even if a later story also needs it.
+It goes into the next build by default. Use a future story for a future request or explicit deferral.
+Leave refs empty for requests without planned work. Omit IDs and wave numbers from the prose."""
     if kind != "LEAD2-ALIGN" and ("story" in fields or "option_story" in fields):
         prompt += ("\nFor each story you add or edit, set surface to its one primary ID from Product surfaces. "
                    "Keep the current ID if it still applies, or use an empty string if no surface applies.")

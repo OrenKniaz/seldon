@@ -6,7 +6,7 @@ from seldon.lead2.common import chat
 from seldon.lead2.common.views import changed_promises
 
 
-def _scope_question(store, spec):
+def _scope_question(store, spec, notices=()):
     head = spec.snapshot()
     declined = {row["proposal"] for _, _, row in store.records("lead2_scope_declined")}
     proposals = (p for p in spec.proposals() if p.parent == head.revision and p.revision not in declined)
@@ -18,6 +18,7 @@ def _scope_question(store, spec):
             [chat.gate_group("scope")],
             proposal="\n".join(changed_promises(head.graph, proposal.graph, detailed=True)),
             summary="Change the agreed scope during the build",
+            details={"notices": notices} if notices else None,
         )
     return proposal is not None
 

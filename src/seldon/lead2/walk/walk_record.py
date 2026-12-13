@@ -65,8 +65,11 @@ def finish_walk(store, target, snapshot, last, stories, prior, request, evidence
     history = [*prior.get("history", ()), *prior.get("results", {}).values(), *prior.get("notes", ())]
     changed = prior.get("changes", {})
     if prior and prior["revision"] != snapshot.revision:
-        before = SpecStore(store).snapshot(prior["revision"]).graph
-        changed = {key: nodes for key, nodes in Delta(before, snapshot.graph).promises().items()
+        # Evidence is wave-scoped. Changes to the agreement compare two full revisions.
+        spec = SpecStore(store, readonly=True)
+        before = spec.snapshot(prior["revision"]).graph
+        current = spec.snapshot(snapshot.revision).graph
+        changed = {key: nodes for key, nodes in Delta(before, current).promises().items()
                    if key != "kept" and nodes}
     walk = store.record("lead2_walk", {**stamp, "target": target,
         "final": last["outcome"] == "done" or bool(request.get("fieldOnly") or request.get("qaNow")),
