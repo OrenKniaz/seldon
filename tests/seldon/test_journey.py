@@ -4972,3 +4972,11 @@ def test_fresh_lead_revises_priorities_and_exposes_indirect_access_in_chat(tmp_p
         graph = spec.snapshot(spec.pins()["B"]).graph
         assert {r["story"]: r["priority"] for r in graph.nodes.values() if r["kind"] == "story"} == {
             "Preview": "must", "Print": "must", "Draft": "should", "Export": "should"}
+
+
+@pytest.mark.fast
+def test_fresh_lead_stock_delivery(tmp_path, monkeypatch):
+    """Earlier demos trusted labels. A partial build and a faulty CLI must both return to work."""
+    from shared.stock_journey import journey
+
+    journey(tmp_path, monkeypatch)

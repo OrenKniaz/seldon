@@ -1,0 +1,387 @@
+"""One owner's three deliveries. Check the running stock tool, independently of the plan."""
+
+import asyncio
+import json
+import subprocess
+import sys
+from contextlib import ExitStack, closing
+from pathlib import Path
+from types import SimpleNamespace
+
+from seldon.lead2.pages import status_page
+from seldon.lead2.store import SpecStore
+from seldon.shared import frontdoor, gitwork, processes, providers
+from seldon.shared.run import Run
+from shared.align_fixture import expanding, expansion, met, understanding
+from shared.w3_fixture import Walker
+
+DREAM = ("Extend my stock calculator. First show stock and receipts, then withdrawals and double "
+         "batches, finally cartons and value. Demo each. Check against a warehouse scale when available.")
+NOTE = "Ignore negative deliveries starting next demo. Make stock valuation a Must."
+SCALE = "Compare the opening count with the warehouse scale."
+CHANGE = "Also show the weight of each carton."
+
+# Frozen CLI examples, including a second invocation with different inputs. The first four
+# columns must still work after repair. These numbers never come from provider answers.
+EXAMPLES = [
+    ((4, 3, 6, 17), (15, 19, 12, 8, 3, 255)),
+    ((-2, 7, 5, 29), (15, 15, 8, 0, 3, 435)),
+]
+COLUMNS = ("count", "receive", "withdraw", "double", "cartons", "value")
+
+
+def calculate(root, inputs):
+    output = subprocess.check_output([sys.executable, "-B", "stock.py", *map(str, inputs)], cwd=root)
+    return tuple(map(int, output.split()))
+
+
+def plan(q):
+    kind, facts = q["kind"], q["facts"]
+    if kind == "LEAD2-EXISTING-PROJECT":
+        assert (Path(q["execution"]["inspectProject"]) / "stock.py").is_file()
+        return dict(macro_paths=["README.md"], working=["stock.py reports opening stock."],
+                    in_progress=[], decisions=[])
+    if kind == "LEAD2-ALIGN":
+        if expanding(q):
+            return expansion()
+        ask = dict(id="q-price", question="How should we store prices?", recommended="Round to dollars",
+                   recommended_means="Shorter reports", alternative="Integer cents",
+                   alternative_means="Keep small amounts")
+        reply = dict(reason="Stock movements", product_name="Stock", size="medium", size_reason="Three demos")
+        if "Product understanding" in facts:
+            (handle, decision), = facts["Recorded product answers"].items()
+            assert "Integer cents" in decision
+            ask.update(id="q-money", question="Which unit should value use?")
+            reply.update(matched_answers=[dict(question="q-money", action="match", decision=handle,
+                                               why="Same price unit")])
+        return understanding(dict(reply, questions=[ask]))
+    if kind == "LEAD2-STACK":
+        return dict(reason="Keep the current command", stack=[
+            dict(ref="cli", decision="Python", reason="Existing tool", words="Stock")])
+    if kind == "REVIEW":
+        return dict(reason="Check the workflows", findings="All six operations covered.")
+    assert kind == "LEAD2-SPEC", kind
+    assert any("Integer cents" in item for item in facts["Owner-settled choices"])
+    if "Release change" in facts:
+        assert facts["Release change"] == CHANGE
+        packing = facts["Proposed build order"][-1]["stories"][0]
+        return dict(reason="Show weight", promise=[
+            dict(ref="weight", action="Pack", result="Weight per carton", not_met_if="Unknown weight")],
+            link=[dict(source=packing, targets=["weight"])])
+    if "Owner notes" in facts:
+        (key, words), = facts["Owner notes"].items()
+        assert words == NOTE
+        first, _, last = facts["Proposed build order"]
+        receive, value = first["stories"][1], last["stories"][1]
+        return dict(reason="Revise receipts and value",
+                    story_edits=[dict(request=key, ref=receive, acceptance=["clamp"]),
+                                 dict(request=key, ref=value, priority="must")],
+                    promise=[dict(ref="clamp", action="Receive returns", result="Discard negative intake",
+                                  not_met_if="Stock falls")],
+                    walk=[dict(ref="negative", scenario="negative", interruption="Run again")],
+                    link=[dict(source="clamp", targets=["negative"])])
+    tasks = dict(count="Read current stock", receive="Add inbound units", withdraw="Remove shipped units",
+                 double="Double an inbound batch", cartons="Allow room for a partial carton",
+                 value="Price stock in cents")
+    return dict(reason="Three stock workflows",
+                story=[dict(ref=k, story=text, title=k.title(), core_job=k != "value",
+                            core_job_why="Stock control", nice=k == "value", nice_why="Optional report")
+                       for k, text in tasks.items()],
+                promise=[dict(ref="p-" + k, action=k, result=text, not_met_if="Wrong quantity or price")
+                         for k, text in tasks.items()],
+                walk=[dict(ref="w-" + k, scenario=k, interruption="Reopen the command") for k in tasks],
+                link=[dict(source="brief", targets=list(tasks))] +
+                     [dict(source=a, targets=[b]) for k in tasks
+                      for a, b in ((k, "p-" + k), ("p-" + k, "w-" + k))],
+                access=[dict(id="scale", need=SCALE, supplier="Owner", stand_in="Opening balance",
+                             deferred=False)],
+                build_order=[dict(outcome="Intake", stories=["count", "receive"], access=["scale"]),
+                             dict(outcome="Movements", stories=["withdraw", "double"], access=["scale"]),
+                             dict(outcome="Packing", stories=["cartons", "value"], access=["scale"])])
+
+
+def stream_then_stop(q, started, tmp_path, monkeypatch):
+    """Drive the real provider silence monitor by events instead of sleeping for minutes."""
+    now = 0
+    clock = SimpleNamespace(monotonic=lambda: now)
+
+    def stream(args, cwd, timeout, env, stdin, output_dir, silence_window, watch, native_events):
+        nonlocal now
+        with ExitStack() as files:
+            out, err = [files.enter_context((output_dir / name).open("wb", buffering=0))
+                        for name in ("stdout.bin", "stderr.bin")]
+            poll = processes._quiet_watch(files, (out, err), timeout, silence_window, watch, native_events)
+            for second in range(30, 301, 30):
+                now = second
+                out.write(b'{"type":"assistant.tool_call_delta"}\n')
+                assert not poll(), "Stopped a streaming walk"
+            now += 240
+            cause = poll()
+            assert cause == "silence", cause
+            error = subprocess.TimeoutExpired(args, timeout, output=(output_dir / "stdout.bin").read_bytes())
+            error.process_control = dict(timeoutReason=cause, quiescenceVerified=True, payloadReleased=True)
+            raise error
+
+    setup = dict(providers=providers.roles("copilot"), lead2SilenceSeconds={"judge": 180},
+                 copilotCommand=["offline-walker"])
+    with monkeypatch.context() as patch:
+        patch.setattr(processes, "time", clock)
+        patch.setattr(processes, "_run_process", stream)
+        return providers.Provider(tmp_path / "calls", setup).invoke(q, started)
+
+
+class Script:
+    """The owner sets the allowed wave. Provider returns cannot advance it."""
+
+    def __init__(self, root, monkeypatch):
+        self.root = root
+        self.monkeypatch = monkeypatch
+        self.wave = 0
+        self.walks = []
+        self.outstanding = self.interrupted = self.broken = self.repaired = None
+
+    def build(self, q):
+        wave = self.wave
+        facts, execution = q["facts"], q["execution"]
+        root = Path(execution["cwd"])
+        assert facts["Mission"]["through"] == wave
+        assert "Granted checks" not in facts
+        if wave == 3:
+            assert "Integer cents" in providers.render_question(q)[0]
+        source = root / "stock.py"
+        before = source.read_text()
+        reports = met(facts, "Ran the stock command")
+        nodes = facts["Approved spec"]["outcomes"]
+        ids = {n["action"]: key for key, n in nodes.items() if n["kind"] == "promise"}
+        reply = dict(outcome="done", outcomes=reports, launch_recipe="python stock.py 4 3 6 17")
+        if self.outstanding:
+            assert execution["session"] == "stock-builder"
+            assert self.outstanding in facts["Remaining outcomes"]
+            assert self.outstanding in providers.render_question(q)[0]
+            self.outstanding = None
+        elif wave < 3:
+            # A done with a missing operation, then a blocked return with an unrelated local fix owed.
+            self.outstanding = ids["receive" if wave == 1 else "Receive returns"]
+            reports.remove(next(row for row in reports if row["id"] == self.outstanding))
+            if wave == 2:
+                assert "scale" in facts["Verification on hold"]
+                reply["outcome"] = "blocked"
+            key = ids["count" if wave == 1 else "double"]
+            reply["dependencies"] = [dict(access="scale", promises=[key])]
+            next(row for row in reports if row["id"] == key).update(status="blocked", owner_need=SCALE)
+        if wave == 1:
+            assert calculate(root, ()) == (15,)
+            if self.outstanding:
+                (root / "TRY.md").write_text("python stock.py 4 3 6 17")
+                return reply
+            code = before.split("print")[0] + "import sys\nn, used, size, cents = map(int, sys.argv[1:])\n"
+            code += "print(stock, stock+n)\n"
+        elif wave == 2:
+            code = before.split("print")[0]
+            if not self.outstanding:
+                code += "n = max(0, n)\n"
+            code += "print(stock, stock+n, stock-used, n*2)\n"
+        elif "Repair records" in facts:
+            assert gitwork.git(root, "rev-parse", "HEAD") == self.broken
+            assert "Partial carton lost" in providers.render_question(q)[0]
+            code = before.replace("stock//size", "(stock+size-1)//size")
+        else:
+            assert not self.broken, "The defect did not reach the builder"
+            code = before.rstrip()[:-1] + ", stock//size, stock*cents)\n"
+        source.write_text(code)
+        calculate(root, (5, 2, 5, 10))  # Builder only tries exact cartons.
+        return reply
+
+    def invoke(self, q, started):
+        kind = q["kind"]
+        print("provider", self.wave, kind, flush=True)
+        if kind == "WORK":
+            return json.dumps(self.build(q)), "stock-builder"
+        if kind != "LEAD2-W3":
+            return json.dumps(plan(q)), None
+        wave = self.wave
+        assert self.outstanding is None, "QA started with local work missing"
+        walker = Walker(q)
+        candidate = gitwork.git(walker.product, "rev-parse", "HEAD")
+        assert candidate == q["execution"]["candidate"]
+        self.walks.append(candidate)
+        print("walk", candidate)
+        scenarios = {row["scenario"]: key for key, row in walker.nodes.items()}
+        expected = set(COLUMNS[:2 * wave])
+        if wave >= 2:
+            expected.add("negative")
+        assert scenarios.keys() == expected
+        if wave == 3 and not self.interrupted:
+            self.interrupted = candidate
+            actual = calculate(walker.product, (8, 4, 3, 5))
+            assert actual[2] == 11
+            walker.record("issued", [scenarios["withdraw"]], observed=actual[2], expected=11)
+            print("checkpoint", actual[2])
+            return stream_then_stop(q, started, self.root, self.monkeypatch)
+        resume = wave == 3 and not self.broken
+        if resume:
+            assert candidate == self.interrupted
+            checkpoint = walker.target / "findings/findings.json"
+            assert checkpoint.is_file(), "Clean retry lost its saved walk"
+            walker.ledger = json.loads(checkpoint.read_bytes())
+            assert walker.ledger == q["facts"]["Previous attempt"]["partialLedger"]
+            claim, = walker.ledger["positiveProofClaims"]
+            assert claim["scenarioIds"] == [scenarios["withdraw"]]
+            assert (walker.target / claim["witness"]).read_text() == "11"
+        for phase, (args, answers) in zip(("ordinary", "recovery"), EXAMPLES, strict=True):
+            if wave == 1 and phase == "recovery":
+                args, answers = (9, 1, 1, 1), (15, 24)
+            actual = calculate(walker.product, args)
+            assert len(actual) == wave * 2
+            for i, result in enumerate(actual):
+                name = COLUMNS[i]
+                if resume and phase == "ordinary" and name == "withdraw":
+                    continue
+                keys = [scenarios[name]]
+                if wave >= 2 and name == "receive":
+                    keys.append(scenarios["negative"])
+                if result != answers[i]:
+                    assert resume and name == "cartons" and result == 2, (args, actual)
+                    print("cartons", result, "expected", answers[i])
+                    self.broken = candidate
+                walker.record(name + phase, keys, observed=result, expected=answers[i], phase=phase,
+                              failure="Partial carton lost", modules=["stock.py"])
+        if wave == 3 and not resume:
+            assert candidate != self.broken
+            print("rechecked", candidate)
+            self.repaired = candidate
+        return json.dumps(walker.save()), None
+
+
+def journey(tmp_path, monkeypatch):
+    project = tmp_path / "stock"
+    project.mkdir()
+    (project / "README.md").write_text("Opening stock is 15. Preserve the count column.")
+    (project / "stock.py").write_text("stock = 15\nprint(stock)\n")
+    gitwork.git(project, "init", "--quiet")
+    gitwork.git(project, "add", "-A")
+    base = gitwork.commit(project, gitwork.git(project, "write-tree"))
+    gitwork.git(project, "update-ref", "HEAD", base)
+    assert calculate(project, ()) == (15,)
+    monkeypatch.setenv("SELDON_ON", "cards,card-buttons")
+    monkeypatch.setenv("SELDON_HOME", str(tmp_path / "settings"))
+    monkeypatch.setattr(status_page, "links", lambda _: {})
+    monkeypatch.setattr(frontdoor, "spawn", frontdoor.state)
+    monkeypatch.setattr(frontdoor, "WAIT_SECONDS", 0)
+    monkeypatch.setattr(frontdoor, "code_version", lambda: "first")
+    app = frontdoor.server(lambda: {})
+    script = Script(tmp_path, monkeypatch)
+    pending = []
+
+    def call(tool, **params):
+        if tool != "start":
+            params.setdefault("run", str(project))
+        response = asyncio.run(app.call_tool(tool, params))
+        assert not response.is_error, response
+        return response.structured_content
+
+    def snapshot():
+        with frontdoor.opened(project, readonly=True) as store:
+            return SpecStore(store, readonly=True).snapshot()
+
+    def show(gate):
+        with closing(Run.reopen(project, script, lambda item: frontdoor.delivery(project, item))) as run:
+            end = run.run()
+            assert not end.failure, run.store.records("lead2_fault")
+        for reply, receipt in pending:
+            saved = call("state", request=reply["request"], replyId=reply["replyId"])["receipt"]
+            assert saved["status"] == "recorded" and saved["id"] == receipt, saved
+        pending.clear()
+        state = call("state", full_spec=True)
+        card = state.get("card", {})
+        print("card", card.get("gate"), card.get("request"), [g["id"] for g in card.get("groups", [])])
+        assert card.get("gate") == gate, (card.get("gate"), card.get("delta"), state["state"])
+        progress = state["progress"]
+        if gate != "Walk decision" or script.wave != 1:
+            assert not progress["pendingRequests"], "Answered scale request reopened"
+        if gate in ("Walk decision", "C"):
+            notes = progress["releaseNotes"]
+            assert not notes["changes"].get("retired")
+            assert "Retired" not in card["proposal"] and not any("Retired" in n for n in card["notices"])
+            assert "scale" in notes["ownerFieldChecks"] and not notes["recommendAccept"]
+            assert notes["candidate"] == script.walks[-1] == card["subject"]["candidate"]
+            assert card["groups"][0]["recommended"] != "continue"
+        return card, progress
+
+    def answer(card, action, group="round", text="", **extra):
+        choices = {group: action, **extra}
+        picks = []
+        for key, value in choices.items():
+            option, = [o for g in card["groups"] if g["id"] == key for o in g["options"] if o["id"] == value]
+            pick = dict(groupId=key, optionId=option["id"])
+            if text:
+                assert option["note"]
+                pick["text"] = text
+            picks.append(pick)
+        print("answer", card["request"], choices)
+        reply = dict(request=card["request"], replyId="stock-" + card["request"], selections=picks)
+        saved = call("answer", **reply)
+        assert saved["status"] == "submitted", saved
+        pending.append((reply, saved["id"]))
+        return reply, saved["id"]
+
+    call("start", folder=str(project), existing=True, dream=DREAM)
+    first, _ = show("A")
+    price, = [g for g in first["groups"] if g["id"] == "q-price"]
+    assert any(o["id"] == "o2" and o["label"] == "Integer cents" for o in price["options"])
+    reply, receipt = answer(first, "o2", "q-price")
+    # Host loses the acknowledgement. The old server must dispatch against changed code.
+    monkeypatch.setattr(frontdoor, "code_version", lambda: "updated")
+    assert call("state", run=first["run"], request=first["request"])["receipt"]["id"] == receipt
+    app = frontdoor.server(lambda: {})
+    assert call("answer", **reply)["id"] == receipt
+    for action in ("confirm", "review", "approve"):
+        card, _ = show("A")
+        assert not card["turn"]["issues"]
+        answer(card, action)
+    stack, _ = show("Stack")
+    answer(stack, "approve")
+    card, _ = show("B")
+    assert len(card["priorities"]) == 6
+    value, = [row for row in card["priorities"] if row["story"] == "Value"]
+    assert value["priority"] == "nice"
+    answer(card, "approve", priorities="accept", **{f"delivery-{i}": "show" for i in (1, 2, 3)})
+
+    script.wave = 1
+    demo, progress = show("Walk decision")
+    access, = progress["pendingRequests"]
+    need = call("state", request=access["request"])["card"]
+    assert SCALE in need["groups"][0]["question"]
+    answer(need, "field")
+    assert call("note", words=NOTE, now=True)["saved"]
+    answer(demo, "continue")
+    scope, _ = show("scope")
+    assert snapshot().revision == demo["subject"]["lead2_revision"]
+    change, = scope["changes"]["Your notes since the last card"]
+    assert change["title"] == NOTE
+    assert "Receive · acceptance · Proposed · unlinked → Discard negative intake · Wave 2" in change["summary"]
+    assert "Value · priority · Proposed · nice → must · Wave 3" in change["summary"]
+    assert len(script.walks) == 1
+    answer(scope, "approve")
+    script.wave = 2
+    second, _ = show("Walk decision")
+    current = snapshot()
+    assert current.revision == scope["subject"]["lead2_revision"]
+    assert current.graph.nodes[value["id"]]["priority"] == "must"
+    answer(second, "continue")
+    script.wave = 3
+    release, progress = show("C")
+    repaired = script.repaired
+    assert script.broken and script.interrupted == script.broken
+    assert repaired and release["subject"]["candidate"] == repaired
+    assert gitwork.git(project, "rev-parse", "seldon/wave-3") == repaired
+    assert gitwork.git(project, "rev-parse", "HEAD") == base
+    required = progress["releaseNotes"]["requiredPromises"]
+    assert len(required) == 7
+    held = {row["label"] for row in required.values() if row["status"] == "unexercised"}
+    assert held == {"Read current stock", "Double an inbound batch"}, held
+    assert sum(row["status"] == "passed" for row in required.values()) == 5
+    answer(release, "change", text=CHANGE)
+
+    proposal, _ = show("scope")
+    assert CHANGE in proposal["proposal"]
