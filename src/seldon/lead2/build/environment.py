@@ -14,11 +14,12 @@ from .build_brief import question
 def pending(store, revision):
     current = access(store, revision)
     rows = sorted(current.values(), key=lambda row: not row[1].get("walkOnly"))
-    offers = {ref: store.read(ref) for ref, _, result in rows if not result}
+    open_needs = {need["id"]: ref for ref, need, result in rows if not result}
+    offers = {ref: store.read(ref) for ref in dict.fromkeys(open_needs.values())}
     for ref, item in offers.items():
         # A changed input can leave the other choices on the original card open.
         if needs := item["subject"].get("needs"):
-            active = {g: row for g, row in needs.items() if current[row["id"]][0] == ref}
+            active = {g: row for g, row in needs.items() if open_needs.get(row["id"]) == ref}
             if len(active) != len(needs):
                 item["subject"]["needs"] = active
                 ask = item["ask"]

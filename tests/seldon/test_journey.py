@@ -3861,7 +3861,7 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
                 build_order=[dict(outcome=f"Wave {n} — {name}", stories=[name], demo=f"Wave {n}: {name}",
                                   after=["Print"] if name == "Preview" else [],
                                   access=["printer"] if not blocked and name == "Print" else [])
-                             for n, name in enumerate(stages, 1)]))
+                             for n, name in zip((1, 3, 2), stages)]))
         if kind == "LEAD2-SPEC":
             assert note in facts["Owner notes"].values()
             assert "Short date" in (Path(q["execution"]["inspectProject"]) / "labels.txt").read_text()
@@ -3882,7 +3882,7 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
         if kind == "WORK":
             values = {n["result"] for n in facts["Approved spec"]["outcomes"].values() if n["kind"] == "promise"}
             if not blocked:
-                label = "Wave 2 · Preview"
+                label = "Wave 3 · Preview"
                 mission = facts["Mission"]
                 if mission["through"] == 2:
                     assert mission["build"][0]["outcome"] == label and mission["demo"] == "Preview"
@@ -3945,7 +3945,7 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
             from seldon.lead2.pages.status_read import status
 
             # A batch sort used to pull the independent third wave ahead of the requested second.
-            label = "Wave 2 · Preview"
+            label = "Wave 3 · Preview"
             assert label in item["ask"]["overview"] and label in item["ask"]["proposal"]
             assert status(run.store)["planWork"][item["subject"]["plan"]][1]["label"] == label
         if item["gate"] in ("A", "Stack", "B"):
@@ -3993,15 +3993,17 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
         assert offer["gate"] == "scope" and SpecStore(run.store).snapshot() == before
         text = owner_card_views.short_description(owner_card_views.compact(offer))
         assert note in text
-        assert "unlinked → Full date · Wave 2" in text
-        assert "Page count → removed · Wave 2" in text
-        assert "unlinked → Searchable index · Wave 3" in text
+        assert "unlinked → Full date · Wave 3" in text
+        assert "Page count → removed · Wave 3" in text
+        assert "unlinked → Searchable index · Wave 2" in text
         assert "Retired · Page count" in text and "Retired · Short date" not in text
         assert "Short date → replaced by Full date" in offer["proposal"]
         replies[offer["request"]] = "approve"
     with closing(Run.reopen(product, provider, owner)) as run:
         second = card(run)
         assert second["gate"] == demo["gate"]
+        assert list(frontdoor.state(product)["build"]["features"]) == [
+            "Wave 1 · Print", "Wave 3 · Preview", "Wave 2 · Archive"]
         assert builds[1] == {"Preview available"}
         assert builds[2:] == walks[1:] == [{"Full date", "Preview available"}]
         assert "Short date → replaced by Full date" in second["proposal"]
@@ -4544,9 +4546,17 @@ def test_fresh_lead_reconnect_links_and_note(tmp_path, monkeypatch, status_proce
 
     first = call("start", folder=project, dream="Keep track of drafts.")
     status_process()
+    # The first restart after upgrade reads the original two-column registry.
+    import sqlite3
+    from seldon.lead2.pages.status_page import registry_path
+
+    with closing(sqlite3.connect(registry_path())) as registry:
+        registry.execute("ALTER TABLE server DROP COLUMN moved")
     app = frontdoor.server()
     state = call("state", run=project)
     assert state["statusPage"] == first["statusPage"] and state["statusHome"] == first["statusHome"]
+    assert not state.get("statusMoved")
+    assert "restarted" in state["living"]["now"].lower()
     card = state["card"]
     status_process()
     with socket.socket() as busy:
@@ -4625,6 +4635,9 @@ def test_fresh_lead_background_wait(tmp_path, monkeypatch, status_process):
                        words="The lead closes the shift.")
         note = call("note", run=card["run"], words="Keep the audit.")
         assert command in receipt["next"] and command in note["next"]
+    # Lease loss with a queued reply used to wait forever. A live controller could hide this.
+    idle = wait("--timeout", "0")
+    assert idle.returncode == 0 and "resume" in idle.stdout and "queued" in idle.stdout, idle.stdout
     assert call("stop", run=str(project))["status"] == "STOPPED"
     finished = wait()
     assert finished.returncode == 1 and "finished" in finished.stdout and page in finished.stdout
@@ -4696,6 +4709,7 @@ def test_fresh_lead_mcp_update_keeps_first_card_and_refreshes_status(tmp_path, m
             updated = await client.call_tool("state", dict(run=card["run"]))
             assert updated.content[0].text.startswith("Updated "), updated
             assert updated.structured_content["card"] == card
+            assert "restarted after an update" in updated.structured_content["living"]["now"]
 
             def planner(question):
                 return json.dumps(dict(answer=_align3_understanding(questions=[_align3_question(1)])))
@@ -4724,6 +4738,7 @@ def test_fresh_lead_mcp_update_keeps_first_card_and_refreshes_status(tmp_path, m
             assert recorded.structured_content["statusPage"] == page
             assert recorded.structured_content["receipt"]["id"] == saved["id"]
             assert recorded.structured_content["receipt"]["status"] == "recorded"
+            assert recorded.structured_content["receipt"]["receivedAt"] >= saved["submittedAt"]
             waiting = status()
             assert waiting["waiting"] and waiting["timeCost"]["activeStartedAt"] is None
 
@@ -5150,6 +5165,33 @@ def test_fresh_lead_revises_priorities_and_exposes_indirect_access_in_chat(tmp_p
         graph = spec.snapshot(spec.pins()["B"]).graph
         assert {r["story"]: r["priority"] for r in graph.nodes.values() if r["kind"] == "story"} == {
             "Preview": "must", "Print": "must", "Draft": "should", "Export": "should"}
+
+
+@pytest.mark.fast
+def test_fresh_lead_reviewer_returns_evidence(tmp_path):
+    """A scripted in-process walk misses an unprepared directory in the native review process."""
+    from seldon.shared import providers
+    from seldon.lead2.build import build_brief
+    from seldon.shared.schema import TEXT, obj
+
+    native = tmp_path / "review.py"
+    native.write_text("""
+import json, os, sys
+from pathlib import Path
+report = Path(os.environ["SELDON_EVIDENCE_DIR"]) / "inspection.txt"
+report.write_text(Path("question.json").read_text())
+print(json.dumps(dict(type="assistant.message", data=dict(content=json.dumps(dict(file=str(report)))))))
+""")
+    setup = dict(providers=providers.roles("copilot"), copilotCommand=[sys.executable, str(native)])
+    provider = providers.Provider(tmp_path / "calls", setup)
+    for label in ("first review", "second opinion"):
+        question = build_brief.question("REVIEW", obj(file=TEXT), label)
+        answer, _ = provider.invoke(question, lambda _: None)
+        report = Path(json.loads(answer)["file"])
+        assert json.loads(report.read_text())["prompt"] == label
+        if label == "first review":
+            first = report
+    assert json.loads(first.read_text())["prompt"] == "first review"
 
 
 @pytest.mark.fast

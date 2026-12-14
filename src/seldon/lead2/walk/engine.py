@@ -7,7 +7,7 @@ from seldon.shared.processes import UncertainCleanup
 from seldon.shared.states import ACCEPTED_RELEASE, advance
 from seldon.lead2.build import environment
 from seldon.lead2.common import chat
-from seldon.lead2.common.delivery_plan import scope
+from seldon.lead2.common.delivery_plan import scope, wave_number
 from seldon.lead2.common import repeated_work as loop
 from seldon.lead2.common.views import promise_notices, promise_sections
 from seldon.lead2.store import SpecStore
@@ -60,8 +60,11 @@ def step(store, spec, provider, user):
     if cursor.state == "C":
         return _offer(store, run, release_notes(store, run))
     if not run["final"]:
-        wave = store.read(run["source"])["mission"]["through"]
-        question = (f"Close wave {wave} and start wave {wave + 1}?" if notes["recommendAccept"]
+        position = store.read(run["source"])["mission"]["through"]
+        order = store.read(cursor.leadPlan)["build_order"]
+        wave = wave_number(position, order[position - 1])
+        following = wave_number(position + 1, order[position])
+        question = (f"Close wave {wave} and start wave {following}?" if notes["recommendAccept"]
                     else f"Wave {wave} has outstanding checks. How should we continue?")
         return _offer(store, run, notes, gate=DEMO, question=question, options=chat.options(
             ("continue", "Continue", "Keep this build and start the next agreed delivery."),

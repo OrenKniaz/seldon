@@ -328,9 +328,8 @@ class Views:
             if fresh:
                 offers = [(ref, row) for ref, _, row in store.records("decision_request")]
                 item = store.read(current) if current else {}
-                glance = clean(card_run.glance(store, handle, item, offers), store)
-                if processing and not current:
-                    glance.update(now=owner_cards.PROCESSING, needsOwner=False)
+                activity = owner_cards.PROCESSING if processing and not current else ""
+                glance = clean(card_run.glance(store, handle, item, offers, activity), store)
                 glance["offerModels"] = item.get("gate") != "Model setup" and bool(
                     store.records("provider_setup"))
                 # Some hosts allow widget reads but refuse widget writes without saying so.

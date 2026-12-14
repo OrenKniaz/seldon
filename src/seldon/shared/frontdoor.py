@@ -99,10 +99,9 @@ def spawn(run):
             child = subprocess.Popen(command, **options)
         (side(run) / "controller.json").write_text(json.dumps({"pid": child.pid}), encoding="utf-8")
         deadline = time.monotonic() + 2
-        while child.poll() is None and time.monotonic() < deadline:
-            if state(run)["controller"] == "running":
-                break
-            time.sleep(.02)
+        with opened(run, readonly=True) as store:
+            while child.poll() is None and time.monotonic() < deadline and not running(store):
+                time.sleep(.02)
         if child.poll() not in (None, 0):
             raise Refusal("Controller failed; inspect " + str(side(run) / "controller.log"))
     return state(run)
@@ -401,6 +400,12 @@ def server(setup=None, *, paths=None):
     version = code_version()
 
     def link_text(value, text):
+        if value.get("statusRestarted"):
+            text += "\n\nStatus server restarted."
+            if living := value.get("living"):
+                living["now"] += " · Status server restarted"
+            if card := value.get("card"):
+                card.setdefault("notices", []).insert(0, "Status server restarted.")
         if value.get("statusMoved"):
             if card := value.get("card"):
                 card.setdefault("notices", []).insert(0, "The status page moved. Use the new link.")
@@ -412,6 +417,9 @@ def server(setup=None, *, paths=None):
         return text
 
     def result(value, text):
+        if paths is not None and (living := value.get("living")):
+            living["now"] += " · Seldon restarted after an update"
+            text += "\n\nSeldon restarted after an update."
         if value.get("card") or value.get("waitingFor"):
             value["whenWorking"] = WAIT_HINT
             text += f"\n\n{WAIT_HINT}"
@@ -530,6 +538,9 @@ def server(setup=None, *, paths=None):
                 request = open_request(progress)
             if progress and not full_spec and progress["status"] == "RUNNING" and not request:
                 value = {key: progress[key] for key in ("state", "status", "reason", "next")}
+                if revision := progress.get("build", {}).get("builderRevision"):
+                    value["builderRevision"] = revision
+                    progress["reason"] += f" Builder revision {revision}."
             else:
                 value = views.state(run, request, replyId, detail=full_spec)
             offer = value.get("card")

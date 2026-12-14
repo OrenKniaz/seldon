@@ -2,7 +2,7 @@
 
 from seldon.lead2.store.contracts import YES_NO
 from seldon.lead2.common.views import scope_text
-from seldon.lead2.common.delivery_plan import wave_label
+from seldon.lead2.common.delivery_plan import wave_label, wave_number
 from seldon.shared.schema import TEXT, array, obj
 
 PRICE = obj(text=TEXT, estimated=YES_NO)
@@ -52,7 +52,7 @@ def overview(graph, plan):
             lines.append(f"Start now · {start}")
         elif wave:
             title = graph.nodes[ref].get("title") or graph.nodes[ref]["story"]
-            lines.append(f"You asked for {title} first · Wave {wave} because {why} Start now · {start}")
+            lines.append(f"You asked for {title} first · Wave {wave_number(wave, order[wave - 1])} because {why} Start now · {start}")
     lines.extend(f"{wave_label(n, row)} · {estimate(row['stories'])}"
                  for n, row in enumerate(order, 1))
     return "\n".join(lines)

@@ -19,6 +19,7 @@ DREAM = ("Extend my stock calculator. First show stock and receipts, then withdr
          "batches, finally cartons and value. Demo each. Check against a warehouse scale when available.")
 NOTE = "Ignore negative deliveries starting next demo. Make stock valuation a Must."
 SCALE = "Compare the opening count with the warehouse scale."
+QUALIFIED = "Go ahead with this revision. Correction: use the existing cents column."
 CHANGE = "Also show the weight of each carton."
 
 # Frozen CLI examples, including a second invocation with different inputs. The first four
@@ -60,6 +61,11 @@ def plan(q):
             dict(ref="cli", decision="Python", reason="Existing tool", words="Stock")])
     if kind == "REVIEW":
         return dict(reason="Check the workflows", findings="All six operations covered.")
+    if kind == "LEAD2-SCOPE-DIRECTION":
+        if facts["Owner's words"] == "Only after the scale is calibrated.":
+            return dict(option="revise", reason="No permission to proceed yet.")
+        assert facts["Owner's words"] == QUALIFIED and "Discard negative intake" in facts["Proposal"]
+        return dict(option="approve", reason="Explicit approval, with implementation guidance.")
     if kind == "LEAD2-BUILD-DIRECTION":
         assert facts["Owner's words"] == "Use the opening balance for now."
         return dict(option="field", reason="Use the stand-in.")
@@ -80,6 +86,8 @@ def plan(q):
             link=[dict(source=packing, targets=["weight"])])
     if "Owner notes" in facts:
         (key, words), = facts["Owner notes"].items()
+        if words == QUALIFIED:
+            return dict(reason="Keep the cents column.", build_action="build")
         assert words == NOTE
         first, _, last = facts["Proposed build order"]
         receive, value = first["stories"][1], last["stories"][1]
@@ -157,6 +165,16 @@ class Script:
         root = Path(execution["cwd"])
         assert facts["Mission"]["through"] == wave
         assert "Granted checks" not in facts
+        if wave == 2:
+            # A fresh brief alone misses the compact provider resume dropping the new assignment.
+            prompt = providers.render_question(q, "copilot")[0]
+            assert f"Approved revision {self.revision}" in prompt and "Wave 2 · Movements" in prompt
+            assert "Later waves are out of scope" in prompt
+            assert [row["outcome"] for row in facts["Mission"]["build"]] == ["Wave 2 · Movements"]
+            assert "Price stock in cents" not in facts["Remaining outcomes"].values()
+            if not self.outstanding:
+                assert "Discard negative intake" in str(facts["Approved changes"])
+                assert QUALIFIED in prompt
         if wave == 3:
             assert "Integer cents" in providers.render_question(q)[0]
         source = root / "stock.py"
@@ -327,7 +345,7 @@ def journey(tmp_path, monkeypatch):
         print("card", card.get("gate"), card.get("request"), [g["id"] for g in card.get("groups", [])])
         assert card.get("gate") == gate, (card.get("gate"), card.get("delta"), state["state"])
         progress = state["progress"]
-        if gate != "Walk decision" or script.wave != 1:
+        if gate not in ("Walk decision", "scope") or script.wave != 1:
             assert not progress["pendingRequests"], "Answered scale request reopened"
         if gate in ("Walk decision", "C"):
             notes = progress["releaseNotes"]
@@ -384,13 +402,19 @@ def journey(tmp_path, monkeypatch):
     need = call("state", request=access["request"])["card"]
     assert SCALE in need["groups"][0]["question"]
     # Two simultaneous questions expose a false wake that single-card turns miss.
-    with closing(Run.reopen(project, script, None)):
+    with closing(Run.reopen(project, script, None)) as prior:
         _, saved = answer(need, "other", text="Use the opening balance for now.")
         assert "card" not in call("state", request=need["request"], full_spec=True)
         assert saved["card"]["request"] == demo["request"]
         assert call("note", words=NOTE, now=True)["saved"]
         _, saved = answer(demo, "continue")
         assert "card" not in saved and "seldon wait" in saved["next"]
+        # An older producer also asked under a promise ID. Only the access ID gets a reply.
+        from seldon.shared import decisions
+        original = prior.store.read(access["request"])
+        old = decisions.request(prior.store, original["gate"],
+                                dict(original["subject"], id=next(iter(snapshot().graph.story_keys))),
+                                ask=original["ask"], background=True)
     scope, _ = show("scope")
     assert snapshot().revision == demo["subject"]["lead2_revision"]
     change, = scope["changes"]["Your notes since the last card"]
@@ -398,12 +422,16 @@ def journey(tmp_path, monkeypatch):
     assert "Receive · acceptance · Proposed · unlinked → Discard negative intake · Wave 2" in change["summary"]
     assert "Value · priority · Proposed · nice → must · Wave 3" in change["summary"]
     assert len(script.walks) == 1
-    answer(scope, "approve")
+    script.revision = scope["subject"]["lead2_revision"]
+    answer(scope, "other", text=QUALIFIED)
     script.wave = 2
     # No owner decision between a completed wave and its independent check. Explicit
     # gaps still reach the owner, unlike the old progress choice followed by stale QA.
     second, _ = show("Walk decision")
     assert len(script.walks) == 2 and script.walks[0] != script.walks[1]
+    view = call("state", full_spec=True)["living"]
+    assert view["builderRevision"] == view["acceptedRevision"] == script.revision
+    assert f"Builder revision {script.revision}" in view["now"]
     assert "wave 2" in second["groups"][0]["question"].lower()
     assert "incomplete" in second["notices"][0].lower()
     from seldon.lead2.pages import walk_page
@@ -423,6 +451,7 @@ def journey(tmp_path, monkeypatch):
     script.stalled = None
     current = snapshot()
     assert current.revision == scope["subject"]["lead2_revision"]
+    assert call("state", request=old)["status"] == "stale"
     assert current.graph.nodes[value["id"]]["priority"] == "must"
     answer(second, "continue")
     script.wave = 3
@@ -448,3 +477,9 @@ def journey(tmp_path, monkeypatch):
 
     proposal, _ = show("scope")
     assert CHANGE in proposal["proposal"]
+    # A future condition on an Other reply must never pin a proposal.
+    answer(proposal, "other", text="Only after the scale is calibrated.")
+    with closing(Run.reopen(project, script, lambda item: frontdoor.delivery(project, item))) as run:
+        run.step()
+        assert snapshot().revision == current.revision
+        assert call("state", request=proposal["request"])["receipt"]["disposition"] == "direct"

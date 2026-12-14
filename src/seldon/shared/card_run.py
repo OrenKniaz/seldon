@@ -41,7 +41,7 @@ def slot(state, gate=""):
     return int(gate == "B" or state in SHAPING and gate != "Mockups")
 
 
-def glance(store, run, item, offers):
+def glance(store, run, item, offers, processing=""):
     cursor = store.cursor()
     state = cursor.state
     effective = state
@@ -76,7 +76,18 @@ def glance(store, run, item, offers):
                "L2-BUILT": "Build ready",
     }
     current = waiting.get(gate, gate + " · Waiting for your answer") if gate else activity.get(state, state)
-    now = cursor.failure.split("\n", 1)[0] or current
+    now = processing or cursor.failure.split("\n", 1)[0] or current
+    pauses = store.records("lead2_pause")
+    if pauses and not pauses[-1][2]["paused"]:
+        replies = store.records("owner_card_submission")
+        if not replies or int(replies[-1][0][1:]) < int(pauses[-1][0][1:]):
+            now += " · Controller restarted"
+    builder = progress.get("builderRevision")
+    approved = progress.get("acceptedRevision")
+    if builder:
+        now += f" · Builder revision {builder}"
+        if approved != builder:
+            now += f" · Approved revision {approved} pending handoff"
     subject = item.get("subject", {})
     evidence = ""
     if subject.get("release") and (walk := subject.get("walk")):
@@ -87,7 +98,8 @@ def glance(store, run, item, offers):
             **({"evidenceIndex": evidence} if evidence else {}),
             "stage": step, "slot": showing, "stages": STAGES, "slots": SLOTS, "now": now,
             "elapsedSeconds": max(0, int(end - start)), "terminal": state in DONE,
-            "features": features, "layout": layout(), "needsOwner": bool(gate or cursor.failure)}
+            "builderRevision": builder, "acceptedRevision": approved,
+            "features": features, "layout": layout(), "needsOwner": bool(gate or cursor.failure) and not processing}
 
 
 def thread(store, offers):

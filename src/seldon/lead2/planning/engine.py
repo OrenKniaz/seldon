@@ -12,7 +12,7 @@ from seldon.shared.questions import AnswerRejected
 from seldon.shared.schema import obj
 from seldon.shared.states import LEAD2_READY, TERMINAL, advance
 from seldon.lead2.common import chat, inbox, owner_decisions
-from seldon.lead2.common.delivery_plan import delivery_name
+from seldon.lead2.common.delivery_plan import delivery_name, wave_number
 from seldon.lead2.common import repeated_work as loop
 from . import align_expansion, align_prompts, alignment, brownfield, correction, planning_review, prompts, release_change, revisions
 from seldon.lead2.store.graph import review_issues
@@ -41,7 +41,7 @@ def step(store, provider, user):
             handler(store, spec, user, cursor.decision, item)
         else:
             try:
-                _answer(store, spec, user, cursor)
+                _answer(store, spec, user, cursor, provider)
             except Waiting:
                 if chat.legacy_b(item):
                     reconcile_call(store)
@@ -129,7 +129,8 @@ def _plan(store, spec, provider, cursor):
         if cursor.B:
             through = store.read(cursor.checkin)["through"] if cursor.checkin else 0
             for number, row in enumerate(facts["Proposed build order"], 1):
-                row.update(wave=number, delivered=number <= through, next_wave=number == through + 1)
+                row.update(wave=wave_number(number, plan["build_order"][number - 1]),
+                           delivered=number <= through, next_wave=number == through + 1)
         facts["Proposed access needs"] = plan.get("access")
         if requested and store.read(requested).get("splitWaves"):
             facts["Split into waves"] = True

@@ -3,7 +3,7 @@
 from dataclasses import replace
 
 from seldon.shared import decisions, inference
-from seldon.lead2.common import chat, inbox
+from seldon.lead2.common import chat, inbox, owner_decisions
 from seldon.lead2.common.delivery_plan import place
 from seldon.lead2.common.views import promise_notices, promise_sections
 from seldon.lead2.store.graph import Delta, edited
@@ -110,13 +110,13 @@ def propose(store, spec, before, source, answer, context):
                  details={"notices": list(promise_notices(promises))})
 
 
-def reply(store, spec, cursor, item, envelope, words, picks):
+def reply(store, spec, cursor, item, envelope, words, picks, provider):
     subject = item["subject"]
     revision = subject["lead2_revision"]
     change = direction(store, subject["change"])
     picked = picks.get(chat.ROUND, {}).get("optionId")
     text = chat.reply_text(envelope, list(picks.values()))
-    approve = picked == chat.APPROVE and not text
+    approve = owner_decisions.accepts_scope(store, provider, item, picked, text)
     with store.transaction():
         raw = store.record("user_words", {**envelope, "words": words, "origin": item["origin"]})
         event = store.record("approval", {
@@ -125,6 +125,8 @@ def reply(store, spec, cursor, item, envelope, words, picks):
         })
         if approve:
             spec.bind_decision("scope", revision, event)
+            if text:
+                store.record("owner_note", dict(words=text, now=True))
             base = store.read(change["subject"]["walk"])
             delivery = store.read(base["target"])["delivery"]
             advance(store, "build-change", event, decision=None, requestedChange=None,

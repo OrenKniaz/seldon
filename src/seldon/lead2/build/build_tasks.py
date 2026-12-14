@@ -3,7 +3,7 @@
 from dataclasses import replace
 
 from seldon.shared import decisions
-from seldon.lead2.common import chat
+from seldon.lead2.common import chat, owner_decisions
 from seldon.lead2.common.views import changed_promises
 
 
@@ -24,32 +24,29 @@ def _scope_question(store, spec, notices=(), proposed_plan=None):
     return proposal is not None
 
 
-def _answer(store, spec, user, ref):
+def _answer(store, spec, user, ref, provider):
     item = store.read(ref)
     reply, words, choices = chat.read_reply(store, user, ref, item)
     revision = item["subject"]["lead2_revision"]
+    option = choices[0]["optionId"]
+    text = chat.reply_text(reply, choices)
+    approve = item["gate"] == "scope" and owner_decisions.accepts_scope(store, provider, item, option, text)
     with store.transaction():
         store.cursor(replace(store.cursor(), decision=None, failure=""))
         raw = store.record("user_words", {**reply, "words": words, "origin": item["origin"]})
-        if item["gate"] == "Build blocker":
+        if item["gate"] in ("Build blocker", "Build progress"):
             subject = item["subject"]
             if revision != spec.snapshot().revision or subject["source"] != store.cursor().leadReturn:
                 return
-            option = choices[0]["optionId"]
             if option == "stop":
                 return decisions.stop(store, words)
-            words = "\n".join([*item["ask"]["notices"], words])
+            words = "\n".join([*item["ask"].get("notices", ()), words])
             store.record("lead2_build_direction", dict(source=subject["source"], revision=revision,
-                         blockers=subject["blockers"], option=option, words=words))
-            if option in ("rule", "other") or chat.reply_text(reply, choices):
+                         blockers=subject.get("blockers", []), option=option, words=words))
+            if option in ("rule", "other") or text:
                 store.record("owner_note", dict(words=words, now=True))
             return
-        if (
-            spec.snapshot(revision).parent == spec.snapshot().revision
-            and not reply.get("words")
-            and not any(c["text"] for c in choices)
-            and any(c["group"] == chat.ROUND and c["optionId"] == chat.APPROVE for c in choices)
-        ):
+        if spec.snapshot(revision).parent == spec.snapshot().revision and approve:
             setup = store.read(store.cursor().kickoff)["setup"]
             approval = store.record("approval", {
                 "request": ref, "subject": item["subject"], "userWords": raw,
@@ -58,5 +55,5 @@ def _answer(store, spec, user, ref):
             spec.bind_decision("scope", revision, approval)
         else:
             store.record("lead2_scope_declined", {"proposal": revision, "reply": raw})
-            if text := chat.reply_text(reply, choices):
-                store.record("owner_note", dict(words=text, now=True))
+        if text:
+            store.record("owner_note", dict(words=text, now=True))

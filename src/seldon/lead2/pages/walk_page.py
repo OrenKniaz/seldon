@@ -10,6 +10,7 @@ from zipfile import ZipFile
 
 from seldon.shared import gitwork
 from seldon.lead2.build import environment
+from seldon.lead2.common.delivery_plan import wave_number
 from seldon.lead2.walk.replay import saved_script
 from seldon.lead2.walk.observations import evidence_rows, observations, read_walk
 from seldon.lead2.walk import w3, walk_digest
@@ -72,11 +73,13 @@ def evidence_index(store, wave):
             waves.setdefault(str(job["through"]), []).append((ref, run))
     if wave not in waves:
         return None
-    nav = " · ".join(f'<a href="{key}">Wave {key}</a>' for key in waves)
+    order = store.read(store.cursor().leadPlan)["build_order"]
+    labels = {key: wave_number(int(key), order[int(key) - 1]) for key in waves}
+    nav = " · ".join(f'<a href="{key}">Wave {labels[key]}</a>' for key in waves)
     page = ['<meta charset="utf-8"><meta name="viewport" content="width=device-width">',
             '<style>body{max-width:65rem;margin:2rem auto;padding:0 1rem;font:1rem/1.5 system-ui;'
             'overflow-wrap:anywhere}li{margin-bottom:1rem}section{border-top:1px solid #bbb}</style>',
-            f'<nav><a href="../walk">The walk</a> · {nav}</nav><h1>Wave {wave} evidence</h1>']
+            f'<nav><a href="../walk">The walk</a> · {nav}</nav><h1>Wave {labels[wave]} evidence</h1>']
     for ref, run in reversed(waves[wave]):
         folder = Path(store.cursor().scratch) / "walk" / f"w3-{run['target']}"
         page.append(f'<section id="{ref}"><h2>Walk {ref} · build {escape(run["candidate"][:12])}</h2>'

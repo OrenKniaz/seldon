@@ -2,7 +2,7 @@
 
 from seldon.shared.store import encode
 from seldon.lead2.store.contracts import NODE_BODIES
-from .delivery_plan import ACCEPTANCE, delivery_name, demonstrations, wave_label
+from .delivery_plan import ACCEPTANCE, delivery_name, demonstrations, wave_label, wave_number
 from seldon.lead2.store.evidence import promise_status
 from .field_access import access_fields
 from seldon.lead2.store.graph import Delta, review_issues
@@ -126,7 +126,7 @@ def b_summary(graph, plan, groups, picked):
                 promises.append(f"- **{node['action']}** → {node['result']} · {rule}. "
                                 f"Fail if {node['not_met_if']}")
     selected = set(demonstrations(plan, groups, picked))
-    demos = [f"- Wave {i} · {item.get('demo') or delivery_name(item)}"
+    demos = [f"- Wave {wave_number(i, item)} · {item.get('demo') or delivery_name(item)}"
              for i, item in enumerate(order, 1) if f"delivery-{i}" in selected]
     choices = list(plan.get("choices", []))
     defaults, access = [], []

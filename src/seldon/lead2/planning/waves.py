@@ -4,7 +4,7 @@ from collections import defaultdict
 from graphlib import CycleError, TopologicalSorter
 
 from seldon.lead2.build import build_brief
-from seldon.lead2.common.delivery_plan import delivery_name
+from seldon.lead2.common.delivery_plan import delivery_name, wave_number
 from seldon.lead2.common.field_access import access_fields
 from seldon.shared import inference
 from seldon.shared.providers import ProviderFailure
@@ -41,7 +41,8 @@ def delivery_plan(store, provider, plan, graph):
         members = list(dict.fromkeys(ref for ref in row["stories"] if ref in stories))
         access = list(dict.fromkeys(key for value in row.get("access", ())
                                     if (key := value.strip().lstrip("$")) in fields))
-        waves.append({**row, "outcome": delivery_name(row), "stories": members, "access": access})
+        waves.append({**row, "number": wave_number(0, row), "outcome": delivery_name(row),
+                      "stories": members, "access": access})
         if row.get("demo"):
             waves[-1]["demo"] = delivery_name(row, "demo")
     if not waves:
@@ -101,12 +102,16 @@ def delivery_plan(store, provider, plan, graph):
         result[0]["stories"].extend(remaining)
     elif remaining:
         result.append(dict(outcome="Remaining stories", stories=remaining))
+    # A partial or duplicate draft numbering is not an identity. Number once before B.
+    if {row.get("number") for row in result} != set(range(1, len(result) + 1)):
+        for number, row in enumerate(result, 1):
+            row["number"] = number
     return {**plan, "build_order": result, "delivery_issues": issues or plan.get("delivery_issues", []),
-            "access_warnings": list(_access_warnings(waves, parents, order))}
+            "access_warnings": list(_access_warnings(waves, parents, order, result))}
 
 
-def _access_warnings(waves, parents, order):
-    numbers = {key: n for n, key in enumerate(order, 1)}
+def _access_warnings(waves, parents, order, result):
+    numbers = {key: row["number"] for key, row in zip(order, result)}
     for key in order:
         if waves[key]["access"]:
             continue

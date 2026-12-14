@@ -13,7 +13,7 @@ PHASES = {
     "LEAD2-REQUIRED-PROOF": "planning_spec", "LEAD2-W3": "walk", "LEAD2-LEAN-CHECK": "walk",
     "LEAD2-HUNT": "walk", "LEAD2-WALK": "walk", "REVIEW": "planning_review",
     "WORK": "build", "LEAD2-CHUNK": "build", "LEAD2-STEER": "build", "LEAD2-BUILD-DIRECTION": "build",
-    "LEAD2-REPAIR-DIRECTION": "walk",
+    "LEAD2-REPAIR-DIRECTION": "walk", "LEAD2-SCOPE-DIRECTION": "build",
 }
 USAGE = ("fresh_input_tokens", "cached_input_tokens", "output_tokens")
 
@@ -63,10 +63,13 @@ def time_and_cost(store):
         elif metric:
             entry["usageMissing"] += 1
     offered = {ref: row["offeredAt"] for ref, _, row in store.records("decision_request") if "offeredAt" in row}
+    submitted = {(r["request"], r["replyId"]): r["submittedAt"]
+                 for _, _, r in store.records("owner_card_submission") if "submittedAt" in r}
     waited = 0.0
     for _, _, row in store.records("user_words"):
         if "receivedAt" in row and row.get("request") in offered:
-            waited += max(0.0, row["receivedAt"] - offered.pop(row["request"]))
+            sent = submitted.get((row["request"], row.get("replyId")), row["receivedAt"])
+            waited += max(0.0, sent - offered.pop(row["request"]))
     cursor = store.cursor()
     active, started = None, None
     if not (cursor.failure or cursor.decision):

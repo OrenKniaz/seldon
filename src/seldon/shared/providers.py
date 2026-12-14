@@ -291,7 +291,21 @@ def read_answer(native, output, question, exit_code):
     return native.answer(output)
 
 
+def needs_evidence(question):
+    role = role_for(question["kind"], question["execution"])
+    return bool(question["execution"].get("walk")) or role in {"reviewer", "judge", "demo", "build"}
+
+
 def render_question(question, provider="codex", images=()):
+    if needs_evidence(question):
+        # Keep the owner's opening and the stable brief before any appended retry facts.
+        guidance = ("\nSave review evidence in SELDON_EVIDENCE_DIR. If read-only, return observations "
+                    "and checks to the caller. Save read-only reviewers’ results with attribution. "
+                    "Never count an unperformed check as evidence.")
+        context = question.get("renderContext", {})
+        if context.get("resumePrompt"):
+            context = dict(context, resumePrompt=context["resumePrompt"] + guidance)
+        question = dict(question, prompt=question["prompt"] + guidance, renderContext=context)
     prompt, instructions = _render_question(question, provider, images)
     if question["kind"] == "WORK" and lead2_call(question):
         from seldon.lead2.build.build_brief import FIXTURES
@@ -425,8 +439,6 @@ class Provider:
         started(folder)
         walk = question["execution"].get("walk")
         temp = {key: str(Path(walk).parent / "temp") for key in ("TMP", "TEMP", "TMPDIR")} if walk else {}
-        if walk:
-            temp["SELDON_EVIDENCE_DIR"] = str(Path(walk).parent / "evidence")
         silence = invocation.get("silenceWindow")
         watch = {}
         if question["kind"] == "LEAD2-W3":
@@ -437,11 +449,13 @@ class Provider:
                         SELDON_PREVIEW_RECIPE=str(Path(evidence) / "preview-launch.json"))
             temp.update({key: evidence for key in ("TMP", "TEMP", "TMPDIR")})
             watch["watch"] = WalkActivity(temp["SELDON_WALK_ACTIVITY"])
-        if question["kind"] == "WORK" and (evidence := question["execution"].get("evidence")):
+        if needs_evidence(question):
+            evidence = (temp.get("SELDON_EVIDENCE_DIR") or question["execution"].get("evidence")
+                        or str(folder / "evidence"))
             Path(evidence).mkdir(parents=True, exist_ok=True)
             temp["SELDON_EVIDENCE_DIR"] = evidence
-            if prepared := question["execution"].get("prepared"):
-                temp["SELDON_PREPARED_DIR"] = prepared
+        if prepared := question["execution"].get("prepared"):
+            temp["SELDON_PREPARED_DIR"] = prepared
         previous = question["execution"].get("session")
         baseline = codex_total(previous) if name == "codex" and previous else {}
         def launch(command):

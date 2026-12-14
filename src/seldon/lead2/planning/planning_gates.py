@@ -5,6 +5,7 @@ from dataclasses import replace
 from .prices import overview
 from .waves import delivery_plan
 from seldon.lead2.common import chat
+from seldon.lead2.common.delivery_plan import wave_number
 from seldon.lead2.common.priorities import priority_rows
 from seldon.lead2.common.views import b_changes, b_summary, change_rows
 
@@ -56,7 +57,7 @@ def _offer_b(store, spec, cursor, provider, *, refresh=False):
             demos.reverse()
         if compact and len(order) == 1:
             demos.append(split)
-        groups.append(chat.group(f"delivery-{i}", f"Demonstrate wave {i}?", demos))
+        groups.append(chat.group(f"delivery-{i}", f"Demonstrate wave {wave_number(i, wave)}?", demos))
     if len(order) == 1 and not compact:
         groups.append(chat.group("waves", "How should we stage the work?", [split, single]))
     if priorities:

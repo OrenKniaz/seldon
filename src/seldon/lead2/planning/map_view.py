@@ -2,6 +2,7 @@
 
 from collections import defaultdict
 
+from seldon.lead2.common.delivery_plan import wave_number
 from . import align_questions
 
 
@@ -155,7 +156,7 @@ def project(current, nodes, previous, old_nodes, plan):
     waves = defaultdict(set)
     for number, wave in enumerate(plan.get("build_order", []), 1):
         for ref in wave["stories"]:
-            waves[ref].add(number)
+            waves[ref].add(wave_number(number, wave))
     ideas = current.get("ideas", [])
     counts = dict.fromkeys(("in", "later", "out", "open"), 0)
     for ref, story in stories.items():

@@ -116,6 +116,7 @@ def links(project):
     version = code_version()
     if result := _register(project, registry, version):
         return result
+    restarting = bool(registered_links(project))
     unavailable = {"statusError": "Could not open the Seldon status server. Ask for state to try again."}
     try:
         _launch(registry)
@@ -124,6 +125,8 @@ def links(project):
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline:
         if result := _register(project, registry, version):
+            if restarting:
+                result["statusRestarted"] = True
             return result
         time.sleep(.05)
     return unavailable

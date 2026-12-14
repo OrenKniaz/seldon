@@ -16,7 +16,7 @@ from seldon.shared.states import advance
 from seldon.lead2.common.views import b_summary, changed_promises, planning_facts
 
 
-def _answer(store, spec, user, cursor):
+def _answer(store, spec, user, cursor, provider):
     ref = cursor.decision
     item = store.read(ref)
     reply, words, choices = chat.read_reply(store, user, ref, item)
@@ -24,7 +24,7 @@ def _answer(store, spec, user, cursor):
     revision = subject["lead2_revision"]
     picked = {c["group"]: c for c in [*ask["retained"], *choices]}
     if gate == "scope" and "change" in subject:
-        return release_change.reply(store, spec, cursor, item, reply, words, picked)
+        return release_change.reply(store, spec, cursor, item, reply, words, picked, provider)
     if gate == "A":
         return alignment.reply(store, spec, cursor, item, reply, words, picked)
     explicit = picked.get(chat.ROUND, {}).get("optionId") == chat.APPROVE

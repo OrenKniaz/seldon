@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 
+from seldon.lead2.common.delivery_plan import wave_number
 from seldon.shared import gitwork
 from seldon.shared.processes import UncertainCleanup, reconcile_call
 from seldon.shared.providers import read_answer, recorded
@@ -78,14 +79,15 @@ def returned_session(store, attempt, fallback):
                  if row["attempt"] == attempt), fallback)
 
 
-def _wave_branch(workspace, wave, last, candidate):
+def _wave_branch(workspace, job, last, candidate):
     # Only advance our previous tip. An owner may have checked it out or built on it.
+    wave = wave_number(job["through"], job["build"][-1])
     name = f"seldon/wave-{wave}"
     refs = gitwork.git(workspace, "for-each-ref", "--format=%(refname:strip=2)%00%(objectname)%00%(worktreepath)",
                        "refs/heads").splitlines()
     branches = {ref: (oid, path) for ref, oid, path in (line.split("\0") for line in refs)}
     prior = last.get("branch")
-    if (prior and last["mission"].get("through") == wave
+    if (prior and last["mission"].get("through") == job["through"]
             and branches.get(prior) == (last["candidate"], "")):
         gitwork.git(workspace, "branch", "-f", prior, candidate)
         return prior
@@ -107,4 +109,4 @@ def _capture(workspace, job, last, summary):
         candidate = gitwork.commit(workspace, tree, head, message=message)
         gitwork.git(workspace, "update-ref", "HEAD", candidate, head)
     gitwork.git(workspace, "update-ref", f"refs/seldon/product/{candidate}", candidate)
-    return candidate, _wave_branch(workspace, job["through"], last, candidate)
+    return candidate, _wave_branch(workspace, job, last, candidate)

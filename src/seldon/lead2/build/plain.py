@@ -5,7 +5,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from seldon.lead2.common import chat, inbox, owner_decisions, repeated_work as loop, work_marks
-from seldon.lead2.common.delivery_plan import mission, mission_brief, scope
+from seldon.lead2.common.delivery_plan import mission, mission_brief, scope, wave_number
 from seldon.lead2.common.field_access import access_fields
 from seldon.lead2.common.views import _details, scope_text
 from seldon.lead2.planning.release_change import approved_change, owner_words
@@ -37,8 +37,8 @@ in the tracked guide.
 Set browser_checks only if QA needs a separate browser. Seldon supplies Node and Playwright.
 """ + desktop.DESKTOP_CHECK
 
-GUIDE = """Build only the assigned delivery and run it yourself. Follow the order in Mission, preserve earlier
-behavior and stop at the requested demonstration. Future outcomes are context only.
+GUIDE = """Build the assigned delivery and run it yourself. Follow the order in Mission, preserve earlier
+behavior and stop at the requested demonstration.
 The approved stack and design decisions in the spec are commitments. Follow them wherever this
 delivery uses them. Never silently substitute an alternative. In deviations report each departure
 from the approved plan in one line with what was agreed, what you delivered and why. Use [] if none.
@@ -74,7 +74,7 @@ def step(store, spec, provider, user):
         item = store.read(cursor.decision)
         if item["gate"] == loop.GATE:
             return planning.step(store, provider, user)
-        return _answer(store, spec, user, cursor.decision)
+        return _answer(store, spec, user, cursor.decision, provider)
     if _scope_question(store, spec):
         return
     snapshot = spec.snapshot()
@@ -135,7 +135,7 @@ def step(store, spec, provider, user):
     repair_ids = {key: row["reason"] for repair in findings.values()
                   for key, row in repair["findings"].items()}
     held |= loop.limits(store, revision).keys() - repair_ids.keys()
-    if repairs and not repair_ids and not grants and not pending and not direction:
+    if last.get("revision") == revision and repairs and not repair_ids and not grants and not pending and not direction:
         return _walk(store, cursor.leadReturn, repairs, change, qa_now=True)
     nodes = {
         ref: row
@@ -149,6 +149,14 @@ def step(store, spec, provider, user):
     due = outcomes.assigned(store, spec, graph, job)
     outcomes.attach(facts, due, progress if pending or grants else {}, grants, held)
     facts["Owner decisions"] = owner_decisions.answers(store, revision)
+    # The decision record retains every full proposal. Point out exactly what changed in this assignment.
+    since = last.get("acknowledged") or spec.pins()["B"]
+    if since != revision:
+        from seldon.lead2.store.graph import Delta
+
+        previous = last.get("mission", {}).get("plan") or store.read(cursor.B)["subject"]["plan"]
+        before, _ = scope(spec.snapshot(since), store.read(previous), job)
+        facts["Approved changes"] = Delta(before.graph, graph).describe()
     facts["Agreed scope"] = scope_text(plan)
     if cursor.checkin:
         facts["Last demonstration"] = store.read(cursor.checkin)
@@ -182,7 +190,11 @@ def step(store, spec, provider, user):
         facts["Owner's change"] = owner_words(store, store.read(change))[-1]
     if direction.get("words"):
         facts["Planner direction" if direction.get("planner") else "Owner's direction"] = direction["words"]
-    finish = RUNNABLE + "\n\n" + outcomes.GUIDE
+    assignment = " → ".join(row["outcome"] for row in facts["Mission"]["build"])
+    finish = (f"Approved revision {revision}. Current assignment · {assignment}\n"
+              "Work only on Remaining outcomes and current repairs. Approved changes supersede earlier "
+              "instructions. Later waves are out of scope until the current wave closes, even if mentioned "
+              "in owner decisions or project documents. Finish each assigned wave in order.\n" + RUNNABLE + "\n\n" + outcomes.GUIDE)
     prompt = GUIDE + "\n\n" + finish + (TESTS if tests else "")
     if existing:
         facts["Existing project documents"] = brownfield.citations(existing)
@@ -340,7 +352,9 @@ def _blocker(store, revision, source, rows, last, *, conflict=False):
             ("scope", "Follow the approved scope", "Resume with the approved exception."),
             ("rule", "Follow the rule and revise scope", "Review a proposed change before it takes effect."))
     else:
-        title = f"Wave {last['mission']['through']} stalled for {last['idle']} attempts"
+        job = last["mission"]
+        wave = wave_number(job["through"], job["build"][-1])
+        title = f"Wave {wave} stalled for {last['idle']} attempts"
         notices = [f"{row['label']} · {row.get('progress') or 'No progress reported'}" for row in rows.values()]
         notices.extend(last["deviations"])
         options = chat.options(

@@ -2,6 +2,7 @@
 
 import os
 import re
+import time
 from pathlib import Path
 from uuid import uuid4
 
@@ -67,6 +68,7 @@ def receipt(store, entry, *, occupied=False):
     return {"id": ref, "replyId": envelope["replyId"], "request": envelope["request"],
             "status": status, "message": message, "disposition": disposition,
             "userWords": raw, "revision": envelope.get("revision"),
+            "submittedAt": envelope.get("submittedAt"), "receivedAt": record.get("receivedAt"),
             **({"owner": {"words": record["ownerWords"], "picks": record["picks"]}}
                if "ownerWords" in record and not rejected else {})}
 
@@ -235,6 +237,7 @@ def submit(store, request, words, reply_id, selections, legacy, refusal):
         if groups is not None and not reply_id:
             raise refusal("Use a stable replyId with the grouped reply.")
         envelope = {"request": request, "replyId": reply_id or str(uuid4()), "payload": payload,
+                    "submittedAt": time.time(),
                     "revision": item["subject"].get("lead2_revision"), "state": cursor.state}
         if wire != payload:
             envelope["wire"] = wire

@@ -20,6 +20,9 @@ def build_status(spec, store) -> dict:
             order, last, {row.get("delivery") for row in points}, cursor.state, workspace.is_dir()
         ).items()
     }
+    # A dispatched brief and a returned candidate can be on different revisions.
+    work = next((row for _, _, row in reversed(store.records("attempt")) if row["operation"] == "WORK"), None)
+    brief = store.read(work["question"])["execution"] if work else {}
     demos = [row["outcome"] for row in points]
     stages = {
         LEAD2_BUILT: "built",
@@ -34,6 +37,7 @@ def build_status(spec, store) -> dict:
         "features": features,
         **{key: last.get(key) for key in ("candidate", "session", "note")},
         "acceptedRevision": head.revision,
+        "builderRevision": brief.get("revision", last.get("acknowledged")),
         "acknowledgedRevision": last.get("acknowledged"),
         "demos": demos,
         "codeMap": last.get("code_map", []),

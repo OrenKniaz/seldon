@@ -42,6 +42,7 @@ def _effect(store, spec, row, revision, plan):
     old = placements(before.graph, prior)
     point = store.cursor().checkin
     start = store.read(point)["through"] + 1 if point else 1
+    corrected = placements(before.graph, prior, start) if start > 1 else old
     new = placements(after.graph, plan, start)
     saved = spec.snapshot(row["after"]).graph
     lines = []
@@ -53,7 +54,7 @@ def _effect(store, spec, row, revision, plan):
         node = right or left
         title = node.get("title") or node.get("story") or node.get("action") or node.get("decision", "Request")
         target = value if field == "acceptance" else ref
-        wave = new.get(target, max(start, old[target]) if target in old else None)
+        wave = new.get(target, corrected.get(target))
         where = f"Wave {wave}" if wave else "No wave assigned"
         if field == "acceptance":
             was = (ref, value) in before.graph.links

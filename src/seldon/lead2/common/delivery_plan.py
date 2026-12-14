@@ -13,14 +13,25 @@ ACCEPTANCE = ("The builder delivers each result, its checks and a fresh-copy gui
               "Only a named investigation can end with a negative finding.")
 
 
+# Older approved plans encoded the ID in the title. Keep it separate from execution order.
+_PREFIX = re.compile(r"^wave\s+#?(\d+)\b[\s.:,·)–—-]*", re.I)
+
+
+def wave_number(position, delivery):
+    if "number" in delivery:
+        return delivery["number"]
+    prefix = _PREFIX.match(delivery["outcome"].strip())
+    return int(prefix[1]) if prefix else position
+
+
 def delivery_name(delivery, field="outcome"):
     outcome = " ".join(delivery[field].split())
     outcome = re.sub(r"^\d+[.)]\s+", "", outcome)
-    return re.sub(r"^wave\s+#?\d+\b[\s.:,·)–—-]*", "", outcome, flags=re.I) or "Delivery"
+    return _PREFIX.sub("", outcome) or "Delivery"
 
 
 def wave_label(number, delivery):
-    return f"Wave {number} · {delivery_name(delivery)}"
+    return f"Wave {wave_number(number, delivery)} · {delivery_name(delivery)}"
 
 
 def demonstrations(plan, groups, picked):
@@ -30,8 +41,9 @@ def demonstrations(plan, groups, picked):
 
 def place(graph, order, start=1, previous=None):
     """Move only explicitly placed stories. Keep the approved stage and demo identities."""
-    moves = {ref: max(start, n) for ref, node in graph.nodes.items()
-             if (n := node.get("wave")) and n <= len(order) and
+    positions = {wave_number(i, row): i for i, row in enumerate(order, 1)}
+    moves = {ref: max(start, positions[n]) for ref, node in graph.nodes.items()
+             if (n := node.get("wave")) and n in positions and
              (previous is None or previous.nodes.get(ref, {}).get("wave") != n)}
     return [dict(row, stories=[ref for ref in row["stories"] if ref in graph.nodes and ref not in moves]
                  + [ref for ref, wave in moves.items() if wave == i]) for i, row in enumerate(order, 1)]
@@ -43,7 +55,8 @@ def placements(graph, plan, start=1):
     for story, promise in graph.links:
         if story in waves and graph.nodes[promise]["kind"] == "promise":
             waves[promise] = min(waves.get(promise, waves[story]), waves[story])
-    return waves
+    order = plan.get("build_order", ())
+    return {ref: wave_number(pos, order[pos - 1]) for ref, pos in waves.items()}
 
 
 def _deliveries(store, approval, plan_ref=None):

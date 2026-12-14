@@ -2,9 +2,24 @@
 
 from seldon.lead2.store import SpecStore
 from . import chat
+from .field_access import access_fields
 
 GATE = "Enable verification"
 RESULT = "lead2_environment_result"
+
+
+def accepts_scope(store, provider, item, option, text):
+    """Resolve qualified owner replies before entering the transaction that pins the proposal."""
+    if text and option in ("other", chat.APPROVE):
+        from .repeated_work import owner_direction
+
+        option = owner_direction(
+            store, provider, "LEAD2-SCOPE-DIRECTION", item["ask"]["groups"][0]["options"], text,
+            Proposal=item["ask"]["proposal"], Selection=option,
+            Rule="Approve only explicit acceptance now. Keep accompanying instructions. "
+                 "A condition that must be met before approval, a request to revise first or doubt "
+                 "does not approve this proposal.")["option"]
+    return option == chat.APPROVE
 
 
 def needs_for(subject):
@@ -15,6 +30,9 @@ def access(store, revision):
     results = {}
     for _, _, row in store.records(RESULT):
         results.setdefault((row["request"], row.get("id")), {}).update(row)
+    plan = store.cursor().leadPlan
+    planned = {key for key, field in access_fields(store.read(plan) if plan else {}).items()
+               if not field.get("deferred")}
     latest = {}
     for ref, _, item in store.records("decision_request"):
         if item["gate"] != GATE:
@@ -23,8 +41,11 @@ def access(store, revision):
         for need in needs_for(subject).values():
             key = need["id"]
             result = results.get((ref, key), results.get((ref, None), {}))
-            if need.get("walkOnly") and subject["lead2_revision"] != revision:
-                continue
+            if subject["lead2_revision"] != revision:
+                # Only an unchanged, still-planned input can carry an open question.
+                # A fresh need goes through the normal decision comparison before asking.
+                if need.get("walkOnly") or not result and key not in planned:
+                    continue
             # Remember the answer. Permission and evidence belong to the revision that received them.
             if result and result.get("revision", subject["lead2_revision"]) != revision:
                 result = dict(result, status="field")
