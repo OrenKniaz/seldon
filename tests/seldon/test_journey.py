@@ -3527,7 +3527,8 @@ def _notes_delivery(tmp_path, monkeypatch, frame_fix):
             return dict(note="Interrupted before saving evidence.")
         walks.append(facts["Candidate"])
         assert facts["Candidate"] == gitwork.git(walker.product, "rev-parse", "HEAD")
-        assert len(walker.nodes) == (1 if len(builds) == 1 else 2)
+        # Before the receiver grant, the local restart regression must still be exercised.
+        assert {row["scenario"] for row in walker.nodes.values()} == set(demos if len(builds) == 3 else demos[:1])
         replay = "findings/replay.py"
         (walker.target / replay).write_text(
             "import subprocess, sys\nsubprocess.check_call([sys.executable, 'notes.py', 'save', 'hello'])\n"
@@ -3916,13 +3917,14 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
     with closing(Run(product, tmp_path / "work", "Print, preview and archive labels.", {}, provider, owner)) as run:
         demo = card(run)
         if blocked:
-            assert builds == walks * 2 and len(walks) == 1
+            assert builds == [{"Short date", "Page count"}] * 2 and not walks
+            assert "0 checks run: all on hold" in demo["notices"][0]
             pending, = frontdoor.state(product)["pendingRequests"]
             groups = pending["ask"]["groups"]
             assert len(groups) == 2
             text = owner_card_views.short_description(owner_card_views.compact(demo))
             assert "Short date" in text and "Page count" in text
-            assert demo["groups"][0]["recommended"] != "continue"
+            assert demo["groups"][0]["recommended"] not in ("continue", "rewalk")
             assert not frontdoor.state(product)["releaseNotes"]["recommendAccept"]
             frontdoor.relay_answer(product, pending["request"], replyId="one-original", selections=[
                 dict(groupId=g["id"], optionId="enabled" if "Short date" in g["question"] else "field")

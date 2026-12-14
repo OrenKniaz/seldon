@@ -1,5 +1,7 @@
 """C1/C13/R16: let one builder session build, then hand its candidate to independent QA."""
 
+import json
+import re
 from dataclasses import replace
 from pathlib import Path
 from uuid import uuid4
@@ -51,9 +53,7 @@ to open connections, change devices or reboot. Leave access setup to the owner.
 Build to the approved mock when supplied.
 For a web app, keep the approved first screen intact and make 390px screens clean and usable,
 with clear headers, empty states and comfortable touch targets. Return the tracked guide path in
-fresh_copy_guide and disposable demo identities in demo_users (no secrets).
-Leave Git commits to Seldon. In summary write a short commit
-subject describing what this change actually delivers, including partial work or repairs."""
+fresh_copy_guide and disposable demo identities in demo_users (no secrets)."""
 TESTS = """
 Test the listed hard cases yourself before you return done, using disposable data. For each multi-user story,
 try simultaneous changes and check that other open sessions update without Refresh. Use the same readable local
@@ -62,6 +62,14 @@ warning outcome. Report which real checks remain owed. A substitute proves local
 
 
 def _normalise(body, schema):
+    # Both fresh and recovered WORK can have prose outside the JSON fence.
+    if isinstance(body, str):
+        blocks = re.findall(r"^```(?:json)?[ \t]*\r?\n(.*?)^```[ \t]*\r?$", body, re.M | re.S | re.I)
+        if len(blocks) == 1:
+            try:
+                body = json.loads(blocks[0])
+            except ValueError:
+                pass
     answer = build_brief.normalise(body, schema)
     if answer["outcome"] != "done":
         answer["outcome"] = "blocked"

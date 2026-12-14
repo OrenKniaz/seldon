@@ -79,7 +79,10 @@ def change_rows(prior, current):
 
 
 def changed_promises(prior, current, *, detailed=False):
-    for row in change_rows(prior, current):
+    rows = list(change_rows(prior, current))
+    if not rows:
+        yield from Delta(prior, current).describe(references=False)
+    for row in rows:
         yield f"- {row['title']} · " + row["text" if detailed else "summary"]
 
 

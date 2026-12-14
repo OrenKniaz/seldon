@@ -105,7 +105,12 @@ def _capture(workspace, job, last, summary):
     tree = gitwork.git(workspace, "write-tree")
     candidate = head
     if tree != gitwork.git(workspace, "rev-parse", f"{head}^{{tree}}"):
-        message = summary or " / ".join(row["outcome"] for row in job["build"])
+        if summary:
+            subject, _, detail = summary.partition("\n")
+            message = subject.strip() + ("\n\n" + detail.strip() if detail.strip() else "")
+        else:
+            files = gitwork.git(workspace, "diff", "--cached", "--name-only", head).splitlines()
+            message = "Update " + files[0] + (f" and {len(files) - 1} more files" if len(files) > 1 else "")
         candidate = gitwork.commit(workspace, tree, head, message=message)
         gitwork.git(workspace, "update-ref", "HEAD", candidate, head)
     gitwork.git(workspace, "update-ref", f"refs/seldon/product/{candidate}", candidate)

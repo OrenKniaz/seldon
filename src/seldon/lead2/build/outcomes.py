@@ -22,7 +22,9 @@ a clearly labelled local stand-in within the approved limits. Keep the real outc
 The Mission is already approved. Report done when this wave is ready for independent QA.
 Leave independent QA to Seldon. Reuse Owner decisions by ID. Report only materially new needs. In dependencies give new links
 from a listed access ID to affected promises or its revised need in access_change. A promise can require
-several inputs. Leave unplanned needs unlinked."""
+several inputs. Leave unplanned needs unlinked.
+Leave Git commits to Seldon. Start summary with a short commit subject describing the actual
+changes, including partial work or repairs. Put any details on subsequent lines."""
 
 
 def assigned(store, spec, graph, job):

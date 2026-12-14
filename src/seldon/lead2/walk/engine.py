@@ -72,7 +72,8 @@ def step(store, spec, provider, user):
             (chat.CHANGE, "Change the app", "Describe the change for review."),
             ("stop", "Stop here", "Keep the current candidate and end the run.")))
     if environment.pending(store, run["revision"]):
-        chat.pause_run(store, "Independent checks are complete. Make access available or skip for now.")
+        summary = notes.get("walkSummary", "Independent walk finished")
+        chat.pause_run(store, summary + ". Make access available or skip for now.")
     advance(store, "proved", target, failure="")
 
 
@@ -127,12 +128,14 @@ def _repair(store, run, targets, ids, direction="", *, threshold=None, withheld=
 
 
 def _check_line(notes, deviations):
+    if notes.get("checksRun") == 0:
+        return notes["walkSummary"]
     if notes["recommendAccept"]:
         return "Checks passed — all required promises verified."
     if notes.get("tier") == "unchecked":
         reason = next((item["text"] for item in notes["items"] if item["section"] == "untested"),
                       "No independent walk evidence is available.")
-        return "Checks unverified — " + " ".join(reason.split())
+        return "Checks unverified — 0 checks recorded. " + " ".join(reason.split())
     checks = notes.get("requiredPromises", {}).values()
     gaps = [row for row in checks if row["status"] != "passed"]
     if gaps:
@@ -170,6 +173,9 @@ def _offer(store, run, notes, gate="C", options=None, question="How should we co
     if gate in (DEMO, "C"):
         deviations = [item for item in notes["items"] if item.get("deviation")]
         notices = [_check_line(notes, deviations)]
+        if notes.get("checksRun") != 0 and notes.get("tier") != "unchecked":
+            notices.extend("Unmet outcome — " + row["label"]
+                           for row in store.read(run["source"]).get("outcomes", {}).values() if row["status"] != "met")
         notices.extend(promise_notices(notes["changes"]))
         if deviations:
             notices.extend("Plan deviation — " + " ".join(item["text"].split()) for item in deviations)
@@ -178,13 +184,15 @@ def _offer(store, run, notes, gate="C", options=None, question="How should we co
             choices = [dict(option, label=keep) if option["id"] in ("continue", chat.APPROVE) else option
                        for option in choices]
             choices[:0] = chat.options(("rebuild", "Rebuild to plan", "Return these deviations to the builder."))
-        elif gate == DEMO and not notes["recommendAccept"]:
+        elif gate == DEMO and not notes["recommendAccept"] and not notes.get("allHeld"):
             choices.sort(key=lambda option: option["id"] != "rewalk")
         details["notices"] = notices
     frames = filmstrip.frames(store, run) if gate in ("C", DEMO) and owner_cards.enabled_for(store) else []
     if frames:
         details["frames"] = frames
     groups = [chat.group(chat.ROUND, question, choices), *filmstrip.groups(frames)]
+    if gate == DEMO and notes.get("allHeld") and groups[0]["default"] == "continue":
+        groups[0]["default"] = None
     bound_findings = {"repairIds": repair_ids, "threshold": threshold or []} if repair_ids else {}
     if rule_request:
         bound_findings["ruleRequest"] = rule_request
@@ -310,12 +318,13 @@ def _reply(store, spec, provider, user, ref):
     frames = [row for row in item["ask"].get("frames", ()) if row["id"] in selected]
     if frames and picked != chat.REVISE:
         picked, text = chat.REVISE, ""
-    if bound and item["gate"] == DEMO and not reply.get("selections"):
-        picked = loop.owner_direction(store, provider, "LEAD2-BUILD-DIRECTION",
-                                      item["ask"]["groups"][0]["options"], text,
-                                      **{"Current demonstration": item["ask"]["proposal"]})["option"]
-    elif bound and item["gate"] == DEMO and text and picked != chat.REVISE:
-        # A selected Other or qualified action needs a proposal, not a second action guess.
+    instruction = {}
+    if bound and not accepted and item["gate"] in (DEMO, "C") and text and picked in ("other", "rewalk"):
+        # A plain chat answer can also name a displayed demo action such as Continue.
+        choices = item["ask"]["groups"][0]["options"] if item["gate"] == DEMO and not reply.get("selections") else ()
+        instruction = w3.direction(store, provider, notes, text, choices)
+        picked = instruction["option"]
+    elif bound and item["gate"] == DEMO and text and picked not in (chat.REVISE, "rewalk"):
         picked = chat.CHANGE
     if bound and item["gate"] == REPAIR_DECISION and picked == "other":
         picked = loop.owner_direction(store, provider, "LEAD2-REPAIR-DIRECTION",
@@ -380,8 +389,11 @@ def _reply(store, spec, provider, user, ref):
                 point=subject["point"], reply=raw, words=words, through=point["through"], candidate=point["candidate"],
                 walk=point["walk"], demonstration=point["reason"], guide=point["guide"]))
             advance(store, "continue", handoff, checkin=handoff)
-        elif item["gate"] == DEMO and picked == "rewalk":
-            store.record("lead2_walk_target", dict(store.read(run["target"]), prior=run["ref"]))
+        elif picked == "rewalk":
+            if store.cursor().state == "C":
+                advance(store, "repair", raw)
+            store.record("lead2_walk_target", dict(store.read(run["target"]), prior=run["ref"],
+                                                   instruction=instruction, words=text))
         elif picked == chat.APPROVE and item["gate"] == "C" and not text:
             scripted = store.read(store.cursor().kickoff)["setup"].get("scriptedUser", False)
             approval = store.record("approval", {"request": ref, "subject": subject,

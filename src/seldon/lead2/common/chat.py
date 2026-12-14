@@ -301,10 +301,6 @@ def request(store, gate, revision, groups, *, proposal, summary, details=None, b
         for option in groups[0]["options"]:
             if option["id"] in {REVISE, CHANGE}:
                 option["note"] = True
-        delivery = store.read(store.read(subject["walk"])["source"])
-        for row in delivery.get("outcomes", {}).values():
-            if row["status"] != "met":
-                details["notices"].append("Unmet outcome — " + row["label"])
     plan = subject.get("proposed_plan") or subject.get("plan") or store.cursor().leadPlan
     if rows := inbox.since_card(store, revision, plan):
         details = {**(details or {})}

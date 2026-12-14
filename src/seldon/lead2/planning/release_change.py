@@ -58,14 +58,19 @@ def propose(store, spec, before, source, answer, context):
     change = store.cursor().requestedChange
     words = owner_words(store, direction(store, change))
     proposed = before
+    changes = ()
 
     def apply(edits, owner_answer):
-        nonlocal proposed
+        nonlocal proposed, changes
         batch = list(edits)
         if words:
             graph, names = edited(before.graph, {"edits": edits})
             names_by_id = {ref: name for name, ref in names.items()}
-            touched = Delta(before.graph, graph).affected_stories() & graph.nodes.keys()
+            delta = Delta(before.graph, graph)
+            changes = delta.describe(references=False)
+            if not changes:
+                return graph, names
+            touched = delta.affected_stories() & graph.nodes.keys()
             for index, message in enumerate(words):
                 name = f"$release-{change}-owner-words-{index}"
                 batch.append({"op": "add", "name": name, "node": {"kind": "dream", "words": message}})
@@ -78,10 +83,11 @@ def propose(store, spec, before, source, answer, context):
         return proposed.graph, result.names
 
     refs, _, _, errors = validate(answer, context, apply)
-    if change and proposed is before:
-        apply([], change)
     inference.correct(store, source, answer, errors)
     inbox.record(store, source, context, answer, refs, proposed.revision)
+    if change and proposed is before:
+        origin = store.read(change)["subject"]["originState"]
+        return advance(store, "keep-" + origin, source, requestedChange=None, decision=None, failure="")
     promises = Delta(before.graph, proposed.graph).promises()
     plan = proposal_plan(store, before.graph, proposed.graph, source)
     if not change:
@@ -96,7 +102,10 @@ def propose(store, spec, before, source, answer, context):
         else:
             _scope_question(store, spec, list(promise_notices(promises)), plan)
         return
-    lines = ["\n\n".join(words), *promise_sections(promises, kept=True)]
+    lines = ["\n\n".join(words)]
+    if not any(value for key, value in promises.items() if key != "kept"):
+        lines.extend(changes)
+    lines.extend(promise_sections(promises, kept=True))
     if promises["added"] or promises["changed"]:
         lines.append("New and changed promises will need independent evidence at release.")
     choices = chat.options(

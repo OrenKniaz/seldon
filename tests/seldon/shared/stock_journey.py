@@ -21,6 +21,10 @@ NOTE = "Ignore negative deliveries starting next demo. Make stock valuation a Mu
 SCALE = "Compare the opening count with the warehouse scale."
 QUALIFIED = "Go ahead with this revision. Correction: use the existing cents column."
 CHANGE = "Also show the weight of each carton."
+HELD = "Walk again, only the scale comparison."
+LOCAL = "Only the scale is on hold. Walk again, only withdrawals."
+EMPTY = "Change the carton display."
+SUBJECT = "Reject negative receipts and report stock after withdrawals"
 
 # Frozen CLI examples, including a second invocation with different inputs. The first four
 # columns must still work after repair. These numbers never come from provider answers.
@@ -61,6 +65,16 @@ def plan(q):
             dict(ref="cli", decision="Python", reason="Existing tool", words="Stock")])
     if kind == "REVIEW":
         return dict(reason="Check the workflows", findings="All six operations covered.")
+    if kind == "LEAD2-WALK-DIRECTION":
+        words = facts["Owner's words"]
+        if words == "Continue to packing.":
+            assert "continue" in {row["id"] for row in facts["Displayed actions"]}
+            return dict(option="continue", only=[], holdOnly=[])
+        if words == CHANGE:
+            return dict(option="change", only=[], holdOnly=[])
+        label = {HELD: "Read current stock", LOCAL: "Remove shipped units"}[words]
+        check, = [key for key, text in facts["Checks"].items() if text == label]
+        return dict(option="rewalk", only=[check], holdOnly=["scale"])
     if kind == "LEAD2-SCOPE-DIRECTION":
         if facts["Owner's words"] == "Only after the scale is calibrated.":
             return dict(option="revise", reason="No permission to proceed yet.")
@@ -78,6 +92,8 @@ def plan(q):
     assert kind == "LEAD2-SPEC", kind
     assert any("Integer cents" in item for item in facts["Owner-settled choices"])
     if "Release change" in facts:
+        if facts["Release change"] == EMPTY:
+            return dict(reason="No change identified.")
         assert facts["Release change"] == CHANGE
         assert "Discard negative intake" in str(facts["Owner decisions"])
         packing = facts["Proposed build order"][-1]["stories"][0]
@@ -240,14 +256,19 @@ class Script:
         kind = q["kind"]
         print("provider", self.wave, kind, flush=True)
         if kind == "WORK":
-            return json.dumps(self.build(q)), "stock-builder"
+            answer = self.build(q)
+            if self.wave == 2 and not self.outstanding:
+                # A bare dict misses summary loss with prose around a resumed WORK answer.
+                answer["summary"] = SUBJECT + "\nPreserve the opening balance."
+                return "Partial delivery.\n```json\n" + json.dumps(answer) + "\n```\nSee the guide.", "stock-builder"
+            return json.dumps(answer), "stock-builder"
         if kind != "LEAD2-W3":
             return json.dumps(plan(q)), None
         wave = self.wave
         assert self.outstanding is None, "QA started with local work missing"
         if wave == 2:
             assert "Discard negative intake" in str(q["facts"]["Owner decisions"])
-        if wave == 2:
+        if wave == 2 and not q["facts"].get("Owner walk instruction"):
             route = self.root / "scripted-walker"
             route.mkdir()
             (route / "result.json").write_text(json.dumps(dict(routedModel="scripted-checker")))
@@ -261,6 +282,16 @@ class Script:
         expected = set(COLUMNS[:2 * wave])
         if wave >= 2:
             expected.add("negative")
+        if instruction := q["facts"].get("Owner walk instruction"):
+            assert instruction == LOCAL and candidate == self.walks[-2]
+            assert scenarios.keys() == {"withdraw"}
+            for phase, used in (("ordinary", 4), ("recovery", 7)):
+                actual = calculate(walker.product, (5, used, 3, 17))
+                walker.record(phase, [scenarios["withdraw"]], observed=actual[2], expected=15-used, phase=phase)
+            walker.save()
+            return json.dumps(dict(note="See findings/missing.json")), None
+        expected.discard("count")
+        expected.discard("double")
         assert scenarios.keys() == expected
         if wave == 3 and not self.interrupted:
             self.interrupted = candidate
@@ -287,6 +318,8 @@ class Script:
             for i, result in enumerate(actual):
                 name = COLUMNS[i]
                 if resume and phase == "ordinary" and name == "withdraw":
+                    continue
+                if name not in scenarios:
                     continue
                 keys = [scenarios[name]]
                 if wave >= 2 and name == "receive":
@@ -453,7 +486,30 @@ def journey(tmp_path, monkeypatch):
     assert current.revision == scope["subject"]["lead2_revision"]
     assert call("state", request=old)["status"] == "stale"
     assert current.graph.nodes[value["id"]]["priority"] == "must"
-    answer(second, "continue")
+    assert gitwork.git(project, "show", "-s", "--format=%s", script.walks[-1]) == SUBJECT
+    # A partially held wave cannot prove that a fully held request skips the browser and W3.
+    answer(second, "other", text=HELD)
+    held, progress = show("Walk decision")
+    assert "0 checks run: all on hold" in held["notices"][0] and SCALE in held["notices"][0]
+    assert "Unmet outcome" not in str(held) and held["groups"][0]["recommended"] != "rewalk"
+    assert len(script.walks) == 2
+    with frontdoor.opened(project, readonly=True) as store:
+        ref = held_walk = held["subject"]["walk"]
+        target = store.read(ref)["target"]
+        assert all(row["target"] != target for _, _, row in store.records("lead2_w3_attempt"))
+        digest = walk_page.digest(store, ref + "/")[1]
+        assert b"0 checks run" in digest and b"findings/" not in digest
+    answer(held, "other", text=LOCAL)
+    local, progress = show("Walk decision")
+    checks = progress["releaseNotes"]["requiredPromises"].values()
+    assert [row["label"] for row in checks if row["status"] == "passed"] == ["Remove shipped units"]
+    assert snapshot().revision == current.revision
+    with frontdoor.opened(project, readonly=True) as store:
+        digest = walk_page.digest(store, local["subject"]["walk"] + "/")[1]
+        assert b"2 checks run" in digest and b"missing.json" not in digest
+    # Plain words share the Other ID but can also select a displayed demo action.
+    saved = call("answer", request=local["request"], replyId="pack", words="Continue to packing.")
+    assert saved["status"] == "submitted"
     script.wave = 3
     release, progress = show("C")
     repaired = script.repaired
@@ -471,9 +527,15 @@ def journey(tmp_path, monkeypatch):
         for ref, _, walk in store.records("lead2_walk"):
             wave = store.read(walk["source"])["mission"]["through"]
             digest = walk_page.digest(store, ref + "/")[1]
-            assert walk["candidate"].encode() in digest and b"judge" in digest
+            assert walk["candidate"].encode() in digest
+            if ref != held_walk:
+                assert b"judge" in digest
             assert f"walk-digest/{ref}/".encode() in walk_page.evidence_index(store, str(wave))
-    answer(release, "change", text=CHANGE)
+    # An echoed request alone cannot be approved. A real edit still needs review.
+    answer(release, "change", text=EMPTY)
+    same, _ = show("C")
+    assert same["subject"]["walk"] == release["subject"]["walk"] and snapshot().revision == current.revision
+    answer(same, "other", text=CHANGE)
 
     proposal, _ = show("scope")
     assert CHANGE in proposal["proposal"]

@@ -13,7 +13,7 @@ PHASES = {
     "LEAD2-REQUIRED-PROOF": "planning_spec", "LEAD2-W3": "walk", "LEAD2-LEAN-CHECK": "walk",
     "LEAD2-HUNT": "walk", "LEAD2-WALK": "walk", "REVIEW": "planning_review",
     "WORK": "build", "LEAD2-CHUNK": "build", "LEAD2-STEER": "build", "LEAD2-BUILD-DIRECTION": "build",
-    "LEAD2-REPAIR-DIRECTION": "walk", "LEAD2-SCOPE-DIRECTION": "build",
+    "LEAD2-WALK-DIRECTION": "walk", "LEAD2-REPAIR-DIRECTION": "walk", "LEAD2-SCOPE-DIRECTION": "build",
 }
 USAGE = ("fresh_input_tokens", "cached_input_tokens", "output_tokens")
 

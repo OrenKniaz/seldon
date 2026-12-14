@@ -187,6 +187,8 @@ def release_notes(store, run):
     if tier := run.get("tier"):
         result["tier"] = tier
     if lean:
+        if "checksRun" in lean:
+            result.update(checksRun=lean["checksRun"], walkSummary=lean["walkSummary"], allHeld=lean["allHeld"])
         result.update(requiredPromises=required, builderTest=lean["builder"],
                       recommendAccept=bool(required and run.get("hasGuide"))
                       and not (limits or checks)

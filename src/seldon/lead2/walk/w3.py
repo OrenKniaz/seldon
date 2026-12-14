@@ -11,7 +11,7 @@ from seldon.lead2.common import owner_decisions, repeated_work as loop
 from seldon.lead2.planning import required_proof
 from seldon.shared import desktop, gitwork, inference, rule_hits
 from seldon.shared.processes import UncertainCleanup, reconcile_call
-from seldon.shared.schema import obj
+from seldon.shared.schema import REFS, choice, obj
 from seldon.shared.walk_activity import WalkStalled
 
 from . import builder_proof, stalls, walk_kit
@@ -113,6 +113,44 @@ def _context(store, graph, plan, stories, scope, dispositions, last, guide, prio
     }
 
 
+def direction(store, provider, notes, words, actions):
+    options = [row["id"] for row in actions] + ["clarify"] if actions else ["rewalk", "change"]
+    question = build_brief.question(
+        "LEAD2-WALK-DIRECTION", obj(option=choice(*options), only=REFS, holdOnly=REFS),
+        "Default to rewalk. Use a displayed action only if explicitly requested. "
+        "Choose change only for a clear request to change the product. "
+        "Instructions about checks or access are walk directions. If the owner limits this walk "
+        "to specific checks, list their promise IDs in only. If they explicitly narrow existing "
+        "holds, list the remaining access IDs in holdOnly. Otherwise use empty arrays. "
+        "This never grants access.",
+        **{"Owner's words": words, "Displayed actions": actions,
+           "Checks": {key: row["label"] for key, row in notes.get("requiredPromises", {}).items()},
+           "Access": {key: row["observable"] for key, row in notes["ownerFieldChecks"].items()}})
+    return inference.call(store, provider, question)[1]
+
+
+def _selection(store, revision, last, request, scope):
+    instruction = request.get("instruction", {})
+    access = environment.release(store, revision)[0]
+    holds = access.keys() & {key.lstrip("$") for key in instruction.get("holdOnly", ())}
+    # Access IDs and evidence IDs are different namespaces, even in older deliveries
+    # where an access request reused a promise ID. Only dependency links join them.
+    only = {key.lstrip("$") for key in instruction.get("only", ())}
+    selected = {key: step for key, step in scope.items() if not only or step["promise"] in only}
+    affected = {step[field] for step in selected.values() for field in ("promise", "scenario")}
+    dispositions = {key: row["reason"] for key, row in loop.limits(store, revision).items()}
+    dispositions.update(dict.fromkeys(owner_items(store, revision, "drop"), "The owner dropped this from delivery."))
+    dispositions.update(dict.fromkeys(owner_items(store, revision, "field"), "Owner field check."))
+    reasons = [dispositions[ref] for ref in sorted(affected & dispositions.keys())]
+    for key in sorted(holds or access):
+        if linked := affected.intersection(last.get("dependencies", {}).get(key, ())):
+            dispositions.update(dict.fromkeys(linked, "On hold for " + key))
+            reasons.append(access[key]["check"])
+    runnable = {key: step for key, step in selected.items()
+                if step["promise"] not in dispositions and step["scenario"] not in dispositions}
+    return runnable, dispositions, " · ".join(dict.fromkeys(reasons))
+
+
 def walk(store, snapshot, provider, target, request, last, stories, plan, prior):
     candidate, revision = last["candidate"], snapshot.revision
     stamp = dict(target=target, candidate=candidate, revision=revision, source=request["delivery"])
@@ -136,11 +174,28 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
     due = sorted(ref for ref in required
                  if ref in active or last["outcome"] == "done" or request.get("qaNow"))
     scope = evidence_scope(graph, stories, active.union(due))
-    dispositions = (dict.fromkeys(environment.held(store, revision), "Verification is on hold.")
-                    | {key: row["reason"] for key, row in loop.limits(store, revision).items()}
-                    | dict.fromkeys(owner_items(store, revision, "drop"), "The owner dropped this from delivery.")
-                    | dict.fromkeys(owner_items(store, revision, "field"), "Owner field check."))
+    runnable, dispositions, held = _selection(store, revision, last, request, scope)
     reconcile_call(store)
+    builder = dict(label=builder_proof.LABEL, status="unexercised", reason="No builder suite was exercised.")
+
+    def complete(notes, frames, receipts, open_ids, *, ledger):
+        count = len({key for _, row in receipts for key in row["evidenceIds"]})
+        summary = f"{count} checks run"
+        if not count:
+            reason = "no independent witnesses recorded" if runnable else "no checks selected"
+            if not runnable and held:
+                reason = "all on hold — " + held
+            summary += ": " + reason
+        proof = store.record("lead2_lean_proof", dict(
+            stamp, required=record_results(graph, due, scope, receipts, dispositions, open_ids), builder=builder,
+            checksRun=count, walkSummary=summary, allHeld=bool(not runnable and held), ledgerPresent=ledger))
+        finish_walk(store, target, snapshot, last, stories, prior, request, folder, stamp,
+                    notes, frames, guide, lean=proof, tier="w3")
+
+    if not runnable:
+        with store.transaction():
+            complete([], [], [], set(), ledger=False)
+        return
     stopped = [(ref, row) for ref, _, row in store.records("lead2_w3_stall") if row["target"] == target]
     retry, skip = stalls.retry(store, revision, target, stopped)
     if skip:
@@ -166,8 +221,10 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
                     SELDON_PRODUCT_DIR=str(workspace), SELDON_EVIDENCE_DIR=str(folder / "findings"),
                     SELDON_PREVIEW_RECIPE=str(folder / "preview-launch.json"))
     question = build_brief.question(KIND, obj(note=build_brief.STRING), PROMPT.read_text(encoding="utf-8"),
-                                    Candidate=candidate, **_context(store, graph, plan, stories, scope,
+                                    Candidate=candidate, **_context(store, graph, plan, stories, runnable,
                                                                    dispositions, last, guide, prior))
+    if request.get("words"):
+        question["facts"]["Owner walk instruction"] = request["words"]
     if retry:
         question["facts"]["Previous attempt"] = retry
     if browser:
@@ -176,15 +233,13 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
                                  runtimeEnvironment=settings)
     if last.get("builder_test") and not (request.get("fieldOnly") and last["outcome"] != "done"):
         builder = builder_proof.replay(store, request["delivery"], last)
-    else:
-        builder = dict(label=builder_proof.LABEL, status="unexercised", reason="No builder suite was exercised.")
     log, events = folder / "steps.jsonl", W3StepLog()
     events.event(log, "walker-start", candidate=candidate)
 
     def unchanged():
         return not gitwork.git(workspace, "diff", "--name-only", candidate, "--")
 
-    def publish(source, answer):
+    def publish(source, _answer):
         events.event(log, "walker-returned", answer=source)
         clean = unchanged()
         ledger = _ledger(folder) if clean else {}
@@ -196,17 +251,13 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
                         notes, [], guide, lean=None, tier="unchecked")
             events.event(log, "result", ledgerPresent=False, reason=reason)
             return
-        notes, frames, receipts, open_ids = _publish(store, stamp, folder, ledger, scope, paths)
+        notes, frames, receipts, open_ids = _publish(store, stamp, folder, ledger, runnable, paths)
         if browser:
             notes.append(store.record("lead2_release_item", dict(stamp, kind="untested", stories=[], reason=browser)))
         if not due:
             notes.append(store.record("lead2_release_item", dict(
                 stamp, kind="untested", stories=[], reason="No required promises were selected for this walk.")))
-        proof = store.record("lead2_lean_proof", dict(
-            stamp, required=record_results(graph, due, scope, receipts, dispositions, open_ids), builder=builder,
-            digest=answer.get("note", ""), ledgerPresent=True))
-        finish_walk(store, target, snapshot, last, stories, prior, request, folder, stamp,
-                    notes, frames, guide, lean=proof, tier="w3")
+        complete(notes, frames, receipts, open_ids, ledger=True)
         events.event(log, "result", ledgerPresent=True, findings=len(notes), witnesses=len(receipts))
 
     try:
@@ -225,7 +276,7 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
             raise UncertainCleanup(f"Restore the walker evidence directory before resuming: {findings}")
         reason = error.diagnosis["reason"]
         clean = unchanged()
-        progress = stalls.progress(folder, paths, _ledger(folder) if clean else {}, error.diagnosis, scope, stopped)
+        progress = stalls.progress(folder, paths, _ledger(folder) if clean else {}, error.diagnosis, runnable, stopped)
         with store.transaction():
             # The target owns the ledger and witnesses across disposable checkouts.
             # Never promote observations made on an edited copy to the clean retry.

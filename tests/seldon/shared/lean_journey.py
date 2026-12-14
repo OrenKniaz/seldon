@@ -412,7 +412,11 @@ def lean_journey(tmp_path, monkeypatch, case):
         with closing(run):
             run.run()
             state = frontdoor.state(product)
-            assert state["waitingFor"] is None and len(walks) == 1, state["reason"]
+            assert state["waitingFor"] is None, state["reason"]
+            if environment_case:
+                assert not walks and "0 checks run: all on hold" in state["reason"]
+            else:
+                assert len(walks) == 1
             (access,) = state["pendingRequests"]
             assert status(run.store)["waiting"]["gate"] == access["gate"]
             views = Views(MCPServer("Access"), frontdoor.opened, frontdoor.Refusal)
@@ -525,7 +529,7 @@ def lean_journey(tmp_path, monkeypatch, case):
                     assert set(notes["ownerFieldChecks"]) == {"reference"}
                     assert check["status"] == "unexercised" and not check["receipt"]
                     return
-                assert not notes["ownerFieldChecks"] and len(walks) == 2
+                assert not notes["ownerFieldChecks"] and len(walks) == 1
                 assert check["status"] == "passed" and check["receipt"]
                 return
             field = notes["ownerFieldChecks"]["source"]

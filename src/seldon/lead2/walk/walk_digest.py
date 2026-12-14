@@ -33,7 +33,7 @@ def write(store, walk_ref):
         if tier := walk.get("tier"):
             lines += [f"Post-build QA · {tier}", ""]
         lines.extend(f"- Walker · {call}" for call in walk_calls(store, walk["target"]))
-        if (proof := walk.get("leanQA")) and (digest := store.read(proof).get("digest")):
+        if (proof := walk.get("leanQA")) and (digest := store.read(proof).get("walkSummary")):
             lines += [digest, ""]
         lines += ["## Check status", "", *(f"- {name}: {count}" for name, count in sorted(statuses.items())), ""]
         lines += _timing(store, executions)
