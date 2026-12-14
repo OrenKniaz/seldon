@@ -437,7 +437,11 @@ run().catch(error => { console.error(error); process.exitCode = 1; });
     with closing(Run.reopen(product, reviewed_build, lambda _: frontdoor.read_answer(
             frontdoor.side(product) / "answer.json"))) as run:
         assert run.run().state == "C", run.store.records("lead2_fault")
-        state = tool("state", run=str(product))
+        # The working-state journey misses large call histories while release approval is open.
+        current = tool("state", run=str(product))
+        assert "calls" not in current and "approvedSpec" not in current and "releaseNotes" not in current
+        state = tool("state", run=str(product), full_spec=True)
+        assert current["waitingFor"] == state["waitingFor"] and state["calls"]
         assert read_status()["releaseNotes"] == state["releaseNotes"]
         assert "field-managed-login" in state["releaseNotes"]["ownerFieldChecks"]
         proof = read_status()["proof"]

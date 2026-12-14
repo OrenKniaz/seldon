@@ -83,6 +83,13 @@ def pending(store, request):
 PROCESSING = "Answered, processing"
 
 
+def internal_correction(item):
+    from seldon.lead2.common.repeated_work import GATE
+
+    scope = item.get("subject", {}).get("loop_scope")
+    return item.get("gate") == GATE and isinstance(scope, str) and scope.startswith("correction:")
+
+
 def visible(store, cursor):
     """Only unanswered offers are actionable, even between controller leases."""
     from .frontdoor import read_answer, side
@@ -94,6 +101,8 @@ def visible(store, cursor):
         reply = read_answer(side(store.project) / "answer.json")
         if pending(store, current) or (reply and reply["request"] == current and not legacy_folded(store, reply)):
             processing.append(current)
+            current = None
+        elif internal_correction(store.read(current)):
             current = None
     for ref in list(background):
         if pending(store, ref):
@@ -116,7 +125,7 @@ def bound(store, item):
 
     if item["gate"] == environment.GATE:
         return item in chat.background_requests(store).values()
-    if legacy_offer(item):
+    if legacy_offer(item) or internal_correction(item):
         return False
     subject, gate = item["subject"], item["gate"]
     if (revision := subject.get("lead2_revision")) is None:

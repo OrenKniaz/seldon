@@ -319,6 +319,8 @@ def render_question(question, provider="codex", images=()):
         if question["facts"].get("Exact corrections"):
             instructions = "Correct only the previous final answer using the validation errors. Do not repeat tool work."
         prompt = copilot.question(prompt, instructions, question["schema"])
+    if guide := question.get("renderContext", {}).get("coaching"):
+        prompt = guide + "\n\n" + prompt
     return prompt, instructions
 
 
@@ -343,7 +345,8 @@ def _render_question(question, provider="codex", images=()):
              "Contracts", "Crossed contracts", "Decisions")
     ordered = dict(sorted(facts.items(), key=lambda item: item[0] not in first))
     prompt = "\n\n".join((instructions + "\n" + question["prompt"],
-        "Answer schema\n" + encode(question["schema"]), "Example\n" + encode(question["examples"][0]),
+        "Answer schema\n" + encode(question["schema"]),
+        "" if question.get("renderContext", {}).get("coaching") else "Example\n" + encode(question["examples"][0]),
         labelled(ordered))) + image_directions
     return prompt, instructions
 

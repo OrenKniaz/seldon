@@ -2433,7 +2433,7 @@ def test_fresh_lead_big_plan_radiant_journey(tmp_path, caplog):
         assert run.step() == "L2-REVIEW"
         assert not run.store.records("provider_reply")[-1][2]["errors"]
         assert run.store.records("answer")[-1][2]["answer"]["check"] == [
-            dict(ref="read", action="Open the printed guide", expected="The steps are readable")]
+            dict(ref="read", action="Open the printed guide", expected="The steps are readable", evidence="")]
         assert run.step() == run.step() == "B"
         payload = status(run.store)
     finally:
@@ -2687,6 +2687,51 @@ def test_fresh_lead_retries_typed_corrections(tmp_path):
 
 
 @pytest.mark.fast
+def test_fresh_lead_coaches_json_then_resumes_with_compact_progress(tmp_path, monkeypatch, status_process):
+    """A missing comma needs a useful second prompt. Working-state tests miss idle history on resume."""
+    import asyncio
+
+    from seldon.shared import card_run, frontdoor
+    from seldon.shared.providers import render_question
+
+    project = tmp_path / "queue"
+    answer = _align3_understanding()
+    raw = json.dumps(answer)
+    bad = raw.replace(', "product_name"', ' "product_name"')
+    attempts = iter([bad, raw])
+
+    def planner(question):
+        reply = next(attempts)
+        if reply == raw:
+            assert not card_run.glance(run.store, str(project), {}, [])["needsOwner"]
+            for provider in ("codex", "copilot"):
+                prompt, _ = render_question(question, provider)
+                help_text, error = prompt.split("Error at answer", 1)
+                assert "JSON" in help_text and answer["reason"] in help_text
+                assert "Expecting ',' delimiter" in error and "column" in error and "character" in error
+                assert "Shift queue" in error.splitlines()[0]
+        return reply
+
+    with closing(Run(project, tmp_path / "workers", "Keep a shared queue", {}, planner, None)) as run:
+        assert run.step() == "A" and _align3_offer(run)["gate"] == "A"
+        assert _align3_reply(run, ("round", "confirm")) == "ALIGN"
+    monkeypatch.delenv("SELDON_ON", raising=False)
+    monkeypatch.setattr(frontdoor, "spawn", frontdoor.state)  # Inspect the idle handoff without launching a provider.
+    app = frontdoor.server()
+
+    def call(tool, **args):
+        result = asyncio.run(app.call_tool(tool, dict(run=str(project), **args)))
+        assert not result.is_error
+        return result.structured_content or json.loads(result.content[0].text)
+
+    for progress in (call("resume"), call("state")):
+        assert progress["state"] == "ALIGN" and progress["next"]
+        assert "calls" not in progress and "spec" not in progress
+    detail = call("state", full_spec=True)
+    assert len(detail["calls"]) == 2 and detail["spec"]
+
+
+@pytest.mark.fast
 def test_fresh_lead_attempt_and_pause_journey(tmp_path, monkeypatch):
     """Schema repair is automatic, while a transport failure still gives an actionable pause.
 
@@ -2717,7 +2762,12 @@ def test_fresh_lead_attempt_and_pause_journey(tmp_path, monkeypatch):
                 raise ProviderFailure(f"Provider timed out; {warning}", True, True)
             if self.calls in (2, 3):
                 if self.calls == 3:
+                    from seldon.shared.providers import render_question
+
                     assert question["facts"]["Exact corrections"][0]["Errors"] == ["answer.answer.reason: expected string"]
+                    prompt, _ = render_question(question)
+                    assert prompt.index('{"reason": "12"}') < prompt.index("expected string")
+                    assert "got 12" in prompt
                 return json.dumps({"answer": understanding({"reason": 12, "product_name": "Shelf",
                                    "idea_headline": "View the shelf", "size": "micro",
                                    "size_reason": "One screen"})}), None
@@ -5155,7 +5205,8 @@ def test_fresh_lead_stock_delivery(tmp_path, monkeypatch):
 
     journey(tmp_path, monkeypatch)
 
-    # Refine the conditional request. Earlier rounds never reused a walk handle in a promise.
+    # Earlier rounds never reused a walk handle or supplied the same citations for two new checks.
+    citations = "af01234:notes/a.md; bf43210:notes/b.md"
     def refine(q):
         facts = q["facts"]
         assert "Rejected draft addresses" not in facts, q["prompt"]
@@ -5165,10 +5216,13 @@ def test_fresh_lead_stock_delivery(tmp_path, monkeypatch):
         packing = facts["Proposed build order"][-1]["stories"][0]
         weight = dict(ref=walk, action="Pack", result="Weight after calibration", not_met_if="Uncalibrated")
         revised = dict(ref=promise, action="Check quantity", result="Count before packing", not_met_if="Missing")
-        return json.dumps(dict(reason="Retain counts until calibration",
+        reply = json.dumps(dict(reason="Retain counts until calibration",
+            check=[dict(ref=citations, action=action, expected="Count unchanged") for action in ("Weigh", "Repack")]
+                  + [dict(ref="counter", action=action, expected="Retained") for action in ("Seal", "Seal", "Read")],
             promise=[weight, dict(weight, ref="$" + walk), revised, dict(revised, ref=handles[promise])],
             walk=[dict(ref=walk, scenario="Check the scale", interruption="Resume")],
             story_edits=[dict(ref=packing, acceptance=[walk])]))
+        return reply[:-2] + "}" + reply[-2:]  # An extra brace before the closing array.
 
     with closing(Run.reopen(tmp_path / "stock", refine, None)) as run:
         spec = SpecStore(run.store)
@@ -5177,6 +5231,9 @@ def test_fresh_lead_stock_delivery(tmp_path, monkeypatch):
         offer = _align3_offer(run)
         assert offer["gate"] == "scope" and spec.snapshot() == original
         graph = spec.snapshot(offer["subject"]["lead2_revision"]).graph
+        checks = [n["action"] for n in graph.nodes.values() if n["kind"] == "check" and n.get("evidence") == citations]
+        assert sorted(checks) == ["Repack", "Weigh"]
+        assert sorted(n["action"] for n in graph.nodes.values() if n.get("expected") == "Retained") == ["Read", "Seal"]
         weight, = [k for k, n in graph.nodes.items() if n.get("result") == "Weight after calibration"]
         assert weight not in original.graph.nodes
         assert any(b == weight and graph.nodes[a]["kind"] == "story" for a, b in graph.links)

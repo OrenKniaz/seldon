@@ -5,7 +5,7 @@ import os
 import time
 from pathlib import Path
 
-from . import answers, questions, rule_hits
+from . import answers, coaching, questions, rule_hits
 from .answers import ConsumptionFailure, Mismatch
 from .providers import NATIVE, Deadline, Frozen, ProviderFailure, ResumeUnavailable, call_timeout, lead2_call, role_for, token_breakdown
 from .schema import declared_fields, obj
@@ -195,9 +195,9 @@ def call(store, provider, question, check=lambda answer: None, retries=2, bindin
     original, correction, apply_patch = question, None, None
     if rejected:
         question, apply_patch = repair(store.read(rejected))
-    if repair:
+    if repair or planner:
         retries = None  # Planner draft formatting is never an owner decision.
-    elif planner or copilot:
+    elif copilot:
         retries = 1
     elif normalise:
         retries = 0
@@ -254,14 +254,16 @@ def call(store, provider, question, check=lambda answer: None, retries=2, bindin
                 flat = original["renderContext"].get("flatAnswer")
                 fields = (schema if flat else schema["properties"]["answer"])["properties"]
                 corrected = obj(**fields, correction_note={"type": "string"})
-                prompt = (f"{reason}\nReturn your previous answer with those fixes. If a fix cannot be made, "
+                prompt = ("Return your previous answer with those fixes. If a fix cannot be made, "
                           "omit that item and give the reason and what you observed in correction_note. "
                           "Otherwise leave correction_note empty.")
                 question = {**original, "prompt": prompt, "schema": corrected if flat else obj(answer=corrected),
                             "facts": {} if flat else {"Owner's words": ""}}
+                question = coaching.retry(question, answer, [reason], field=failed_field)
                 continue
             if not fallback:
                 raise ConsumptionFailure(f"Seldon's fault using {kind}.{failed_field}: {reason}") from error
             correction = {"Rejected answer": answer, "Errors": [reason]}
             retained = None
-            question = {**original, "facts": {**original["facts"], "Exact corrections": [correction]}}
+            question = coaching.retry(original, answer, [reason], field=failed_field)
+            question["facts"] = {**original["facts"], "Exact corrections": [correction]}

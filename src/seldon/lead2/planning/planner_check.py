@@ -6,6 +6,7 @@ import shlex
 import sys
 from pathlib import Path
 
+from seldon.shared import coaching
 from seldon.shared.answers import Mismatch
 from seldon.shared.questions import decode
 from . import align_expansion, dream_map, review_options
@@ -72,7 +73,7 @@ def validate(answer, snapshot, apply=None):
     if owner := answer.get("owner_person", "").strip().lstrip("$"):
         node = graph.nodes.get(references.get(owner), {})
         if node.get("kind") != "person" or not node.get("name"):
-            errors.append("Use the named owner's person ID, or leave owner_person empty.")
+            errors.append("answer.owner_person: Use the named owner's person ID, or leave owner_person empty.")
     groups = review_options.offer(graph, answer, references, errors) if "findings" in answer else []
     order = resolve(answer.get("build_order", ()), references)
     return references, groups, order, errors
@@ -95,7 +96,7 @@ def people_merges(graph, answer, references):
         source, target = resolve(row["source"]), resolve(row["target"])
         if (source not in people or target not in people
                 or source in retiring or target in sources | retiring or source in merges):
-            errors.append(f"Merge {row['source']!r} into {row['target']!r}: "
+            errors.append(f"answer.merge_people: Merge {row['source']!r} into {row['target']!r}: "
                           "use two distinct existing people, one merge per source and a final surviving target.")
         else:
             merges[source] = target
@@ -180,11 +181,18 @@ def local_instruction(folder):
 
 
 def main(file, question_file):
+    draft, question, syntax = None, {}, None
     try:
         draft = decode(Path(file).read_text(encoding="utf-8-sig"))
         question = json.loads(Path(question_file).read_text(encoding="utf-8-sig"))
         issues = check(draft, question)
+        if issues:
+            reply = planning_reply(draft, question["schema"])
+            draft = reply if issues[0].startswith("draft.") else reply["answer"]
     except (OSError, ValueError, TypeError, KeyError) as error:
         issues = [f"Could not check the draft. {error}"]
-    print("\n".join(issues) if issues else "The draft passes the schema and plan ID checks.")
+        if isinstance(error, json.JSONDecodeError):
+            syntax = error
+    print(coaching.message(question, draft, issues, syntax=syntax) if issues else
+          "The draft passes the schema and plan ID checks.")
     return int(bool(issues))

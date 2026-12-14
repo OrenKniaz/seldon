@@ -188,8 +188,17 @@ def drive(run):
         loop.close()
 
 
+def compact_progress(value):
+    for key in ("builderRevision", "acceptedRevision"):
+        if revision := value.get("build", {}).get(key):
+            value[key] = revision
+    for key in ("calls", "approvedSpec", "build", "releaseNotes", "discoveredWork"):
+        value.pop(key, None)
+    return value
+
+
 def display(run, value=None):
-    value = state(run) if value is None else value
+    value = compact_progress(state(run)) if value is None else value
     from seldon.lead2.pages.status_page import links
 
     value.update(links(Path(run)))
@@ -344,7 +353,7 @@ def resume_run(run: str, cards=False):
                     or (grouped(waiting) and (
                         "replyId" not in response or acknowledged(store, response)))):
                 raise Refusal("Use answer request " + waiting["request"])
-    return spawn(run)
+    return compact_progress(spawn(run))
 
 def models_run(run: str, choices=None):
     from . import model_settings
@@ -461,10 +470,9 @@ def server(setup=None, *, paths=None):
                         if isinstance(value, CallToolResult):
                             value.content[0].text = link_text(data, value.content[0].text)
                 if isinstance(value, dict):
-                    if (name in ("start", "state", "answer") and value["status"] == "RUNNING"
-                            and not kwargs.get("full_spec") and not open_request(value)):
-                        for key in ("calls", "approvedSpec", "build", "releaseNotes", "discoveredWork"):
-                            value.pop(key, None)
+                    if not kwargs.get("full_spec") and (name == "state" or
+                            name in ("start", "answer") and value["status"] == "RUNNING" and not open_request(value)):
+                        compact_progress(value)
                     waiting = value.get("waitingFor") or {}
                     if views and name == "start" and waiting:
                         current = views.state(value["run"], None, None, detail=False)
@@ -500,7 +508,7 @@ def server(setup=None, *, paths=None):
         return result({"state": state, "waitingFor": waiting}, owner_card_views.describe(card))
 
     def show_state(run: str, full_spec: bool = False):
-        """Read current progress and decisions immediately. While working, run seldon wait in the background."""
+        """Read progress and decisions. Use full_spec=true for history and spec. While working, run seldon wait in the background."""
         result = state(run, full_spec)
         waiting = result["waitingFor"]
         if waiting and "alignStage" in waiting["subject"]:
@@ -623,7 +631,7 @@ def server(setup=None, *, paths=None):
 
     @tool
     def resume(run: str):
-        """Continue an idle run with any saved owner reply."""
+        """Continue an idle run with any saved owner reply. Use state with full_spec=true for history."""
         return resume_run(run, cards=bool(views))
 
     if setup is None:

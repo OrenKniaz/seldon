@@ -15,7 +15,7 @@ def offer(graph, answer, references, errors):
             key = row["question_id"].strip(), row["option_id"].strip()
             patches[key].setdefault(kind, []).append(row["ref"] if kind == "retire" else row)
     groups, group_ids = [], set()
-    for question in answer["questions"]:
+    for index, question in enumerate(answer["questions"]):
         group_id, title = question["id"].strip(), question["question"].strip()
         if not (group_id and title) or group_id in group_ids:
             continue
@@ -26,7 +26,7 @@ def offer(graph, answer, references, errors):
                 continue
             rows = patches.pop((group_id, ref), {})
             edits, issues = normalise_edits(graph, rows, references, prefix=f"{len(groups)}-{len(options)}-")
-            errors.extend(issues)
+            errors.extend(f"answer.questions[{index}]: option {ref!r}, {issue}" for issue in issues)
             option, _ = edited(graph, {"edits": edits})
             changes = changed_promises(graph, option, detailed=True)
             means = "\n".join((question[f"{role}_means"], *changes))
@@ -35,7 +35,8 @@ def offer(graph, answer, references, errors):
         if options:
             group_ids.add(group_id)
             groups.append(chat.group(group_id, title, options))
-    errors.extend(f"Attach edits to a displayed question and option: {q!r}, {o!r}." for q, o in patches)
+    errors.extend(f"answer.option_{kind}: Attach edits to a displayed question and option: {q!r}, {o!r}."
+                  for (q, o), rows in patches.items() for kind in rows)
     return groups
 
 

@@ -3,7 +3,7 @@
 from dataclasses import replace
 from functools import partial
 
-from seldon.shared import inference, owner_cards
+from seldon.shared import coaching, inference, owner_cards
 from seldon.shared.answers import ConsumptionFailure, Mismatch
 from seldon.shared.decisions import Waiting
 from .planner_check import check_context, planning_reply
@@ -36,6 +36,15 @@ def step(store, provider, user):
     if cursor.decision:
         item = store.read(cursor.decision)
         if item["gate"] == loop.GATE:
+            if owner_cards.internal_correction(item):
+                with store.transaction():
+                    # Older versions asked for Retry on draft errors. Preserve any submitted reply.
+                    if (not owner_cards.visible(store, cursor)[2] and store.cursor().decision == cursor.decision
+                            and item["subject"]["loop_scope"] == correction.scope(store)
+                            and item["subject"]["lead2_revision"] == spec.snapshot().revision):
+                        store.record("lead2_correction_reopened", {"request": cursor.decision})
+                        store.cursor(replace(cursor, decision=None))
+                        return cursor.state
             handler = planning_review.reply if "review" in item["subject"] else correction.reply
             handler(store, spec, user, cursor.decision, item)
         else:
@@ -248,8 +257,19 @@ def _plan(store, spec, provider, cursor):
             rows = align_expansion.proposals(draft, align)
             ids = align_expansion.known_ideas(align) | {row["id"]: row["id"] for row in rows if row["id"]}
             issues = align_expansion.missing(align_expansion.coverage(draft["topics"], ids))
+            if issues:
+                index = next(i for i, row in enumerate(draft["topics"]) if row["id"].strip() in issues)
+                reason = f"answer.topics[{index}]: {reason}"
             apply = align_expansion.retry(store, attempt, draft, issues, apply)
-        return request, apply
+        return coaching.retry(request, draft, reason.splitlines(), field=field), apply
+
+    if (pending.get("issues") and pending.get("draft") and not notes
+            and "Owner correction direction" not in question["facts"]):
+        try:
+            if correction.recover(store, pending["draft"], question, accept):
+                return
+        except Mismatch as error:
+            pending["reason"] = error.reason
 
     try:
         inference.call(

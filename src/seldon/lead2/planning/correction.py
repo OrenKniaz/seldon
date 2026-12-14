@@ -2,11 +2,12 @@
 
 from collections import Counter, defaultdict
 from dataclasses import replace
+from time import time
 
 from seldon.lead2.common import repeated_work as loop
-from seldon.lead2.store.contracts import NODE_BODIES, TITLE
+from seldon.lead2.store.contracts import CITED, NODE_BODIES, REF_GUIDE, TITLE, cited_row
 from seldon.shared.answers import Mismatch
-from seldon.shared.schema import array, choice, obj
+from seldon.shared.schema import array, choice, obj, validation_errors
 
 PENDING = "lead2_correction_open"
 
@@ -27,6 +28,24 @@ def failed(store, cycle, draft, reason):
 def accepted(store, cycle):
     if pending(store, cycle):
         store.record(PENDING, {"scope": cycle})
+
+
+def recover(store, rejected, question, accept):
+    """Retry consumption of a legacy draft under today's contract before asking for a patch."""
+    from .planner_check import planning_reply
+
+    failed = store.read(rejected)
+    if failed["kind"] != question["kind"]:
+        return False
+    reply = planning_reply(failed["answer"], question["schema"])
+    if validation_errors(reply, question["schema"]):
+        return False
+    with store.transaction():
+        source = store.record("answer", dict(attempt=failed["attempt"], kind=failed["kind"], unit=None,
+                                            answer=reply["answer"], binding=None, recoveredFrom=rejected))
+        accept(source, reply["answer"])
+        store.record("attempt_end", dict(attempt=failed["attempt"], result=source, finishedAt=time()))
+    return True
 
 
 def reply(store, spec, user, ref, item):
@@ -60,17 +79,18 @@ def question(original, reason, draft):
     addresses = _addresses(draft)
     fields = original["schema"]["properties"]["answer"]["properties"]
     operations = []
+    guide = "changes[].id = a shown address to revise, or empty to add. " + REF_GUIDE
     for field, schema in fields.items():
         if field in loop.RETURN_FIELDS:
             continue
         value = schema.get("items", schema)
         operations.append(obj(field=choice(field), id=TITLE, value={"anyOf": [value, {"type": "null"}]}))
-    schema = obj(answer=obj(changes=array({"anyOf": operations}),
+    schema = obj(answer=obj(changes={**array({"anyOf": operations}), "description": guide},
                             correction_note={"type": "string"}))
     # Each row shows its preferred ID. The consumer also accepts its original positional ID.
     shown = {field: list({offset: ref for ref, offset in rows.items()}.values())
              for field, rows in addresses.items() if rows}
-    prompt = f"""{reason}\nCorrect only the reported items. Use the address under each field as id and the new record as value.
+    prompt = f"""{guide}\n{reason}\nCorrect only the reported items. Use the address under each field as id and the new record as value.
 Use null to remove a list item or an empty id to add one. If a fix is impossible, omit the bad record and explain
 in correction_note. Otherwise leave correction_note empty."""
     facts = {"Owner's words": "", "Rejected draft addresses": shown}
@@ -88,16 +108,35 @@ in correction_note. Otherwise leave correction_note empty."""
     if direction := original["facts"].get("Owner correction direction"):
         facts["Owner correction direction"] = direction
     request = {**original, "prompt": prompt, "schema": schema, "renderContext": {"lead2": True}, "facts": facts}
-    return request, lambda patch: _apply(draft, addresses, patch)
+    context = original.get("renderContext", {}).get("answerCheck", {})
+    return request, lambda patch: _apply(draft, addresses, patch, context)
 
 
-def _apply(draft, addresses, patch):
+def _apply(draft, addresses, patch, context):
     answer = {**draft, "correction_note": patch["correction_note"]}
     replacements, additions = defaultdict(dict), defaultdict(list)
     scalars = set()
-    for change in patch["changes"]:
+    nodes, references = context.get("nodes", {}), context.get("references", {})
+    for index, change in enumerate(patch["changes"]):
         field, ref, value = change["field"], change["id"], change["value"]
         if isinstance(draft[field], list):
+            if field in CITED and value is not None:
+                value = cited_row(value)
+                name = value["ref"]
+                target = nodes.get(references.get(name, name))
+                if ref in addresses[field]:
+                    # A positional address can disambiguate two conflicting draft names.
+                    old = draft[field][addresses[field][ref]]["ref"]
+                    if old in addresses[field]:
+                        value = {**value, "ref": old}
+                elif ref and ref not in references and ref not in nodes and target and target["kind"] != field:
+                    # An addition supplied its local name in id and a plan handle in ref.
+                    value, ref = {**value, "ref": ref}, ""
+                elif not ref and not target:
+                    # Let the compiler merge identical additions and separate unbound local names.
+                    if value not in draft[field] and value not in additions[field]:
+                        additions[field].append(value)
+                    continue
             if not ref and value is not None:
                 # Adding a row under a unique draft name revises that row.
                 name = value["ref"] if field in NODE_BODIES else None
@@ -112,7 +151,7 @@ def _apply(draft, addresses, patch):
             answer[field] = "" if value is None else value  # A cleared text field is empty, not missing.
             scalars.add(field)
             continue
-        raise Mismatch(field, f"Use an ID from the rejected draft for {field}: {ref!r}.")
+        raise Mismatch(field, f"answer.changes[{index}].id: expected a shown {field} address, got {ref!r}.")
     for field in replacements.keys() | additions.keys():
         retained = (replacements[field].get(offset, row) for offset, row in enumerate(draft[field]))
         answer[field] = [row for row in retained if row is not None] + additions[field]

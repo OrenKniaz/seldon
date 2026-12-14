@@ -5,7 +5,7 @@ import re
 from seldon.shared.questions import labelled
 from seldon.shared.schema import REFS, TEXT, array, choice, obj
 from seldon.lead2.common.repeated_work import RETURN_FIELDS
-from seldon.lead2.store.contracts import OPTION_FIELDS, STORY_EDIT, SPEC_EDITS, SPEC_STORY, TITLE, YES_NO, bind_edit_references
+from seldon.lead2.store.contracts import REF_GUIDE, OPTION_FIELDS, STORY_EDIT, SPEC_EDITS, SPEC_STORY, TITLE, YES_NO, bind_edit_references
 from seldon.lead2.store.graph import CONTEXT, LINEAGE
 from . import align_prompts
 from .prices import DELIVERY_PRICES
@@ -96,10 +96,10 @@ def idea_sentences(words):
     return [part for part in re.split(r"(?<=[.!?])\s+|\n\s*\n", body) if part.strip()]
 
 
-EDIT_GUIDE = f"""Edit exact refs. Give additions new refs. Brief and replies are dream; locked choices are design:
+EDIT_GUIDE = f"""{REF_GUIDE} Brief and replies are dream; locked choices are design:
 {LINKS}
 Return only changed records and links. The array name supplies the node kind shown in Current proposal.
-For example, each check row needs only ref, action and expected. Leave unchanged arrays empty.
+For each check, include action and expected. Leave evidence empty if there are no citations. Leave unchanged arrays empty.
 Keep every agreed behavior through edits, including side jobs and recovery. If you recommend dropping or
 narrowing one, keep it in the plan and ask a specific review question with keep and change options. Attach the
 change only to its option. General plan approval is not a choice to remove a particular behavior.

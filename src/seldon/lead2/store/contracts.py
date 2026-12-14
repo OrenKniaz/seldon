@@ -1,5 +1,7 @@
 """C4/I3: compact provider answers compiled into strict spec edits."""
 
+import re
+
 from seldon.shared.schema import REFS, TEXT, array, choice, obj
 
 NODE_BODIES = {
@@ -27,6 +29,14 @@ SPEC_EDITS = {
        for kind, body in NODE_BODIES.items() if kind != "dream"},
     "retire": REFS, "link": LINK_ROWS, "unlink": LINK_ROWS, "replaces": LINK_ROWS,
 }
+CITED = ("promise", "check", "walk")
+REF_GUIDE = ("ref = an existing ID to revise or a short local label for a new node. "
+             "Leave it empty to mint an ID. Put commit:path citations in evidence, never in ref.")
+for kind in CITED:
+    fields = SPEC_EDITS[kind]["items"]["properties"]
+    fields.update(ref={**TITLE, "description": REF_GUIDE}, evidence=TITLE)
+    SPEC_EDITS[kind] = array(obj(**fields))
+
 SPEC_EDITS["story"] = array(obj(**SPEC_EDITS["story"]["items"]["properties"], surface=TITLE))
 SPEC_STORY = array(obj(**SPEC_EDITS["story"]["items"]["properties"],
                        core_job_why=TEXT, core_job=YES_NO, nice_why=TITLE, nice=YES_NO))
@@ -40,6 +50,8 @@ NODE = {"anyOf": [
     obj(kind=choice(kind), **body["properties"]) for kind, body in NODE_BODIES.items()
 ]}
 for kind, contract in zip(NODE_BODIES, NODE["anyOf"], strict=True):
+    if kind in CITED:
+        contract["properties"]["evidence"] = TITLE  # Optional provenance, never proof of a passing check.
     if kind in TITLED:
         contract["properties"][TITLED[kind]] = TITLE
     if kind == "story":
@@ -82,6 +94,15 @@ def _reference(value):
     return value.strip().lstrip("$") if isinstance(value, str) else value
 
 
+def cited_row(row):
+    """A Git object and path cite a source. They cannot identify an edit."""
+    ref = row.get("ref", "")
+    if (isinstance(row.get("evidence", ""), str) and isinstance(ref, str)
+            and re.fullmatch(r"[0-9a-fA-F]{7,64}:[^\n]+", ref.strip())):
+        return {**row, "ref": "", "evidence": "; ".join(dict.fromkeys(filter(None, [row.get("evidence"), ref])))}
+    return row
+
+
 def _merge_rows(rows):
     """Join fragments before required-field validation. Keep conflicts addressable for correction."""
     result, by_name = [], {}
@@ -91,7 +112,9 @@ def _merge_rows(rows):
             continue
         name = _reference(row["ref"])
         row = {**row, "ref": name}
-        previous = by_name.get(name)
+        if not name and row in result:
+            continue
+        previous = name and by_name.get(name)
         if previous and all(row[k] == previous[k] for k in row.keys() & previous.keys()):
             previous.update(row)
         else:
@@ -117,6 +140,10 @@ def typed_reply(body, schema):
                     if isinstance(field, str) and field in items:
                         schema = obj(answer=obj(**{field: array(items[field])}))
                         change["value"] = typed_reply({field: [value]}, schema)["answer"][field][0]
+        for kind in (*CITED, *("option_" + k for k in CITED)):
+            if isinstance(answer.get(kind), list) and "evidence" in fields[kind]["items"]["properties"]:
+                answer[kind] = [cited_row({"ref": "", "evidence": "", **row}) if isinstance(row, dict) else row
+                                for row in answer[kind]]
         for kind in NODE_BODIES:
             if isinstance(answer.get(kind), list):
                 answer[kind] = _merge_rows(answer[kind])
@@ -224,12 +251,34 @@ def _bind_typed_fields(answer, aliases, resolve):
         answer["owner_person"] = typed(answer["owner_person"], "person")
 
 
+def _pointers(answer):
+    """Only an actual use makes a reused local name ambiguous."""
+    yield from answer.get("retire", ())
+    for op in ("link", "unlink", "replaces"):
+        for row in answer.get(op, ()):
+            yield row["source"]
+            yield from row["targets"]
+    for row in answer.get("story_edits", ()):
+        yield row["ref"]
+        yield from row["acceptance"]
+    for row in answer.get("access", ()):
+        yield from row["promises"]
+    for row in answer.get("investigations", ()):
+        yield row["ref"]
+
+
 def normalise_edits(graph, answer, references, *, prefix="", steps=()):
     """Resolve shown references and identify edits that cannot be applied."""
     from .graph import CONTEXT, LINEAGE, PROOF
 
     aliases = {}
     reserved = {_reference(row["ref"]) for k in NODE_BODIES for row in answer.get(k, ())}
+
+    def local(name):
+        while name in reserved or name in references or name in graph.nodes:
+            name += "-"
+        reserved.add(name)
+        return "$" + prefix + name
 
     def resolve(label, kind=None):
         name = _reference(label)
@@ -240,23 +289,25 @@ def normalise_edits(graph, answer, references, *, prefix="", steps=()):
     fixed = {ref for ref, node in graph.nodes.items() if node["kind"] == "dream" or "owner_choice" in node}
     edits, changed, errors = [], {}, []
     for kind, fields in NODE_BODIES.items():
-        for row in answer.get(kind, ()):
+        for number, row in enumerate(answer.get(kind, ()), 1):
+            if kind in CITED:
+                row = cited_row(row)
             ref = resolve(row["ref"], kind)
             if ref == "$" or kinds.get(ref, kind) != kind:
-                # A local name can shadow another kind but must never overwrite it.
-                name = f"{kind}-{ref.lstrip('$')}"
-                while name in reserved or name in references:
-                    name += "-"
-                reserved.add(name)
-                aliases[ref, kind] = "$" + prefix + name
-                ref = aliases[ref, kind]
+                # Empty names are independent. Foreign handles keep a typed alias for their links.
+                name = local(f"{kind}-{number if ref == '$' else ref.lstrip('$')}")
+                if ref != "$":
+                    aliases[ref, kind] = name
+                ref = name
             if ref in fixed and kinds[ref] == kind and all(
                     row.get(k) == graph.nodes[ref].get(k) for k in fields["properties"]):
                 continue
             if ref in fixed:
-                errors.append(f"{kind} {row['ref']!r} is locked. Propose a separate change.")
+                errors.append(f"answer.{kind}[{number - 1}]: {kind} {row['ref']!r} is locked. Propose a separate change.")
                 continue
             node = {"kind": kind, **{key: row[key] for key in fields["properties"]}}
+            if kind in CITED and (citation := row.get("evidence") or graph.nodes.get(ref, {}).get("evidence")):
+                node["evidence"] = citation
             if kind == "story":
                 node = {"priority": "must", **graph.nodes.get(ref, {}), **node}
                 if row.get("surface"):
@@ -269,12 +320,16 @@ def normalise_edits(graph, answer, references, *, prefix="", steps=()):
                 node[key] = value
             if ref in changed:
                 conflicts = [key for key in node if key in changed[ref] and node[key] != changed[ref][key]]
-                if conflicts:
-                    errors.append(f"Conflicting {kind} {row['ref']!r} values for {', '.join(conflicts)}. "
-                                  "Keep one value or give distinct nodes separate IDs.")
-                else:
+                if not conflicts:
                     changed[ref].update(node)
-                continue
+                    continue
+                if (kind in CITED and ref.startswith("$") and ref not in aliases.values()
+                        and all(resolve(label, kind) != ref for label in _pointers(answer))):
+                    ref = local(f"{kind}-{number}")
+                else:
+                    errors.append(f"answer.{kind}[{number - 1}]: Conflicting {kind} {row['ref']!r} "
+                                  f"values for {', '.join(conflicts)}. Keep one value or give distinct nodes separate IDs.")
+                    continue
             changed[ref] = node
             edits.append(dict(op="amend", id=ref, node=node) if ref in graph.nodes else
                          dict(op="add", name=ref, node=node))
@@ -299,7 +354,7 @@ def normalise_edits(graph, answer, references, *, prefix="", steps=()):
         if not (kind == "story" and field in {"story", "priority", "wave"}
                 or kind == "promise" and field in NODE_BODIES["promise"]["properties"]
                 or field == "decision" and node.get("owner_choice") is False):
-            errors.append(f"Use a matching story, promise or assumption ID for {field}.")
+            errors.append(f"answer.story_edits: Use a matching story, promise or assumption ID for {field}.")
             continue
         if ref not in changed:
             node = changed[ref] = node.copy()
@@ -315,11 +370,11 @@ def normalise_edits(graph, answer, references, *, prefix="", steps=()):
             edits.append(dict(op="retire", id=ref))
             del kinds[ref]
         else:
-            errors.append(f"Retire {label!r}: use an existing editable ID.")
+            errors.append(f"answer.retire: Retire {label!r}: use an existing editable ID.")
     for row in answer.get("replaces", ()):
         original = resolve(row["source"])
         if graph.nodes.get(original, {}).get("kind") != "promise":
-            errors.append(f"Replace {row['source']!r}: use an existing promise ID.")
+            errors.append(f"answer.replaces: Replace {row['source']!r}: use an existing promise ID.")
             continue
         for label in row["targets"]:
             replacement = resolve(label, "promise")
@@ -330,7 +385,7 @@ def normalise_edits(graph, answer, references, *, prefix="", steps=()):
                              for source, target in graph.links if source == original and target in kinds
                              and graph.kinds((source, target)) in PROOF)
             else:
-                errors.append(f"Replacement {label!r}: use a declared promise ID.")
+                errors.append(f"answer.replaces: Replacement {label!r}: use a declared promise ID.")
     steps = {resolve(key) for key in steps} - graph.nodes.keys() - kinds.keys()
     steps |= {ref for row in answer.get("placements", ()) if resolve(row["tile"]) in steps
               for label in row["stories"] if kinds.get(ref := resolve(label)) == "story"}
@@ -341,7 +396,7 @@ def normalise_edits(graph, answer, references, *, prefix="", steps=()):
 
     story_design = []
     for op in ("unlink", "link"):
-        for row in answer.get(op, ()):
+        for offset, row in enumerate(answer.get(op, ())):
             for label in row["targets"]:
                 source, target = resolve(row["source"]), resolve(label)
                 if aliases and op == "link":
@@ -354,7 +409,7 @@ def normalise_edits(graph, answer, references, *, prefix="", steps=()):
                         declared = {(a, b) for a, b in pairs if a in changed and b in changed}
                         pairs = declared or pairs
                     if len(pairs) > 1:
-                        errors.append(f"Ambiguous link {row['source']!r} to {label!r}. Give each kind a distinct ID.")
+                        errors.append(f"answer.{op}[{offset}]: Ambiguous link {row['source']!r} to {label!r}. Give each kind a distinct ID.")
                         continue
                     if pairs:
                         source, target = pairs.pop()
@@ -366,13 +421,13 @@ def normalise_edits(graph, answer, references, *, prefix="", steps=()):
                     story, design = (source, target) if pair[0] == "story" else (target, source)
                     story_design.append((op, story, design))
                 elif op == "unlink" and (source, target) in graph.links and (source not in kinds or target not in kinds):
-                    errors.append(f"Unlink {row['source']!r} from {label!r}: retiring the node already removes this link.")
+                    errors.append(f"answer.{op}[{offset}]: Unlink {row['source']!r} from {label!r}: retiring the node already removes this link.")
                 elif pair[0] is None and pair[1] is not None and source not in graph.nodes:
                     continue  # A source outside the plan (a message or document) pointing at a plan node is provenance.
                 elif op == "link" and target in steps and (source in steps or pair[0] == "dream"):
                     continue  # Development order already lives in build_work.
                 elif source != target or source not in kinds:
-                    errors.append(f"{op} {row['source']!r} to {label!r}: connect compatible plan nodes or remove this edit.")
+                    errors.append(f"answer.{op}[{offset}]: {op} {row['source']!r} to {label!r}: connect compatible plan nodes or remove this edit.")
     if story_design:
         links = set(graph.links)
         for edit in edits:
@@ -382,6 +437,6 @@ def normalise_edits(graph, answer, references, *, prefix="", steps=()):
         for op, story, design in story_design:
             promises = sorted(b for a, b in links if a == story and kinds.get(b) == "promise")
             if not promises:
-                errors.append(f"{op} {story!r} and {design!r}: link the design to a promise for this story.")
+                errors.append(f"answer.{op}: {op} {story!r} and {design!r}: link the design to a promise for this story.")
             edits.extend(dict(op=op, source=promise, target=design) for promise in promises)
     return edits, errors
