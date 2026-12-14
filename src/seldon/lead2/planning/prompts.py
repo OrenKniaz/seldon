@@ -45,7 +45,8 @@ PICK = obj(id={"type": "string"}, reason={"type": "string"})
 DELIVERY = array(obj(outcome=TEXT, stories=REFS, after=REFS, access=REFS, demo=TITLE, recommend_demo=YES_NO))
 WAVES = """Name build stages at meaningful handoffs and changes in real access (equipment, services, people).
 Separate work that can run locally or with fixtures from checks that require outside access or input.
-Keep local work independent of those checks, including through intermediate stages. Put the access ID
+Apply Owner decisions before proposing new needs. Keep local work independent of those checks,
+including through intermediate stages. Put the access ID
 only on the stage that needs it. Name the exact acceptance check that must wait and what can proceed.
 Leave wave numbers out of titles and demos. Seldon numbers the agreed build order.
 Give each outcome, story refs, access IDs and a useful demo or "".
@@ -135,7 +136,11 @@ even if a later story also uses them.\n"""
             prompt += "\nReturn build_order [] unless restructuring stages or demos.\n" + WAVES
         else:
             prompt += EDIT_GUIDE
-        if "Build in progress" not in facts and "Release change" not in facts:
+        if "Build in progress" in facts:
+            fields["build_action"] = choice("build", "qa", "stop")
+            prompt += ("\nUse build_action build unless the owner explicitly asks in the new notes to end "
+                       "the run (stop) or independently check this build now (qa). For those leave edits empty.")
+        elif "Release change" not in facts:
             fields["access"] = ACCESS
             prompt += "\nChange only affected access IDs and name prerequisites for requested setup."
     else:
@@ -161,6 +166,7 @@ even if a later story also uses them.\n"""
             prompt += ("\nGive each owner option a concrete consequence in its means field. "
                        "Explicitly label any forecast in means as an estimate.")
     prompt += "\nQuote the owner's own terms for requirements instead of paraphrasing them."
+    prompt += "\nIdentify reference files by hash. Echo the owner's names and hashes verbatim."
     if kind != "LEAD2-STACK":
         fields["story_edits"] = array(STORY_EDIT)
         prompt += """
@@ -199,7 +205,7 @@ def render(question):
                 prompt = question["renderContext"].get("resumePrompt", "Continue.")
                 if question["execution"].get("continued"):
                     facts = labelled({key: value for key, value in question["facts"].items()
-                                      if key in ("Owner's direction", "Owner notes", "Planner direction",
+                                      if key in ("Owner decisions", "Owner's direction", "Owner notes", "Planner direction",
                                                  "Remaining outcomes", "Previous progress",
                                                  "Access and local substitutes", "Granted checks",
                                                  "Verification on hold")})

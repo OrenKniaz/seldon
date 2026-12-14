@@ -11,7 +11,7 @@ from seldon.shared.processes import reconcile_call
 from seldon.shared.questions import AnswerRejected
 from seldon.shared.schema import obj
 from seldon.shared.states import LEAD2_READY, TERMINAL, advance
-from seldon.lead2.common import chat, inbox
+from seldon.lead2.common import chat, inbox, owner_decisions
 from seldon.lead2.common.delivery_plan import delivery_name
 from seldon.lead2.common import repeated_work as loop
 from . import align_expansion, align_prompts, alignment, brownfield, correction, planning_review, prompts, release_change, revisions
@@ -87,6 +87,8 @@ def _plan(store, spec, provider, cursor):
     align = alignment.state(store)
     size = align.get("size") if align.get("sizeChosen") else None
     facts = {"Earlier replies": quoted_replies, "Owner's chosen size": size}
+    if kind == "LEAD2-SPEC":
+        facts["Owner decisions"] = owner_decisions.answers(store, snapshot.revision)
     facts["Development work"] = align.get("build_work")
     phase = align.get("phase", "understand")
     if kind == "LEAD2-ALIGN":

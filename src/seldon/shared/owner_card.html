@@ -605,7 +605,7 @@ div.option{border:0;border-top:1px solid var(--sd-line);border-radius:0;padding-
       const previous = sent || card;
       const recorded = lastReceipt?.request === previous?.request ||
         incoming?.turn?.owner.receipt && incoming.turn.owner.replyId === sent?.replyId;
-      const old = !recorded && draftWords?.();
+      const old = !recorded && value.receipt?.status !== "submitted" && draftWords?.();
       showingArchive = false;
       render(incoming, view);
       if (view.planMap && !incoming?.turn) storyMap(body, view.planMap);
@@ -617,6 +617,10 @@ div.option{border:0;border-top:1px solid var(--sd-line);border-radius:0;padding-
       }
       body.dataset.frame = stamp;
       status.textContent = "";
+    }
+    if (!incoming && value.receipt?.status === "submitted") {
+      status.textContent = receiptLabel(value.receipt);
+      return;
     }
     const bound = value.receipt?.request === card?.request ? value.receipt : null;
     if (bound || sent) {

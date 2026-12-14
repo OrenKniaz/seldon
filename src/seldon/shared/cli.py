@@ -15,10 +15,12 @@ from .states import TERMINAL
 
 def wait(run, timeout):
     """Recheck canonical progress on commits or loss of the controller lease."""
+    from seldon.lead2.common.chat import manually_paused
     from seldon.lead2.pages.status_page import links
 
     deadline = None if timeout is None else time.monotonic() + timeout
     previous = None
+    processing = set()
     with opened(run, readonly=True) as store:
         if store.cursor() is None:
             raise Refusal("No run in this store")
@@ -36,7 +38,12 @@ def wait(run, timeout):
                     message = f"needs-owner {request['request']} {request['gate']} {title}"
                     code = 0
                     break
-                if progress["status"] != "RUNNING":
+                queued = set(progress.get("processing", ()))
+                if processing - queued:
+                    code, message = 0, "reply processed " + " ".join(sorted(processing - queued))
+                    break
+                processing = queued
+                if progress["status"] != "RUNNING" and (not queued or manually_paused(store)):
                     code, message = 0, "needs-owner paused " + (progress["reason"] or "Check state to resume.")
                     break
             remaining = 1 if deadline is None else deadline - time.monotonic()

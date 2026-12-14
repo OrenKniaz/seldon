@@ -4,42 +4,15 @@ from pathlib import Path
 
 from seldon.lead2.common import chat, repeated_work as loop
 from seldon.lead2.common.field_access import access_fields
+from seldon.lead2.common.owner_decisions import GATE, RESULT, access, answers, needs_for
 from seldon.shared import inference, owner_cards, rule_hits
-from seldon.shared.schema import TEXT, obj
+from seldon.shared.schema import TEXT, choice, obj
 from seldon.shared.states import LEAD2_WALK, advance
 from .build_brief import question
 
-GATE = "Enable verification"
-RESULT = "lead2_environment_result"
-
-
-def _needs(subject):
-    return subject.get("needs") or {chat.ROUND: subject}
-
-
-def _latest(store, revision):
-    results = {}
-    for _, _, row in store.records(RESULT):
-        results.setdefault((row["request"], row.get("id")), {}).update(row)
-    latest = {}
-    for ref, _, item in store.records("decision_request"):
-        if item["gate"] != GATE:
-            continue
-        subject = item["subject"]
-        for need in _needs(subject).values():
-            key = need["id"]
-            result = results.get((ref, key), results.get((ref, None), {}))
-            if need.get("walkOnly") and subject["lead2_revision"] != revision:
-                continue
-            # Remember the answer. Permission and evidence belong to the revision that received them.
-            if result and result.get("revision", subject["lead2_revision"]) != revision:
-                result = dict(result, status="field")
-            latest[key] = ref, need, result
-    return latest
-
 
 def pending(store, revision):
-    current = _latest(store, revision)
+    current = access(store, revision)
     rows = sorted(current.values(), key=lambda row: not row[1].get("walkOnly"))
     offers = {ref: store.read(ref) for ref, _, result in rows if not result}
     for ref, item in offers.items():
@@ -54,14 +27,30 @@ def pending(store, revision):
     return offers
 
 
-def _changed(store, provider, before, after):
-    if before == after:
+def _unsettled(store, provider, decisions, previous, row):
+    def unchanged():
+        return (previous and previous["check"] == row["check"]
+                and (not row["owner_action"] or previous["owner_action"] == row["owner_action"]))
+
+    if unchanged():
         return False
-    draft = question("LEAD2-ACCESS-CHANGE", obj(changed={"type": "boolean"}, reason=TEXT),
-                     "Does this require materially different access, action or limits from the owner? "
-                     "A paraphrase or another failed attempt does not change the need.",
-                     **{"Previous need": before, "Proposed need": after})
-    return inference.call(store, provider, draft)[1]["changed"]
+    choices = dict(decisions)
+    if previous:
+        choices["previous"] = previous["check"]
+    draft = question("LEAD2-ACCESS-CHANGE", obj(decision=choice("new", *choices), remaining={"type": "string"},
+                                                reason=TEXT),
+                     "Which owner decision already answers this need, including the requested action? "
+                     "Use its ID for a refusal, repeated attempt or paraphrase. A direction is not approval. "
+                     "Approved scope never grants real access. Choose new if unclear or materially changed. "
+                     "For a mixed request choose new and put ONLY the unresolved request with the exact check "
+                     "and limits in remaining. Otherwise leave remaining empty.",
+                     **{"Owner decisions": choices, "Proposed need": row["check"], "Requested action": row["owner_action"]})
+    answer = inference.call(store, provider, draft)[1]
+    if answer["decision"] != "new":
+        return False
+    if answer["remaining"]:
+        row.update(check=answer["remaining"], owner_action="")
+    return not unchanged()
 
 
 def requests(store, provider, revision, delivery, plan):
@@ -71,7 +60,7 @@ def requests(store, provider, revision, delivery, plan):
         for key in row.get("inputs", ()):
             if row["probe"] or key not in needs:
                 needs[key] = row
-    current = _latest(store, revision)
+    current = access(store, revision)
     batch = []
     changes = delivery["access_changes"]
     for key, row in (needs | delivery["marks"]).items():
@@ -81,18 +70,19 @@ def requests(store, provider, revision, delivery, plan):
         # A shared blocker describes the outcome. Each input has its own approved check.
         planned = field.get("need")
         check = changes.get(key, planned or row["need"])
-        if key in current:
-            previous = current[key][1]
-            if planned and planned == previous.get("planned") and key not in changes:
-                continue
-            if not _changed(store, provider, previous["check"], check):
-                continue
+        previous = current[key][1] if key in current else {}
+        if planned and planned == previous.get("planned") and key not in changes:
+            continue
         action = row.get("question", "")
         if check != row["need"] and len(row.get("inputs", ())) <= 1:
             action = " ".join(filter(None, (row["need"], action)))
         batch.append(dict(id=key, check=check, planned=planned, owner_action=action,
                           reason=field.get("stand_in", ""), environment_check=row["probe"]))
-    return batch
+    if not batch:
+        return []
+    decisions = answers(store, revision)
+    return [row for row in batch if _unsettled(
+        store, provider, decisions, current[row["id"]][1] if row["id"] in current else None, row)]
 
 
 def offer(store, revision, batch, walk_options=None):
@@ -119,10 +109,10 @@ def offer(store, revision, batch, walk_options=None):
 
 
 def walk_choice(store, revision, key, need, choices):
-    if key not in _latest(store, revision):
+    if key not in access(store, revision):
         offer(store, revision, [dict(id=key, check=need, owner_action="", reason="", environment_check="",
                                       walkOnly=True)], choices)
-    _, _, result = _latest(store, revision)[key]
+    _, _, result = access(store, revision)[key]
     if not result:
         chat.pause_run(store, need)
     return result
@@ -139,13 +129,19 @@ def held(store, revision, granted=()):
 def consume(store, revision, provider):
     for ref, item in pending(store, revision).items():
         if response := owner_cards.deliver(store, {"request": ref}):
+            # A real check can require WORK. Finish the independent target before switching back.
+            if store.cursor().state == LEAD2_WALK and not item["subject"].get("walkOnly"):
+                target = store.records("lead2_walk_target")[-1][0]
+                walks = store.records("lead2_walk")
+                if not walks or walks[-1][2]["target"] != target:
+                    continue
             return _reply(store, revision, provider, ref, item, response)
     return False
 
 
 def _reply(store, revision, provider, ref, item, response):
     reply, words, choices = chat.read_reply(store, lambda _: response, ref, item)
-    needs = _needs(item["subject"])
+    needs = needs_for(item["subject"])
     picks = {}
     for choice in choices:
         group = choice["group"]
@@ -185,7 +181,7 @@ def _reply(store, revision, provider, ref, item, response):
 def grants(store, revision):
     return {key: dict(request=ref, check=item["check"],
                       limits=result.get("limits") or store.read(result["reply"])["words"])
-            for key, (ref, item, result) in _latest(store, revision).items()
+            for key, (ref, item, result) in access(store, revision).items()
             if result.get("status") == "enabled"}
 
 
@@ -207,7 +203,7 @@ def record_checks(store, question, answer, delivery, candidate):
 
 def release(store, revision):
     fields, verified = {}, {}
-    for key, (ref, subject, result) in _latest(store, revision).items():
+    for key, (ref, subject, result) in access(store, revision).items():
         if subject.get("walkOnly") or result.get("status") == "superseded":
             continue
         if result.get("status") == "verified" and result.get("candidate") == store.cursor().candidate:

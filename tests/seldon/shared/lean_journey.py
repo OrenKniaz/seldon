@@ -66,7 +66,12 @@ def lean_journey(tmp_path, monkeypatch, case):
     ready = case == "environment-ready" or partial
     shared_count = tmp_path / "shared-count.txt"
     limits = "Read only the shared count once."
-    plan_blocker_case = case == "design-id-repeat"
+    early = case == "design-id-grant"
+    stopping = case == "design-id-stop"
+    steering = case == "design-id-steer"
+    advice = "Read the local counter directly."
+    note = "End this run." if stopping else "Please independently review the build as it stands."
+    plan_blocker_case = case.startswith("design-id-")
     if case == "one-read":
         from seldon.lead2.walk.step_log import W3StepLog
 
@@ -123,6 +128,19 @@ def lean_journey(tmp_path, monkeypatch, case):
                     link=[dict(source="brief", targets=["board", "export"]),
                           dict(source="staff", targets=["board", "export"]),
                           dict(source="manager", targets=["board"])]))
+            elif kind == "LEAD2-SPEC" and "Build in progress" in facts:
+                if steering:
+                    assert advice in str(facts["Owner notes"])
+                    answer = dict(reason=advice, build_action="build")
+                else:
+                    assert note in facts["Owner notes"].values()
+                    answer = dict(reason=note, build_action="stop" if stopping else "qa")
+            elif kind == "LEAD2-ACCESS-CHANGE":
+                assert "approved_waves" in str(facts["Owner decisions"])
+                remaining = "Connect the venue display." if early else ""
+                if early:
+                    assert "reconfirm" in facts["Requested action"]
+                answer = dict(decision="new", remaining=remaining, reason="Still needs access.")
             elif kind == "LEAD2-SPEC":
                 answer = plan(facts)
             elif kind == "REVIEW":
@@ -251,8 +269,19 @@ def lean_journey(tmp_path, monkeypatch, case):
                         reports[0].update(status="blocked", owner_need="The export needs the same source.")
                         return json.dumps(dict(answer, dependencies=[
                             dict(access="$source", promises=[export])])), "builder"
+                    if early and "Granted checks" in facts:
+                        assert len(walks) == 1 and "digest" in status(run.store)["proof"]
+                        # A real check does not resolve the builder's stalled outcome.
+                        key, = facts["Granted checks"]
+                        proof = Path(execution["evidence"]) / "venue.txt"
+                        proof.parent.mkdir(parents=True, exist_ok=True)
+                        proof.write_text((workspace / "board.txt").read_text())
+                        return json.dumps(dict(answer, outcomes=[], real_checks=[
+                            dict(id=key, observed=proof.read_text(), passed=True, file=proof.name)])), "builder"
                     # Changing files must not reset the count for an unrelated stalled outcome.
-                    assert turn <= 5
+                    assert turn <= (8 if steering else 5)
+                    if steering and turn == 6:
+                        assert advice in prompt
                     for row in reports:
                         if row["id"] == count_id:
                             # Even a met claim without evidence stays open. A later omission cannot erase it.
@@ -260,6 +289,13 @@ def lean_journey(tmp_path, monkeypatch, case):
                                        advanced=turn == 2, progress="Display wired" if turn == 2 else "")
                     if turn == 4:
                         reports.clear()
+                    if (early or stopping) and turn == 2:
+                        import asyncio
+                        saved = asyncio.run(frontdoor.server().call_tool(
+                            "note", dict(run=str(product), words=note, now=True)))
+                        assert saved.structured_content["saved"]
+                        if early:
+                            mark(question, export, workspace)
                     if turn == 5:
                         mark(question, export, workspace)
                         answer["deviations"] = ["The display still uses a local counter."]
@@ -294,17 +330,26 @@ def lean_journey(tmp_path, monkeypatch, case):
         # Exercise the real worker command against the active run from the worker's checkout.
         script = launcher(tmp_path, question["execution"]["markTool"])
         subprocess.run([*script, key, "env", "--missing", "Venue access is unavailable.",
-                        "--enable", "Connect the venue display.", "--check", shlex.join(["node", "board.cjs"]),
+                        "--enable", "Connect the venue display." + (" Also reconfirm wave one." if early else ""), "--check", shlex.join(["node", "board.cjs"]),
                         "--observable", env_step], cwd=workspace, check=True, capture_output=True, text=True)
 
     def user(item):
-        if item["gate"] == "Build progress":
-            assert plan_blocker_case
+        assert item["gate"] != "Build progress"
+        if item["gate"] == "Build blocker":
+            assert plan_blocker_case and not early and not stopping
             owner_questions.append(item)
             assert len(builds) == 5
-            assert primary_blocker[0] in item["ask"]["proposal"]
+            from seldon.shared.owner_card_views import compact, offer, short_description
+
+            card = compact(offer(run.store, "board", item["request"], item))
+            shown = short_description(card)
+            assert "Display wired" in shown and "Current count" in shown
+            assert "3 attempts" in shown and primary_blocker[0] in item["subject"]["blockers"]
             assert "The display still uses a local counter." in item["ask"]["notices"]
-            assert [row["id"] for row in item["ask"]["groups"][0]["options"]] == ["keep", "qa", "other"]
+            assert [row["id"] for row in card["groups"][0]["options"]] == ["qa", "stop", "other"]
+            if steering:
+                # Repeated unchanged work after a specific intervention used to re-offer the same card.
+                return dict(request=item["request"], replyId="advice", words=advice)
             return dict(request=item["request"], replyId="qa-now", selections=[
                 dict(groupId="round", optionId="qa")])
         if item["gate"] in {"C", "Related findings", "Repeated work"}:
@@ -341,7 +386,24 @@ def lean_journey(tmp_path, monkeypatch, case):
         with closing(run):
             resolve_walk(run, product, walks, case, monkeypatch, tmp_path)
         run = Run.reopen(product, provider, user)
-    if environment_case or plan_blocker_case:
+    if stopping:
+        with closing(run):
+            assert run.run().state == "STOPPED" and len(builds) == 2 and not walks
+            return
+    if early:
+        # The access answer can arrive before the first walk finishes (or during restart).
+        from seldon.lead2.pages.status_read import status
+        with closing(run):
+            while run.store.cursor().state != "L2-WALK":
+                run.step()
+            assert len(builds) == 2
+            access, = frontdoor.state(product)["pendingRequests"]
+            assert "Requested independent QA" in str(access)
+            assert "reconfirm" not in str(access) and "Connect the venue display." in str(access)
+            frontdoor.relay_answer(product, access["request"], replyId="venue", selections=[
+                dict(groupId="round", optionId="enabled")])
+        run = Run.reopen(product, provider, user)
+    elif environment_case or plan_blocker_case:
         from mcp.server import MCPServer
         from seldon.lead2.pages.status_read import status
         from seldon.shared.owner_card_views import Views
@@ -375,8 +437,27 @@ def lean_journey(tmp_path, monkeypatch, case):
                  for group, need in needs.items()]
         frontdoor.relay_answer(product, access["request"], limits if ready else None, replyId="access",
                                selections=picks)
+        if plan_blocker_case:
+            # Queued between leases. A controller-only test misses the idle widget and status page.
+            assert not frontdoor.state(product)["pendingRequests"]
+            saved = views.state(str(product), access["request"], "access")
+            assert "card" not in saved and not saved["living"]["needsOwner"]
+            assert "processing" in saved["living"]["now"].lower()
         run = Run.reopen(product, provider, user)
-        run.step()
+        if plan_blocker_case:
+            from seldon.shared import cli
+            from types import SimpleNamespace
+            import time
+
+            assert not status(run.store)["waiting"]
+            # Advance real records between CLI polls. An unrelated commit must not wake the host.
+            ticks = iter([lambda: run.store.record("diagnostic", {}), run.step])
+            with monkeypatch.context() as patch:
+                patch.setattr(cli, "time", SimpleNamespace(monotonic=time.monotonic, sleep=lambda _: next(ticks)()))
+                assert cli.wait(product, None) == 0
+            assert next(ticks, None) is None
+        else:
+            run.step()
         owed = frontdoor.state(product)["releaseNotes"]["ownerFieldChecks"]
         assert ("source" if partial else access["subject"]["id"]) in owed
     with closing(run):
@@ -452,8 +533,12 @@ def lean_journey(tmp_path, monkeypatch, case):
             assert offer["ask"]["proposal"].count(environment_need) == 1
             assert (check["status"], check["receipt"]) == ("unexercised", None)
             assert gitwork.git(product, "show", f"{end.candidate}:feature-2.txt") == "Local work"
+        elif early:
+            assert not owner_questions and len(walks) == 2
+            assert status(run.store)["proof"]["walk"] == offer["subject"]["walk"]
+            assert notes["environmentChecks"] and not notes["recommendAccept"]
         elif plan_blocker_case:
-            assert len(owner_questions) == 1 and len(builds) == 5
+            assert len(owner_questions) == 1 and len(builds) == (8 if steering else 5)
             assert all(session == "builder" and prompt.splitlines()[0] == "Continue."
                        for session, prompt in build_prompts[1:])
             assert check["status"] == "passed"

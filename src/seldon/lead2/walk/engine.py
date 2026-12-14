@@ -11,7 +11,7 @@ from seldon.lead2.common.delivery_plan import scope
 from seldon.lead2.common import repeated_work as loop
 from seldon.lead2.common.views import promise_notices, promise_sections
 from seldon.lead2.store import SpecStore
-from . import coverage, filmstrip, w3, walk_digest
+from . import coverage, filmstrip, w3
 from .observations import historical_hunt
 from .walk_record import (
     RELEASE_SECTIONS, candidate_walk, current_walk, matches_offer, release_notes, superseded_qa_offer,
@@ -60,7 +60,10 @@ def step(store, spec, provider, user):
     if cursor.state == "C":
         return _offer(store, run, release_notes(store, run))
     if not run["final"]:
-        return _offer(store, run, notes, gate=DEMO, question="Continue to the next delivery?", options=chat.options(
+        wave = store.read(run["source"])["mission"]["through"]
+        question = (f"Close wave {wave} and start wave {wave + 1}?" if notes["recommendAccept"]
+                    else f"Wave {wave} has outstanding checks. How should we continue?")
+        return _offer(store, run, notes, gate=DEMO, question=question, options=chat.options(
             ("continue", "Continue", "Keep this build and start the next agreed delivery."),
             ("rewalk", "Walk again", "Repeat independent verification on this candidate."),
             (chat.CHANGE, "Change the app", "Describe the change for review."),
@@ -127,10 +130,15 @@ def _check_line(notes, deviations):
         reason = next((item["text"] for item in notes["items"] if item["section"] == "untested"),
                       "No independent walk evidence is available.")
         return "Checks unverified — " + " ".join(reason.split())
-    for row in notes.get("requiredPromises", {}).values():
-        if row["status"] != "passed":
-            detail = row["reason"] if row["status"] == "failed" else row["status"]
-            return "Checks incomplete — " + " ".join(f"{row['label']} · {detail}".split())
+    checks = notes.get("requiredPromises", {}).values()
+    gaps = [row for row in checks if row["status"] != "passed"]
+    if gaps:
+        failed = [row for row in gaps if row["status"] == "failed"]
+        row = (failed or gaps)[0]
+        detail = row["reason"] if failed else row["status"]
+        result = "failed" if failed else "incomplete"
+        return (f"Checks {result} — {len(checks) - len(gaps)}/{len(checks)} passed · "
+                + " ".join(f"{row['label']} · {detail}".split()))
     builder = notes.get("builderTest", {})
     if builder.get("status") == "failed":
         return f"Builder checks failed — test command exited with code {builder['exitCode']}."
@@ -202,8 +210,6 @@ def _offer(store, run, notes, gate="C", options=None, question="How should we co
         if ref:
             for key, count in sorted((counts or {}).items()):
                 rule_hits.hit(store, "repair-attempts", key, count, "ask-owner", run["ref"], request=ref)
-    if ref and gate == "C":
-        walk_digest.write(store, run["ref"])
 
 
 def release_proposal(store, run, notes):

@@ -78,6 +78,28 @@ def pending(store, request):
     return None
 
 
+PROCESSING = "Answered, processing"
+
+
+def visible(store, cursor):
+    """Only unanswered offers are actionable, even between controller leases."""
+    from .frontdoor import read_answer, side
+
+    current = cursor.decision if cursor.state not in TERMINAL else None
+    background = chat.background_requests(store)
+    processing = []
+    if current:
+        reply = read_answer(side(store.project) / "answer.json")
+        if pending(store, current) or (reply and reply["request"] == current and not legacy_folded(store, reply)):
+            processing.append(current)
+            current = None
+    for ref in list(background):
+        if pending(store, ref):
+            processing.append(ref)
+            del background[ref]
+    return current, background, processing
+
+
 def release(store, subject):
     from seldon.lead2.walk.walk_record import current_walk, matches_offer, release_notes
 

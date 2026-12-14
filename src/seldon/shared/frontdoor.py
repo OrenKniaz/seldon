@@ -75,12 +75,7 @@ def state(run: str, full_spec: bool = False):
         active = running(store)
         if store.read(cursor.kickoff).get("mode") != chat.MODE:
             raise Refusal("This run requires the earlier version that created it.")
-        reply = read_answer(side(run) / "answer.json") if cursor.decision and active else None
-        submitted = bool(reply and reply["request"] == cursor.decision and not acknowledged(store, reply))
-        if cursor.decision and active:
-            from . import owner_cards
-            submitted = submitted or bool(owner_cards.pending(store, cursor.decision))
-        progress = chat.state(store, cursor, run, active, submitted, full_spec)
+        progress = chat.state(store, cursor, run, active, full_spec)
         if open_request(progress):
             progress["whenWorking"] = WAIT_HINT
         return progress
@@ -267,7 +262,12 @@ def relay_answer(run, request, words=None, replyId=None, selections=None):
         receipt = reserve(run, request, words, replyId, selections)
         return {**state(run), "receipt": receipt}
     value = state(run)
-    if any(row["request"] == request for row in value["pendingRequests"]):
+    if request == current and request in value.get("processing", ()):
+        prior = read_answer(side(run) / "answer.json")
+        if prior and prior["request"] == request and prior.get("replyId") != replyId:
+            raise Refusal(f"Request {request} already has a pending reply; use resume")
+        return value
+    if request in value.get("processing", ()) or any(row["request"] == request for row in value["pendingRequests"]):
         with opened(run) as store:
             receipt, submitted = owner_cards.submit(store, request, words, replyId, selections, None, Refusal)
         value = state(run)

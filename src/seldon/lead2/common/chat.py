@@ -79,16 +79,17 @@ def current_activity_attempts(store, attempts):
     return [attempt for attempt in attempts if int(attempt[0][1:]) > boundary]
 
 
-def state(store, cursor, run, active, submitted=False, full_spec=False):
+def state(store, cursor, run, active, full_spec=False):
     from seldon.shared import owner_cards
 
-    # The controller still needs queued access replies. The owner and background wait do not.
-    pending = [_visible_request(ref, item) for ref, item in background_requests(store).items()
-               if not active or not owner_cards.pending(store, ref)]
+    current, background, processing = owner_cards.visible(store, cursor)
+    pending = [_visible_request(ref, item) for ref, item in background.items()]
     result = {"mode": MODE, "reason": cursor.failure.partition(";")[0].split("\n", 1)[0],
               "run": str(Path(run).resolve()), "status": "RUNNING" if active else "PAUSED",
               "state": cursor.state, "controller": "running" if active else "idle",
               "units": {}, "outcome": None, "waitingFor": None, "pendingRequests": pending}
+    if processing:
+        result["processing"] = processing
     metrics = {row["attempt"]: row for _, _, row in store.records("lead2_call_metric")}
     attempts = store.records("attempt")
     result["calls"] = [metrics.get(ref, {"attempt": ref, "kind": row["operation"],
@@ -123,7 +124,7 @@ def state(store, cursor, run, active, submitted=False, full_spec=False):
         outcomes = store.records("outcome")
         result.update(status="STOPPED", next="Use start with a new folder for your next dream.",
                       outcome=outcomes[-1][2] if outcomes else None)
-    elif cursor.decision and not submitted and not (
+    elif current and not (
         cursor.state in {WALK, "C"} and superseded_qa_offer(store, cursor.decision)
     ):
         item = store.read(cursor.decision)
@@ -163,6 +164,8 @@ def state(store, cursor, run, active, submitted=False, full_spec=False):
                 result["next"] = "Use resume to continue this run."
             except UncertainCleanup:
                 result["next"] = "Wait for the previous planner attempt to finish cleaning up."
+    if processing:
+        result["reason"] = " · ".join(filter(None, [owner_cards.PROCESSING, result["reason"]]))
     if full_spec:
         revision = store.read(cursor.decision)["subject"]["lead2_revision"] if cursor.decision else None
         result["spec"] = render_person(SpecStore(store), revision=revision, detailed=True)

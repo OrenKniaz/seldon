@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from textwrap import shorten
 
+from seldon.shared import owner_cards
 from seldon.shared.states import LEAD2_BUILT, LEAD2_READY, LEAD2_WALK, TERMINAL
 from seldon.lead2.common.delivery_plan import _deliveries, delivery_progress
 from .status_common import BUILD_STATES, HOME_STAGES, STAGE, _chunk, _idea, _name, record_number
@@ -29,7 +30,8 @@ def summary(store, when):
     kickoff = store.read(cursor.kickoff)
     if kickoff.get("mode") != "lead2":
         raise ValueError("Expected a Fresh Lead run")
-    gate, state = store.read(cursor.decision)["gate"] if cursor.decision else "", cursor.state
+    current, background, processing = owner_cards.visible(store, cursor)
+    gate, state = store.read(current)["gate"] if current else "", cursor.state
     phase = store.records("transition")[-1][2]["input"] if state == "STOPPED" else state
     stage = 2 if gate == "Stack" else STAGE.get(phase, 0)
     label = HOME_STAGES[stage]
@@ -61,12 +63,14 @@ def summary(store, when):
             "ACCEPTED": "Done · accepted by you",
             "SCRIPTED_C": "Done · scripted acceptance",
         }.get(state, label)
-    elif gate:
+    elif gate or background:
         chip = "Waiting on you"
         if gate == "B":
             label = "Waiting on you · approve the plan"
     elif cursor.failure or ((pauses := store.records("lead2_pause")) and pauses[-1][2]["paused"]):
         chip = "Paused"
+    elif processing:
+        chip = owner_cards.PROCESSING
     else:
         chip = "Walking" if phase == LEAD2_WALK else "Building" if phase in BUILD_STATES else "Planning"
     words = kickoff["words"].strip()

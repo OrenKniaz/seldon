@@ -20,7 +20,9 @@ USAGE = ("fresh_input_tokens", "cached_input_tokens", "output_tokens")
 
 def call_label(metric):
     route = metric.get("routedModel") or "model not reported"
-    return " · ".join(filter(None, (metric["attempt"], route, metric.get("stop"))))
+    if not metric.get("routedModel") and (model := metric.get("requestedModel")):
+        route += f" (requested {model})"
+    return " · ".join(filter(None, (metric.get("role"), metric["attempt"], route, metric.get("stop"))))
 
 
 def walk_calls(store, target):

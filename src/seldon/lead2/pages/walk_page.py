@@ -80,7 +80,7 @@ def evidence_index(store, wave):
     for ref, run in reversed(waves[wave]):
         folder = Path(store.cursor().scratch) / "walk" / f"w3-{run['target']}"
         page.append(f'<section id="{ref}"><h2>Walk {ref} · build {escape(run["candidate"][:12])}</h2>'
-                    f'<code>{escape(str(folder / "findings"))}</code>')
+                    f'<a href="../walk-digest/{ref}/">Walk digest</a> · <code>{escape(str(folder / "findings"))}</code>')
         checks = required_checks(store, run)
         if not checks:
             page.append("<p>No independent checks recorded.</p>")

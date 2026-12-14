@@ -7,7 +7,7 @@ from uuid import uuid4
 
 from seldon.lead2.build import build_brief, environment
 from seldon.lead2.build.build_exit import owner_items
-from seldon.lead2.common import repeated_work as loop
+from seldon.lead2.common import owner_decisions, repeated_work as loop
 from seldon.lead2.planning import required_proof
 from seldon.shared import desktop, gitwork, inference, rule_hits
 from seldon.shared.processes import UncertainCleanup, reconcile_call
@@ -108,6 +108,7 @@ def _context(store, graph, plan, stories, scope, dispositions, last, guide, prio
         "Evidence steps": scope,
         "Everyday conditions": everyday_conditions(graph, stories),
         "Earlier findings (reuse the local ID if the same finding still occurs)": previous,
+        "Owner decisions": owner_decisions.answers(store, last["revision"]),
         "Owner and environment dispositions": dispositions,
     }
 

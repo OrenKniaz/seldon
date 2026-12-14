@@ -119,6 +119,8 @@ def planning_reply(draft, schema):
                     looks = answer["mockups"] or [{"id": "main"}]
                     row["drawings"] = [{"look": m.get("id"), "html": html}
                                        for m in looks if isinstance(m, dict)]
+    if isinstance(answer, dict) and "build_action" in answer:
+        answer["build_action"] = answer["build_action"] or "build"
     if isinstance(answer, dict) and "lock_intent" in answer:
         answer["lock_intent"] = answer["lock_intent"] or "unchanged"
         if isinstance(answer.get("named"), list):

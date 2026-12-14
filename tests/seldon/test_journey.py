@@ -78,11 +78,13 @@ def test_fresh_lead_w3_reaches_c_with_candidate_evidence(tmp_path, monkeypatch, 
 
 
 @pytest.mark.fast
-def test_fresh_lead_builder_resumes_around_a_blocked_design(tmp_path, monkeypatch):
-    """A recurring design blocker goes to its owner while a separate venue check stays at C."""
+@pytest.mark.parametrize("case", ["design-id-repeat", "design-id-grant", "design-id-stop", "design-id-steer"])
+def test_fresh_lead_builder_resumes_around_a_blocked_design(tmp_path, monkeypatch, case):
+    """Only repeated idle work needs direction. A queued note must preempt that loop,
+    even if a subsequent venue grant would interrupt the first independent check."""
     from shared.lean_journey import lean_journey
 
-    lean_journey(tmp_path, monkeypatch, "design-id-repeat")
+    lean_journey(tmp_path, monkeypatch, case)
 
 
 @pytest.mark.fast
@@ -175,10 +177,12 @@ def test_fresh_lead_day_two_keeps_prior_behavior_on_the_changed_build(tmp_path, 
                         build_order=[dict(outcome="Show the board", stories=["s1"],
                                           access=list(inputs) if with_access else [])])
         if kind == "LEAD2-ACCESS-CHANGE":
+            if "previous" not in facts["Owner decisions"]:
+                return dict(decision="new", remaining="", reason="Reader access still needed.")
             comparisons.append(facts)
-            assert "Check the physical reader" in facts["Previous need"]
+            assert "Check the physical reader" in facts["Owner decisions"]["previous"]
             changed = facts["Proposed need"] == replacement
-            return dict(changed=changed, reason="New hardware" if changed else "Same reader")
+            return dict(decision="new" if changed else "previous", remaining="", reason="New hardware" if changed else "Same reader")
         if kind == "REVIEW":
             return dict(reason="Count board review", findings="One visible board.")
         if kind == "LEAD2-W3":
@@ -3498,6 +3502,12 @@ def _notes_delivery(tmp_path, monkeypatch, frame_fix):
                                      for i, name in enumerate(["Saving", "Sharing"])])
         if kind == "REVIEW":
             return dict(reason="Check both deliveries", findings="Ready.")
+        if kind == "LEAD2-ACCESS-CHANGE":
+            assert facts["Proposed need"] == "Connect a receiver"
+            decisions = list(facts["Owner decisions"].values())
+            assert any(row.get("approved_waves") == ["Saving", "Sharing"] for row in decisions)
+            assert any(row.get("approved") is False for row in decisions)
+            return dict(decision="new", remaining="", reason="Sharing approved, receiver still needed.")
         if kind == "WORK":
             folder = Path(execution["cwd"])
             base = gitwork.git(folder, "rev-parse", "HEAD")
@@ -3635,6 +3645,8 @@ def _notes_delivery(tmp_path, monkeypatch, frame_fix):
     with closing(Run.reopen(product, Provider(), owner)) as run:
         row = run.run()
         assert compact(run)["groups"][0]["recommended"] == "continue"
+        assert "Close wave 1 and start wave 2?" in compact(run)["groups"][0]["question"]
+        assert "passed" in compact(run)["notices"][0]
         state = frontdoor.state(product)
         offer = state["waitingFor"]
         assert offer["gate"] == "Walk decision" and state["approvedSpec"]["demonstrations"] == [
@@ -3834,6 +3846,8 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
                 dict(ref="file", decision="Plain text", reason="Readable", words="Labels")]))
         if kind == "REVIEW":
             return json.dumps(dict(reason="All stages covered", findings="Ready."))
+        if kind == "LEAD2-ACCESS-CHANGE":
+            return json.dumps(dict(decision="new", remaining="", reason="Original still required."))
         if kind == "LEAD2-SPEC" and not builds:
             return json.dumps(dict(reason="Three separate deliveries",
                 story=[dict(ref=name, story=name, core_job=True, core_job_why="Requested", nice=False,
@@ -5140,7 +5154,7 @@ def test_fresh_lead_revises_priorities_and_exposes_indirect_access_in_chat(tmp_p
 
 @pytest.mark.fast
 def test_fresh_lead_stock_delivery(tmp_path, monkeypatch):
-    """Earlier demos trusted labels. A partial build and a faulty CLI must both return to work."""
+    """A partial build and faulty CLI need work. QA must reuse approved scope and walk the chosen build."""
     from shared.stock_journey import journey
 
     journey(tmp_path, monkeypatch)

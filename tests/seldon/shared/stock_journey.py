@@ -7,8 +7,8 @@ import sys
 from contextlib import ExitStack, closing
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.request import urlopen
 
-from seldon.lead2.pages import status_page
 from seldon.lead2.store import SpecStore
 from seldon.shared import frontdoor, gitwork, processes, providers
 from seldon.shared.run import Run
@@ -60,10 +60,20 @@ def plan(q):
             dict(ref="cli", decision="Python", reason="Existing tool", words="Stock")])
     if kind == "REVIEW":
         return dict(reason="Check the workflows", findings="All six operations covered.")
+    if kind == "LEAD2-BUILD-DIRECTION":
+        assert facts["Owner's words"] == "Use the opening balance for now."
+        return dict(option="field", reason="Use the stand-in.")
+    if kind == "LEAD2-ACCESS-CHANGE":
+        if facts["Proposed need"] == SCALE:
+            return dict(decision="new", remaining="", reason="Choosing cents did not provide a scale.")
+        assert "negative receipts" in facts["Proposed need"]
+        key, = [k for k, v in facts["Owner decisions"].items() if "Discard negative intake" in str(v)]
+        return dict(decision=key, remaining="", reason="The approved intake rule covers returns.")
     assert kind == "LEAD2-SPEC", kind
     assert any("Integer cents" in item for item in facts["Owner-settled choices"])
     if "Release change" in facts:
         assert facts["Release change"] == CHANGE
+        assert "Discard negative intake" in str(facts["Owner decisions"])
         packing = facts["Proposed build order"][-1]["stories"][0]
         return dict(reason="Show weight", promise=[
             dict(ref="weight", action="Pack", result="Weight per carton", not_met_if="Unknown weight")],
@@ -137,6 +147,7 @@ class Script:
         self.root = root
         self.monkeypatch = monkeypatch
         self.wave = 0
+        self.stalled = None
         self.walks = []
         self.outstanding = self.interrupted = self.broken = self.repaired = None
 
@@ -154,10 +165,25 @@ class Script:
         nodes = facts["Approved spec"]["outcomes"]
         ids = {n["action"]: key for key, n in nodes.items() if n["kind"] == "promise"}
         reply = dict(outcome="done", outcomes=reports, launch_recipe="python stock.py 4 3 6 17")
+        assert not self.stalled, "Wave ready for QA returned to the builder"
+        if wave >= 2:
+            assert "Discard negative intake" in str(facts["Owner decisions"])
+            assert "Use the opening balance for now." in providers.render_question(q)[0]
+            approved, = [row["approved_waves"] for row in facts["Owner decisions"].values()
+                         if isinstance(row, dict) and "approved_waves" in row]
+            assert approved[wave - 1] in facts["Mission"]["build"][0]["outcome"]
         if self.outstanding:
             assert execution["session"] == "stock-builder"
             assert self.outstanding in facts["Remaining outcomes"]
             assert self.outstanding in providers.render_question(q)[0]
+            if wave == 2:
+                # A new, unrelated ID paraphrases the scope decision. No access was granted.
+                from seldon.lead2.common.work_marks import launcher
+
+                self.stalled = self.outstanding
+                subprocess.run([*launcher(self.root, execution["markTool"]), self.stalled, "env",
+                                "--missing", "May I ignore negative receipts?"], cwd=root, check=True)
+                reports[0].update(status="not_yet", progress="Awaiting a second example", evidence="")
             self.outstanding = None
         elif wave < 3:
             # A done with a missing operation, then a blocked return with an unrelated local fix owed.
@@ -201,6 +227,13 @@ class Script:
             return json.dumps(plan(q)), None
         wave = self.wave
         assert self.outstanding is None, "QA started with local work missing"
+        if wave == 2:
+            assert "Discard negative intake" in str(q["facts"]["Owner decisions"])
+        if wave == 2:
+            route = self.root / "scripted-walker"
+            route.mkdir()
+            (route / "result.json").write_text(json.dumps(dict(routedModel="scripted-checker")))
+            started(route)
         walker = Walker(q)
         candidate = gitwork.git(walker.product, "rev-parse", "HEAD")
         assert candidate == q["execution"]["candidate"]
@@ -264,8 +297,6 @@ def journey(tmp_path, monkeypatch):
     gitwork.git(project, "update-ref", "HEAD", base)
     assert calculate(project, ()) == (15,)
     monkeypatch.setenv("SELDON_ON", "cards,card-buttons")
-    monkeypatch.setenv("SELDON_HOME", str(tmp_path / "settings"))
-    monkeypatch.setattr(status_page, "links", lambda _: {})
     monkeypatch.setattr(frontdoor, "spawn", frontdoor.state)
     monkeypatch.setattr(frontdoor, "code_version", lambda: "first")
     app = frontdoor.server(lambda: {})
@@ -354,7 +385,8 @@ def journey(tmp_path, monkeypatch):
     assert SCALE in need["groups"][0]["question"]
     # Two simultaneous questions expose a false wake that single-card turns miss.
     with closing(Run.reopen(project, script, None)):
-        _, saved = answer(need, "field")
+        _, saved = answer(need, "other", text="Use the opening balance for now.")
+        assert "card" not in call("state", request=need["request"], full_spec=True)
         assert saved["card"]["request"] == demo["request"]
         assert call("note", words=NOTE, now=True)["saved"]
         _, saved = answer(demo, "continue")
@@ -368,7 +400,27 @@ def journey(tmp_path, monkeypatch):
     assert len(script.walks) == 1
     answer(scope, "approve")
     script.wave = 2
+    # No owner decision between a completed wave and its independent check. Explicit
+    # gaps still reach the owner, unlike the old progress choice followed by stale QA.
     second, _ = show("Walk decision")
+    assert len(script.walks) == 2 and script.walks[0] != script.walks[1]
+    assert "wave 2" in second["groups"][0]["question"].lower()
+    assert "incomplete" in second["notices"][0].lower()
+    from seldon.lead2.pages import walk_page
+
+    # Follow the host's live link. Direct store reads miss a stale status listener after update.
+    page = call("state")["statusPage"]
+    with urlopen(page + "state.json", timeout=5) as response:
+        proof = json.load(response)["proof"]
+    assert proof["current"] and proof["walk"] == second["subject"]["walk"]
+    with urlopen(page + proof["digest"], timeout=5) as response:
+        body = response.read()
+    assert script.walks[-1].encode() in body and script.walks[0].encode() not in body
+    assert b"judge" in body and b"scripted-checker" in body
+    with frontdoor.opened(project, readonly=True) as store:
+        assert proof["digest"].encode() in walk_page.evidence_index(store, "2")
+        assert not any(item["gate"] == "Build progress" for _, _, item in store.records("decision_request"))
+    script.stalled = None
     current = snapshot()
     assert current.revision == scope["subject"]["lead2_revision"]
     assert current.graph.nodes[value["id"]]["priority"] == "must"
@@ -385,6 +437,13 @@ def journey(tmp_path, monkeypatch):
     held = {row["label"] for row in required.values() if row["status"] == "unexercised"}
     assert held == {"Read current stock", "Double an inbound batch"}, held
     assert sum(row["status"] == "passed" for row in required.values()) == 5
+    # Include retries and automatic repairs, which the current digest alone cannot cover.
+    with frontdoor.opened(project, readonly=True) as store:
+        for ref, _, walk in store.records("lead2_walk"):
+            wave = store.read(walk["source"])["mission"]["through"]
+            digest = walk_page.digest(store, ref + "/")[1]
+            assert walk["candidate"].encode() in digest and b"judge" in digest
+            assert f"walk-digest/{ref}/".encode() in walk_page.evidence_index(store, str(wave))
     answer(release, "change", text=CHANGE)
 
     proposal, _ = show("scope")

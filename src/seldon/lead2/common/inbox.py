@@ -35,6 +35,8 @@ def record(store, source, context, answer, refs, revision):
 
 
 def _effect(store, spec, row, revision, plan):
+    if store.read(row["source"])["answer"].get("build_action") == "qa":
+        return "Requested independent QA of the current build."
     before, after = spec.snapshot(row["before"]), spec.snapshot(revision)
     prior = store.read(row["plan"]) if row["plan"] else {}
     old = placements(before.graph, prior)

@@ -393,7 +393,7 @@ def approved_output(tmp_path, monkeypatch, choice):
         assert [opt["id"] for opt in group["options"]] == ["scope", "rule", "other"]
         card = cards.offer(run.store, "board", ref, _align3_offer(run))
         text = cards.describe(cards.compact(card))
-        assert card["gate"] == "Build progress" and approved in text and rule in text
+        assert card["gate"] == "Build blocker" and approved in text and rule in text
         assert "Other" in text and "Go to QA" not in text
         assert "independent agent" in alignment[0] and "usage guide" in alignment[0]
         prompt, instructions = work[0]

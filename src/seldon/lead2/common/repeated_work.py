@@ -138,7 +138,7 @@ def work_guard(store, scope, ids):
 def work_options(history, reasked, keep="continue", report="report"):
     from . import chat
 
-    retry = (keep, "Keep going", "Give the builder another attempt.")
+    retry = (keep, "Repair these findings", "Try another repair and recheck the result.")
     field = ("field", "Make it an owner check at C", "Continue with this item unverified.")
     notes = (report, "Carry it to release notes", "Disclose the unresolved work at C.")
     changed = any(row.get("changed") for tries in history for row in tries)

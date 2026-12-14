@@ -2,6 +2,7 @@
 
 from dataclasses import replace
 
+from seldon.shared import decisions
 from seldon.lead2.common import chat
 from seldon.lead2.common.views import changed_promises
 
@@ -30,6 +31,19 @@ def _answer(store, spec, user, ref):
     with store.transaction():
         store.cursor(replace(store.cursor(), decision=None, failure=""))
         raw = store.record("user_words", {**reply, "words": words, "origin": item["origin"]})
+        if item["gate"] == "Build blocker":
+            subject = item["subject"]
+            if revision != spec.snapshot().revision or subject["source"] != store.cursor().leadReturn:
+                return
+            option = choices[0]["optionId"]
+            if option == "stop":
+                return decisions.stop(store, words)
+            words = "\n".join([*item["ask"]["notices"], words])
+            store.record("lead2_build_direction", dict(source=subject["source"], revision=revision,
+                         blockers=subject["blockers"], option=option, words=words))
+            if option in ("rule", "other") or chat.reply_text(reply, choices):
+                store.record("owner_note", dict(words=words, now=True))
+            return
         if (
             spec.snapshot(revision).parent == spec.snapshot().revision
             and not reply.get("words")

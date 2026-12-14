@@ -14,10 +14,9 @@ from seldon.lead2.store import SpecStore
 from seldon.lead2.walk.engine import release_proposal
 
 from .store import state_path
-from . import card_run, model_settings
+from . import card_run, model_settings, owner_cards
 from .owner_card_text import clean, titled
 from .owner_cards import bound, coded_groups, mock, receipt, release, submission
-from .states import TERMINAL
 
 URI = "ui://seldon/owner-card-v1"
 MIME = "text/html;profile=mcp-app"
@@ -320,10 +319,9 @@ class Views:
             self.paths[handle] = str(path)
             store.db.execute("BEGIN")
             cursor = store.cursor()
-            current = cursor.decision if cursor.state not in TERMINAL else None
-            background = chat.background_requests(store)
+            current, background, processing = owner_cards.visible(store, cursor)
             current = current or next(iter(background), None)
-            target = request or current
+            target = request or current or next(iter(processing), None)
             entry = submission(store, target, reply_id) if target else None
             result = {"state": cursor.state, "currentRequest": current}
             fresh = store.read(cursor.kickoff).get("mode") == chat.MODE
@@ -331,6 +329,8 @@ class Views:
                 offers = [(ref, row) for ref, _, row in store.records("decision_request")]
                 item = store.read(current) if current else {}
                 glance = clean(card_run.glance(store, handle, item, offers), store)
+                if processing and not current:
+                    glance.update(now=owner_cards.PROCESSING, needsOwner=False)
                 glance["offerModels"] = item.get("gate") != "Model setup" and bool(
                     store.records("provider_setup"))
                 # Some hosts allow widget reads but refuse widget writes without saying so.

@@ -4,14 +4,14 @@ from dataclasses import replace
 from pathlib import Path
 from uuid import uuid4
 
-from seldon.lead2.common import chat, inbox, repeated_work as loop, work_marks
+from seldon.lead2.common import chat, inbox, owner_decisions, repeated_work as loop, work_marks
 from seldon.lead2.common.delivery_plan import mission, mission_brief, scope
 from seldon.lead2.common.field_access import access_fields
 from seldon.lead2.common.views import _details, scope_text
 from seldon.lead2.planning.release_change import approved_change, owner_words
 from seldon.lead2 import planning
 from seldon.lead2.planning import brownfield
-from seldon.shared import desktop, gitwork, inference, rule_hits
+from seldon.shared import desktop, gitwork, inference
 from seldon.shared.schema import REFS, array, choice, obj
 from . import build_brief, environment, items, outcomes
 from .build_fields import deferred_fields
@@ -19,9 +19,6 @@ from .build_return import _capture, _recover, returned_session
 from .build_tasks import _answer, _scope_question
 from .build_walk import _walk
 
-GATE = "Build progress"
-STALL = "plain-build-stall"
-DIRECTION = "lead2_build_direction"
 WORK = obj(outcome=choice("done", "blocked"), deviations=array(build_brief.STRING),
            outcomes=outcomes.REPORT,
            dependencies=array(obj(access=build_brief.STRING, promises=REFS, access_change=build_brief.STRING)),
@@ -77,8 +74,6 @@ def step(store, spec, provider, user):
         item = store.read(cursor.decision)
         if item["gate"] == loop.GATE:
             return planning.step(store, provider, user)
-        if item["gate"] == GATE:
-            return _reply(store, spec, provider, user, cursor.decision, item)
         return _answer(store, spec, user, cursor.decision)
     if _scope_question(store, spec):
         return
@@ -97,15 +92,21 @@ def step(store, spec, provider, user):
     job = mission(store, revision)
     same_scope = (last.get("revision") == revision and last.get("candidate") == cursor.candidate and not fresh
                   and last.get("mission", {}).get("destination") == job["destination"])
-    direction = next((row for _, _, row in reversed(store.records(DIRECTION))
-                      if row["source"] == cursor.leadReturn and row.get("revision") == revision), {})
+    directions = [row for _, _, row in store.records("lead2_build_direction")
+                  if row["source"] == cursor.leadReturn and row["revision"] == revision]
+    direction = directions[-1] if directions else {}
     progress = last.get("outcomes", {}) if same_scope else {}
     pending = {key: row for key, row in progress.items() if row["status"] == "not_yet"}
-    handoff = direction.get("option") == "qa" or ("outcomes" in last and not pending)
-    change = approved_change(store, spec, snapshot)
     grants = environment.grants(store, revision)
-    directed = bool(direction.get("planner"))
-    if same_scope and handoff and not grants and not directed:
+    change = approved_change(store, spec, snapshot)
+    handoff = direction["option"] == "qa" if direction else last.get("ready", not pending)
+    idle = last.get("idle", 0) if same_scope and not direction else 0
+    asked = next((row["blockers"] for row in directions if "blockers" in row), last.get("asked")) if same_scope else None
+    if not grants and not handoff and idle >= loop.ROUTE_AFTER:
+        if sorted(pending) != asked:
+            return _blocker(store, revision, cursor.leadReturn, pending, last)
+        handoff = True
+    if same_scope and handoff and not grants:
         batch = environment.requests(store, provider, revision, last, store.read(job["plan"]))
         with store.transaction():
             if batch:
@@ -114,13 +115,6 @@ def step(store, spec, provider, user):
             if incomplete and last["repairs"]:
                 _record_repair(store, cursor.leadReturn, revision, last["repair_ids"], last["repair_changed"])
             return _walk(store, cursor.leadReturn, last["repairs"], change, qa_now=incomplete)
-    if not direction and not grants:
-        stalled = {key: row for key, row in pending.items() if row["stalls"] >= loop.ROUTE_AFTER}
-        if stalled:
-            return _ask(store, revision, stalled)
-    for key in direction.get("threshold", ()):
-        if key in pending:
-            pending[key]["stalls"] = 0
 
     approved = store.read(job["plan"])
     snapshot, plan = scope(snapshot, approved, job)
@@ -141,7 +135,7 @@ def step(store, spec, provider, user):
     repair_ids = {key: row["reason"] for repair in findings.values()
                   for key, row in repair["findings"].items()}
     held |= loop.limits(store, revision).keys() - repair_ids.keys()
-    if repairs and not repair_ids and not grants and not pending and not directed:
+    if repairs and not repair_ids and not grants and not pending and not direction:
         return _walk(store, cursor.leadReturn, repairs, change, qa_now=True)
     nodes = {
         ref: row
@@ -154,6 +148,7 @@ def step(store, spec, provider, user):
     facts["Mission"] = mission_brief(job, approved)
     due = outcomes.assigned(store, spec, graph, job)
     outcomes.attach(facts, due, progress if pending or grants else {}, grants, held)
+    facts["Owner decisions"] = owner_decisions.answers(store, revision)
     facts["Agreed scope"] = scope_text(plan)
     if cursor.checkin:
         facts["Last demonstration"] = store.read(cursor.checkin)
@@ -216,7 +211,7 @@ def step(store, spec, provider, user):
     question["execution"].update(
         cwd=str(workspace), lead=cursor.B, mission=job, session=session, revision=revision, feedback=repairs,
         continued=continuation, repairIds=repair_ids, planIds=sorted(references.keys() | held),
-        accessIds=sorted(access),
+        accessIds=sorted(access), returnToQA=bool(same_scope and grants and handoff), idle=idle, asked=asked,
         evidence=str(output / "findings"), prepared=str(output / "ready"))
     if existing:
         question["execution"]["projectRules"] = True
@@ -287,7 +282,15 @@ def _returned(store, spec, source, answer, session=None):
     plan = store.read(store.read(cursor.B)["subject"]["plan"])
     fields = deferred_fields(plan) if job["final"] else {}
     progress, marks, dependencies, changes = _access(store, attempt, question, answer, last)
-    pending = any(row["status"] == "not_yet" for row in progress.values())
+    previous = question["facts"].get("Previous progress", {})
+    pending = [row for row in progress.values() if row["status"] == "not_yet"]
+    advanced = any(row.get("advanced") or row["status"] == "met" and previous.get(key, {}).get("status") != "met"
+                   for key, row in progress.items())
+    # An omitted ID or evidence-free claim is still owed. Done can hand off explicit gaps to QA.
+    ready = not pending or execution.get("returnToQA") or (
+        answer["outcome"] == "done" and all(row["reported"] and not row["advanced"] for row in pending))
+    idle = 0 if advanced else execution.get("idle", 0) + 1
+    asked = execution.get("asked")
     blocked = any(row["status"] == "blocked" for row in progress.values())
     state = "done" if job["final"] else "demo"
     if pending or blocked:
@@ -300,7 +303,7 @@ def _returned(store, spec, source, answer, session=None):
         candidate=candidate, branch=branch, workspace=workspace, revision=revision, acknowledged=revision,
         session=returned_session(store, attempt, session or execution.get("session")),
         mission=question["facts"]["Mission"], attempt=attempt, deviations=answer.get("deviations", []),
-        outcome=state, outcomes=progress, marks=marks,
+        outcome=state, ready=ready, idle=idle, asked=asked, outcomes=progress, marks=marks,
         launch_recipe=answer["launch_recipe"] or last.get("launch_recipe", ""),
         prepared=prepared,
         fresh_copy_guide=answer.get("fresh_copy_guide") or last.get("fresh_copy_guide", ""),
@@ -315,8 +318,8 @@ def _returned(store, spec, source, answer, session=None):
     environment.record_checks(store, question, answer, ref, candidate)
     # Bind the decision to this return before a queued note can change the assignment.
     conflicts = {key: row for key, row in progress.items() if row.get("conflicting_rule")}
-    if conflicts:
-        _conflict(store, revision, ref, conflicts)
+    if conflicts and sorted(conflicts) != asked:
+        _blocker(store, revision, ref, conflicts, last, conflict=True)
     if repairs and not pending and not blocked:
         _record_repair(store, source, revision, execution["repairIds"], repair_changed)
 
@@ -328,60 +331,21 @@ def _record_repair(store, source, revision, ids, changed):
                 failed=active, changed_work=active.keys() if changed else set())
 
 
-def _conflict(store, revision, source, conflicts):
-    notices = [f"You approved “{row['label']}”. The builder reports “{row['conflicting_rule']}”."
-               for row in conflicts.values()]
-    options = chat.options(
-        ("scope", "Follow the approved scope", "Resume the builder with the approved exception."),
-        ("rule", "Follow the rule and revise scope", "Review a proposed change before it takes effect."))
-    group = chat.group(chat.ROUND, "Which should take precedence?", options)
-    chat.request(store, GATE, revision, [group], proposal="The builder needs your decision.",
-                 summary="Approved scope conflicts with a rule", details={"notices": notices},
-                 source=source, conflicts=list(conflicts), threshold=[])
-
-
-def _ask(store, revision, stalled):
-    options = chat.options(
-        ("keep", "Keep going", "Resume this builder session."),
-        ("qa", "Go to QA now", "Independently check the current candidate."),
-        ("other", "Other", "Give your own direction."))
-    source = store.cursor().leadReturn
-    group = chat.group(chat.ROUND, "How should we continue?", options)
-    proposal = "No new progress on these outcomes:\n" + "\n".join(
-        f"- {row['label']} ({key}) Â· {row['stalls']} attempts" for key, row in stalled.items())
-    with store.transaction():
-        request = chat.request(store, GATE, revision, [group], proposal=proposal,
-                               details={"notices": store.read(source).get("deviations", [])},
-                               summary="Build progress", source=source, threshold=sorted(stalled))
-        if request:
-            for key, row in stalled.items():
-                rule_hits.hit(store, STALL, key, row["stalls"], "ask-owner", source, request=request)
-
-
-def _reply(store, spec, provider, user, ref, item):
-    reply, words, choices = chat.read_reply(store, user, ref, item)
-    subject = item["subject"]
-    option = choices[0]["optionId"]
-    if option == "other" and not subject.get("conflicts"):
-        words = chat.reply_text(reply, choices)
-        option = loop.owner_direction(store, provider, "LEAD2-BUILD-DIRECTION",
-                                      item["ask"]["groups"][0]["options"], words)["option"]
-    with store.transaction():
-        cursor = store.cursor()
-        if cursor.decision != ref:
-            return
-        store.cursor(replace(cursor, decision=None))
-        if subject["lead2_revision"] != spec.snapshot().revision or subject["source"] != cursor.leadReturn:
-            return
-        source = subject["source"]
-        raw = store.record("user_words", {**reply, "words": words, "origin": item["origin"]})
-        if subject.get("conflicts"):
-            words = "\n".join([*item["ask"]["notices"], words])
-            if option != "scope" or chat.reply_text(reply, choices):
-                store.record("owner_note", dict(words=words, now=True))
-                return
-        store.record(DIRECTION, dict(
-            source=source, revision=subject["lead2_revision"], option=option, words=words,
-            threshold=subject["threshold"]))
-        action = "walk-current-candidate" if option == "qa" else "keep-going"
-        rule_hits.resolve(store, ref, raw, dict.fromkeys(subject["threshold"], action))
+def _blocker(store, revision, source, rows, last, *, conflict=False):
+    if conflict:
+        title = "Approved scope conflicts with a rule"
+        notices = [f"You approved “{row['label']}”. The builder reports “{row['conflicting_rule']}”."
+                   for row in rows.values()]
+        options = chat.options(
+            ("scope", "Follow the approved scope", "Resume with the approved exception."),
+            ("rule", "Follow the rule and revise scope", "Review a proposed change before it takes effect."))
+    else:
+        title = f"Wave {last['mission']['through']} stalled for {last['idle']} attempts"
+        notices = [f"{row['label']} · {row.get('progress') or 'No progress reported'}" for row in rows.values()]
+        notices.extend(last["deviations"])
+        options = chat.options(
+            ("qa", "Check this build with the gap", "Run independent QA and disclose unfinished work."),
+            ("stop", "Stop here", "Keep this build and end the run."))
+    group = chat.group(chat.ROUND, title + ". What should change?", options)
+    chat.request(store, "Build blocker", revision, [group], proposal=title,
+                 summary=title, details={"notices": notices}, source=source, blockers=sorted(rows))

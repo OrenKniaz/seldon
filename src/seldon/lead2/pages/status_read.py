@@ -3,7 +3,7 @@
 from seldon.lead2.planning.prompts import idea_sentences
 from seldon.lead2.planning import align_turn, alignment, dream_map
 from seldon.lead2.common.delivery_plan import delivery_name, wave_label
-from seldon.lead2.common.chat import background_requests
+from seldon.shared import owner_cards
 from seldon.shared.owner_card_text import clean, titled
 from seldon.shared.owner_card_views import STAGES, owner_line, passage
 from .status_common import BUILD_STATES, _idea, _name
@@ -65,8 +65,11 @@ def status(store):
         live.update({key: latest[key] for key in ("request", "alignment", "plan", "demos") if key in latest})
         if live["stage"] <= 1:
             live["alignStep"] = stage or latest.get("alignStep", "understand")
+    current, background, processing = owner_cards.visible(store, cursor)
     if activity := interruption(store, cursor):
         live.update(activity=activity, detail=cursor.failure.partition(";")[0])
+    elif processing and not current:
+        live.update(activity=owner_cards.PROCESSING, detail="")
     elif live["stage"] == 4 and not decision and latest["revision"] == revision:
         live = latest
     if live != latest:
@@ -84,7 +87,7 @@ def status(store):
         if decision and live["activity"] == "Waiting on you"
         else None
     )
-    if not waiting and (access := next(iter(background_requests(store).values()), None)):
+    if not waiting and (access := next(iter(background.values()), None)):
         waiting = {"gate": access["gate"], "title": access["ask"]["proposal"]}
     proof = read_proof(store, spec, revision, run)
     expanded = clean(dream_map.latest(store), store) if "map" not in current else None

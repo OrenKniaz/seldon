@@ -19,8 +19,9 @@ owner_need with action, limits and duration. Leave unused fields empty. Set adva
 only for material progress on that ID this turn. Summarize progress and what remains.
 Preserve completed work and report any regression by ID. Finish all independent work around
 a clearly labelled local stand-in within the approved limits. Keep the real outcome open.
-Respect earlier answers. In dependencies report only new links from a listed access ID to
-affected promises, or give that input's revised need in access_change. A promise can require
+The Mission is already approved. Report done when this wave is ready for independent QA.
+Leave independent QA to Seldon. Reuse Owner decisions by ID. Report only materially new needs. In dependencies give new links
+from a listed access ID to affected promises or its revised need in access_change. A promise can require
 several inputs. Leave unplanned needs unlinked."""
 
 
@@ -66,7 +67,8 @@ def collect(facts, answer, inputs):
         if status == "blocked":
             item.update(need=row["owner_need"], probe=row["environment_check"])
         if status == "not_yet":
-            item["stalls"] = 0 if row.get("advanced") else old.get("stalls", 0) + 1
+            item["advanced"] = row.get("advanced", False)
+            item["reported"] = row.get("status") == status
             if rule:
                 item["conflicting_rule"] = rule
         if progress := row.get("progress") or old.get("progress"):

@@ -169,7 +169,8 @@ def call(store, provider, question, check=lambda answer: None, retries=2, bindin
                         "elapsedSeconds": measured.get("seconds", time.monotonic() - begin),
                         "freshPlusOutputTokens": measured.get("freshPlusOutputTokens"),
                         "routedModel": measured.get("routedModel"),
-                        **({"walkTarget": execution["walkTarget"]} if "walkTarget" in execution else {}),
+                        **({"walkTarget": execution["walkTarget"], "role": role, "requestedModel": chosen.get("model")}
+                           if "walkTarget" in execution else {}),
                         **({"stop": measured["walkStall"]["reason"]} if measured.get("walkStall") else {}),
                         "frozen": measured.get("frozen", False), "usage": token_breakdown(measured.get("usage")),
                         **({"reasoningSummary": measured["reasoningSummary"],

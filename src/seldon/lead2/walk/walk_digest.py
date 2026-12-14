@@ -4,7 +4,7 @@ from collections import Counter
 from pathlib import Path
 from subprocess import SubprocessError
 
-from seldon.lead2.pages.timing import USAGE, time_and_cost
+from seldon.lead2.pages.timing import USAGE, time_and_cost, walk_calls
 from seldon.shared import gitwork, rule_hits
 from seldon.shared.store import encode
 from . import checker_execution
@@ -32,6 +32,7 @@ def write(store, walk_ref):
         lines = [f"# Walk digest · {walk_ref}", "", f"Build `{walk['candidate']}` · revision {walk['revision']}", ""]
         if tier := walk.get("tier"):
             lines += [f"Post-build QA · {tier}", ""]
+        lines.extend(f"- Walker · {call}" for call in walk_calls(store, walk["target"]))
         if (proof := walk.get("leanQA")) and (digest := store.read(proof).get("digest")):
             lines += [digest, ""]
         lines += ["## Check status", "", *(f"- {name}: {count}" for name, count in sorted(statuses.items())), ""]

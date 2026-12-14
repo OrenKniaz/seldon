@@ -2,7 +2,7 @@
 
 from dataclasses import replace
 
-from seldon.shared import inference
+from seldon.shared import decisions, inference
 from seldon.lead2.common import chat, inbox
 from seldon.lead2.common.delivery_plan import place
 from seldon.lead2.common.views import promise_notices, promise_sections
@@ -88,8 +88,11 @@ def propose(store, spec, before, source, answer, context):
         from seldon.lead2.build.build_tasks import _scope_question
 
         if proposed.accepted:
+            action = answer.get("build_action", "build")
+            if action == "stop":
+                return decisions.stop(store, answer["reason"])
             store.record("lead2_build_direction", dict(source=store.cursor().leadReturn, revision=before.revision,
-                                                       option="keep", words=answer["reason"], planner=source))
+                                                       option=action, words=answer["reason"], planner=source))
         else:
             _scope_question(store, spec, list(promise_notices(promises)), plan)
         return
