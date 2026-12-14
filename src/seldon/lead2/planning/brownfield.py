@@ -34,6 +34,11 @@ def latest(store):
     return next((row for _, _, row in store.records(RECORD)), None)
 
 
+def _write_index(file, sizes):
+    file.write_text(json.dumps(sizes, ensure_ascii=False, indent=2), encoding="utf-8")
+    file.chmod(0o444)
+
+
 def _export(project, root, manifest, index):
     """Stream exact blobs without a checkout, filters, links or a Git directory."""
     with TemporaryDirectory(dir=root.parent) as temp:
@@ -63,8 +68,7 @@ def _export(project, root, manifest, index):
                 if git.stdout.read(1) != b"\n":
                     raise EOFError(path)
                 file.chmod(0o444)
-        (staged / index).write_text(json.dumps(sizes, ensure_ascii=False, indent=2), encoding="utf-8")
-        (staged / index).chmod(0o444)
+        _write_index(staged / index, sizes)
         staged.rename(root)
 
 
@@ -85,6 +89,20 @@ def _project(store, base, root):
     index = f"tracked-{base}.json"
     if not root.exists():
         _export(store.project, root, manifest, index)
+    else:
+        file = root / index
+        try:
+            cached = json.loads(file.read_bytes())
+        except (FileNotFoundError, ValueError):
+            cached = None
+        if not isinstance(cached, dict) or cached.keys() != manifest.keys():
+            # Repair the derived index without copying unchanged project blobs.
+            with TemporaryDirectory(dir=root.parent) as temp:
+                staged = Path(temp) / index
+                _write_index(staged, {path: (root / path).stat().st_size for path in manifest})
+                if file.exists():
+                    file.chmod(0o600)
+                staged.replace(file)
     view = {
         "Commit": base,
         "Read-only project directory": str(root),
@@ -205,6 +223,8 @@ def attach_sources(store, record, question):
     commit = cursor.candidate if cursor.leadReturn else record["base"]
     root, manifest, view = _inspection(store, commit)
     question["execution"].update(inspectProject=str(root), candidate=commit)
+    # Expose this tree directly, separately from any indexes for older cited revisions.
+    view["Current tracked paths"] = list(manifest)
     question["facts"]["Project inspection"] = view
     question["prompt"] += (
         "\nRead relevant source and tests in the pinned project directory. Cite repository-relative "

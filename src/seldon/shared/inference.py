@@ -195,7 +195,9 @@ def call(store, provider, question, check=lambda answer: None, retries=2, bindin
     original, correction, apply_patch = question, None, None
     if rejected:
         question, apply_patch = repair(store.read(rejected))
-    if planner or copilot:
+    if repair:
+        retries = None  # Planner draft formatting is never an owner decision.
+    elif planner or copilot:
         retries = 1
     elif normalise:
         retries = 0

@@ -7,7 +7,6 @@ import pytest
 
 from seldon.lead2.pages.status_read import status
 from seldon.lead2.planning.prompts import render
-from seldon.shared import frontdoor, owner_card_views
 from test_journey import Run, _align3_question, _align3_reply, expansion, understanding
 from test_journey_planfix1 import card, move
 
@@ -48,7 +47,7 @@ def test_outcomefix2_carries_the_outcome_across_reopen_and_retry(tmp_path):
         if "Draft links" in facts:
             repairs += 1
             bad, = facts["Draft links"]
-            return json.dumps(dict(changes=[dict(field="link", id=bad, value=None)] if retry else [],
+            return json.dumps(dict(changes=[dict(field="link", id=bad, value=None)] if repairs == 4 else [],
                                    correction_note=""))
         calls += 1
         body = dict(reason="Review changes", product_name="Desk", size="small", size_reason="One view")
@@ -95,7 +94,7 @@ def test_outcomefix2_carries_the_outcome_across_reopen_and_retry(tmp_path):
                 return json.dumps(expansion())
         return json.dumps(understanding(body))
 
-    handles, retry = [], False
+    handles = []
     with closing(Run(product, tmp_path / "workers", brief, {}, planner, None)) as run:
         assert run.step() == "A"
         assert card(run)["passage"][0] == ("Answer", "Consider a handoff.")
@@ -127,17 +126,9 @@ def test_outcomefix2_carries_the_outcome_across_reopen_and_retry(tmp_path):
         assert _align3_reply(run, words="Keep the order.") == "ALIGN"
         run.user = None
         run.run()
-        recovery = card(run)
-        assert recovery["gate"] == "Repeated work"
-        text = owner_card_views.describe(recovery)
-        assert "Retry" in text and "Pause" in text
-        assert all(token not in text for token in ("draft:", "missing", "brief", "Attempt", "link"))
-        assert "draft:" not in str(frontdoor.state(product)["waitingFor"])
+        assert card(run)["gate"] == "A" and card(run)["turn"]["round"] >= 6
+        assert calls == 7 and repairs == 4
     with closing(Run.reopen(product, planner, None)) as run:
-        retry = True
-        assert _align3_reply(run, ("round", "retry")) == "ALIGN"
-        assert run.step() == "A" and card(run)["turn"]["round"] >= 6
-        assert calls == 7 and repairs == 3
         assert card(run)["turn"]["quality"] == changed["quality"]
         assert _align3_reply(run, ("round", "confirm")) == "ALIGN" and run.step() == "A"
         assert _align3_reply(run, ("round", "review")) == "A"

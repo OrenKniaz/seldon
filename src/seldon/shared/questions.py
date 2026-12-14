@@ -1,6 +1,7 @@
 """C4/I10: validate provider answers and render typed facts."""
 
 import json
+from itertools import count
 
 from .answers import render_constraint_values
 from .schema import validate
@@ -31,7 +32,7 @@ def decode(text):
 def ask(provider, question, record, retries=2, normalise=None, *, correct_schema=False):
     original = question
     rejected = []
-    for attempt in range(retries + 1):
+    for attempt in count():
         raw = provider(question)
         errors = []
         answer = None
@@ -53,9 +54,11 @@ def ask(provider, question, record, retries=2, normalise=None, *, correct_schema
         record({"rawAnswer": raw, "errors": errors,
                 **({"schemaErrors": errors, "schemaCorrection": attempt > 0} if correct_schema else {}),
                 **({"normalisations": changes} if not errors and changes else {})},
-               attempt + 1 if attempt < retries else None)
+               attempt + 1 if attempt != retries else None)
         if not errors:
             return answer
+        if retries is None:
+            rejected.clear()  # Ongoing planner repair needs only the latest rejected answer.
         rejected.append({"Rejected answer": raw, "Errors": errors})
         if attempt == retries:
             raise AnswerRejected(errors, attempt > 0)

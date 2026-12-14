@@ -4,10 +4,8 @@ from collections import Counter, defaultdict
 from dataclasses import replace
 
 from seldon.lead2.common import repeated_work as loop
-from seldon.lead2.store.contracts import TITLE
-from seldon.shared import rule_hits
+from seldon.lead2.store.contracts import NODE_BODIES, TITLE
 from seldon.shared.answers import Mismatch
-from seldon.shared.decisions import Waiting
 from seldon.shared.schema import array, choice, obj
 
 PENDING = "lead2_correction_open"
@@ -22,45 +20,13 @@ def pending(store, cycle):
     return next((row for _, _, row in reversed(store.records(PENDING)) if row["scope"] == cycle), {})
 
 
-def prepare(store, revision, cycle):
-    outstanding = pending(store, cycle)
-    issues = outstanding.get("issues", {})
-    waiting = loop.exhausted_counts(store, cycle, issues) if issues else {}
-    if not waiting:
-        return outstanding
-    with store.transaction():
-        request = loop.offer(store, revision, cycle, issues,
-                             "How should we handle these unresolved plan corrections?", can_report=False)
-        if request:
-            store.cursor(replace(store.cursor(), failure=""))
-            cause = store.records(PENDING)[-1][0]
-            for key, count in waiting.items():
-                rule_hits.hit(store, "planning-correction-attempts", key, count, "ask-owner", cause,
-                              request=request)
-    raise Waiting()
+def failed(store, cycle, draft, reason):
+    store.record(PENDING, {"scope": cycle, "draft": draft, "reason": reason})
 
 
-def failed(store, cycle, attempt, field, reason, answer, draft=None):
-    previous = pending(store, cycle)
-    # A bad patch still owes the original repair, even if its error is in a different field.
-    key = f"draft:{field}"
-    if previous.get("draft"):
-        draft = draft or previous["draft"]
-        if key not in previous["issues"]:
-            reason = f"{key} · {reason}"
-            key = next(iter(previous["issues"]))
-    issue = {key: reason}
-    attempted = answer.get("correction_note") or answer.get("reason") or "Returned a draft."
-    with store.transaction():
-        loop.record(store, cycle, attempt, issue, answer, tried=attempted, failed=issue, count_withheld=True)
-        loop.round_result(store, cycle, "correction", attempt, issue, [])
-        store.record(PENDING, {"scope": cycle, "issues": issue, "draft": draft})
-
-
-def accepted(store, cycle, source):
-    if issues := pending(store, cycle).get("issues"):
-        loop.round_result(store, cycle, "correction", source, issues, issues)
-        store.record(PENDING, {"scope": cycle, "issues": {}})
+def accepted(store, cycle):
+    if pending(store, cycle):
+        store.record(PENDING, {"scope": cycle})
 
 
 def reply(store, spec, user, ref, item):
@@ -90,7 +56,7 @@ def _addresses(draft) -> dict[str, dict[str, int | None]]:
     return addresses
 
 
-def question(store, cycle, original, reason, draft, issues):
+def question(original, reason, draft):
     addresses = _addresses(draft)
     fields = original["schema"]["properties"]["answer"]["properties"]
     operations = []
@@ -99,7 +65,7 @@ def question(store, cycle, original, reason, draft, issues):
             continue
         value = schema.get("items", schema)
         operations.append(obj(field=choice(field), id=TITLE, value={"anyOf": [value, {"type": "null"}]}))
-    schema = obj(answer=obj(**loop.RETURN_FIELDS, changes=array({"anyOf": operations}),
+    schema = obj(answer=obj(changes=array({"anyOf": operations}),
                             correction_note={"type": "string"}))
     # Each row shows its preferred ID. The consumer also accepts its original positional ID.
     shown = {field: list({offset: ref for ref, offset in rows.items()}.values())
@@ -113,23 +79,32 @@ in correction_note. Otherwise leave correction_note empty."""
              if isinstance(row, dict) and "targets" in row}
     if links:
         facts["Draft links"] = links
+    for field, handles in shown.items():
+        if isinstance(draft[field], list):
+            conflicts = {key: row for key, row in zip(handles, draft[field], strict=True)
+                         if isinstance(row, dict) and row.get("ref") and row["ref"] not in addresses[field]}
+            if conflicts:
+                facts.setdefault("Duplicate references", {})[field] = conflicts
     if direction := original["facts"].get("Owner correction direction"):
         facts["Owner correction direction"] = direction
-    prompt, facts = loop.brief(store, cycle, issues, prompt, facts)
     request = {**original, "prompt": prompt, "schema": schema, "renderContext": {"lead2": True}, "facts": facts}
     return request, lambda patch: _apply(draft, addresses, patch)
 
 
 def _apply(draft, addresses, patch):
-    answer = {**draft, **{key: patch[key] for key in loop.RETURN_FIELDS}, "correction_note": patch["correction_note"]}
+    answer = {**draft, "correction_note": patch["correction_note"]}
     replacements, additions = defaultdict(dict), defaultdict(list)
     scalars = set()
     for change in patch["changes"]:
         field, ref, value = change["field"], change["id"], change["value"]
         if isinstance(draft[field], list):
             if not ref and value is not None:
-                additions[field].append(value)
-                continue
+                # Adding a row under a unique draft name revises that row.
+                name = value["ref"] if field in NODE_BODIES else None
+                if name not in addresses[field] or draft[field][addresses[field][name]].get("ref") != name:
+                    additions[field].append(value)
+                    continue
+                ref = name
             if ref in addresses[field]:
                 replacements[field][addresses[field][ref]] = value
                 continue

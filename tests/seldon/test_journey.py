@@ -1806,7 +1806,6 @@ def test_spec_correction_addresses_journey(tmp_path, monkeypatch, unknown):
     story ref or distinguishes it from an agreed story omitted from the draft.
     """
     from seldon.lead2.store import SpecStore
-    from seldon.shared import frontdoor
 
     agreed = {"done": "Mark a chore complete", "undo": "Undo a completion before the next turn"}
     amended = "Recover the same rotation after restarting midway through a turn"
@@ -1817,7 +1816,6 @@ def test_spec_correction_addresses_journey(tmp_path, monkeypatch, unknown):
     }
     correction_facts = {}
     absent = None
-    correction_retries = []
 
     def story(ref, behavior):
         return dict(ref=ref, story=behavior, title="", surface="", core_job=True, core_job_why="Part of the rotation",
@@ -1830,13 +1828,13 @@ def test_spec_correction_addresses_journey(tmp_path, monkeypatch, unknown):
         def invoke(self, question, _):
             nonlocal absent
             kind = question["kind"]
-            if question["execution"]["session"]:
-                assert kind == "LEAD2-SPEC"
+            if "Rejected draft addresses" in question["facts"]:
+                assert kind == "LEAD2-SPEC" and "Exact corrections" not in question["facts"]
                 correction_facts.update(question["facts"])
-                assert "Earlier attempts" in question["facts"]
+                assert "s2" in question["prompt"]
                 changes = [
                     dict(field="retire", id="retire:1", value=None),
-                    dict(field="story", id="s6", value=story("s6", amended)),
+                    dict(field="story", id="", value=story("s6", amended)),
                     (dict(field="story", id="s2", value=story("s2", absent)) if unknown
                      else dict(field="story", id="", value=story("s7", added))),
                     dict(field="build_order", id="build_order:1", value=delivery(["s2", *draft_stories, "s7"])),
@@ -1849,8 +1847,6 @@ def test_spec_correction_addresses_journey(tmp_path, monkeypatch, unknown):
                     story=[dict(ref=ref, story=body, title="") for ref, body in agreed.items()],
                     link=[dict(source="brief", targets=["done", "undo"])]))
             elif kind == "LEAD2-SPEC":
-                if unknown and "Earlier attempts" in question["facts"]:
-                    correction_retries.append(question["facts"]["Earlier attempts"])
                 # The persisted A graph assigns call-local handles in ID order.
                 rows = question["facts"]["Current proposal"].splitlines()
                 current = {line[1:3]: json.loads(line.split("] ", 1)[1])["story"]
@@ -1883,20 +1879,9 @@ def test_spec_correction_addresses_journey(tmp_path, monkeypatch, unknown):
             first, rejected = [row for _, _, row in run.store.records("consumption_failure")][:2]
             assert first["field"] == "retire"
             assert rejected["field"] == "story" and "s2" in rejected["reason"]
-            from seldon.shared.decisions import Waiting
             for _ in range(2):
-                try:
-                    run.step()
-                except Waiting:
-                    break
-            offer = frontdoor.state(product)["waitingFor"]
-            assert offer["gate"] == "Repeated work"
-            assert "draft:" not in str(offer)
-            assert set(run.store.read(offer["request"])["subject"]["loop_issues"]) == {"draft:retire"}
-            (hit,) = [row for _, _, row in run.store.records("rule_hit")
-                      if row["ruleId"] == "planning-correction-attempts"]
-            assert (hit["itemId"], hit["count"], hit["request"]) == ("draft:retire", 3, offer["request"])
-            assert "draft:story" in str(correction_retries)
+                assert run.step() == "L2-SPEC"
+            assert not run.store.cursor().decision
             assert spec.snapshot().revision == approved.revision
             assert run.store.cursor().B is None
         else:
@@ -2617,29 +2602,24 @@ def test_fresh_lead_resumes_a_pending_legacy_alignment_offer(tmp_path, monkeypat
 
 
 @pytest.mark.fast
-def test_fresh_lead_owner_direction_retries_typed_corrections(tmp_path):
-    """A direction retries three times if needed, and a typed retire can repair the draft."""
-    from seldon.lead2.planning.engine import UnusableAnswer
+def test_fresh_lead_retries_typed_corrections(tmp_path):
+    """A schema-only retry used to ask for an owner decision before a typed retire could repair the draft."""
     from seldon.lead2.store import SpecStore
     from seldon.shared import frontdoor
-    from seldon.shared.decisions import Waiting
     from seldon.shared.schema import validation_errors
 
     old_story = "Write daily totals on paper"
     new_story = "See today's total on the inventory screen"
     prose = "Retire the earlier paper-total story because the screen replaces it."
-    first_direction = "Keep trying to make the screen the main workflow."
-    final_direction = "Remove the paper story and link the screen story to my brief."
     failed_drafts = 0
 
     class Planner:
         def invoke(self, question, _):
             nonlocal failed_drafts
             facts = question["facts"]
-            direction = facts.get("Owner correction direction")
             kind = question["kind"]
             if question["execution"]["session"] and "Exact corrections" not in facts:
-                assert direction == final_direction
+                assert "missing-story" in question["prompt"]
                 fields = question["schema"]["properties"]["answer"]["properties"]
                 operations = fields["changes"]["items"]["anyOf"]
                 retire = next(op for op in operations if op["properties"]["field"]["enum"] == ["retire"])
@@ -2658,7 +2638,9 @@ def test_fresh_lead_owner_direction_retries_typed_corrections(tmp_path):
                               story=[dict(ref="paper" if initial else "screen",
                                           story=old_story if initial else new_story)],
                               link=[dict(source="brief", targets=["paper" if initial else "screen"])]))
-                if not initial and direction != final_direction:
+                if not initial and failed_drafts:
+                    assert "story[0].story" in str(facts["Exact corrections"])
+                if not initial and failed_drafts < 7:
                     failed_drafts += 1
                     answer["story"][0]["story"] = None
                 elif not initial:
@@ -2685,32 +2667,11 @@ def test_fresh_lead_owner_direction_retries_typed_corrections(tmp_path):
             ])
         return offer
 
-    def repeated():
-        for _ in range(2):
-            with pytest.raises(UnusableAnswer):
-                run.step()
-        with pytest.raises(Waiting):
-            run.step()
-        offer = frontdoor.state(product)["waitingFor"]
-        assert offer["gate"] == "Repeated work"
-        return offer
-
     try:
         assert run.step() == "A"
         reply("Revise the paper workflow into a screen.")
         assert run.step() == "ALIGN"
-        first = repeated()
-        assert failed_drafts == 6  # Three rounds, each with one schema repair.
-        reply(first_direction)
-        assert run.step() == "ALIGN"
-        run.close()
-        run = Run.reopen(product, planner, None)
-        second = repeated()
-        assert failed_drafts == 12 and second["request"] != first["request"]
-        assert "Attempt" not in second["ask"]["proposal"] and "draft:" not in str(second)
-        reply(final_direction)
-        assert run.step() == "ALIGN"
-        assert run.step() == "A"
+        assert run.step() == "A" and failed_drafts == 7
         stories = {node["story"] for node in SpecStore(run.store).snapshot().graph.nodes.values()
                    if node["kind"] == "story"}
         assert stories == {new_story}
@@ -2727,7 +2688,7 @@ def test_fresh_lead_owner_direction_retries_typed_corrections(tmp_path):
 
 @pytest.mark.fast
 def test_fresh_lead_attempt_and_pause_journey(tmp_path, monkeypatch):
-    """Transport recovery and one schema repair precede an actionable, resumable pause.
+    """Schema repair is automatic, while a transport failure still gives an actionable pause.
 
     The approval journey cannot catch hidden retries, raw provider warnings leaking into chat,
     or the idle controller reporting a paused run as active.
@@ -2762,7 +2723,7 @@ def test_fresh_lead_attempt_and_pause_journey(tmp_path, monkeypatch):
                                    "size_reason": "One screen"})}), None
             if self.calls == 5:
                 raise ProviderFailure(f"Provider timed out; {warning}", False, True)
-            assert "Exact corrections" not in question["facts"]
+            assert "reason: expected string" in str(question["facts"]["Exact corrections"])
             answer = understanding({"reason": "Keep the shelf visible", "product_name": "Shelf", "size": "micro",
                       "size_reason": "One screen", "questions": [], "retire": [],
                       "person": [{"ref": "keeper", "role": "Librarian"}],
@@ -2776,17 +2737,6 @@ def test_fresh_lead_attempt_and_pause_journey(tmp_path, monkeypatch):
 
     planner = Planner()
     run = Run(product, tmp_path / "workers", "Show a shared shelf.", {}, planner, waiting)
-    try:
-        assert run.run().state == "ALIGN" and planner.calls == 3
-        assert len(run.store.records("lead2_unusable_answer")) == 1
-        message = frontdoor.state(product)["reason"]
-        assert "reason: expected string" in message and "resume" in message and "corrected" in message
-        assert status(run.store)["frames"][-1]["detail"] == message
-        card = card_run.glance(run.store, str(product), {}, [])
-        assert card["needsOwner"] and card["now"] == message
-    finally:
-        run.close()
-    run = Run.reopen(product, planner, waiting)
     try:
         assert run.run().state == "A" and planner.calls == 4
         paused = frontdoor.pause(str(product))
@@ -2804,6 +2754,7 @@ def test_fresh_lead_attempt_and_pause_journey(tmp_path, monkeypatch):
         failed = frontdoor.state(product)
         assert failed["status"] == "PAUSED" and failed["reason"] == "The planner timed out."
         assert status(run.store)["timeCost"]["activeStartedAt"] is None
+        assert card_run.glance(run.store, str(product), {}, [])["needsOwner"]
         assert warning in run.store.records("provider_failure")[-1][2]["reason"]
     finally:
         run.close()
@@ -5198,5 +5149,36 @@ print(json.dumps(dict(type="assistant.message", data=dict(content=json.dumps(dic
 def test_fresh_lead_stock_delivery(tmp_path, monkeypatch):
     """A partial build and faulty CLI need work. QA must reuse approved scope and walk the chosen build."""
     from shared.stock_journey import journey
+    from seldon.lead2.store import SpecStore
 
     journey(tmp_path, monkeypatch)
+
+    # Refine the conditional request. Earlier rounds never reused a walk handle in a promise.
+    def refine(q):
+        facts = q["facts"]
+        assert "Rejected draft addresses" not in facts, q["prompt"]
+        handles = facts["Spec ID by displayed handle"]
+        walk = next(k for k in handles if k.startswith("w"))
+        promise = next(k for k in handles if k.startswith("v"))
+        packing = facts["Proposed build order"][-1]["stories"][0]
+        weight = dict(ref=walk, action="Pack", result="Weight after calibration", not_met_if="Uncalibrated")
+        revised = dict(ref=promise, action="Check quantity", result="Count before packing", not_met_if="Missing")
+        return json.dumps(dict(reason="Retain counts until calibration",
+            promise=[weight, dict(weight, ref="$" + walk), revised, dict(revised, ref=handles[promise])],
+            walk=[dict(ref=walk, scenario="Check the scale", interruption="Resume")],
+            story_edits=[dict(ref=packing, acceptance=[walk])]))
+
+    with closing(Run.reopen(tmp_path / "stock", refine, None)) as run:
+        spec = SpecStore(run.store)
+        original = spec.snapshot()
+        run.step()
+        offer = _align3_offer(run)
+        assert offer["gate"] == "scope" and spec.snapshot() == original
+        graph = spec.snapshot(offer["subject"]["lead2_revision"]).graph
+        weight, = [k for k, n in graph.nodes.items() if n.get("result") == "Weight after calibration"]
+        assert weight not in original.graph.nodes
+        assert any(b == weight and graph.nodes[a]["kind"] == "story" for a, b in graph.links)
+        for field, value, kind in (("result", "Count before packing", "promise"),
+                                   ("scenario", "Check the scale", "walk")):
+            key, = [k for k, n in graph.nodes.items() if n.get(field) == value]
+            assert original.graph.nodes[key]["kind"] == kind

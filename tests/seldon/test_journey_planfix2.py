@@ -35,7 +35,7 @@ def enter_spec(run):
 
 
 def test_resume_from_rejected_answers(tmp_path):
-    """A second answer is ambiguous. Resuming must clear its fault even before the first usable plan."""
+    """Broken JSON must not consume any of the subsequent review's real decision attempts."""
     project = tmp_path / "product"
     valid = json.dumps({"answer": draft()})
     # Each failed round includes one automatic correction. The last correction succeeds.
@@ -54,52 +54,55 @@ def test_resume_from_rejected_answers(tmp_path):
     setup = {"providers": {"planner": {"provider": "copilot"}}}
     with closing(Run(project, tmp_path / "scratch", "Save a choice", setup, planner, None)) as run:
         run.run()
-        assert checks == [1, 1] and frontdoor.state(project)["status"] == "PAUSED"
-    for _ in range(2):
-        with closing(Run.reopen(project, planner, None)) as run:
-            run.run()
-    with closing(Run.reopen(project, planner, None)) as run:
-        assert _align3_offer(run)["gate"] == "Repeated work"
-        request = run.store.cursor().decision
-        run.user = lambda _: dict(request=request, replyId=request,
-                                  selections=[dict(groupId="round", optionId="pause")])
-        run.run()
-        assert not run.store.cursor().B
-    with closing(Run.reopen(project, planner, None)) as run:
-        run.run()
         current = frontdoor.state(project)
         assert checks == [1] * 7 + [0]
         assert current["status"] == "WAITING" and current["waitingFor"]["gate"] == "A"
         assert not current["reason"] and status(run.store)["frames"][-1]["activity"] != "Paused"
         assert "paused" not in card_run.glance(run.store, str(project), _align3_offer(run), [])["now"].lower()
 
+    def review(q):
+        if q["kind"] == "LEAD2-ALIGN":
+            return json.dumps(expansion())
+        if q["kind"] == "LEAD2-SPEC":
+            return json.dumps(plan())
+        return json.dumps(dict(reason="Review saving", findings="Conflict",
+                               finding_id="overwrite", unresolved_issue="Two people can overwrite each other."))
 
-def test_owner_resumes_only_the_unresolved_link(tmp_path):
-    """A cold repair needs the binding of a bad row, even when adjacent rows have the same source."""
+    with closing(Run.reopen(project, review, None)) as run:
+        assert _align3_reply(run, ("round", "confirm")) == "ALIGN" and run.step() == "A"
+        assert _align3_reply(run, ("round", "review")) == "A"
+        assert _align3_reply(run, ("round", "approve")) == "L2-SPEC"
+        assert run.step() == "L2-REVIEW"
+        for _ in range(3):
+            assert not run.store.cursor().decision
+            run.step()
+        assert "overwrite each other" in _align3_offer(run)["ask"]["proposal"]
+        assert not run.store.cursor().B
+
+
+def test_planner_repairs_only_the_unresolved_link(tmp_path):
+    """A bad patch address must retain the draft and its precise error across reopen."""
     project = tmp_path / "product"
 
     def planner(question):
-        if "changes" in question["schema"]["properties"]["answer"]["properties"]:
-            return json.dumps(dict(changes=[], correction_note=""))
+        if "Draft links" in question["facts"]:
+            return json.dumps(dict(changes=[dict(field="link", id="wrong", value=None)], correction_note=""))
         answer = draft()
         answer["link"].insert(0, dict(source="brief", targets=["missing"]))
         return json.dumps(answer)
 
     with closing(Run(project, tmp_path / "scratch", "Save a choice", {}, planner, None)) as run:
-        run.run()
-        assert _align3_offer(run)["gate"] == "Repeated work"
+        for _ in range(3):
+            assert run.step() == "ALIGN" and not run.store.cursor().decision
         assert not any(n["kind"] == "story" for n in SpecStore(run.store).snapshot().graph.nodes.values())
 
     def resume(question):
-        assert "changes" in question["schema"]["properties"]["answer"]["properties"]
-        facts = question["facts"]
-        assert "Drop the missing link" in render_question(question)[0]
-        links = facts["Draft links"]
+        assert "wrong" in question["prompt"] and "missing" in question["prompt"]
+        links = question["facts"]["Draft links"]
         bad, = [key for key, row in links.items() if "missing" in row["targets"]]
         return json.dumps(dict(changes=[dict(field="link", id=bad, value=None)], correction_note=""))
 
     with closing(Run.reopen(project, resume, None)) as run:
-        _align3_reply(run, words="Drop the missing link")
         assert run.step() == "A" and _align3_offer(run)["gate"] == "A"
         graph = SpecStore(run.store).snapshot().graph
         assert len(graph.links) == 1
@@ -187,6 +190,10 @@ def existing_journey(tmp_path):
                      existing_candidate=base)) as run:
         run.step()
         assert run.step() == "A"
+        # A correct candidate directory alone does not prove its cached index is current.
+        index = Path(questions[-1]["execution"]["inspectProject"]) / f"tracked-{base}.json"
+        index.chmod(0o600)
+        index.write_text('{"obsolete.js": 0}', encoding="utf-8")
         (project / "PLAN.md").write_text("Newer unpinned content", encoding="utf-8")
         (project / "src").mkdir()
         (project / "src/view.js").write_text("show(newer)", encoding="utf-8")
@@ -214,4 +221,6 @@ def test_ordinary_turns_keep_pinned_source_access(tmp_path):
             assert path in prompt and not (directory / path).exists()
         index, = (file for file in directory.glob("*.json") if file.name in prompt)
         sizes = json.loads(index.read_text(encoding="utf-8"))
+        assert set(sizes) == set(question["facts"]["Project inspection"]["Current tracked paths"])
+        assert "obsolete.js" not in sizes
         assert sizes["data/raw.bin"] == (directory / "data/raw.bin").stat().st_size == 1200000

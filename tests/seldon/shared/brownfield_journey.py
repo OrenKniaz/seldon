@@ -225,8 +225,13 @@ def cited_revision(tmp_path, monkeypatch):
             builds.append(facts["Approved spec"])
             work = Path(q["execution"]["cwd"])
             (work / "docs/open.md").write_text("Launch board --today")
+            (work / "docs/verify.cjs").write_text("check(17)")
             (work / "PLAN.md").write_text("See docs/open.md")
             answer = dict(outcome="done", outcomes=met(facts, "Opened board"))
+        elif "Rejected draft addresses" in facts:
+            assert "docs/verify.cjs" in render_question(q, "copilot")[0]
+            assert "conflict" in q["prompt"].lower() and "result" in q["prompt"] and "promise" in q["prompt"]
+            return json.dumps(dict(changes=[dict(field="promise", id="promise:2", value=None)], correction_note=""))
         elif "Proposed build order" not in facts:
             answer = dict(reason="Board then report", owner_staged=True,
                           story=[dict(ref=s, story=s, title=s, core_job=True, core_job_why=s)
@@ -259,9 +264,14 @@ def cited_revision(tmp_path, monkeypatch):
                 assert not guide.stat().st_mode & stat.S_IWUSR
                 assert "See docs/open.md" in prompt
                 story, = facts["Proposed build order"][0]["stories"]
+                assert "docs/verify.cjs" in render_question(q, "copilot")[0]
+                paths = facts["Project inspection"]["Current tracked paths"]
+                assert set(paths) == set(gitwork.paths(project, candidate))
+                script, = [root / path for path in paths if path.endswith("verify.cjs")]
+                guide_check = dict(ref=story, action="Follow docs/open.md",
+                                   result=guide.read_text() + " and " + script.read_text(), not_met_if="Fails")
                 return json.dumps(dict(reason="Use the delivered command", story_edits=[
-                    dict(ref=story, acceptance=["guide"])], promise=[dict(
-                        ref="guide", action="Follow docs/open.md", result=guide.read_text(), not_met_if="Fails")]))
+                    dict(ref=story, acceptance=[story])], promise=[guide_check, dict(guide_check, result="Skip")]))
             term = prompt.split('Keep the "')[1].split('"')[0]
             key, = facts["Owner notes"]
             tally = facts["Proposed build order"][0]["stories"][1]
@@ -301,7 +311,7 @@ def cited_revision(tmp_path, monkeypatch):
     add("Check the opening guide shipped with the board.")
     with closing(Run.reopen(project, provider, None)) as run:
         run.step()
-        assert "Launch board --today" in _align3_offer(run)["ask"]["proposal"]
+        assert "Launch board --today and check(17)" in _align3_offer(run)["ask"]["proposal"]
     assert gitwork.git(project, "rev-parse", "HEAD") == base and not (project / "src/tally.js").exists()
     assert not (project / "docs/open.md").exists()
 

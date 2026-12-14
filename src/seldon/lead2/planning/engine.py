@@ -4,11 +4,10 @@ from dataclasses import replace
 from functools import partial
 
 from seldon.shared import inference, owner_cards
-from seldon.shared.answers import ConsumptionFailure
+from seldon.shared.answers import ConsumptionFailure, Mismatch
 from seldon.shared.decisions import Waiting
 from .planner_check import check_context, planning_reply
 from seldon.shared.processes import reconcile_call
-from seldon.shared.questions import AnswerRejected
 from seldon.shared.schema import obj
 from seldon.shared.states import LEAD2_READY, TERMINAL, advance
 from seldon.lead2.common import chat, inbox, owner_decisions
@@ -187,16 +186,11 @@ def _plan(store, spec, provider, cursor):
                 "Return replacement mockups and their drawings, even when only one screen changes.\n"
                 + prompts.LOOK_GUIDE)
     cycle = correction.scope(store)
-    pending = correction.prepare(store, snapshot.revision, cycle)
-    issues = pending.get("issues")
-    if issues:
+    pending = correction.pending(store, cycle)
+    if pending.get("issues"):  # A direction recorded against a pre-existing correction card.
         for _, _, row in store.records("lead2_correction_direction"):
             if row["scope"] == cycle:
                 question["facts"]["Owner correction direction"] = row["words"]
-        question["prompt"], question["facts"] = loop.brief(
-            store, cycle, issues, question["prompt"], question["facts"])
-        question["schema"] = {**question["schema"], "properties": {"answer": obj(
-            **{**question["schema"]["properties"]["answer"]["properties"], **loop.RETURN_FIELDS})}}
     if kind == "REVIEW":
         question["prompt"], question["facts"] = loop.brief(
             store, planning_review.scope(store), focused_findings(store), question["prompt"], question["facts"])
@@ -230,7 +224,7 @@ def _plan(store, spec, provider, cursor):
             store.record("owner_note_draft", dict(note=next(iter(arrived)), answer=source))
             return
         consume(source, answer)
-        correction.accepted(store, cycle, source)
+        correction.accepted(store, cycle)
         if store.cursor().failure:
             store.cursor(replace(store.cursor(), failure=""))
 
@@ -238,11 +232,13 @@ def _plan(store, spec, provider, cursor):
         draft, field = failure["answer"], failure["field"]
         reason, attempt = failure["reason"], failure["attempt"]
         if rejected:
-            correction.failed(store, cycle, attempt, field, reason, draft, rejected)
-        outstanding = correction.prepare(store, snapshot.revision, cycle)
+            correction.failed(store, cycle, rejected, reason)
+        elif pending.get("reason") and pending["reason"] != reason:
+            reason += "\n" + pending["reason"]
         if field in {"screens", "drawings"}:
-            return repair_screens(question, reason, draft, field)
-        request, apply = correction.question(store, cycle, question, reason, draft, outstanding["issues"])
+            request, apply = repair_screens(question, reason, draft, field)
+        else:
+            request, apply = correction.question(question, reason, draft)
         if "Project inspection" in question["facts"]:
             request["facts"]["Project inspection"] = question["facts"]["Project inspection"]
             request["prompt"] += "\n" + brownfield.INSPECT
@@ -264,15 +260,11 @@ def _plan(store, spec, provider, cursor):
             repair=repair, rejected=None if notes else pending.get("draft"),
             consume=accept,
         )
-    except (AnswerRejected, ConsumptionFailure) as error:
-        reason = "; ".join(error.errors) if isinstance(error, AnswerRejected) else str(error.__cause__ or error)
-        store.record("lead2_unusable_answer", {"reason": reason})
-        attempt = store.records("attempt")[-1][0]
-        field = "schema" if isinstance(error, AnswerRejected) else getattr(error.__cause__, "field", "answer")
-        correction.failed(store, cycle, attempt, field, reason, {})
-        correction.prepare(store, snapshot.revision, cycle)
-        if isinstance(error, AnswerRejected):
-            raise UnusableAnswer(f"Planning paused. {error}") from error
+    except ConsumptionFailure as error:
+        if not isinstance(error.__cause__, Mismatch):
+            raise
+        # A patch with a bad address cannot replace the retained draft.
+        correction.failed(store, cycle, correction.pending(store, cycle)["draft"], str(error.__cause__))
 
 
 def _prompt_facts(store, cursor, kind, facts):
