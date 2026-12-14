@@ -1333,6 +1333,8 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer):
             assert "Keep building without the queue link?" in decision
             assert "The export check stays open until we link the queue." in decision
             assert "Pause planning to settle the handoff first." in decision
+            assert "The export still needs a pickup queue reference." in decision
+            assert "3 attempts" in decision and "tokens unavailable" in decision
             assert "Attempt 3" in repeated_offer["ask"]["proposal"]
             assert run.step() == "B"
         assert run.step() == "B"
@@ -4624,11 +4626,20 @@ def test_fresh_lead_background_wait(tmp_path, monkeypatch, status_process):
         shell = ["powershell.exe", "-NoProfile", "-Command"] if os.name == "nt" else ["sh", "-c"]
         env = os.environ.copy()
         env.pop("PYTHONPATH", None)
+        # No lease between turns used to wake the relay even though the planner still owes its draft.
+        run.close()
+        frontdoor.pause(project)
+        paused = wait("--timeout", "0")
+        assert paused.returncode == 0 and "paused" in paused.stdout
+        with closing(Run.reopen(project, planner, None)) as turn:
+            from seldon.lead2.common import chat
+            chat.set_paused(turn.store, False)
         with subprocess.Popen([*shell, command + " --timeout 20"], cwd=tmp_path, env=env,
                               stdout=subprocess.PIPE, text=True) as watcher:
             expired = wait("--timeout", "1")
             assert expired.returncode == 3 and "timeout" in expired.stdout and page in expired.stdout
             assert watcher.poll() is None
+            start(project)
             assert run.step() == "A"
             line, _ = watcher.communicate(timeout=15)
             assert watcher.returncode == 0 and len(line.splitlines()) == 1
@@ -5241,3 +5252,69 @@ def test_fresh_lead_stock_delivery(tmp_path, monkeypatch):
                                    ("scenario", "Check the scale", "walk")):
             key, = [k for k, n in graph.nodes.items() if n.get(field) == value]
             assert original.graph.nodes[key]["kind"] == kind
+        assert _align3_reply(run, ("round", "revise"), words="Link the weight to packing.") == "L2-SPEC"
+
+    # A corrected format can still leave an unusable edit. A successful repair never tests
+    # restart while an offer is outstanding, or whether skip actually returns to the same release.
+    import asyncio
+    from dataclasses import replace
+    from seldon.shared import frontdoor
+
+    project = tmp_path / "stock"
+    app = frontdoor.server(lambda: {})
+
+    def call(tool, **kwargs):
+        result = asyncio.run(app.call_tool(tool, dict(run=str(project), **kwargs)))
+        assert not result.is_error, result
+        return result.structured_content
+
+    class Stuck:
+        calls = 0
+
+        def invoke(self, q, started):
+            self.calls += 1
+            assert self.calls <= 6, "Planner continued without an owner decision"
+            receipt = tmp_path / f"draft-{self.calls}"
+            receipt.mkdir()
+            (receipt / "result.json").write_text(json.dumps(
+                dict(seconds=4, freshPlusOutputTokens=250, cleanupVerified=True)))
+            started(receipt)
+            if "Draft links" in q["facts"]:
+                assert "missing-weight" in q["prompt"]
+                return json.dumps(dict(changes=[], correction_note="")), None
+            story = q["facts"]["Proposed build order"][-1]["stories"][0]
+            link = dict(source=story, targets=["missing-weight"])
+            return json.dumps(dict(reason="Link weight", link=[link])), None
+
+    stuck = Stuck()
+    def drive():
+        with closing(Run.reopen(project, stuck, lambda item: frontdoor.delivery(project, item))) as run:
+            end = run.run()
+            assert not end.failure, end.failure
+            assert SpecStore(run.store).snapshot() == original
+        return call("state")["card"]
+
+    card = drive()
+    assert card["gate"] == "Repeated work"
+    message = " ".join(card["notices"])
+    for part in ("missing-weight", "3 attempts", "12 seconds", "750 fresh + output tokens"):
+        assert part in message
+    assert any(o["label"] == "Skip this edit and continue" for o in card["groups"][0]["options"])
+    assert drive()["request"] == card["request"] and stuck.calls == 3
+
+    # Replay the old controller's auto-reopen between displaying a card and receiving the click.
+    with frontdoor.opened(project) as store, store.transaction():
+        store.record("lead2_correction_reopened", {"request": card["request"]})
+        store.cursor(replace(store.cursor(), decision=None))
+    renewed = drive()
+    assert renewed["request"] != card["request"] and "4 attempts" in str(renewed)
+    reply = dict(request=card["request"], replyId="late-skip",
+                 selections=[dict(groupId="round", optionId="skip")])
+    saved = call("answer", **reply)
+    assert saved["status"] == "submitted" and saved["request"] == renewed["request"]
+    assert drive()["gate"] == "C" and stuck.calls == 4
+    recorded = call("answer", **reply)
+    assert recorded["status"] == "recorded" and recorded["id"] == saved["id"]
+    stale = call("answer", request=card["request"], replyId="too-late", words="1A")
+    assert stale["status"] == "stale" and "moved on" in stale["message"]
+    assert call("state")["card"]["gate"] == "C"

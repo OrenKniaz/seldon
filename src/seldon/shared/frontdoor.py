@@ -266,7 +266,8 @@ def relay_answer(run, request, words=None, replyId=None, selections=None):
         current = store.cursor().decision
         aligned = (current == request or owner_cards.submission(store, request, replyId)) and (
             "alignment" in store.read(request)["subject"])
-    if aligned:
+        repeated = owner_cards.loop_offer(store, request)
+    if aligned or repeated:
         receipt = reserve(run, request, words, replyId, selections)
         return {**state(run), "receipt": receipt}
     value = state(run)

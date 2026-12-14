@@ -355,7 +355,7 @@ class Views:
             if entry:
                 result["receipt"] = clean(receipt(store, entry), store)
             if target and (target == current or target in background):
-                item = background.get(target) or store.read(target)
+                item = background.get(target) or owner_cards.read_offer(store, target)
                 if fresh and "groups" in item.get("ask", {}) and bound(store, item):
                     card = offer(store, handle, target, item)
                     result["card"] = card if detail else compact(card)

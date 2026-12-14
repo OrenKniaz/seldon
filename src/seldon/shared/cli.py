@@ -14,7 +14,8 @@ from .states import TERMINAL
 
 
 def wait(run, timeout):
-    """Recheck canonical progress on commits or loss of the controller lease."""
+    """An idle controller between turns is not a pause."""
+    from seldon.lead2.common.chat import manually_paused
     from seldon.lead2.pages.status_page import links
 
     deadline = None if timeout is None else time.monotonic() + timeout
@@ -25,7 +26,7 @@ def wait(run, timeout):
             raise Refusal("No run in this store")
         while True:
             version = store.db.execute("PRAGMA data_version").fetchone()
-            if version != previous or not running(store):
+            if version != previous:
                 previous = version
                 progress = state(run)
                 if progress["state"] in TERMINAL:
@@ -42,10 +43,15 @@ def wait(run, timeout):
                     code, message = 0, "reply processed " + " ".join(sorted(processing - queued))
                     break
                 processing = queued
-                if progress["status"] != "RUNNING":
-                    reason = "Reply queued. Use resume without resending." if queued else progress["reason"]
-                    code, message = 0, "needs-owner paused " + (reason or "Check state to resume.")
-                    break
+                failure = store.cursor().failure
+                paused = manually_paused(store)
+            # A controller may drop its lease after committing a fault or leaving a reply queued.
+            if (processing or failure or paused) and not running(store):
+                if store.db.execute("PRAGMA data_version").fetchone() != version:
+                    continue  # Read the final commit before reporting a pause.
+                reason = "Reply queued. Use resume without resending." if processing else failure
+                code, message = 0, "needs-owner paused " + (reason or "Use resume to continue.")
+                break
             remaining = 1 if deadline is None else deadline - time.monotonic()
             if remaining <= 0:
                 code, message = 3, "timeout still running"
@@ -60,6 +66,12 @@ def wait(run, timeout):
 
 def cli_answer(run, choice, request):
     waiting = state(run).get("waitingFor")
+    if request and request != (waiting or {}).get("request"):
+        from . import owner_cards
+
+        with opened(run, readonly=True) as store:
+            if owner_cards.loop_offer(store, request):
+                waiting = owner_cards.read_offer(store, request) | {"request": request}
     if not waiting:
         raise Refusal("No request is waiting; use state")
     current = waiting["request"]

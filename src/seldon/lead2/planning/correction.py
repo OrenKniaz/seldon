@@ -1,12 +1,14 @@
 """C4/C10: apply a planner's correction to its rejected draft by record ID."""
 
 from collections import Counter, defaultdict
-from dataclasses import replace
 from time import time
 
 from seldon.lead2.common import repeated_work as loop
 from seldon.lead2.store.contracts import CITED, NODE_BODIES, REF_GUIDE, TITLE, cited_row
+from seldon.shared import rule_hits
 from seldon.shared.answers import Mismatch
+from seldon.shared.decisions import Waiting
+from seldon.shared.states import advance
 from seldon.shared.schema import array, choice, obj, validation_errors
 
 PENDING = "lead2_correction_open"
@@ -21,8 +23,22 @@ def pending(store, cycle):
     return next((row for _, _, row in reversed(store.records(PENDING)) if row["scope"] == cycle), {})
 
 
-def failed(store, cycle, draft, reason):
-    store.record(PENDING, {"scope": cycle, "draft": draft, "reason": reason})
+def failed(store, cycle, draft, reason, *, revision=None):
+    """Only a requested change has a saved plan to return to on Skip."""
+    with store.transaction():
+        cause = store.record(PENDING, dict(scope=cycle, draft=draft, reason=reason))
+        if revision is None or not store.cursor().requestedChange:
+            return
+        failure = store.read(draft)
+        key = "draft:" + failure["field"]
+        issues = {key: reason}
+        loop.record(store, cycle, failure["attempt"], issues, {}, tried="Update the plan", failed=issues)
+        count = loop.exhausted_counts(store, cycle, issues).get(key)
+        if not count:
+            return
+        request = loop.offer(store, revision, cycle, issues)
+        rule_hits.hit(store, "planning-correction-attempts", key, count, "ask-owner", cause, request=request)
+    raise Waiting()
 
 
 def accepted(store, cycle):
@@ -49,13 +65,20 @@ def recover(store, rejected, question, accept):
 
 
 def reply(store, spec, user, ref, item):
+    from . import release_change
+    from .planning_edits import _finish_plan
+
     def apply(choice, words, raw, subject):
-        if choice == "report":
-            # Keep the unresolved draft, never substitute it for a usable plan or review.
-            store.cursor(replace(store.cursor(), failure="Resume to retry the unresolved draft."))
+        if choice == "skip":
+            accepted(store, subject["loop_scope"])
+            requested = store.cursor().requestedChange
+            if change := release_change.direction(store, requested):
+                advance(store, "keep-" + change["subject"]["originState"], raw, requestedChange=None)
+            elif requested:
+                _finish_plan(store, subject["lead2_revision"], raw)
         elif words:
             store.record("lead2_correction_direction", {"scope": subject["loop_scope"], "words": words})
-    return loop.reply(store, spec, user, ref, item, apply, retry_on_resume=True)
+    return loop.reply(store, spec, user, ref, item, apply)
 
 
 def _addresses(draft) -> dict[str, dict[str, int | None]]:

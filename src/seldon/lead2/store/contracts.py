@@ -427,7 +427,8 @@ def normalise_edits(graph, answer, references, *, prefix="", steps=()):
                 elif op == "link" and target in steps and (source in steps or pair[0] == "dream"):
                     continue  # Development order already lives in build_work.
                 elif source != target or source not in kinds:
-                    errors.append(f"answer.{op}[{offset}]: {op} {row['source']!r} to {label!r}: connect compatible plan nodes or remove this edit.")
+                    errors.append(f"answer.{op}[{offset}]: The plan can't {op} {row['source']!r} "
+                                  f"and {label!r}. Choose two compatible items or remove this edit.")
     if story_design:
         links = set(graph.links)
         for edit in edits:

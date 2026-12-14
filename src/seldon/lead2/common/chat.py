@@ -127,7 +127,7 @@ def state(store, cursor, run, active, full_spec=False):
     elif current and not (
         cursor.state in {WALK, "C"} and superseded_qa_offer(store, cursor.decision)
     ):
-        item = store.read(cursor.decision)
+        item = owner_cards.read_offer(store, cursor.decision)
         result["waitingFor"] = _visible_request(cursor.decision, item)
         ask, subject = item["ask"], result["waitingFor"]["subject"]
         if "alignment" in subject:

@@ -10,7 +10,7 @@ from seldon.lead2.common import chat
 from seldon.lead2.common.priorities import chat_changes, overrides
 from seldon.lead2.store import SpecStore
 
-from . import decisions, desktop
+from . import decisions, desktop, rule_hits
 from .states import TERMINAL
 
 SUBMISSION = "owner_card_submission"
@@ -26,7 +26,8 @@ def enabled_for(store):
 
 def submission(store, request, reply_id=None):
     return next(((ref, row) for ref, _, row in reversed(store.records(SUBMISSION))
-                 if row["request"] == request and (reply_id is None or row["replyId"] == reply_id)), None)
+                 if (row["request"] == request or request and row.get("originalRequest") == request)
+                 and (reply_id is None or row["replyId"] == reply_id)), None)
 
 
 def folded(store, envelope, ref):
@@ -83,11 +84,19 @@ def pending(store, request):
 PROCESSING = "Answered, processing"
 
 
-def internal_correction(item):
-    from seldon.lead2.common.repeated_work import GATE
+def read_offer(store, ref):
+    """Keep previously issued Retry and Pause codes usable on the original request."""
+    from seldon.lead2.common import repeated_work as loop
 
-    scope = item.get("subject", {}).get("loop_scope")
-    return item.get("gate") == GATE and isinstance(scope, str) and scope.startswith("correction:")
+    item = store.read(ref)
+    if item["gate"] == loop.GATE and "loop_scope" in item["subject"] and "notices" not in item["ask"]:
+        subject, ask = item["subject"], item["ask"]
+        scope = subject["loop_scope"]
+        ask["notices"] = loop.notices(store, scope, subject["loop_issues"], before=ref)
+        if scope.startswith("correction:"):
+            group = loop.edit_group()
+            ask.update(groups=[group], delta=group["question"], proposal="")
+    return item
 
 
 def visible(store, cursor):
@@ -101,8 +110,6 @@ def visible(store, cursor):
         reply = read_answer(side(store.project) / "answer.json")
         if pending(store, current) or (reply and reply["request"] == current and not legacy_folded(store, reply)):
             processing.append(current)
-            current = None
-        elif internal_correction(store.read(current)):
             current = None
     for ref in list(background):
         if pending(store, ref):
@@ -125,7 +132,7 @@ def bound(store, item):
 
     if item["gate"] == environment.GATE:
         return item in chat.background_requests(store).values()
-    if legacy_offer(item) or internal_correction(item):
+    if legacy_offer(item):
         return False
     subject, gate = item["subject"], item["gate"]
     if (revision := subject.get("lead2_revision")) is None:
@@ -197,6 +204,22 @@ def normalise(store, item, payload):
     return payload
 
 
+def loop_offer(store, request):
+    from seldon.lead2.common.repeated_work import GATE
+
+    return next((row for ref, _, row in store.records("decision_request")
+                 if ref == request and row["gate"] == GATE and "loop_scope" in row["subject"]), None)
+
+
+def same_work(old, current):
+    if not current:
+        return False
+    before, now = old["subject"], current["subject"]
+    return (before["loop_scope"] == now.get("loop_scope")
+            and before["lead2_revision"] == now["lead2_revision"]
+            and before["loop_issues"].keys() == now["loop_issues"].keys())
+
+
 def submit(store, request, words, reply_id, selections, legacy, refusal):
     """Reserve the owner's exact payload once, before the controller consumes it."""
     payload = {}
@@ -216,10 +239,23 @@ def submit(store, request, words, reply_id, selections, legacy, refusal):
         background = chat.background_requests(store).get(request)
         stale = {"status": "stale", "currentRequest": current, "state": cursor.state,
                  "message": "Not saved because the offer changed. Check state for the current question."}
+        original = request
         if request != (current or accepted) and not background:
-            return stale, False
-        item = background or store.read(current or store.read(accepted)["request"])
+            if not (old := loop_offer(store, request)):
+                return stale, False
+            if not same_work(old, loop_offer(store, current)):
+                stale["message"] = ("The planner has moved on. That edit is no longer waiting for an answer. "
+                                    "Nothing changed. Check state for the current question.")
+                return stale, False
+            if any(int(ref[1:]) > int(request[1:]) and same_work(old, store.read(row["request"]))
+                   for ref, _, row in store.records(rule_hits.RESOLUTION)):
+                stale["message"] = "An answer has already been recorded. Your earlier reply stands."
+                return stale, False
+            request = current
+        item = background or read_offer(store, current or store.read(accepted)["request"])
         if "ask" not in item or not bound(store, item):
+            if "loop_scope" in item.get("subject", {}):
+                stale["message"] = "The plan changed. Your reply can't be applied to this version."
             return stale, False
         prior = submission(store, request)
         if prior and not folded(store, prior[1], prior[0]):
@@ -248,6 +284,8 @@ def submit(store, request, words, reply_id, selections, legacy, refusal):
         envelope = {"request": request, "replyId": reply_id or str(uuid4()), "payload": payload,
                     "submittedAt": time.time(),
                     "revision": item["subject"].get("lead2_revision"), "state": cursor.state}
+        if original != request:
+            envelope["originalRequest"] = original
         if wire != payload:
             envelope["wire"] = wire
         ref = store.record(SUBMISSION, envelope)

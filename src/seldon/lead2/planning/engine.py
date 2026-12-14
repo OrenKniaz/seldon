@@ -34,17 +34,8 @@ def step(store, provider, user):
         return cursor.state
     spec = SpecStore(store)
     if cursor.decision:
-        item = store.read(cursor.decision)
+        item = owner_cards.read_offer(store, cursor.decision)
         if item["gate"] == loop.GATE:
-            if owner_cards.internal_correction(item):
-                with store.transaction():
-                    # Older versions asked for Retry on draft errors. Preserve any submitted reply.
-                    if (not owner_cards.visible(store, cursor)[2] and store.cursor().decision == cursor.decision
-                            and item["subject"]["loop_scope"] == correction.scope(store)
-                            and item["subject"]["lead2_revision"] == spec.snapshot().revision):
-                        store.record("lead2_correction_reopened", {"request": cursor.decision})
-                        store.cursor(replace(cursor, decision=None))
-                        return cursor.state
             handler = planning_review.reply if "review" in item["subject"] else correction.reply
             handler(store, spec, user, cursor.decision, item)
         else:
@@ -196,7 +187,7 @@ def _plan(store, spec, provider, cursor):
                 + prompts.LOOK_GUIDE)
     cycle = correction.scope(store)
     pending = correction.pending(store, cycle)
-    if pending.get("issues"):  # A direction recorded against a pre-existing correction card.
+    if pending.get("draft"):
         for _, _, row in store.records("lead2_correction_direction"):
             if row["scope"] == cycle:
                 question["facts"]["Owner correction direction"] = row["words"]
@@ -241,7 +232,7 @@ def _plan(store, spec, provider, cursor):
         draft, field = failure["answer"], failure["field"]
         reason, attempt = failure["reason"], failure["attempt"]
         if rejected:
-            correction.failed(store, cycle, rejected, reason)
+            correction.failed(store, cycle, rejected, reason, revision=snapshot.revision)
         elif pending.get("reason") and pending["reason"] != reason:
             reason += "\n" + pending["reason"]
         if field in {"screens", "drawings"}:
