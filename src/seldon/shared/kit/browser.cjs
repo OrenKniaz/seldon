@@ -140,7 +140,7 @@ module.exports = async function browser(url, check, {viewports = [{width: 1280, 
       const original = view.viewportSize();
       for (const viewport of supervised && original ? [original] : viewports) {
         await view.setViewportSize(viewport);
-        await view.screenshot({path: path.join(folder, `${name}-${viewport.width}.png`), fullPage: !supervised});
+        await view.screenshot({path: path.join(folder, `${name}-${viewport.width}.png`)});
       }
       if (original) await view.setViewportSize(original);
     };

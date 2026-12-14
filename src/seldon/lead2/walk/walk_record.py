@@ -41,6 +41,31 @@ def superseded_qa_offer(store, address):
     return bool(subject.get("walk") and not uses_current_qa(store.read(subject["walk"])))
 
 
+def evidence_link(delivery, walk):
+    mission = delivery.get("mission")
+    return f"walk-evidence/{mission['through']}#{walk}" if mission else ""
+
+
+def _step_images(store, folder, frames):
+    """Keep only the ledger's step associations for frames admitted by this walk."""
+    from . import w3
+
+    if not frames:
+        return {}
+    admitted = {store.read(ref)["artifact"]: ref for ref in frames}
+    ledger = w3._ledger(folder)
+    images = {}
+    for group in ("positiveProofClaims", "findings"):
+        for row in w3._rows(ledger, group):
+            paths = w3._ids(row.get("screenshots")) + w3._ids(row.get("witness"))
+            for name in paths:
+                path = w3.artifact(folder, name)
+                if path and (ref := admitted.get(f"{folder.name}/{path}")):
+                    for key in w3._ids(row.get("evidenceIds")):
+                        images.setdefault(key, []).append(ref)
+    return images
+
+
 def finish_walk(store, target, snapshot, last, stories, prior, request, evidence, stamp,
                 notes, evidence_refs, guide_text, *, lean, tier):
     fields = field_checks(last)
@@ -77,6 +102,7 @@ def finish_walk(store, target, snapshot, last, stories, prior, request, evidence
         "history": list(dict.fromkeys(history)), "replays": [], "changes": changed,
         "guide_text": guide_text or last.get("launch_recipe", ""), "hasGuide": bool(guide_text),
         "launch": launch_recipe(evidence, files) or prior.get("launch"),
+        "stepImages": _step_images(store, evidence, evidence_refs),
         "leanQA": lean, "tier": tier})
     store.record("lead2_release_notes", {"walk": walk, "source": stamp["source"]})
     from . import walk_digest

@@ -293,6 +293,10 @@ def read_answer(native, output, question, exit_code):
 
 def render_question(question, provider="codex", images=()):
     prompt, instructions = _render_question(question, provider, images)
+    if question["kind"] == "WORK" and lead2_call(question):
+        from seldon.lead2.build.build_brief import FIXTURES
+
+        prompt += "\n\n" + FIXTURES
     execution = question["execution"]
     if question["kind"] == "WORK" or execution.get("walk") and question["kind"] != "LEAD2-W3":
         helper = question["facts"].get("Headless helper", "checks/kit/browser.cjs")

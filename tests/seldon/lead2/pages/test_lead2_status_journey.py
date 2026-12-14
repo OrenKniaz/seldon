@@ -421,6 +421,12 @@ run().catch(error => { console.error(error); process.exitCode = 1; });
         assert checkpoint["gate"] == "Walk decision"
         proof = read_status()["proof"]
         assert proof["candidate"] == first.candidate and "Open index.html" in proof["guide"]
+        # A digest can exist while the card points at a different wave or the screenshot is orphaned.
+        with monkeypatch.context() as cards:
+            cards.setenv("SELDON_ON", "cards")
+            reply_card = asyncio.run(frontdoor.server().call_tool("state", dict(run=str(product))))
+            first_index = reply_card.structured_content["living"]["evidenceIndex"]
+            assert first_index == proof["evidenceIndex"]
         download = urljoin(page, f"walk-build/{first.candidate}")
         assert download in checkpoint["ask"]["proposal"]
         with urlopen(download, timeout=5) as response, zipfile.ZipFile(io.BytesIO(response.read())) as archive:
@@ -458,6 +464,15 @@ require(process.argv[1])(base + 'walk', async ({page}) => {
     .getByText('Unexercised', {exact:true}).first().waitFor();
   await page.locator('#walkHero').getByText('Qualified release offer', {exact:true}).waitFor();
   assert.match(await page.locator('#walkHero').innerText(), /1 passed/);
+  const index = page.locator('#walkHero').getByRole('link', {name:'Wave evidence'});
+  await index.click();
+  assert.match(await page.locator('body').innerText(), /Observed 15 places/);
+  assert.doesNotMatch(await page.locator('body').innerText(), /Handoff changed the count/);
+  await page.getByRole('link', {name:'Wave 1', exact:true}).click();
+  assert.equal(page.url().split('#')[0], new URL(process.argv[3], base).href.split('#')[0]);
+  const failed = page.locator('li').filter({hasText:'Handoff changed the count'}).first();
+  await failed.getByRole('link', {name:/Screenshot/}).click();
+  await page.waitForFunction(() => document.querySelector('img')?.naturalWidth > 0);
   await page.goto(base + 'proof');
   // Only the handoff was tried. The redraw leaves the two agreed promises intact.
   await page.locator('#proofBuild').filter({hasText: '1/2 required promises tried · 1 passed'}).waitFor();
@@ -475,7 +490,7 @@ require(process.argv[1])(base + 'walk', async ({page}) => {
   await inspector.getByRole('link', {name: /Saved check r/}).click();
   await page.getByRole('heading', {name: 'Observed 15 places.'}).waitFor();
 }).catch(error => { console.error(error); process.exitCode = 1; });
-""", str(browser), page], check=True)
+""", str(browser), page, first_index], check=True)
         digest = read_status()["proof"]["digest"]
         with urlopen(urljoin(page, digest), timeout=5) as response:
             assert "Walk digest" in response.read().decode()

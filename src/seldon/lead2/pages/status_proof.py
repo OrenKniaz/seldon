@@ -7,7 +7,7 @@ from . import status_checks
 from .status_walk import observed_row, walk_history, walk_sequence
 from seldon.lead2.walk.observations import observations
 from seldon.lead2.walk.walk_digest import RECORD as DIGEST_RECORD
-from seldon.lead2.walk.walk_record import release_notes
+from seldon.lead2.walk.walk_record import evidence_link, release_notes
 
 
 def read_proof(store, spec, revision, run):
@@ -62,6 +62,7 @@ def read_proof(store, spec, revision, run):
         candidate=shown["candidate"],
         current=run is not None,
         walk=shown["ref"],
+        evidenceIndex=evidence_link(delivery, shown["ref"]),
         **({"digest": f"walk-digest/{shown['ref']}/"}
            if any(row["walk"] == shown["ref"] for _, _, row in store.records(DIGEST_RECORD)) else {}),
         approval=approval,

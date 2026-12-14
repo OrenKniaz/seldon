@@ -75,6 +75,10 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_body(
                         *pages.projection(int(run), Path(row[0])).read(name == "state.json")
                     )
+                if name.startswith("walk-evidence/"):
+                    store = pages.projection(int(run), Path(row[0])).store
+                    if body := walk_page.evidence_index(store, name.removeprefix("walk-evidence/")):
+                        return self.send_body("text/html", body)
                 if name.startswith("walk-digest/"):
                     store = pages.projection(int(run), Path(row[0])).store
                     if artifact := walk_page.digest(store, name.removeprefix("walk-digest/")):

@@ -77,7 +77,14 @@ def glance(store, run, item, offers):
     }
     current = waiting.get(gate, gate + " · Waiting for your answer") if gate else activity.get(state, state)
     now = cursor.failure.split("\n", 1)[0] or current
+    subject = item.get("subject", {})
+    evidence = ""
+    if subject.get("release") and (walk := subject.get("walk")):
+        from seldon.lead2.walk.walk_record import evidence_link
+
+        evidence = evidence_link(store.read(store.read(walk)["source"]), walk)
     return {"run": run, "title": vision.get("product_name") or "Seldon",
+            **({"evidenceIndex": evidence} if evidence else {}),
             "stage": step, "slot": showing, "stages": STAGES, "slots": SLOTS, "now": now,
             "elapsedSeconds": max(0, int(end - start)), "terminal": state in DONE,
             "features": features, "layout": layout(), "needsOwner": bool(gate or cursor.failure)}

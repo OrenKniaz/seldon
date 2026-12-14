@@ -5,13 +5,15 @@ from html import escape
 from io import BytesIO
 from pathlib import Path
 from subprocess import SubprocessError
+from urllib.parse import quote
 from zipfile import ZipFile
 
 from seldon.shared import gitwork
+from seldon.lead2.build import environment
 from seldon.lead2.walk.replay import saved_script
 from seldon.lead2.walk.observations import evidence_rows, observations, read_walk
 from seldon.lead2.walk import w3, walk_digest
-from seldon.lead2.walk.check_results import same_walk
+from seldon.lead2.walk.check_results import required_checks, same_walk
 from seldon.lead2.walk.checker_execution import EXECUTION, assertion_result, output_receipt
 from .status_checks import candidate_paths, requests, served_files
 
@@ -60,6 +62,53 @@ def check(store, route):
             f'<pre>{escape(result.get("diagnostic", ""))}</pre><h2>Saved check source</h2>'
             f'<pre>{escape(source or "Source unavailable.")}</pre>')
     return "text/html", body.encode()
+
+
+def evidence_index(store, wave):
+    """One stable page per delivery, with rewalks kept under their own builds."""
+    waves = {}
+    for ref, _, run in store.records("lead2_walk"):
+        if "results" in run and (job := store.read(run["source"]).get("mission")):
+            waves.setdefault(str(job["through"]), []).append((ref, run))
+    if wave not in waves:
+        return None
+    nav = " · ".join(f'<a href="{key}">Wave {key}</a>' for key in waves)
+    page = ['<meta charset="utf-8"><meta name="viewport" content="width=device-width">',
+            '<style>body{max-width:65rem;margin:2rem auto;padding:0 1rem;font:1rem/1.5 system-ui;'
+            'overflow-wrap:anywhere}li{margin-bottom:1rem}section{border-top:1px solid #bbb}</style>',
+            f'<nav><a href="../walk">The walk</a> · {nav}</nav><h1>Wave {wave} evidence</h1>']
+    for ref, run in reversed(waves[wave]):
+        folder = Path(store.cursor().scratch) / "walk" / f"w3-{run['target']}"
+        page.append(f'<section id="{ref}"><h2>Walk {ref} · build {escape(run["candidate"][:12])}</h2>'
+                    f'<code>{escape(str(folder / "findings"))}</code>')
+        checks = required_checks(store, run)
+        if not checks:
+            page.append("<p>No independent checks recorded.</p>")
+        for check in checks.values():
+            page.append(f'<h3>{escape(check["label"])} · {escape(check["status"])}</h3><ul>')
+            for key, step in check["scenarios"].items():
+                page.append(f'<li><b>{escape(step["label"])} · {escape(step["status"])}</b>')
+                if receipt := step.get("receipt"):
+                    page.append(f'<br>{escape(step["reason"])}<br>'
+                                f'<a href="../walk-check/{receipt}/">{escape(step["file"])}</a>')
+                for frame in dict.fromkeys(run.get("stepImages", {}).get(key, [])):
+                    file = store.read(frame)["artifact"]
+                    page.append(f' · <a href="../walk-shot/{quote(file, safe="")}">Screenshot · '
+                                f'{escape(Path(file).name)}</a>')
+                page.append("</li>")
+            page.append("</ul>")
+        for note in run["notes"]:
+            item = store.read(note)
+            if item.get("kind") == "rough" and not item.get("steps"):
+                page.append(f'<p>{escape(item["reason"])}</p>')
+        page.append("</section>")
+    for _, _, row in store.records(environment.RESULT):
+        if (source := row.get("delivery")) and str(store.read(source).get("mission", {}).get("through")) == wave:
+            key = row.get("id") or store.read(row["request"])["subject"]["id"]
+            page.append(f'<h3>Builder check · {escape(key)} · {escape(row["status"])}</h3>'
+                        f'<p>Build {escape(row["candidate"][:12])} · {escape(row["observed"])}<br>'
+                        f'<code>{escape(row["file"] or "No saved file")}</code></p>')
+    return "".join(page).encode()
 
 
 def digest(store, route):

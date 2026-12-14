@@ -63,6 +63,17 @@ function drawHeader(view, archived) {
   const seconds = view.elapsedSeconds;
   get("elapsed").textContent = (seconds < 60 ? seconds + " sec" : Math.floor(seconds / 60) + " min") + " elapsed";
   get("now").textContent = archived ? view.slots[pinned] + " · Earlier card" : view.now;
+  if (!archived && view.evidenceIndex) {
+    button("Wave evidence", get("now"), async () => {
+      try {
+        const {statusPage} = await tool("state", {run: view.run});
+        const url = new URL(view.evidenceIndex, statusPage).href;
+        const result = await call("ui/open-link", {url});
+        if (!result?.isError) return;
+      } catch { /* The host may disable widget calls. */ }
+      status.textContent = "Open Wave evidence on the Walk tab of the status page.";
+    });
+  }
   const rail = document.querySelector(".rail");
   rail.replaceChildren();
   rail.classList.toggle("building", view.stage === 2 && !view.terminal);
