@@ -5,7 +5,7 @@ from dataclasses import replace
 from seldon.shared import inference
 from . import alignment, required_proof, revisions
 from .planner_check import validate
-from seldon.lead2.common import chat, inbox
+from seldon.lead2.common import beads, chat, crossings, inbox
 from seldon.lead2.common.delivery_plan import place
 from .align_questions import decisions, display
 from seldon.lead2.common.field_access import access_fields, merge_access
@@ -94,7 +94,13 @@ def _propose(store, spec, snapshot, answer_ref, answer, size, context, look, ali
         "build_order": previous.get("build_order", []),
         "access": merge_access(previous, answer.get("access", []), references),
     }
+    if answer.get("beads"):
+        plan["beads"] = beads.resolve(answer["beads"], references)
+    elif "beads" in previous and "beads" not in answer:
+        plan["beads"] = previous["beads"]
     if reviewing:
+        if answer.get("crossings"):
+            crossings.save(store, updated.revision, crossings.edges(plan["beads"]), answer_ref, answer)
         plan["investigations"] = required_proof.reviewed(answer, references, updated.graph)
     elif "investigations" in previous:
         plan["investigations"] = previous["investigations"]

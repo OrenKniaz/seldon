@@ -3,7 +3,7 @@
 from dataclasses import replace
 
 from seldon.shared import decisions
-from seldon.lead2.common import chat, owner_decisions
+from seldon.lead2.common import beads, chat, owner_decisions
 from seldon.lead2.common.views import changed_promises
 
 
@@ -52,8 +52,14 @@ def _answer(store, spec, user, ref, provider):
                 "request": ref, "subject": item["subject"], "userWords": raw,
                 "effect": "approve", "scripted": setup.get("scriptedUser", False),
             })
+            old_plan, before = store.cursor().leadPlan, spec.snapshot()
             spec.bind_decision("scope", revision, approval)
+            if old_plan and beads.capacity():
+                beads.revise(store, old_plan, before, spec.snapshot())
         else:
             store.record("lead2_scope_declined", {"proposal": revision, "reply": raw})
         if text:
-            store.record("owner_note", dict(words=text, now=True))
+            note = dict(words=text, now=True)
+            if beads.capacity():
+                note.update(request=ref, refine=revision if not approve and item["gate"] == "scope" else None)
+            store.record("owner_note", note)

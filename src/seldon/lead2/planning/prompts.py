@@ -7,6 +7,7 @@ from seldon.shared.schema import REFS, TEXT, array, choice, obj
 from seldon.lead2.common.repeated_work import RETURN_FIELDS
 from seldon.lead2.store.contracts import REF_GUIDE, OPTION_FIELDS, STORY_EDIT, SPEC_EDITS, SPEC_STORY, TITLE, YES_NO, bind_edit_references
 from seldon.lead2.store.graph import CONTEXT, LINEAGE
+from seldon.lead2.common import beads
 from . import align_prompts
 from .prices import DELIVERY_PRICES
 
@@ -190,6 +191,17 @@ its share of common work. On revisions send only changed estimates. Keep estimat
 If the owner explicitly named a step to do first, link its story in owner_first. Explain any required
 prerequisites in why and offer the smallest useful slice that can start immediately in start_now.
 Otherwise use []. Use titles in prose, never internal references."""
+    if beads.capacity() and kind == "LEAD2-SPEC" and ("story" in fields or "build_action" in fields):
+        edge = obj(id=TEXT, kind=choice("ordering", "contract"), contract=TITLE)
+        fields["beads"] = array(obj(id=TEXT, outcomes=REFS, after=array(edge), area=TITLE, contracts=REFS))
+        prompt += """
+For independent builds propose beads or [] for one builder. Group every open story and promise
+ref exactly once, one outcome or a tight cluster per bead. Give a unique id, optional file area
+hint (or ""), and after edges with prerequisite id. Use kind ordering and contract "" for sequence
+alone. If this bead consumes a producer's output, use kind contract and give a one-line contract
+(fields, identity key and uniqueness scope). Separately list shared contracts this bead writes
+under contracts. A shared reference alone is not a prerequisite. Prefer one ready story,
+split only independently checkable work, group inseparable edits. Seldon adds stage prerequisites."""
     fields = bind_edit_references(fields, nodes, references)
     return {"kind": kind, "execution": {}, "schema": obj(answer=obj(reason=TEXT, **fields)),
             "renderContext": {"lead2": True},

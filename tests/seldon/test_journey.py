@@ -5509,3 +5509,31 @@ def test_fresh_lead_stock_delivery(tmp_path, monkeypatch):
     stale = call("answer", request=card["request"], replyId="too-late", words="1A")
     assert stale["status"] == "stale" and "moved on" in stale["message"]
     assert call("state")["card"]["gate"] == "C"
+
+
+@pytest.mark.fast
+@pytest.mark.parametrize("case", ["baseline", "one", "combined", "three", "conflict", "death", "cycle", "unknown",
+                                  "off", "loss", "correct", "reject", "late", "missing", "contract"])
+def test_fresh_lead_concurrent_build(tmp_path, monkeypatch, case):
+    """Serial journeys miss sibling loss, conflicting edits and unsafe splits before integrated QA."""
+    from shared.concurrent_journey import journey
+
+    journey(tmp_path, monkeypatch, case)
+
+
+@pytest.mark.fast
+@pytest.mark.parametrize("late", [False, True], ids=["contract", "steer"])
+def test_fresh_lead_contract_crossing(tmp_path, monkeypatch, late):
+    """Distinct-time checks miss a dropped ID. Require a reviewed collision before the ordering-only successor."""
+    from shared.crossing_journey import journey
+
+    journey(tmp_path, monkeypatch, late)
+
+
+@pytest.mark.fast
+@pytest.mark.parametrize("fault", ["ignored", "wrong-file"])
+def test_fresh_lead_ignored_crossing(tmp_path, monkeypatch, fault):
+    """A control-only crossing can exit zero on data loss. Exercise W3 independently of the builder script."""
+    from shared.crossing_journey import journey
+
+    journey(tmp_path, monkeypatch, False, fault)

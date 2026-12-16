@@ -6,7 +6,7 @@ from dataclasses import replace
 from pathlib import Path
 from uuid import uuid4
 
-from seldon.lead2.common import chat, inbox, owner_decisions, repeated_work as loop, work_marks
+from seldon.lead2.common import beads, chat, inbox, owner_decisions, repeated_work as loop, work_marks
 from seldon.lead2.common.delivery_plan import mission, mission_brief, scope, wave_number
 from seldon.lead2.common.field_access import access_fields
 from seldon.lead2.common.views import _details, scope_text
@@ -15,7 +15,7 @@ from seldon.lead2 import planning
 from seldon.lead2.planning import brownfield
 from seldon.shared import desktop, gitwork, inference
 from seldon.shared.schema import REFS, array, choice, obj
-from . import build_brief, environment, items, outcomes
+from . import bead_checks, build_brief, dispatcher, environment, items, outcomes
 from .build_fields import deferred_fields
 from .build_return import _capture, _recover, returned_session
 from .build_tasks import _answer, _scope_question
@@ -98,6 +98,9 @@ def step(store, spec, provider, user):
     notes = inbox.unread(store)
     if notes:
         return planning.step(store, provider, user)
+    if last.get("checking"):
+        bead_checks.finish(store, spec)
+        return
     fresh = {ref for ref, _, _ in store.records("lead2_walk_repair") if ref not in last.get("feedback", ())}
     job = mission(store, revision)
     same_scope = (last.get("revision") == revision and last.get("candidate") == cursor.candidate and not fresh
@@ -119,7 +122,8 @@ def step(store, spec, provider, user):
                 if row["operation"] == "WORK" and int(ref[1:]) > int(after[1:])]
     if attempts:
         finished = {row["attempt"] for _, _, row in store.records("lead2_call_metric")}
-        idle += sum(ref not in finished and store.read(row["question"])["execution"].get("mission") == job
+        idle += sum(ref not in finished and "bead" not in row
+                    and store.read(row["question"])["execution"].get("mission") == job
                     for ref, row in attempts)
     asked = next((row["blockers"] for _, row in directions if "blockers" in row),
                  last.get("asked")) if same_scope else None
@@ -135,7 +139,8 @@ def step(store, spec, provider, user):
         if sorted(pending) != asked:
             return _blocker(store, revision, cursor.leadReturn, pending, dict(last, idle=idle))
         handoff = True
-    if same_scope and handoff and not grants:
+
+    def hand_over():
         batch = environment.requests(store, provider, revision, last, store.read(job["plan"]))
         with store.transaction():
             if batch:
@@ -145,7 +150,10 @@ def step(store, spec, provider, user):
                 _record_repair(store, cursor.leadReturn, revision, last["repair_ids"], last["repair_changed"])
             return _walk(store, cursor.leadReturn, last["repairs"], change, qa_now=incomplete)
 
+    if same_scope and handoff and not grants:
+        return hand_over()
     approved = store.read(job["plan"])
+    full_graph = snapshot.graph
     snapshot, plan = scope(snapshot, approved, job)
     existing = brownfield.latest(store)
     workspace = Path(cursor.scratch) / "builder"
@@ -229,10 +237,16 @@ def step(store, spec, provider, user):
     if direction.get("words"):
         facts["Planner direction" if direction.get("planner") else "Owner's direction"] = direction["words"]
     assignment = " → ".join(row["outcome"] for row in facts["Mission"]["build"])
+    limit = beads.capacity()
+    prior = last if same_scope and not direction else {}
+    proposal = direction.get("beads", prior.get("beads", approved.get("beads")))
+    # Real grants are for one final candidate. QA repairs have their own assigned findings.
+    concurrent = limit and proposal and not grants and not repairs and facts["Remaining outcomes"]
+    runtime = desktop.DESKTOP_CHECK if concurrent else RUNNABLE
     finish = (f"Approved revision {revision}. Current assignment · {assignment}\n"
               "Work only on Remaining outcomes and current repairs. Approved changes supersede earlier "
               "instructions. Later waves are out of scope until the current wave closes, even if mentioned "
-              "in owner decisions or project documents. Finish each assigned wave in order.\n" + RUNNABLE + "\n\n" + outcomes.GUIDE)
+              "in owner decisions or project documents. Finish each assigned wave in order.\n" + runtime + "\n\n" + outcomes.GUIDE)
     prompt = GUIDE + "\n\n" + finish + (TESTS if tests else "")
     if existing:
         facts["Existing project documents"] = brownfield.citations(existing)
@@ -265,6 +279,17 @@ def step(store, spec, provider, user):
         evidence=str(output / "findings"), prepared=str(output / "ready"))
     if existing:
         question["execution"]["projectRules"] = True
+    if concurrent:
+        proof = prior.get("beadProof", {})
+        tasks, feedback = beads.schedule(proposal, facts["Remaining outcomes"], full_graph, job, progress, proof)
+        if not feedback:
+            if not any(task["after"] <= proof.keys() for task in tasks.values()):
+                return hand_over()  # Only consumers of blocked inputs remain.
+            return dispatcher.dispatch(store, spec, provider, question, tasks, proposal, limit, prior,
+                                       _normalise, _returned)
+        question["facts"]["Bead feedback"] = feedback
+        question["prompt"] += "\n" + RUNNABLE
+        question["renderContext"]["resumePrompt"] = question["prompt"] + "\n" + feedback
     inference.call(store, provider, question, normalise=_normalise,
                    consume=lambda ref, answer: _returned(store, spec, ref, answer))
 
@@ -304,7 +329,7 @@ def _access(store, attempt, question, answer, last):
         return keys
 
     progress = outcomes.collect(facts, answer, inputs)
-    marks = dict(last["marks"]) if continuing else {}
+    marks = dict(last.get("marks", {})) if continuing else {}
     for _, _, mark in store.records(work_marks.RECORD):
         if mark["attempt"] == attempt:
             for key in inputs(mark["id"], assign=mark["status"] == "env"):
@@ -316,10 +341,10 @@ def _access(store, attempt, question, answer, last):
     return progress, marks, dependencies, changes
 
 
-def _returned(store, spec, source, answer, session=None):
+def _returned(store, spec, source, answer, session=None, *, combined=None, tree=None, bead_state=None):
     cursor = store.cursor()
-    attempt = store.read(source)["attempt"]
-    question = store.read(store.read(attempt)["question"])
+    attempt = source if combined else store.read(source)["attempt"]
+    question = combined or store.read(store.read(attempt)["question"])
     execution = question["execution"]
     workspace, revision = execution["cwd"], execution["revision"]
     current = mission(store, spec.snapshot().revision)
@@ -328,6 +353,8 @@ def _returned(store, spec, source, answer, session=None):
             or gitwork.git(workspace, "rev-parse", "HEAD") != job["base"]):
         raise RuntimeError("The assignment or Git base changed. Review the saved workspace before resuming.")
     last = store.read(cursor.leadReturn) if cursor.leadReturn else {}
+    if tree:
+        gitwork.git(workspace, "read-tree", "-m", "-u", job["base"], tree)
     candidate, branch = _capture(workspace, job, last, answer.get("summary"))
     changed = (candidate != cursor.candidate and gitwork.git(workspace, "rev-parse", f"{candidate}^{{tree}}")
                != gitwork.git(workspace, "rev-parse", f"{cursor.candidate}^{{tree}}"))
@@ -350,20 +377,40 @@ def _returned(store, spec, source, answer, session=None):
     ready = not pending or execution.get("returnToQA") or (
         answer["outcome"] == "done" and all(row["reported"] and not row["advanced"] for row in pending))
     idle = 0 if advanced else execution.get("idle", 0) + 1
+    extra = {}
+    if combined:
+        extra = bead_state
+        counts = extra["beadIdle"]
+        counts[execution["bead"]] = execution["idle"] if all(
+            progress[k]["status"] == "met" for k in question["facts"]["Remaining outcomes"]) else idle
+        idle = max(counts.values())
+        ready = not pending
+        bead_checks.begin(extra, execution, answer, progress, question["facts"]["Remaining outcomes"],
+                          candidate, attempt)
+        if ready and all(row["status"] == "met" for row in progress.values()):
+            bundle = Path(execution["evidence"]).with_name("ready")
+            bundle.mkdir(parents=True, exist_ok=True)
+            execution["prepared"] = str(bundle)
+    elif feedback := question["facts"].get("Bead feedback"):
+        extra["beadFeedback"] = feedback
     asked = execution.get("asked")
     blocked = any(row["status"] == "blocked" for row in progress.values())
     state = "done" if job["final"] else "demo"
     if pending or blocked:
         state = "not_yet" if pending else "blocked"
-    runtime = preparation.capture(store, execution, candidate, answer, last)
+    runtime = "" if combined else preparation.capture(store, execution, candidate, answer, last)
     # A verification-only return can leave the same candidate and its runtime in place.
     prepared = execution.get("prepared")
-    if not prepared or not Path(prepared).is_dir():
+    if not combined and (not prepared or not Path(prepared).is_dir()):
         prepared = last.get("prepared", "") if last.get("candidate") == candidate else ""
-    ref = store.record("lead2_return", dict(
+    if combined:
+        extra["onSuccess"] = dict(ready=ready, outcome=state)
+        state, ready = "not_yet", False
+    ref = store.record("lead2_bead_merge" if combined else "lead2_return", dict(
         candidate=candidate, branch=branch, workspace=workspace, revision=revision, acknowledged=revision,
-        session=returned_session(store, attempt, session or execution.get("session")),
-        mission=question["facts"]["Mission"], attempt=attempt, deviations=answer.get("deviations", []),
+        **extra, session=None if combined else returned_session(store, attempt, session or execution.get("session")),
+        mission=question["facts"]["Mission"], attempt=attempt,
+        deviations=(last.get("deviations", []) if combined and previous else []) + answer.get("deviations", []),
         outcome=state, ready=ready, idle=idle, asked=asked, outcomes=progress, marks=marks,
         offline_task=answer.get("offline_task", ""),
         launch_recipe=answer["launch_recipe"] or last.get("launch_recipe", ""),

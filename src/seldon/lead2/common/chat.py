@@ -217,6 +217,12 @@ def pause_run(store, reason):
     raise decisions.Waiting()
 
 
+def latest_attempts(attempts):
+    start = attempts[-1][2].get("beadStart") if attempts else None
+    return {(row["operation"], row.get("bead")): (ref, row) for ref, _, row in attempts
+            if row.get("beadStart") == start}.values()
+
+
 def _show_attempt(store, cursor, result, attempts):
     actor = ("builder" if cursor.state == READY else "walker" if cursor.state == WALK else
              "reviewer" if cursor.state == "L2-REVIEW" and not cursor.requestedChange else "planner")
@@ -229,8 +235,8 @@ def _show_attempt(store, cursor, result, attempts):
         result["reason"] = f"The {actor} is working."
     ended = {row["attempt"] for kind in ("attempt_end", "lead2_call_metric", "provider_failure")
              for _, _, row in store.records(kind)}
-    latest = {body["operation"]: (ref, body) for ref, _, body in current_activity_attempts(store, attempts)}
-    row = max((body for ref, body in latest.values() if ref not in ended),
+    latest = latest_attempts(current_activity_attempts(store, attempts))
+    row = max((body for ref, body in latest if ref not in ended),
               key=lambda body: body["startedAt"], default=None)
     if not row:
         return

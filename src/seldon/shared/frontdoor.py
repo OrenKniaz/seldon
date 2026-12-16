@@ -15,7 +15,7 @@ from typing import Literal, NotRequired, TypedDict
 
 from . import decisions, gitwork, providers
 from .decisions import Waiting
-from seldon.lead2.common import chat, inbox
+from seldon.lead2.common import beads, chat, inbox
 from seldon.lead2.store import SpecStore
 from .run import Run
 from .states import TERMINAL
@@ -107,6 +107,10 @@ def _idle(store, progress):
     calls = progress["calls"]
     unfinished = calls and calls[-1]["elapsedSeconds"] is None
     last = store.read(calls[-1]["attempt"]) if unfinished else {}
+    if calls and "bead" in store.read(calls[-1]["attempt"]):
+        missing = {row["attempt"] for row in calls if row["elapsedSeconds"] is None}
+        last = next((row for ref, row in chat.latest_attempts(store.records("attempt")) if ref in missing), {})
+        unfinished = bool(last)
     window = last.get("silenceWindowSeconds")
     silent = window and time.time() - last["startedAt"] >= window
     if not (ended or silent or (ended is None and unfinished)):
@@ -647,7 +651,13 @@ def server(setup=None, *, paths=None):
             cursor = store.cursor()
             if cursor.state in TERMINAL or store.read(cursor.kickoff).get("mode") != chat.MODE:
                 raise Refusal("Open an ongoing run to add a note.")
-            ref = store.record("owner_note", dict(words=words, now=now))
+            entry = dict(words=words, now=now)
+            if beads.capacity() and cursor.decision:
+                entry["request"] = cursor.decision
+                item = store.read(cursor.decision)
+                if item["gate"] == "scope":
+                    entry["refine"] = item["subject"]["lead2_revision"]
+            ref = store.record("owner_note", entry)
             message = "Saved. " + inbox.timing(cursor)
         saved = dict(note=ref, now=now, saved=True, request=cursor.decision, words=words, message=message)
         progress = state(path)

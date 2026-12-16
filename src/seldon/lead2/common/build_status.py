@@ -32,7 +32,22 @@ def build_status(spec, store) -> dict:
         "SCRIPTED_C": "scripted acceptance",
         "STOPPED": "stopped",
     }
+    proof = last.get("beadProof", {})
+    if proof and last["revision"] == head.revision and last["candidate"] == cursor.candidate:
+        from seldon.lead2.walk.walk_record import current_walk, required_checks
+
+        walk = current_walk(store, head.revision)
+        required = required_checks(store, walk) if walk else {}
+        for row in proof.values():
+            promises = {k for root in row["outcomes"] for k in head.graph.follow(root)
+                        if head.graph.nodes[k]["kind"] == "promise"}
+            if (row["status"] == "checked" and promises and
+                    all(required.get(k, {}).get("status") == "passed" for k in promises)):
+                row["status"] = "independently-verified"
+    else:
+        proof = {}
     return {
+        **({"beads": proof} if proof else {}),
         "stage": stages.get(cursor.state, "building"),
         "features": features,
         **{key: last.get(key) for key in ("candidate", "session", "note")},

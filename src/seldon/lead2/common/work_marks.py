@@ -56,12 +56,18 @@ def main(scope):
     try:
         with store.transaction():
             cursor = store.cursor()
-            attempt, _, current = store.records("attempt")[-1]
+            calls = store.records("attempt")
+            if "bead" in scope:
+                calls = [entry for entry in calls if entry[2].get("bead") == scope["bead"]]
+            attempt, _, current = calls[-1]
             recorded = store.read(current["question"])["execution"].get("markTool")
             closed = any(row["attempt"] == attempt for kind in ("attempt_end", "provider_failure")
                          for _, _, row in store.records(kind))
             if (scope != recorded or closed or cursor.decision
-                    or (cursor.state, cursor.candidate) != (scope["state"], scope["candidate"])):
+                    or cursor.state != scope["state"]
+                    or cursor.candidate != scope["candidate"] and not (
+                        "bead" in scope and cursor.leadReturn
+                        and store.read(cursor.leadReturn).get("beadStart") == current["beadStart"])):
                 parser.error("Use the command supplied to the current worker turn.")
             if args.status == "env":
                 need = dict(need=args.observable or args.missing, probe=args.check,

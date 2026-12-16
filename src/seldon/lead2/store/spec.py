@@ -107,7 +107,7 @@ class SpecStore:
                         if source == node and graph.nodes[target]["kind"] == "walk")
         return snapshot.revision, graph.select(refs)
 
-    def apply(self, batch: dict, *, author: str, owner_answer=None) -> EditResult:
+    def apply(self, batch: dict, *, author: str, owner_answer=None, draft=None) -> EditResult:
         validate(batch, BATCH_SCHEMA, "batch")
         if not batch["reason"].strip() or not author.strip():
             raise ValueError("Supply an author and a reason for the edit.")
@@ -115,7 +115,9 @@ class SpecStore:
             current = self.snapshot()
             requested = self.snapshot(batch["revision"])
             self._require_head(requested, current)
-            graph, names = edited(current.graph, batch)
+            if draft and (draft.parent != current.revision or draft.accepted or batch["mode"] != "scope-proposal"):
+                raise ValueError("Refine the displayed pending proposal against its accepted parent.")
+            graph, names = edited(draft.graph if draft else current.graph, batch)
             delta = Delta(current.graph, graph)
             mode = batch["mode"]
             if graph == current.graph:

@@ -199,6 +199,14 @@ def typed_reply(body, schema):
                 {"id": "", "stand_in": "", "promises": [], **row} if isinstance(row, dict) else row
                 for row in answer["access"]
             ]
+        if isinstance(answer.get("beads"), list):
+            answer["beads"] = [{"area": "", "after": [], "outcomes": [], "contracts": [], **row}
+                               if isinstance(row, dict) else row for row in answer["beads"]]
+            for row in answer["beads"]:
+                if isinstance(row, dict) and isinstance(row["after"], list):
+                    row["after"] = [dict(id=edge, kind="ordering", contract="") if isinstance(edge, str)
+                                    else {"contract": "", **edge} if isinstance(edge, dict) else edge
+                                    for edge in row["after"]]
         if isinstance(answer.get("build_order"), list):
             answer["build_order"] = [
                 {"after": [], "access": [], "demo": "", "recommend_demo": False, **row}

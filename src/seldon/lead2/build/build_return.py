@@ -58,6 +58,8 @@ def _recover(store, spec, last, consume, normalise):
     if not attempts or any(row["attempt"] == attempts[-1][0] for _, _, row in store.records("attempt_end")):
         return last.get("session"), False
     ref, attempt = attempts[-1]
+    if "bead" in store.read(attempt["question"])["execution"]:
+        return None, False  # The dispatcher reconciles all siblings, including completed receipts.
     reconcile_call(store, ref)
     folder = next(
         (Path(row["folder"]) for _, _, row in store.records("call_started") if row["attempt"] == ref), None

@@ -52,6 +52,11 @@ def validate(answer, snapshot, apply=None):
     steps = snapshot.get("steps", []) + step_ids(answer) + answer["build_work"] if "build_work" in answer else []
     edits, edit_errors = normalise_edits(graph, answer, references, steps=steps)
     errors.extend(edit_errors)
+    for row in answer.get("beads", ()):
+        for edge in row["after"]:
+            if edge["kind"] == "contract" and not edge["contract"].strip():
+                errors.append(f"answer.beads: {edge['id']} -> {row['id']} requires a contract line, got blank. "
+                              "Supply the fields, key and uniqueness scope. Use ordering only for sequence alone.")
     if merges:
         moved = [(merges.get(a, a), merges.get(b, b)) for a, b in graph.links if a in merges or b in merges]
         edits = [*(dict(op="link", source=a, target=b) for a, b in moved), *edits,

@@ -10,7 +10,7 @@ from .planner_check import check_context, planning_reply
 from seldon.shared.processes import reconcile_call
 from seldon.shared.schema import obj
 from seldon.shared.states import LEAD2_READY, TERMINAL, advance
-from seldon.lead2.common import chat, inbox, owner_decisions
+from seldon.lead2.common import beads, chat, crossings, inbox, owner_decisions
 from seldon.lead2.common.delivery_plan import delivery_name, wave_number
 from seldon.lead2.common import repeated_work as loop
 from . import align_expansion, align_prompts, alignment, brownfield, correction, planning_review, prompts, release_change, revisions
@@ -82,6 +82,14 @@ def _plan(store, spec, provider, cursor):
     change = release_change.direction(store, requested)
     if requested:
         kind = "LEAD2-SPEC"
+    # A narrow correction edits the proposal the owner saw, including its other pending edits.
+    if cursor.state == LEAD2_READY and beads.capacity():
+        for note in inbox.unread(store).values():
+            if note.get("refine"):
+                draft = spec.snapshot(note["refine"])
+                if draft.parent == snapshot.revision and not draft.accepted:
+                    snapshot = draft
+                    break
     proposal, quoted_replies, refs = planning_facts(snapshot.graph, kickoff)
     align = alignment.state(store)
     size = align.get("size") if align.get("sizeChosen") else None
@@ -151,6 +159,11 @@ def _plan(store, spec, provider, cursor):
             refs |= {ref: ref for ref in refs.values()}
         else:
             facts["Build in progress"] = True
+            if beads.capacity() and cursor.leadReturn:
+                last = store.read(cursor.leadReturn)
+                facts["Open outcomes"] = {handles.get(k, k): v["label"] for k, v in last["outcomes"].items()
+                                          if v["status"] == "not_yet"}
+                facts["Bead feedback"] = last.get("beadFeedback")
         context = check_context(spec, snapshot, refs, requested, align)
         context["mode"] = "scope-proposal"
         consume = partial(release_change.propose, store, spec, snapshot, context=context)
@@ -192,6 +205,11 @@ def _plan(store, spec, provider, cursor):
             if row["scope"] == cycle:
                 question["facts"]["Owner correction direction"] = row["words"]
     if kind == "REVIEW":
+        if beads.capacity() and cursor.leadPlan and (pairs := crossings.edges(store.read(cursor.leadPlan).get("beads", []))):
+            question["facts"]["Contract edges"] = pairs
+            question["prompt"] += "\n" + crossings.GUIDE
+            fields = question["schema"]["properties"]["answer"]["properties"]
+            question["schema"] = obj(answer=obj(**fields, crossings=crossings.schema(pairs)))
         question["prompt"], question["facts"] = loop.brief(
             store, planning_review.scope(store), focused_findings(store), question["prompt"], question["facts"])
     question["renderContext"]["answerCheck"] = context

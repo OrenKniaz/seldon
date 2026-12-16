@@ -106,6 +106,7 @@ def call(store, provider, question, check=lambda answer: None, retries=2, bindin
                 qref = store.record("question", current)
                 attempt = store.record("attempt", {"operation": kind, "question": qref,
                     "unit": None, "provider": chosen,
+                    **({k: execution[k] for k in ("bead", "beadStart")} if "bead" in execution else {}),
                     **({"deadline": started_at + timeout} if timeout is not None else {}),
                     **({"silenceWindowSeconds": quiet} if quiet is not None else {}),
                     "retryOf": previous, "startedAt": started_at,

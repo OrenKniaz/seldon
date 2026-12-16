@@ -3,7 +3,7 @@
 from dataclasses import replace
 
 from seldon.shared import decisions, inference
-from seldon.lead2.common import chat, inbox, owner_decisions
+from seldon.lead2.common import beads, chat, inbox, owner_decisions
 from seldon.lead2.common.delivery_plan import place
 from seldon.lead2.common.views import promise_notices, promise_sections
 from seldon.lead2.store.graph import Delta, edited
@@ -21,12 +21,15 @@ def approved_change(store, spec, snapshot):
     return store.read(ref)["subject"].get("change") if ref else None
 
 
-def proposal_plan(store, before, graph, source):
+def proposal_plan(store, before, graph, source, rows=None, pending=None):
     cursor = store.cursor()
-    plan = store.read(cursor.leadPlan)
+    base = pending or cursor.leadPlan
+    plan = store.read(base)
     start = store.read(cursor.checkin)["through"] + 1 if cursor.checkin else 1
     order = place(graph, plan["build_order"], start, before)
-    return (cursor.leadPlan if order == plan["build_order"] else
+    if rows:
+        return store.record("lead2_plan", dict(plan, source=source, build_order=order, beads=rows))
+    return (base if order == plan["build_order"] else
             store.record("lead2_plan", {**plan, "source": source, "build_order": order}))
 
 
@@ -57,6 +60,9 @@ def facts(store, change, refs, requested):
 def propose(store, spec, before, source, answer, context):
     change = store.cursor().requestedChange
     words = owner_words(store, direction(store, change))
+    draft = before if not before.accepted else None
+    if draft:
+        before = spec.snapshot()
     proposed = before
     changes = ()
 
@@ -78,7 +84,7 @@ def propose(store, spec, before, source, answer, context):
                              for ref in sorted(touched))
         result = spec.apply({"revision": before.revision, "mode": "scope-proposal",
                              "reason": answer["reason"], "edits": batch},
-                            author="planner", owner_answer=owner_answer)
+                            author="planner", owner_answer=owner_answer, draft=draft)
         proposed = spec.snapshot(result.revision)
         return proposed.graph, result.names
 
@@ -89,7 +95,11 @@ def propose(store, spec, before, source, answer, context):
         origin = store.read(change)["subject"]["originState"]
         return advance(store, "keep-" + origin, source, requestedChange=None, decision=None, failure="")
     promises = Delta(before.graph, proposed.graph).promises()
-    plan = proposal_plan(store, before.graph, proposed.graph, source)
+    rows = beads.resolve(answer.get("beads", []), refs)
+    pending = next((store.read(note["request"])["subject"].get("proposed_plan")
+                    for _, _, note in store.records("owner_note")
+                    if draft and note.get("refine") == draft.revision), None) if draft else None
+    plan = proposal_plan(store, before.graph, proposed.graph, source, rows, pending)
     if not change:
         from seldon.lead2.build.build_tasks import _scope_question
 
@@ -97,8 +107,11 @@ def propose(store, spec, before, source, answer, context):
             action = answer.get("build_action", "build")
             if action == "stop":
                 return decisions.stop(store, answer["reason"])
-            store.record("lead2_build_direction", dict(source=store.cursor().leadReturn, revision=before.revision,
-                                                       option=action, words=answer["reason"], planner=source))
+            advice = dict(source=store.cursor().leadReturn, revision=before.revision,
+                          option=action, words=answer["reason"], planner=source)
+            if "beads" in answer:
+                advice["beads"] = beads.resolve(answer["beads"], refs)
+            store.record("lead2_build_direction", advice)
         else:
             _scope_question(store, spec, list(promise_notices(promises)), plan)
         return
