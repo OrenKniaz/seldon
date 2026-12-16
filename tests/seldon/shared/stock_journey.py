@@ -17,7 +17,8 @@ from shared.w3_fixture import Walker
 
 DREAM = ("Extend my stock calculator. First show stock and receipts, then withdrawals and double "
          "batches, finally cartons and value. Demo each. Check against a warehouse scale when available.")
-NOTE = "Ignore negative deliveries starting next demo. Make stock valuation a Must."
+NOTE = ("Ignore negative deliveries starting next demo. Keep adding inbound units a Must. "
+        "Make stock valuation a Must and keep it in Wave 3.")
 SCALE = "Compare the opening count with the warehouse scale."
 QUALIFIED = "Go ahead with this revision. Correction: use the existing cents column."
 CHANGE = "Also show the weight of each carton."
@@ -107,9 +108,11 @@ def plan(q):
         assert words == NOTE
         first, _, last = facts["Proposed build order"]
         receive, value = first["stories"][1], last["stories"][1]
+        inbound = next(line[1:].split("]")[0] for line in facts["Current proposal"].splitlines()
+                       if line.startswith("[v") and "Add inbound units" in line)
         return dict(reason="Revise receipts and value",
-                    story_edits=[dict(request=key, ref=receive, acceptance=["clamp"]),
-                                 dict(request=key, ref=value, priority="must")],
+                    story_edits=[dict(request=key, ref=receive, priority="must", acceptance=[inbound, "clamp"]),
+                                 dict(request=key, ref=value, priority="must", wave=3)],
                     promise=[dict(ref="clamp", action="Receive returns", result="Discard negative intake",
                                   not_met_if="Stock falls")],
                     walk=[dict(ref="negative", scenario="negative", interruption="Run again")],
@@ -454,6 +457,9 @@ def journey(tmp_path, monkeypatch):
     assert change["title"] == NOTE
     assert "Receive · acceptance · Proposed · unlinked → Discard negative intake · Wave 2" in change["summary"]
     assert "Value · priority · Proposed · nice → must · Wave 3" in change["summary"]
+    assert "Receive · priority · Already saved · must" in change["summary"]
+    assert "Receive · acceptance · Already saved · Add inbound units" in change["summary"]
+    assert "Value · wave · Already saved · Wave 3" in change["summary"]
     assert len(script.walks) == 1
     script.revision = scope["subject"]["lead2_revision"]
     answer(scope, "other", text=QUALIFIED)

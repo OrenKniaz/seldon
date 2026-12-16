@@ -57,24 +57,30 @@ def _effect(store, spec, row, revision, plan):
         wave = new.get(target, corrected.get(target))
         where = f"Wave {wave}" if wave else "No wave assigned"
         if field == "acceptance":
-            was = (ref, value) in before.graph.links
-            changed = not was and (ref, value) in saved.links and (ref, value) in after.graph.links
-            delta = "unlinked → " + after.graph.nodes.get(value, {}).get("result", "")
+            retained = (ref, value) in before.graph.links
+            matches = (ref, value) in saved.links and (ref, value) in after.graph.links
+            delta = ("" if retained else "unlinked → ") + after.graph.nodes.get(value, {}).get("result", "")
         elif field == "remove":
-            changed = left and ref not in saved.nodes and not right
+            retained = False
+            matches = left and ref not in saved.nodes and not right
             delta = (left.get("result") or title) + " → removed"
         elif field == "wave":
-            changed = old.get(ref) != new.get(ref) == value and saved.nodes.get(ref, {}).get(field) == value
-            delta = f"Wave {old[ref]} → {where}" if ref in old else f"Unassigned → {where}"
+            retained = old.get(ref) == value
+            matches = new.get(ref) == value and saved.nodes.get(ref, {}).get(field) == value
+            previous = f"Wave {old[ref]}" if ref in old else "Unassigned"
+            delta = where if retained else f"{previous} → {where}"
         else:
-            changed = left.get(field) != right.get(field) == value and saved.nodes.get(ref, {}).get(field) == value
-            delta = f"{left.get(field, 'unset')} → {value}"
-        status = "Applied" if after.accepted else "Proposed"
-        if not changed:
+            retained = left.get(field) == value
+            matches = right.get(field) == value and saved.nodes.get(ref, {}).get(field) == value
+            delta = str(value) if retained else f"{left.get(field, 'unset')} → {value}"
+        if not matches:
             delta = f"Not applied: no matching saved {field} change"
         else:
+            status = "Applied" if after.accepted else "Proposed"
+            if retained:
+                status = "Already saved" if before.accepted else "Already proposed"
             delta = f"{status} · {delta}"
-        lines.append(f"{title} · {field} · {delta}" + (f" · {where}" if field != "wave" or not changed else ""))
+        lines.append(f"{title} · {field} · {delta}" + (f" · {where}" if field != "wave" or not matches else ""))
     return " · ".join(lines) or "Not applied: no story edit was saved for this request."
 
 

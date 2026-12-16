@@ -5210,7 +5210,10 @@ print(json.dumps(dict(type="assistant.message", data=dict(content=json.dumps(dic
 
 @pytest.mark.fast
 def test_fresh_lead_stock_delivery(tmp_path, monkeypatch):
-    """A partial build and faulty CLI need work. QA must reuse approved scope and walk the chosen build."""
+    """QA must reuse approved scope and walk the chosen build after partial work and a faulty CLI.
+
+    A mixed note must distinguish retained terms from proposals. New edits alone missed false failures.
+    """
     from shared.stock_journey import journey
     from seldon.lead2.store import SpecStore
 
