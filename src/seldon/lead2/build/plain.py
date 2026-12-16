@@ -100,19 +100,27 @@ def step(store, spec, provider, user):
     job = mission(store, revision)
     same_scope = (last.get("revision") == revision and last.get("candidate") == cursor.candidate and not fresh
                   and last.get("mission", {}).get("destination") == job["destination"])
-    directions = [row for _, _, row in store.records("lead2_build_direction")
+    directions = [(ref, row) for ref, _, row in store.records("lead2_build_direction")
                   if row["source"] == cursor.leadReturn and row["revision"] == revision]
-    direction = directions[-1] if directions else {}
+    after, direction = directions[-1] if directions else (cursor.leadReturn or cursor.B, {})
     progress = last.get("outcomes", {}) if same_scope else {}
     pending = {key: row for key, row in progress.items() if row["status"] == "not_yet"}
     grants = environment.grants(store, revision)
     change = approved_change(store, spec, snapshot)
     handoff = direction["option"] == "qa" if direction else last.get("ready", not pending)
     idle = last.get("idle", 0) if same_scope and not direction else 0
-    asked = next((row["blockers"] for row in directions if "blockers" in row), last.get("asked")) if same_scope else None
+    # An interrupted WORK has no return or call metric. Count it once on this assignment only.
+    attempts = [(ref, row) for ref, _, row in store.records("attempt")
+                if row["operation"] == "WORK" and int(ref[1:]) > int(after[1:])]
+    if attempts:
+        finished = {row["attempt"] for _, _, row in store.records("lead2_call_metric")}
+        idle += sum(ref not in finished and store.read(row["question"])["execution"].get("mission") == job
+                    for ref, row in attempts)
+    asked = next((row["blockers"] for _, row in directions if "blockers" in row),
+                 last.get("asked")) if same_scope else None
     if not grants and not handoff and idle >= loop.ROUTE_AFTER:
         if sorted(pending) != asked:
-            return _blocker(store, revision, cursor.leadReturn, pending, last)
+            return _blocker(store, revision, cursor.leadReturn, pending, dict(last, idle=idle))
         handoff = True
     if same_scope and handoff and not grants:
         batch = environment.requests(store, provider, revision, last, store.read(job["plan"]))

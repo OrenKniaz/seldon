@@ -78,6 +78,14 @@ def test_fresh_lead_w3_reaches_c_with_candidate_evidence(tmp_path, monkeypatch, 
 
 
 @pytest.mark.fast
+def test_fresh_lead_silent_stop(tmp_path, monkeypatch, capsys):
+    """Unlike an explicit pause, a killed builder leaves no final commit to wake an existing wait."""
+    from shared.lean_journey import lean_journey
+
+    lean_journey(tmp_path, monkeypatch, "design-id-loss", capsys)
+
+
+@pytest.mark.fast
 @pytest.mark.parametrize("case", ["design-id-repeat", "design-id-grant", "design-id-stop", "design-id-steer"])
 def test_fresh_lead_builder_resumes_around_a_blocked_design(tmp_path, monkeypatch, case):
     """Only repeated idle work needs direction. A queued note must preempt that loop,
@@ -4628,7 +4636,7 @@ def test_fresh_lead_background_wait(tmp_path, monkeypatch, status_process):
         env.pop("PYTHONPATH", None)
         # No lease between turns used to wake the relay even though the planner still owes its draft.
         run.close()
-        frontdoor.pause(project)
+        assert frontdoor.pause(project)["reason"]
         paused = wait("--timeout", "0")
         assert paused.returncode == 0 and "paused" in paused.stdout
         with closing(Run.reopen(project, planner, None)) as turn:

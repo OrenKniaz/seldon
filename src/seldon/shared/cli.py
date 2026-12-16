@@ -15,7 +15,6 @@ from .states import TERMINAL
 
 def wait(run, timeout):
     """An idle controller between turns is not a pause."""
-    from seldon.lead2.common.chat import manually_paused
     from seldon.lead2.pages.status_page import links
 
     deadline = None if timeout is None else time.monotonic() + timeout
@@ -26,7 +25,8 @@ def wait(run, timeout):
             raise Refusal("No run in this store")
         while True:
             version = store.db.execute("PRAGMA data_version").fetchone()
-            if version != previous:
+            # Process exit releases the OS lease without necessarily committing anything.
+            if version != previous or not running(store):
                 previous = version
                 progress = state(run)
                 if progress["state"] in TERMINAL:
@@ -43,15 +43,12 @@ def wait(run, timeout):
                     code, message = 0, "reply processed " + " ".join(sorted(processing - queued))
                     break
                 processing = queued
-                failure = store.cursor().failure
-                paused = manually_paused(store)
-            # A controller may drop its lease after committing a fault or leaving a reply queued.
-            if (processing or failure or paused) and not running(store):
-                if store.db.execute("PRAGMA data_version").fetchone() != version:
-                    continue  # Read the final commit before reporting a pause.
-                reason = "Reply queued. Use resume without resending." if processing else failure
-                code, message = 0, "needs-owner paused " + (reason or "Use resume to continue.")
-                break
+                if progress["status"] == "PAUSED" and not progress.get("betweenTurns"):
+                    if store.db.execute("PRAGMA data_version").fetchone() != version:
+                        continue  # Read the final commit before reporting a pause.
+                    reason = "Reply queued. Use resume without resending." if processing else progress["reason"]
+                    code, message = 0, "needs-owner paused " + reason
+                    break
             remaining = 1 if deadline is None else deadline - time.monotonic()
             if remaining <= 0:
                 code, message = 3, "timeout still running"

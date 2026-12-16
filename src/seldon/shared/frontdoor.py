@@ -16,6 +16,7 @@ from typing import Literal, NotRequired, TypedDict
 from . import decisions, gitwork, providers
 from .decisions import Waiting
 from seldon.lead2.common import chat, inbox
+from seldon.lead2.store import SpecStore
 from .run import Run
 from .states import TERMINAL
 from .store import Store, side, state_path
@@ -68,6 +69,58 @@ def grouped(waiting):
     return "groups" in waiting.get("ask", {})
 
 
+def _controller_ended(run):
+    try:
+        record = json.loads((side(run) / "controller.json").read_bytes())
+    except FileNotFoundError:
+        return None  # Direct controllers have no launcher.
+    except json.JSONDecodeError:
+        return False  # The launcher may still be publishing its PID.
+    if not isinstance(record, dict) or type(pid := record.get("pid")) is not int or pid <= 0:
+        return False
+    if os.name == "nt":
+        import _winapi
+
+        try:
+            handle = _winapi.OpenProcess(_winapi.SYNCHRONIZE, False, pid)
+        except OSError as error:
+            return error.winerror == 87  # No such process. Access denied is inconclusive.
+        try:
+            return _winapi.WaitForSingleObject(handle, 0) == 0
+        finally:
+            _winapi.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        pass
+    return False
+
+
+def _idle(store, progress):
+    if chat.manually_paused(store):
+        progress["reason"] = "The run was paused by request."
+        return
+    # The lease is free. Never time out a live worker or age a gap from a completed call's start.
+    ended = _controller_ended(store.project)
+    calls = progress["calls"]
+    unfinished = calls and calls[-1]["elapsedSeconds"] is None
+    last = store.read(calls[-1]["attempt"]) if unfinished else {}
+    window = last.get("silenceWindowSeconds")
+    silent = window and time.time() - last["startedAt"] >= window
+    if not (ended or silent or (ended is None and unfinished)):
+        progress.update(betweenTurns=True, reason="No controller is active between steps.")
+        return
+    step = {"L2-READY": "build", "L2-WALK": "walk", "L2-REVIEW": "review"}.get(progress["state"], "planning")
+    revision = (progress["build"]["acceptedRevision"] if "build" in progress
+                else SpecStore(store, readonly=True).snapshot().revision)
+    cause = "Its process ended." if ended else "Its controller went silent."
+    progress["controllerLost"] = True
+    progress["reason"] = (f"The {step} stopped. {cause} Say 'resume the run' to continue "
+                          f"from revision {revision} at the saved {step} step.")
+
+
 def state(run: str, full_spec: bool = False):
     """Show canonical progress and decisions. Request full_spec for the full Fresh Lead spec."""
     with opened(run) as store:
@@ -76,6 +129,8 @@ def state(run: str, full_spec: bool = False):
         if store.read(cursor.kickoff).get("mode") != chat.MODE:
             raise Refusal("This run requires the earlier version that created it.")
         progress = chat.state(store, cursor, run, active, full_spec)
+        if progress["status"] == "PAUSED" and not progress["reason"]:
+            _idle(store, progress)
         if open_request(progress):
             progress["whenWorking"] = WAIT_HINT
         return progress
@@ -552,6 +607,10 @@ def server(setup=None, *, paths=None):
                     progress["reason"] += f" Builder revision {revision}."
             else:
                 value = views.state(run, request, replyId, detail=full_spec)
+                if progress and progress["status"] == "PAUSED" and not request:
+                    value.update(status="PAUSED", reason=progress["reason"], next=progress["next"])
+                    if progress.get("controllerLost"):
+                        value["living"].update(now=progress["reason"], needsOwner=True)
             offer = value.get("card")
             summary = value["state"]
             if progress and progress["status"] == "RUNNING":

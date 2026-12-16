@@ -44,7 +44,74 @@ def _read_board(workspace, recipe, env):
     return subprocess.check_output(["node", "-e", script, url], env=env, text=True).splitlines()
 
 
-def lean_journey(tmp_path, monkeypatch, case):
+def _interrupt_work(product, monkeypatch, capsys):
+    import asyncio
+    import os
+    import sys
+    import time
+    from types import SimpleNamespace
+
+    from seldon.shared import cli
+
+    script = """
+import sys
+from pathlib import Path
+from seldon.shared.run import Run
+
+class Worker:
+    def invoke(self, question, started):
+        assert question["kind"] == "WORK"
+        folder = Path(sys.argv[1]).parent / "interrupted"
+        folder.mkdir()
+        started(folder)
+        path = Path(question["execution"]["cwd"]) / "feature-4.txt"
+        with path.open("a") as file:
+            file.write("Saved once")
+        print(path.parent, flush=True)
+        sys.stdin.read()
+
+Run.reopen(sys.argv[1], Worker(), None).run()
+"""
+    side = frontdoor.side(product)
+    side.mkdir(exist_ok=True)
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(sys.path))
+    with subprocess.Popen([sys._base_executable, "-c", script, str(product)], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, text=True, env=env) as child:
+        try:
+            (side / "controller.json").write_text(json.dumps({"pid": child.pid}))
+            workspace = Path(child.stdout.readline().strip())
+            live = frontdoor.state(product)
+            assert live["attempt"]["role"] == "builder"
+
+            def interrupt(seconds):
+                if child.poll() is None:
+                    child.kill()
+                    child.wait(timeout=5)
+                else:
+                    time.sleep(seconds)
+
+            with monkeypatch.context() as patch:
+                patch.setattr(cli, "time", SimpleNamespace(monotonic=time.monotonic, sleep=interrupt))
+                code = cli.wait(product, 3)
+            line = capsys.readouterr().out
+        finally:
+            if child.poll() is None:
+                child.kill()
+    stopped = frontdoor.state(product)
+    with monkeypatch.context() as patch:
+        patch.setenv("SELDON_ON", "cards")
+        reply = asyncio.run(frontdoor.server().call_tool("state", {"run": str(product)}))
+    living = reply.structured_content["living"]
+    reason = stopped["reason"]
+    assert stopped["status"] == "PAUSED" and "attempt" not in stopped
+    assert "build stopped" in reason.lower() and "process ended" in reason and "build step" in reason
+    assert f"revision {live['build']['acceptedRevision']}" in reason and "resume the run" in reason
+    assert living["needsOwner"] and reason in living["now"]
+    assert code == 0 and reason in line
+    return workspace
+
+
+def lean_journey(tmp_path, monkeypatch, case, capsys=None):
     monkeypatch.delenv("SELDON_ON", raising=False)
     legacy = case == "legacy-qa"
     fault = case.startswith("walker-")
@@ -381,6 +448,20 @@ def lean_journey(tmp_path, monkeypatch, case):
         run = Run.reopen(product, provider, user)
     else:
         run = Run(product, tmp_path / "workers", words, {}, provider, user)
+    if case == "design-id-loss":
+        with closing(run):
+            while len(builds) < 3:
+                run.step()
+        builds.append(_interrupt_work(product, monkeypatch, capsys))
+
+        def restart(path):
+            nonlocal run
+            run = Run.reopen(path, provider, user)
+            return frontdoor.state(path)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(frontdoor, "spawn", restart)
+            frontdoor.resume_run(product)
     if kit or case in {"walker-silent", "walker-ceiling"}:
         from shared.walk_stall_journey import resolve_walk
         with closing(run):
@@ -543,6 +624,8 @@ def lean_journey(tmp_path, monkeypatch, case):
             assert notes["environmentChecks"] and not notes["recommendAccept"]
         elif plan_blocker_case:
             assert len(owner_questions) == 1 and len(builds) == (8 if steering else 5)
+            if case == "design-id-loss":
+                assert gitwork.git(product, "show", f"{end.candidate}:feature-4.txt") == "Saved once"
             assert all(session == "builder" and prompt.splitlines()[0] == "Continue."
                        for session, prompt in build_prompts[1:])
             assert check["status"] == "passed"
