@@ -1,14 +1,72 @@
 """R17: keep owner access requests independent of the controller's blocking decision."""
 
+from hashlib import sha256
 from pathlib import Path
 
 from seldon.lead2.common import chat, repeated_work as loop
 from seldon.lead2.common.field_access import access_fields
 from seldon.lead2.common.owner_decisions import GATE, RESULT, access, answers, needs_for
-from seldon.shared import inference, owner_cards, rule_hits
-from seldon.shared.schema import TEXT, choice, obj
+from seldon.shared import gitwork, inference, owner_cards, rule_hits
+from seldon.shared.schema import REFS, TEXT, choice, obj
 from seldon.shared.states import LEAD2_WALK, advance
-from .build_brief import question
+from seldon.shared.store import encode
+from .build_brief import normalise, question
+
+
+def review(store, provider, last, proposals, other):
+    """Reuse only the same review inputs. W3 still checks the candidate after repairs."""
+    source = store.cursor().leadReturn
+    if gitwork.git(last["workspace"], "rev-parse", "HEAD") != last["candidate"]:
+        chat.pause_run(store, "Builder HEAD changed. Restore the returned candidate before review.")
+    facts = store.read(store.read(last["attempt"])["question"])["facts"]
+    outcomes = facts["Approved spec"]["outcomes"]
+    approved = {key: outcomes[key] for key in sorted(proposals.keys() | other.keys())}
+    draft = question("REVIEW", obj(confirmed=REFS, reason=TEXT),
+                     "Inspect this candidate read-only. Challenge each claim with the strongest permitted "
+                     "local check. Confirm only IDs where the named input alone prevents the stated check. "
+                     "An owner hold or documented absence suffices. Never connect or change permissions. "
+                     "Explain any local defect or unknown. Identify the gap for unexplained outcomes.",
+                     Candidate=last["candidate"], **{"Proposed deferrals": proposals, "Other gaps": other,
+                     "Owner decisions": facts["Owner decisions"], "Approved outcomes": approved})
+    draft["execution"]["inspectProject"] = last["workspace"]
+    claim = dict(revision=last["revision"], wave=last["mission"]["destination"], ids=sorted(proposals),
+                 evidence=sha256(encode(draft["facts"]).encode()).hexdigest())
+    for _, _, prior in reversed(store.records("lead2_environment_review")):
+        if prior["claim"] == claim:
+            if prior["source"] != source:
+                # delivery() projects the decision onto this return, retaining the original answer.
+                prior = dict(prior, source=source)
+                store.record("lead2_environment_review", prior)
+            return prior
+
+    def save(ref, answer):
+        ids = proposals.keys() & {key.lstrip("$") for key in answer["confirmed"]}
+        store.record("lead2_environment_review", dict(claim=claim, answer=ref, ids=sorted(ids),
+                                                      source=source, reason=answer["reason"]))
+
+    inference.call(store, provider, draft, normalise=normalise, consume=save)
+    return store.records("lead2_environment_review")[-1][2]
+
+
+def delivery(store, source):
+    """Keep the builder's original report and project the independent decision on its return."""
+    last = store.read(source)
+    for _, _, review in reversed(store.records("lead2_environment_review")):
+        if review["source"] == source:
+            for key in review["ids"]:
+                last["outcomes"][key].update(status="deferred", review=review["answer"])
+            break
+    return last
+
+
+def deferred(delivery):
+    return {key: row for key, row in delivery.get("outcomes", {}).items() if row["status"] == "deferred"}
+
+
+def awaiting_access(store, revision, delivery):
+    """A deferred check stays answerable in the background through C."""
+    held = {key for row in deferred(delivery).values() for key in row["inputs"]}
+    return any(not result and key not in held for key, (_, _, result) in access(store, revision).items())
 
 
 def pending(store, revision):
@@ -58,6 +116,8 @@ def requests(store, provider, revision, delivery, plan):
     fields = access_fields(plan)
     needs = {}
     for row in delivery["outcomes"].values():
+        if row["status"] == "not_yet":
+            continue
         for key in row.get("inputs", ()):
             if row["probe"] or key not in needs:
                 needs[key] = row
@@ -174,6 +234,8 @@ def _reply(store, revision, provider, ref, item, response):
             rule_hits.resolve(store, ref, result, {key: "walk-" + picked if needs[group].get("walkOnly") else disposition})
             if picked == "enabled":
                 enabled = result
+        if enabled and store.cursor().state == "C":
+            advance(store, "repair", enabled, decision=None, failure="")
         if enabled and store.cursor().state == LEAD2_WALK:
             advance(store, "repair", enabled, decision=None, failure="")
     return True
@@ -186,7 +248,7 @@ def grants(store, revision):
             if result.get("status") == "enabled"}
 
 
-def record_checks(store, question, answer, delivery, candidate):
+def check_results(question, answer, candidate):
     from seldon.lead2.walk.w3 import artifact
 
     execution = question["execution"]
@@ -197,9 +259,9 @@ def record_checks(store, question, answer, delivery, candidate):
         file = artifact(folder, "findings/" + row.get("file", ""))
         observed = row.get("observed", "")
         proven = row.get("passed") and observed and file and (folder / file).stat().st_size
-        store.record(RESULT, dict(request=grant["request"], id=key, revision=execution["revision"], candidate=candidate,
-                                  delivery=delivery, status="verified" if proven else "field",
-                                  observed=observed, file=str(folder / file) if file else None))
+        yield dict(request=grant["request"], id=key, revision=execution["revision"], candidate=candidate,
+                   status="verified" if proven else "field", observed=observed,
+                   file=str(folder / file) if file else None)
 
 
 def release(store, revision):

@@ -12,7 +12,7 @@ from seldon.shared.questions import AnswerRejected
 from seldon.shared.run import Run
 from seldon.shared.states import ACCEPTED_RELEASE, LEAD2_READY, LEAD2_WALK, TERMINAL, advance
 from . import build, planning, walk
-from .common import chat, inbox
+from .common import chat, disk, inbox
 from .store import SpecStore
 
 
@@ -29,7 +29,7 @@ class FreshRun(Run):
                 return advance(self.store, "revise", urgent, review=None).state
             if cursor.state in {LEAD2_WALK, "C"}:
                 return advance(self.store, "repair", next(iter(notes))).state
-        demo = cursor.decision and self.store.read(cursor.decision)["gate"] == "Walk decision"
+        demo = cursor.decision and self.store.read(cursor.decision)["gate"] in {"Walk decision", "C"}
         if (not cursor.decision or demo) and cursor.state in {LEAD2_READY, LEAD2_WALK, "C"}:
             if environment.consume(self.store, SpecStore(self.store).snapshot().revision, self.provider):
                 return cursor.state
@@ -42,7 +42,10 @@ class FreshRun(Run):
             return self.store.cursor().state
         if self.store.cursor().state == LEAD2_READY:
             build.step(self.store, SpecStore(self.store), self.provider, self.user)
-            return self.store.cursor().state
+            current = self.store.cursor()
+            if current.leadReturn and current.leadReturn != cursor.leadReturn:
+                disk.checkpoint(self.store, current.leadReturn)
+            return current.state
         return planning.step(self.store, self.provider, self.user)
 
     def run(self, wait=None):

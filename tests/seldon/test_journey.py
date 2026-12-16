@@ -78,6 +78,15 @@ def test_fresh_lead_w3_reaches_c_with_candidate_evidence(tmp_path, monkeypatch, 
 
 
 @pytest.mark.fast
+@pytest.mark.parametrize("case", ["runtime-reuse", "runtime-missing", "runtime-upgrade"])
+def test_fresh_lead_runtime_checkpoint(tmp_path, monkeypatch, case):
+    """One-shot staging misses stale dependencies, a deleted environment and destructive round cleanup."""
+    from shared.lean_journey import lean_journey
+
+    lean_journey(tmp_path, monkeypatch, case)
+
+
+@pytest.mark.fast
 def test_fresh_lead_silent_stop(tmp_path, monkeypatch, capsys):
     """Unlike an explicit pause, a killed builder leaves no final commit to wake an existing wait."""
     from shared.lean_journey import lean_journey
@@ -3824,7 +3833,8 @@ def test_fresh_lead_alignment_history_after_partial_reply(tmp_path):
 
 
 @pytest.mark.fast
-@pytest.mark.parametrize("blocked", [False, True])
+@pytest.mark.parametrize("blocked", [False, True, "foundations", "close", "keep", "wait",
+                                     "unknown", "denied", "unchecked", "unproven", "corrected"])
 def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
     """A final-only walk misses phantom retirements and corrections parked behind future work.
     One urgent note also tests the per-request summary that one effect per note cannot supply.
@@ -3842,6 +3852,14 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
     monkeypatch.setenv("SELDON_HOME", str(tmp_path / "settings"))
     stages = ["Print", "Preview", "Archive"]
     results = ["Short date", "Preview available", "Archive retained", "Page count", "Archive listing"]
+    # The old access case grants before Continue. It cannot catch a premature close,
+    # a rejected proposal turning into a hold or a later wave forgetting the device.
+    rig = isinstance(blocked, str)
+    reviews, rig_ids = [], {}
+    missing = {"Short date": "No calibrated paper feed", "Page count": "No physical tray reading"}
+    inputs = {"Short date": "printer", "Page count": "tray"}
+    if rig:
+        results.extend(["Import labels", "Tray audit"])
     builds, walks, replies = [], [], {}
     note = "Fix the printed date, drop the page count and keep the archive searchable."
 
@@ -3856,23 +3874,49 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
         if kind == "LEAD2-STACK":
             return json.dumps(dict(reason="Local files", stack=[
                 dict(ref="file", decision="Plain text", reason="Readable", words="Labels")]))
+        if kind == "REVIEW" and "Proposed deferrals" in facts:
+            proposals = facts["Proposed deferrals"]
+            assert not q["execution"].get("session")
+            assert facts["Candidate"] == gitwork.git(q["execution"]["inspectProject"], "rev-parse", "HEAD")
+            assert all(why in str(proposals) for why in missing.values())
+            reviews.append(facts["Candidate"])
+            if blocked == "corrected":
+                assert set(proposals) == {rig_ids[label] for label in missing}
+                if len(reviews) == 1:
+                    assert all(row["probe"] == "Unconfirmed" for row in proposals.values())
+                    return json.dumps(dict(confirmed=[], reason="Document the absence of both inputs."))
+                assert reviews == [reviews[0]] * 2
+            assert "Documented absent" in str(proposals) and "Sample rendered" in str(proposals)
+            if blocked in ("unknown", "denied"):
+                confirmed = list(proposals) if blocked == "unknown" else []
+                return json.dumps(dict(confirmed=confirmed, reason="The local spool test is still missing."))
+            return json.dumps(dict(confirmed=list(proposals), reason="Only the physical readings remain."))
         if kind == "REVIEW":
             return json.dumps(dict(reason="All stages covered", findings="Ready."))
         if kind == "LEAD2-ACCESS-CHANGE":
             return json.dumps(dict(decision="new", remaining="", reason="Original still required."))
         if kind == "LEAD2-SPEC" and not builds:
+            access = [] if blocked else [dict(id="printer", need="Enable the printer", supplier="Owner",
+                                               deferred=False)]
+            if rig:
+                access = [dict(id="printer", need="Enable the printer", supplier="Owner",
+                               deferred=False, promises=["p0"]),
+                          dict(id="tray", need="Supply tray readings", supplier="Owner",
+                               deferred=False, promises=["p3", "p6"])]
             return json.dumps(dict(reason="Three separate deliveries",
                 story=[dict(ref=name, story=name, core_job=True, core_job_why="Requested", nice=False,
                             nice_why="") for name in stages],
                 promise=[promise(f"p{i}", text) for i, text in enumerate(results)],
                 check=[dict(ref=f"c{i}", action="Read", expected=text) for i, text in enumerate(results)],
                 link=[dict(source="brief", targets=stages)]
-                     + [dict(source=stage, targets=[f"p{i}"]) for i, stage in enumerate([*stages, "Print", "Archive"])]
+                     + [dict(source=stage, targets=[f"p{i}"]) for i, stage in
+                        enumerate([*stages, "Print", "Archive"] + (["Print", "Preview"] if rig else []))]
                      + [dict(source=f"p{i}", targets=[f"c{i}"]) for i in range(len(results))],
-                access=[] if blocked else [dict(id="printer", need="Enable the printer", supplier="Owner", deferred=False)],
+                access=access,
                 build_order=[dict(outcome=f"Wave {n} — {name}", stories=[name], demo=f"Wave {n}: {name}",
-                                  after=["Print"] if name == "Preview" else [],
-                                  access=["printer"] if not blocked and name == "Print" else [])
+                                  after=(["printer"] if blocked == "wait" else [] if rig else ["Print"])
+                                  if name == "Preview" else [],
+                                  access=[a["id"] for a in access] if name == "Print" else [])
                              for n, name in zip((1, 3, 2), stages)]))
         if kind == "LEAD2-SPEC":
             assert note in facts["Owner notes"].values()
@@ -3908,7 +3952,7 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
                 subprocess.run([*launcher(tmp_path, q["execution"]["markTool"]), "printer", "env",
                                 "--missing", "Enable the printer"], cwd=folder, check=True)
             result = folder / "labels.txt"
-            if "Preview available" in values and "Archive retained" not in values:
+            if not rig and "Preview available" in values and "Archive retained" not in values:
                 if "Preview available" not in builds[-1]:
                     assert "Full date" in remaining.values() and "Searchable index" not in remaining.values()
                     values.remove("Full date")
@@ -3920,6 +3964,53 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
             result.write_text("\n".join(sorted(values)))
             (folder / "TRY.md").write_text("Read labels.txt")
             reports = met(facts, "Read labels.txt")
+            if rig:
+                rig_ids.update({label: ref for ref, label in remaining.items()})
+                turn = len(builds)
+                importer = folder / "import.py"
+                if "Granted checks" in facts:
+                    assert list(remaining.values()) == ["Short date"]
+                    assert set(facts["Granted checks"]) == {"printer"}
+                    if blocked == "unproven":
+                        assert facts["Mission"]["through"] == 1
+                        return json.dumps(dict(outcome="done", outcomes=reports))
+                    proof = Path(q["execution"]["evidence"]) / "print.txt"
+                    proof.parent.mkdir(parents=True)
+                    proof.write_text((tmp_path / "print.txt").read_text())
+                    return json.dumps(dict(outcome="done", outcomes=reports, real_checks=[
+                        dict(id="printer", observed=proof.read_text(), passed=True, file=proof.name)]))
+                if facts["Mission"]["through"] > 1:
+                    assert not (missing.keys() | {"Tray audit"}) & set(remaining.values())
+                    return json.dumps(dict(outcome="done", outcomes=reports))
+                if "Repair records" in facts:
+                    assert "Import lost a label" in str(facts["Repair records"]) and len(walks) == 1
+                    assert not missing.keys() & set(remaining.values())
+                    importer.write_text("print(input().upper())")
+                    return json.dumps(dict(outcome="done", outcomes=reports))
+                assert turn <= (5 if blocked == "foundations" else 2)
+                if blocked != "corrected":
+                    (folder / "spool.txt").write_text(f"Stage {turn}")
+                if blocked == "foundations":
+                    assert not walks and not reviews and not frontdoor.state(product)["pendingRequests"]
+                    if turn <= 4:
+                        for row in reports:
+                            row.update(status="not_yet", advanced=True, progress=f"Spool {turn}", evidence="")
+                        return json.dumps(dict(outcome="blocked", outcomes=reports))
+                    return json.dumps(dict(outcome="done", outcomes=reports))
+                importer.write_text("print(input()[:1])" if blocked == "close" else "print(input().upper())")
+                assert len(reviews) == (turn - 1 if blocked == "corrected" else 0)
+                probe = "Unconfirmed" if blocked == "corrected" and turn == 1 else "Documented absent"
+                for row in reports:
+                    label = remaining[row["id"]]
+                    if label in missing:
+                        row.update(status="needs_env", owner_need=inputs[label], evidence="Sample rendered",
+                                   progress=missing[label], environment_check=probe,
+                                   advanced=True)
+                    if blocked in ("close", "unknown") and turn == 1 and label == "Import labels":
+                        row.update(status="not_yet", advanced=True, progress="Sample file created")
+                task = "Finish the offline import" if blocked == "close" and turn == 1 else ""
+                return json.dumps(dict(outcome="blocked", outcomes=reports, offline_task=task,
+                                       launch_recipe="Read labels.txt"))
             for row in reports:
                 label = remaining[row["id"]]
                 if label == "Full date" and label not in values:
@@ -3948,6 +4039,17 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
         walker = Walker(q)
         actual = (walker.product / "labels.txt").read_text().splitlines()
         walks.append({n["result"] for n in facts["Approved plan"]["nodes"].values() if n["kind"] == "promise"})
+        if rig and blocked != "foundations":
+            assert len(reviews) == (2 if blocked == "corrected" else 1)
+            assert not walker.scenarios(rig_ids["Page count"])
+            if not (tmp_path / "print.txt").exists():
+                assert not walker.scenarios(rig_ids["Short date"])
+            actual = subprocess.check_output([sys.executable, "import.py"], cwd=walker.product,
+                                             text=True, input="label").strip()
+            if blocked != "unchecked":
+                walker.record("import", list(walker.nodes), observed=actual, expected="LABEL",
+                              failure="Import lost a label")
+            return json.dumps(walker.save())
         for phase in ("ordinary", "recovery"):
             walker.record(phase, list(walker.nodes), phase=phase, observed=actual, expected=sorted(walks[-1]))
         return json.dumps(walker.save())
@@ -3976,6 +4078,84 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
 
     with closing(Run(product, tmp_path / "work", "Print, preview and archive labels.", {}, provider, owner)) as run:
         demo = card(run)
+        if blocked == "corrected":
+            # A one-shot denial misses stale decisions when only the evidence changes.
+            assert demo["gate"] == "Build blocker" and not walks
+            revision = run.store.read(demo["request"])["subject"]["lead2_revision"]
+            replies[demo["request"]] = "build"
+            demo = card(run)
+            assert demo["gate"] == "Walk decision", demo
+            assert run.store.read(demo["request"])["subject"]["lead2_revision"] == revision
+            assert len(walks) == 1 and demo["groups"][0]["recommended"] == "continue"
+            assert all(why in str(demo["notices"]) for why in missing.values())
+            return
+        if blocked == "foundations":
+            assert len(builds) == 5 and len(walks) == 1 and not reviews
+            assert not frontdoor.state(product)["releaseNotes"]["ownerFieldChecks"]
+            return
+        if rig:
+            if blocked in ("unknown", "denied", "unchecked"):
+                assert demo["gate"] == "Build blocker" and len(reviews) == len(builds) == 1
+                assert "continue" not in [o["id"] for o in demo["groups"][0]["options"]]
+                assert ("Import labels" if blocked == "unchecked" else "local spool test") in str(demo)
+                return
+            assert demo["gate"] == "Walk decision" and len(reviews) == 1
+            group = demo["groups"][0]
+            assert all(why in str(demo["notices"]) for why in missing.values())
+            if blocked == "wait":
+                assert "Nothing offline can start" in group["question"] and "Preview" in group["question"]
+                assert [o["id"] for o in group["options"]] == ["wait", "change", "other"]
+            else:
+                assert group["recommended"] == "continue" and "2 outcomes wait" in group["question"]
+                assert "Preview available" in group["question"] and "Tray audit" in group["question"]
+                assert [o["id"] for o in group["options"]] == ["continue", "build", "other"]
+            if blocked == "unproven":
+                # Grant and stale Continue compete. A successful grant alone can't expose a false pass.
+                replies[demo["request"]] = "continue"
+                run.close()
+            elif blocked in ("keep", "wait"):
+                replies[demo["request"]] = "wait" if blocked == "wait" else "build"
+                end = run.run()
+                assert not end.decision and "Waiting for" in end.failure and "printer" in end.failure
+                run.close()
+                with closing(Run.reopen(product, provider, owner)) as parked:
+                    assert parked.run().failure == end.failure
+                assert len(builds) == len(walks) == len(reviews) == 1
+                if blocked == "wait":
+                    return
+            else:
+                assert len(builds) == 3 and len(walks) == 2 and walks[0] == walks[1]
+                for stage in ("Preview available", "Archive retained"):
+                    replies[demo["request"]] = "continue"
+                    demo = card(run)
+                    assert stage in builds[-1]
+                assert demo["gate"] == "C" and len(walks) == 4
+                notes = frontdoor.state(product)["releaseNotes"]
+                for label, need in {**inputs, "Tray audit": "tray"}.items():
+                    assert f"Needs {need}: {label}" in demo["proposal"] and label in str(demo["notices"])
+                assert not any(row["repair"] for row in notes["items"])
+                checks = {row["label"]: row["status"] for row in notes["requiredPromises"].values()}
+                assert checks["Import labels"] == "passed" and checks["Tray audit"] == "unexercised"
+                assert all(checks[label] == "unexercised" for label in missing)
+                run.close()
+            request, = frontdoor.state(product)["pendingRequests"]
+            (tmp_path / "print.txt").write_text("17 Dec, 2 pages")
+            frontdoor.relay_answer(product, request["request"], replyId="printer-ready", selections=[
+                dict(groupId=g, optionId="enabled" if need["id"] == "printer" else "field")
+                for g, need in request["subject"]["needs"].items()])
+            with closing(Run.reopen(product, provider, owner)) as resumed:
+                updated = card(resumed)
+                assert updated["request"] != demo["request"]
+                final = frontdoor.state(product)["releaseNotes"]
+                if blocked == "unproven":
+                    assert updated["gate"] == "Build blocker" and "Short date" in str(updated["groups"])
+                    assert "Needs printer: Short date" in updated["proposal"]
+                    assert not final.get("environmentChecks")
+                    return
+                assert final["environmentChecks"]["printer"]["observed"] == "17 Dec, 2 pages"
+                notices = str(updated["notices"])
+                assert "Needs printer:" not in notices and "Needs tray:" in notices
+            return
         if blocked:
             assert builds == [{"Short date", "Page count"}] * 2 and not walks
             assert "0 checks run: all on hold" in demo["notices"][0]

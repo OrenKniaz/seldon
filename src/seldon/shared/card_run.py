@@ -5,6 +5,7 @@ import time
 from contextlib import closing
 
 from seldon.lead2.pages.status_page import registry_path
+from seldon.lead2.common import disk
 from seldon.lead2.store import SpecStore
 
 STAGES = ("Understand", "Shape", "Build", "Prove")
@@ -101,7 +102,7 @@ def glance(store, run, item, offers, processing=""):
         if faults and faults[-1][2]["reason"] == cursor.failure:
             needs_owner = not any(row["ruleId"] == "provider-answer-limit" and row["cause"] == faults[-1][0]
                                   for _, _, row in store.records("rule_hit"))
-    return {"run": run, "title": vision.get("product_name") or "Seldon",
+    return {"run": run, "disk": disk.line(store), "title": vision.get("product_name") or "Seldon",
             **({"evidenceIndex": evidence} if evidence else {}),
             "stage": step, "slot": showing, "stages": STAGES, "slots": SLOTS, "now": now,
             "elapsedSeconds": max(0, int(end - start)), "terminal": state in DONE,

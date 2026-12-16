@@ -206,7 +206,7 @@ def render(question):
                 if question["execution"].get("continued"):
                     facts = labelled({key: value for key, value in question["facts"].items()
                                       if key in ("Owner decisions", "Owner's direction", "Owner notes", "Planner direction",
-                                                 "Remaining outcomes", "Previous progress",
+                                                 "Remaining outcomes", "Previous progress", "Runtime",
                                                  "Access and local substitutes", "Granted checks",
                                                  "Verification on hold")})
             return "\n\n".join(filter(None, (prompt, facts))), (

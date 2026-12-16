@@ -61,7 +61,8 @@ function drawHeader(view, archived) {
   get("badge").textContent = archived ? "Read-only" : view.terminal ? "Recorded state" :
     view.needsOwner ? "Needs you" : view.stages[view.stage];
   const seconds = view.elapsedSeconds;
-  get("elapsed").textContent = (seconds < 60 ? seconds + " sec" : Math.floor(seconds / 60) + " min") + " elapsed";
+  get("elapsed").textContent = (seconds < 60 ? seconds + " sec" : Math.floor(seconds / 60) + " min") + " elapsed"
+    + (view.disk ? " · " + view.disk : "");
   get("now").textContent = archived ? view.slots[pinned] + " · Earlier card" : view.now;
   if (!archived && view.evidenceIndex) {
     button("Wave evidence", get("now"), async () => {

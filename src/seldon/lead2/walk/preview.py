@@ -12,6 +12,7 @@ from tempfile import mkdtemp
 from urllib.parse import urlsplit
 
 from seldon.shared import desktop, gitwork
+from seldon.lead2.common import preparation
 
 
 def _dispose(project, workspace, folder):
@@ -62,7 +63,7 @@ class Preview:
         _dispose(self.project, self.workspace, self.folder)
 
 
-def start(project, scratch, candidate, launch):
+def start(project, scratch, candidate, launch, delivery):
     folder = Path(mkdtemp(prefix="preview-", dir=scratch))
     workspace = Path(gitwork.admit(project, folder, candidate))
     runtime, *args = launch["argv"]
@@ -73,6 +74,7 @@ def start(project, scratch, candidate, launch):
         portable = {**launch, "argv": [node if runtime == "node" else str(python), *args]}
         kit = Path(gitwork.__file__).with_name("kit") / "serve.cjs"
         env = desktop.environment({key: str(folder) for key in ("TMP", "TEMP", "TMPDIR")})
+        env.update(preparation.environment(delivery), SELDON_PRODUCT_DIR=str(workspace))
         for key in ("SELDON_WALK_ACTIVITY", "SELDON_EVIDENCE_DIR", "SELDON_PREVIEW_RECIPE"):
             env.pop(key, None)
         with (folder / "startup.log").open("ab") as log:

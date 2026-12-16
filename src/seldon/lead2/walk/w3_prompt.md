@@ -3,7 +3,7 @@ If SELDON_EVIDENCE_DIR/findings.json exists, continue it. Read the last activity
 Evidence steps are the runnable checks for this walk. Follow the Owner walk instruction within
 those steps. Holds apply only to the linked checks already excluded. Exercise independent local
 checks even when real access is unavailable. Never treat an instruction as a grant of access.
-Open the product now using Local runner's startRecipe and demo users. Use the builder's SELDON_PREPARED_DIR read-only as directed by the recipe. The fresh-copy guide is for reference. Do not install or build anything. Go straight to the first story through the documented interface. Read source only to diagnose an observed failure. Follow the browser disposition and leave skipped UI checks in notTried.
+Open the product now using Local runner's startRecipe and demo users. Run from SELDON_PRODUCT_DIR. Use SELDON_RUNTIME_DIR and SELDON_PREPARED_DIR/manifest.json (readOnlyData) read-only in place. The fresh-copy guide is for reference. Do not install or build anything. Go straight to the first story through the documented interface. Read source only to diagnose an observed failure. Follow the browser disposition and leave skipped UI checks in notTried.
 
 Walk the app as the people in the approved plan. Use the kickoff and approved dream to understand what they are trying to get done. Use the approved plan to decide what should happen and the evidence steps to label what you actually exercised. Work only in this target directory with the supplied runtime files and installed tools. Leave other folders, hidden evaluation material, environment files, credentials, and Git history alone.
 

@@ -459,6 +459,8 @@ class Provider:
             temp["SELDON_EVIDENCE_DIR"] = evidence
         if prepared := question["execution"].get("prepared"):
             temp["SELDON_PREPARED_DIR"] = prepared
+            if runtime := question["facts"].get("Runtime"):
+                temp["SELDON_RUNTIME_DIR"] = runtime["path"]
         previous = question["execution"].get("session")
         baseline = codex_total(previous) if name == "codex" and previous else {}
         def launch(command):

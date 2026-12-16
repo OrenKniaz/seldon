@@ -7,7 +7,7 @@ from uuid import uuid4
 
 from seldon.lead2.build import build_brief, environment
 from seldon.lead2.build.build_exit import owner_items
-from seldon.lead2.common import owner_decisions, repeated_work as loop
+from seldon.lead2.common import owner_decisions, preparation, repeated_work as loop
 from seldon.lead2.planning import required_proof
 from seldon.shared import desktop, gitwork, inference, rule_hits
 from seldon.shared.processes import UncertainCleanup, reconcile_call
@@ -146,6 +146,8 @@ def _selection(store, revision, last, request, scope):
         if linked := affected.intersection(last.get("dependencies", {}).get(key, ())):
             dispositions.update(dict.fromkeys(linked, "On hold for " + key))
             reasons.append(access[key]["check"])
+    for key, row in environment.deferred(last).items():
+        dispositions[key] = f"Needs {row['need']}: {row['progress']}"
     runnable = {key: step for key, step in selected.items()
                 if step["promise"] not in dispositions and step["scenario"] not in dispositions}
     return runnable, dispositions, " · ".join(dict.fromkeys(reasons))
@@ -217,12 +219,16 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
     settings = dict.fromkeys(("TMP", "TEMP", "TMPDIR"), runtime)
     browser = walk_kit.browser(store, revision, last.get("browser_checks"), folder, settings)
     settings.update(SELDON_WALK_KIT=str(walk_kit.HELPER.parent), PYTHONDONTWRITEBYTECODE="1",
-                    SELDON_PREPARED_DIR=last.get("prepared", ""),
+                    **preparation.environment(last),
                     SELDON_PRODUCT_DIR=str(workspace), SELDON_EVIDENCE_DIR=str(folder / "findings"),
                     SELDON_PREVIEW_RECIPE=str(folder / "preview-launch.json"))
     question = build_brief.question(KIND, obj(note=build_brief.STRING), PROMPT.read_text(encoding="utf-8"),
                                     Candidate=candidate, **_context(store, graph, plan, stories, runnable,
                                                                    dispositions, last, guide, prior))
+    if claims := environment.deferred(last):
+        question["facts"]["External checks still owed"] = claims
+        question["prompt"] += ("\nChallenge these claims with the strongest permitted local checks. "
+                               "Reproduce local defects as findings. Do not use unavailable inputs.")
     if request.get("words"):
         question["facts"]["Owner walk instruction"] = request["words"]
     if retry:

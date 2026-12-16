@@ -116,6 +116,15 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
     legacy = case == "legacy-qa"
     fault = case.startswith("walker-")
     kit = case.startswith("kit-")
+    prep = None
+    if case == "runtime-upgrade":
+        from shared.runtime_journey import LegacyBoard
+
+        prep = LegacyBoard(tmp_path)
+    elif case.startswith("runtime-"):
+        from shared.runtime_journey import Rounds
+
+        prep = Rounds(tmp_path, case == "runtime-missing")
     if fault:
         from shared.walk_stall_journey import walker_fault
 
@@ -219,6 +228,9 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
                 if fault:
                     return native.invoke(question, _started)
                 walker = Walker(question)
+                if prep:
+                    prep.launch(walker, execution, facts["Local runner"]["startRecipe"])
+                    return json.dumps(walker.save()), None
                 if kit:
                     handoff = facts["Local runner"]
                     assert handoff["startRecipe"] == recipe and "fresh board" in handoff["freshCopyGuide"]
@@ -287,6 +299,9 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
                     assert facts["Repair records"]
                 reports = met(facts, "Read board.txt and export.txt")
                 answer = dict(outcome="done", launch_recipe=recipe, outcomes=reports)
+                if prep:
+                    prep.build(workspace, execution, facts, prompt, answer)
+                    return json.dumps(answer), "builder"
                 if kit:
                     if turn == 1:
                         return json.dumps(dict(outcome="blocked", outcomes=[
@@ -448,6 +463,18 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
         run = Run.reopen(product, provider, user)
     else:
         run = Run(product, tmp_path / "workers", words, {}, provider, user)
+    if case == "runtime-upgrade":
+        with closing(run):
+            while not run.store.cursor().leadReturn:
+                run.step()
+            prep.checkpoint(run.store)
+        run = Run.reopen(product, provider, user)
+    elif prep and prep.missing:
+        with closing(run):
+            while run.store.cursor().state != "L2-WALK":
+                run.step()
+            prep.delete_runtime()
+        run = Run.reopen(product, provider, user)
     if case == "design-id-loss":
         with closing(run):
             while len(builds) < 3:
@@ -559,6 +586,11 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
             return
         assert end.state == offer["gate"] == "C"
         notes = state["releaseNotes"]
+        if prep:
+            assert notes["recommendAccept"]
+            if case == "runtime-upgrade":
+                return prep.reopen(run.store)
+            return prep.verify(product, state)
         if fault:
             from shared.walk_stall_journey import assert_walker_fault
 

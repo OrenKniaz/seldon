@@ -1,10 +1,11 @@
 """The builder owns meaning. Seldon carries the assigned IDs through successive returns."""
 
 from seldon.shared.schema import array, choice, obj
+from seldon.lead2.common.field_access import access_fields
 from .build_brief import STRING
 from .items import catalog
 
-REPORT = array(obj(id=STRING, status=choice("met", "not_yet", "blocked"), evidence=STRING,
+REPORT = array(obj(id=STRING, status=choice("met", "not_yet", "blocked", "needs_env"), evidence=STRING,
                    advanced={"type": "boolean"}, progress=STRING, owner_need=STRING,
                    environment_check=STRING, conflicting_rule=STRING))
 
@@ -19,6 +20,13 @@ owner_need with action, limits and duration. Leave unused fields empty. Set adva
 only for material progress on that ID this turn. Summarize progress and what remains.
 Preserve completed work and report any regression by ID. Finish all independent work around
 a clearly labelled local stand-in within the approved limits. Keep the real outcome open.
+Only when a missing environment or input is the sole remaining gap, propose needs_env.
+Name the exact input in owner_need, explain in progress which check it alone prevents and why,
+give evidence of absence in environment_check and what already works locally in evidence.
+An owner hold or documented absence suffices. Never connect or change permissions to prove absence.
+Link known access IDs in dependencies. In offline_task name the next useful local task, or leave it
+empty if none is known. Keep unexplained gaps open as not_yet.
+Enabling work counts as progress even before a check passes.
 The Mission is already approved. Report done when this wave is ready for independent QA.
 Leave independent QA to Seldon. Reuse Owner decisions by ID. Report only materially new needs. In dependencies give new links
 from a listed access ID to affected promises or its revised need in access_change. A promise can require
@@ -43,13 +51,40 @@ def assigned(store, spec, graph, job):
     return catalog(graph, due)
 
 
+def available(graph, plan, wave, debts):
+    """Project the approved prerequisite links, without moving any story to a different wave."""
+    fields = access_fields(plan)
+    stories = {s: {p for p in graph.follow(s) if graph.nodes[p]["kind"] == "promise"}
+               for s in wave["stories"]}
+    labels = catalog(graph, {p for s, promises in stories.items() for p in promises or {s}})
+    after = set(wave.get("after", ()))
+    prerequisites = {ref for story in after if story in graph.nodes for ref in graph.follow(story)}
+    waiting = {}
+    for key, debt in debts.items():
+        inputs = set(debt["inputs"])
+        linked = {p for ref in inputs for p in fields.get(ref, {}).get("promises", ())}
+        if (inputs & after or key in prerequisites
+                or inputs.intersection(wave.get("access", ())) and not linked.intersection(labels)):
+            linked = labels.keys()
+        for ref in labels.keys() & linked:
+            item = waiting.setdefault(ref, dict(debt, label=labels[ref], inputs=[], dependent=True))
+            item["inputs"] = sorted(inputs.union(item["inputs"]))
+    for story, promises in stories.items():
+        if promises and promises <= waiting.keys():
+            waiting[story] = dict(waiting[min(promises)], label=graph.nodes[story]["story"],
+                                  inputs=sorted({i for p in promises for i in waiting[p]["inputs"]}))
+    return [label for ref, label in labels.items() if ref not in waiting], waiting
+
+
 def attach(facts, due, previous, grants, held):
     if previous:
         facts["Previous progress"] = previous
-    facts["Remaining outcomes"] = {
+    # A grant can reopen an earlier wave. Put those checks before today's assignment.
+    reopened = {key: row["label"] for key, row in previous.items()
+                if key not in held and grants.keys() & set(row.get("inputs", ()))}
+    facts["Remaining outcomes"] = reopened | {
         key: label for key, label in due.items()
         if previous.get(key, {}).get("status", "not_yet") == "not_yet"
-        or key not in held and grants.keys() & set(previous[key].get("inputs", ()))
     }
 
 
@@ -62,9 +97,12 @@ def collect(facts, answer, inputs):
         row = reports.get(key, {})
         status = row.get("status", "not_yet")
         rule = row.get("conflicting_rule")
-        if rule or (status == "met" and not row["evidence"]) or (status == "blocked" and not row["owner_need"]):
+        if (rule or status == "needs_env" or status == "met" and not row["evidence"]
+                or status == "blocked" and not row["owner_need"]):
             status = "not_yet"
         old = previous.get(key, {})
+        if old.get("status") == "deferred" and key not in requested:
+            continue
         item = dict(label=requested.get(key, old.get("label")), status=status)
         if status == "blocked":
             item.update(need=row["owner_need"], probe=row["environment_check"])
@@ -73,6 +111,9 @@ def collect(facts, answer, inputs):
             item["reported"] = row.get("status") == status
             if rule:
                 item["conflicting_rule"] = rule
+            elif row.get("status") == "needs_env" and all(
+                    row[k] for k in ("owner_need", "progress", "environment_check", "evidence")):
+                item.update(need=row["owner_need"], probe=row["environment_check"], inputs=inputs(key))
         if progress := row.get("progress") or old.get("progress"):
             item["progress"] = progress
         if row.get("evidence"):

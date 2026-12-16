@@ -20,22 +20,24 @@ from .build_fields import deferred_fields
 from .build_return import _capture, _recover, returned_session
 from .build_tasks import _answer, _scope_question
 from .build_walk import _walk
+from seldon.lead2.common import preparation
 
 WORK = obj(outcome=choice("done", "blocked"), deviations=array(build_brief.STRING),
-           outcomes=outcomes.REPORT,
+           outcomes=outcomes.REPORT, offline_task=build_brief.STRING,
+           data_paths=array(build_brief.STRING),
            dependencies=array(obj(access=build_brief.STRING, promises=REFS, access_change=build_brief.STRING)),
            launch_recipe=build_brief.STRING, summary=build_brief.STRING,
            fresh_copy_guide=build_brief.STRING, demo_users=build_brief.STRING,
            browser_checks={"type": "boolean"})
 
 
-RUNNABLE = """Done means QA can run this delivery from a clean checkout. Run the project's own setup and
-build steps yourself. Stage any ignored runtime files QA needs in this turn's SELDON_PREPARED_DIR
-(create it as needed, no secrets or caches). Test the exact launch_recipe with that directory
-and a clean copy, without installs or builds. Include the startup commands, any local debugging
-port and how to read or copy the staged files from SELDON_PREPARED_DIR. Report the result in outcomes.
-Resolve setup needs now or report the affected outcomes as unfinished. Keep fresh-copy setup
-in the tracked guide.
+RUNNABLE = """QA runs your commit in a disposable Git worktree. Never copy or zip the app.
+Reuse Runtime.path read-only. After manifest edits run Runtime.refresh from the repo root for the
+new path. Build there only on a miss. Test launch_recipe with SELDON_RUNTIME_DIR set to that path,
+no installs or builds. Include commands and debug port. List large inputs as absolute data_paths
+(read-only in place, exposed as manifest.json readOnlyData). Keep only small files under
+SELDON_PREPARED_DIR/keep. Everything else there is temporary. No secrets or caches.
+Report setup gaps as unfinished. Document fresh setup in the tracked guide.
 Set browser_checks only if QA needs a separate browser. Seldon supplies Node and Playwright.
 """ + desktop.DESKTOP_CHECK
 
@@ -99,13 +101,16 @@ def step(store, spec, provider, user):
     fresh = {ref for ref, _, _ in store.records("lead2_walk_repair") if ref not in last.get("feedback", ())}
     job = mission(store, revision)
     same_scope = (last.get("revision") == revision and last.get("candidate") == cursor.candidate and not fresh
-                  and last.get("mission", {}).get("destination") == job["destination"])
+                  and last.get("mission", {}).get("destination") == job["destination"]
+                  and not preparation.missing(last))
     directions = [(ref, row) for ref, _, row in store.records("lead2_build_direction")
                   if row["source"] == cursor.leadReturn and row["revision"] == revision]
     after, direction = directions[-1] if directions else (cursor.leadReturn or cursor.B, {})
+    grants = environment.grants(store, revision)
+    if cursor.leadReturn and (not same_scope or direction or grants):
+        last = environment.delivery(store, cursor.leadReturn)
     progress = last.get("outcomes", {}) if same_scope else {}
     pending = {key: row for key, row in progress.items() if row["status"] == "not_yet"}
-    grants = environment.grants(store, revision)
     change = approved_change(store, spec, snapshot)
     handoff = direction["option"] == "qa" if direction else last.get("ready", not pending)
     idle = last.get("idle", 0) if same_scope and not direction else 0
@@ -118,7 +123,15 @@ def step(store, spec, provider, user):
                     for ref, row in attempts)
     asked = next((row["blockers"] for _, row in directions if "blockers" in row),
                  last.get("asked")) if same_scope else None
-    if not grants and not handoff and idle >= loop.ROUTE_AFTER:
+    claims = {key: row for key, row in pending.items() if row.get("need")}
+    other = {key: row for key, row in pending.items() if key not in claims}
+    if claims and not grants and not direction and not last.get("offline_task"):
+        review = environment.review(store, provider, last, claims, other)
+        if other or claims.keys() - set(review["ids"]):
+            return _blocker(store, revision, cursor.leadReturn, pending, last, obstacle=review["reason"])
+        last = environment.delivery(store, cursor.leadReturn)
+        handoff = True
+    elif not grants and not handoff and idle >= loop.ROUTE_AFTER:
         if sorted(pending) != asked:
             return _blocker(store, revision, cursor.leadReturn, pending, dict(last, idle=idle))
         handoff = True
@@ -162,8 +175,17 @@ def step(store, spec, provider, user):
         (left, right) for left, right in graph.links if left in nodes and right in nodes]}}
     facts["Headless helper"] = str(Path(desktop.__file__).with_name("kit") / "browser.cjs")
     facts["Mission"] = mission_brief(job, approved)
+    facts["Runtime"] = preparation.brief(store, cursor)
     due = outcomes.assigned(store, spec, graph, job)
-    outcomes.attach(facts, due, progress if pending or grants else {}, grants, held)
+    previous = progress if pending or grants else {}
+    if not previous and last.get("revision") == revision:
+        previous = {key: row for key, row in environment.deferred(last).items() if key in nodes}
+        if previous and last["mission"]["destination"] != job["destination"]:
+            for wave in job["build"]:
+                _, waiting = outcomes.available(graph, approved, wave, previous)
+                previous.update({key: row for key, row in waiting.items() if key in due})
+                held.update(key for key, row in waiting.items() if held.intersection(row["inputs"]))
+    outcomes.attach(facts, due, previous, grants, held)
     facts["Owner decisions"] = owner_decisions.answers(store, revision)
     # The decision record retains every full proposal. Point out exactly what changed in this assignment.
     since = last.get("acknowledged") or spec.pins()["B"]
@@ -259,6 +281,10 @@ def _access(store, attempt, question, answer, last):
         if refs := ids.intersection(row.get("promises", ())):
             dependencies.setdefault(key, set()).update(refs)
     continuing = facts.get("Previous progress")
+    for ref, row in (continuing or {}).items():
+        if row.get("dependent"):
+            for key in row["inputs"]:
+                dependencies.setdefault(key, set()).add(ref)
     changes = dict(last.get("access_changes", {})) if continuing else {}
     for link in answer.get("dependencies", ()):
         key = link["access"].lstrip("$")
@@ -311,6 +337,12 @@ def _returned(store, spec, source, answer, session=None):
     fields = deferred_fields(plan) if job["final"] else {}
     progress, marks, dependencies, changes = _access(store, attempt, question, answer, last)
     previous = question["facts"].get("Previous progress", {})
+    checks = list(environment.check_results(question, answer, candidate))
+    unverified = {row["id"] for row in checks if row["status"] != "verified"}
+    for key, old in previous.items():
+        if (old["status"] == "deferred" and progress[key]["status"] == "met"
+                and unverified.intersection(old["inputs"])):
+            progress[key] = dict(old, unverified=True)
     pending = [row for row in progress.values() if row["status"] == "not_yet"]
     advanced = any(row.get("advanced") or row["status"] == "met" and previous.get(key, {}).get("status") != "met"
                    for key, row in progress.items())
@@ -323,6 +355,7 @@ def _returned(store, spec, source, answer, session=None):
     state = "done" if job["final"] else "demo"
     if pending or blocked:
         state = "not_yet" if pending else "blocked"
+    runtime = preparation.capture(store, execution, candidate, answer, last)
     # A verification-only return can leave the same candidate and its runtime in place.
     prepared = execution.get("prepared")
     if not prepared or not Path(prepared).is_dir():
@@ -332,18 +365,20 @@ def _returned(store, spec, source, answer, session=None):
         session=returned_session(store, attempt, session or execution.get("session")),
         mission=question["facts"]["Mission"], attempt=attempt, deviations=answer.get("deviations", []),
         outcome=state, ready=ready, idle=idle, asked=asked, outcomes=progress, marks=marks,
+        offline_task=answer.get("offline_task", ""),
         launch_recipe=answer["launch_recipe"] or last.get("launch_recipe", ""),
         prepared=prepared,
         fresh_copy_guide=answer.get("fresh_copy_guide") or last.get("fresh_copy_guide", ""),
         demo_users=answer.get("demo_users") or last.get("demo_users", ""),
-        browser_checks=answer.get("browser_checks", False),
+        browser_checks=answer.get("browser_checks", False), runtime=runtime,
         dependencies=dependencies, access_changes=changes,
         field_checks=[dict(id=key, **row) for key, row in fields.items()],
         repairs=repairs, feedback=sorted(set(last.get("feedback", ())) | set(repairs)),
         repair_ids=execution["repairIds"], repair_changed=repair_changed,
         code_map=last.get("code_map", []), fixes=last.get("fixes", {})))
     store.cursor(replace(cursor, leadReturn=ref, candidate=candidate, failure=""))
-    environment.record_checks(store, question, answer, ref, candidate)
+    for check in checks:
+        store.record(owner_decisions.RESULT, dict(check, delivery=ref))
     # Bind the decision to this return before a queued note can change the assignment.
     conflicts = {key: row for key, row in progress.items() if row.get("conflicting_rule")}
     if conflicts and sorted(conflicts) != asked:
@@ -359,8 +394,13 @@ def _record_repair(store, source, revision, ids, changed):
                 failed=active, changed_work=active.keys() if changed else set())
 
 
-def _blocker(store, revision, source, rows, last, *, conflict=False):
-    if conflict:
+def _blocker(store, revision, source, rows, last, *, conflict=False, obstacle=""):
+    if obstacle:
+        title = "The remaining work needs direction"
+        notices = [obstacle]
+        options = chat.options(("build", "Keep building", "Try the local work identified in review."),
+                               ("stop", "Stop here", "Keep the candidate and end the run."))
+    elif conflict:
         title = "Approved scope conflicts with a rule"
         notices = [f"You approved “{row['label']}”. The builder reports “{row['conflicting_rule']}”."
                    for row in rows.values()]

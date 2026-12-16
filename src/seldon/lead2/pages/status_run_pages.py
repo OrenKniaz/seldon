@@ -48,21 +48,22 @@ class RunPages:
 
     def open_preview(self, run, project, candidate):
         store = self.projection(run, project).store
-        recipe = next(
+        walk = next(
             (
-                row.get("launch")
+                row
                 for _, _, row in reversed(store.records("lead2_walk"))
                 if row["candidate"] == candidate and row.get("launch")
             ),
             None,
         )
-        if not recipe:
+        if not walk:
             return False
         key = (run, candidate)
         if (old := self.previews.get(key)) and old.process.poll() is not None:
             self.stop_preview(key)
         if key not in self.previews:
-            self.previews[key] = preview.start(project, store.cursor().scratch, candidate, recipe)
+            self.previews[key] = preview.start(project, store.cursor().scratch, candidate,
+                                               walk["launch"], store.read(walk["source"]))
         return True
 
     def register(self, project):

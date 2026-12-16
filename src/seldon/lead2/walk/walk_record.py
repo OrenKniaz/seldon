@@ -128,8 +128,12 @@ def release_notes(store, run):
               if step["status"] == "proven"}
     env_fields, verified = environment.release(store, run["revision"])
     history = [observation(store, ref) for ref in run.get("history", ())]
-    delivery = store.read(store.read(run["target"])["delivery"])
+    delivery = environment.delivery(store, run["source"])
     checks = field_checks(delivery) | env_fields
+    for key, row in environment.deferred(delivery).items():
+        needs = [env_fields[ref]["check"] for ref in row["inputs"] if ref in env_fields]
+        checks[key] = dict(check=f"Needs {row['need']}: {row['label']} — {row['progress']}",
+                           why="Reopens on access to " + (" · ".join(needs) or row["need"]))
     for key, row in rows.items():
         if row.get("build_limit") and row.get("source") and store.read(row["source"]).get("environment_bound"):
             checks[key] = {"check": row["reason"], "why": "Owner check."}

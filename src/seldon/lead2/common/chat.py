@@ -81,13 +81,15 @@ def current_activity_attempts(store, attempts):
 
 def state(store, cursor, run, active, full_spec=False):
     from seldon.shared import owner_cards
+    from . import disk
 
     current, background, processing = owner_cards.visible(store, cursor)
     pending = [_visible_request(ref, item) for ref, item in background.items()]
     result = {"mode": MODE, "reason": cursor.failure.partition(";")[0].split("\n", 1)[0],
               "run": str(Path(run).resolve()), "status": "RUNNING" if active else "PAUSED",
               "state": cursor.state, "controller": "running" if active else "idle",
-              "units": {}, "outcome": None, "waitingFor": None, "pendingRequests": pending}
+              "disk": disk.line(store), "units": {}, "outcome": None, "waitingFor": None,
+              "pendingRequests": pending}
     if processing:
         result["processing"] = processing
     metrics = {row["attempt"]: row for _, _, row in store.records("lead2_call_metric")}
@@ -187,7 +189,7 @@ def _visible_request(ref, item):
 
 
 def background_requests(store):
-    if store.cursor().state not in {"L2-READY", "L2-WALK"}:
+    if store.cursor().state not in {"L2-READY", "L2-WALK", "C"}:
         return {}
     from seldon.lead2.build.environment import pending
 
