@@ -12,12 +12,12 @@ from test_journey import Run, _align3_enter_expand, _align3_offer, _align3_reply
 
 
 @pytest.mark.fast
-@pytest.mark.parametrize("route", ["note", "B", "explanation", "empty"])
+@pytest.mark.parametrize("route", ["note", "B", "explanation", "empty", "override"])
 def test_same_saved_priority_and_card_across_consent(tmp_path, monkeypatch, route):
     """B picks alone miss notes, false receipts on prose-only edits, and stale assignments after approval."""
     product = tmp_path / "desk"
     monkeypatch.setenv("SELDON_HOME", str(tmp_path / "settings"))
-    request = "Make Preview a must."
+    request = "Make Preview a must in Wave 1." if route == "override" else "Make Preview a must."
     second = "Move Preview to the first wave."
     stale = "Require a remote account for every draft."
     builds = []
@@ -30,6 +30,12 @@ def test_same_saved_priority_and_card_across_consent(tmp_path, monkeypatch, rout
                 settled=[stale]))
         elif kind == "REVIEW":
             answer = dict(reason="Reviewed", findings="Ready")
+            if route == "override" and "Owner notes" in facts:
+                # The review can supersede a saved correction before the next card.
+                move, remote = facts["Owner notes"]
+                preview = facts["Proposed build order"][0]["stories"][-1]
+                answer["story_edits"] = [dict(request=move, ref=preview, priority="should", wave=2),
+                                          dict(request=remote, ref=preview, defer="No remote account available")]
         elif kind == "WORK":
             builds.append(facts)
             answer = dict(outcome="done", outcomes=met(facts, "Opened a draft"))
@@ -47,14 +53,16 @@ def test_same_saved_priority_and_card_across_consent(tmp_path, monkeypatch, rout
                           story_edits=[dict(request=key, ref=preview, priority="must")])
             if route == "empty":
                 answer["story_edits"] = []
+            if route == "override":
+                answer["story_edits"][0]["wave"] = 1
             if route == "explanation":
                 answer.update(story_edits=[], story=[dict(ref=preview, story="Preview is essential", title="Preview")])
             if second in notes:
                 answer["story_edits"].append(dict(request=notes[second], ref=preview, wave=1))
         return json.dumps(answer)
 
-    def note(words):
-        result = asyncio.run(frontdoor.server().call_tool("note", dict(run=str(product), words=words, now=True)))
+    def note(words, now=True):
+        result = asyncio.run(frontdoor.server().call_tool("note", dict(run=str(product), words=words, now=now)))
         assert result.structured_content["saved"]
 
     approve = ("round", "approve")
@@ -64,10 +72,13 @@ def test_same_saved_priority_and_card_across_consent(tmp_path, monkeypatch, rout
         assert _align3_reply(run, approve) == "L2-SPEC"
         assert run.step() == "L2-REVIEW" and run.step() == run.step() == "B"
         ref = next(row["id"] for row in _align3_offer(run)["ask"]["priorities"] if row["story"] == "Preview")
-        if route in {"B", "empty"}:
+        if route in {"B", "empty", "override"}:
             _align3_reply(run, words=request)
-            if route == "B":
+            if route != "empty":
                 assert run.step() == "L2-REVIEW"
+            if route == "override":
+                note("Move Preview back to Wave 2 as should.", now=False)
+                note("Enable remote preview.", now=False)
             assert run.step() == run.step() == "B"
         else:
             assert _align3_reply(run, ("delivery-1", "show"), approve) == "L2-READY"
@@ -80,8 +91,15 @@ def test_same_saved_priority_and_card_across_consent(tmp_path, monkeypatch, rout
         text = owner_card_views.short_description(owner_card_views.compact(card))
         assert request in text and "Applied everything" not in text
         if route in {"empty", "explanation"}:
-            assert "not applied:" in text.lower() and "nice → must" not in text
+            assert "Note recorded. No scope change shown" in text and "nice → must" not in text
             return
+        if route == "override":
+            original = next(r["summary"] for r in card["changes"]["Your notes since the last card"]
+                            if r["title"] == request)
+            assert original.count("Superseded") == 2 and "must → should" in original and "Wave 1 → Wave 2" in original
+            assert "Declined · No remote account available" in text
+            return
+        assert ("awaiting approval" if route == "note" else "Applied") in text
         assert "nice → must" in text and ("Wave 2 → Wave 1" if route == "note" else "Wave 2") in text
         assert _align3_reply(run, approve) == "L2-READY"
     with closing(Run.reopen(product, provider, None)) as run:

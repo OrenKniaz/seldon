@@ -364,7 +364,7 @@ print(json.dumps(state(sys.argv[1])))
     assert drive().state == "L2-SPEC"
     assert len(builds) == 1 and retained_result in offer["ask"]["proposal"]
     assert changed_result in offer["ask"]["proposal"]
-    assert f"unlinked → {changed_result} · Wave 1" in str(offer["ask"]["changes"])
+    assert f"New link to {changed_result} · Wave 1" in str(offer["ask"]["changes"])
     with closing(Run.reopen(product, None, None)) as run:
         spec = SpecStore(run.store)
         assert spec.snapshot().revision == first["subject"]["lead2_revision"]
@@ -3848,7 +3848,7 @@ def test_fresh_lead_alignment_history_after_partial_reply(tmp_path):
                                      "unknown", "denied", "unchecked", "unproven", "corrected"])
 def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
     """A final-only walk misses phantom retirements and corrections parked behind future work.
-    One urgent note also tests the per-request summary that one effect per note cannot supply.
+    A review override changes the graph. Here only the schedule moves a completed wave forward.
     """
     import asyncio
     from shared.w3_fixture import Walker
@@ -3923,6 +3923,7 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
                      + [dict(source=stage, targets=[f"p{i}"]) for i, stage in
                         enumerate([*stages, "Print", "Archive"] + (["Print", "Preview"] if rig else []))]
                      + [dict(source=f"p{i}", targets=[f"c{i}"]) for i in range(len(results))],
+                story_edits=[dict(ref="Print", wave=1)] if not blocked else [],
                 access=access,
                 build_order=[dict(outcome=f"Wave {n} — {name}", stories=[name], demo=f"Wave {n}: {name}",
                                   after=(["printer"] if blocked == "wait" else [] if rig else ["Print"])
@@ -3943,7 +3944,7 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
                 replaces=[dict(source=old, targets=["$date"]), dict(source=ids["Archive listing"], targets=["index"])],
                 promise=[promise("date", "Full date"), promise("index", "Searchable index")],
                 link=[dict(source=archive, targets=["date", "index"])],
-                story_edits=[dict(ref=printed, acceptance=["$date"]),
+                story_edits=[dict(ref=printed, wave=1, acceptance=["$date"]),
                              dict(ref=count, remove=True),
                              dict(ref=archive, acceptance=["index"])]))
         if kind == "WORK":
@@ -4197,9 +4198,10 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
         assert offer["gate"] == "scope" and SpecStore(run.store).snapshot() == before
         text = owner_card_views.short_description(owner_card_views.compact(offer))
         assert note in text
-        assert "unlinked → Full date · Wave 3" in text
+        assert "Saved for Wave 1 · scheduled for Wave 3" in text and "Superseded" not in text
+        assert "New link to Full date · Wave 3" in text
         assert "Page count → removed · Wave 3" in text
-        assert "unlinked → Searchable index · Wave 2" in text
+        assert "New link to Searchable index · Wave 2" in text
         assert "Retired · Page count" in text and "Retired · Short date" not in text
         assert "Short date → replaced by Full date" in offer["proposal"]
         replies[offer["request"]] = "approve"
@@ -4313,6 +4315,81 @@ def test_fresh_lead_reconciles_two_notes_on_one_promise(tmp_path, case):
 
 
 @pytest.mark.fast
+def test_fresh_lead_repeat_kit_after_withdrawal(tmp_path):
+    """Single corrections miss duplicate outcomes and suppression of a fresh request after withdrawal."""
+    import asyncio
+    from seldon.lead2.store import SpecStore
+    from seldon.shared import frontdoor
+
+    product = tmp_path / "lab"
+    kit = "Add the session kit to Wave 3."
+    requests = []
+
+    def provider(q):
+        facts = q["facts"]
+        if q["kind"] == "LEAD2-ALIGN":
+            answer = expansion() if expanding(q) else understanding(dict(
+                reason="Prepare a session", product_name="Lab", size="small", size_reason="One rig"))
+        elif q["kind"] == "REVIEW":
+            answer = dict(reason="Checked", findings="Ready")
+        elif "Owner notes" not in facts:
+            stages = ["Set up", "Connect", "Run"]
+            answer = dict(reason="Stage the session", owner_staged=True,
+                          story=[dict(ref=s, story=s, core_job=True, nice=False,
+                                      core_job_why="Required", nice_why="") for s in stages],
+                          build_order=[dict(outcome=s, stories=[s], demo=s) for s in stages])
+        else:
+            key, = facts["Owner notes"]
+            requests.append(key)
+            story, = facts["Proposed build order"][2]["stories"]
+            existing = re.findall(r"^\[(v[^\]]+)\]", facts["Current proposal"], re.M)
+            answer = dict(reason="Update the session")
+            if len(requests) == 3:
+                edit = dict(ref=existing[0], remove=True)
+            else:
+                if not existing:
+                    answer["promise"] = [dict(ref="kit", action="Prepare", result="Kit ready", not_met_if="Missing")]
+                edit = dict(ref=story, priority="must", wave=3, acceptance=existing or ["kit"])
+            answer["story_edits"] = [dict(request=key, **edit)]
+        return json.dumps(answer)
+
+    with closing(Run(product, tmp_path / "work", "Run a lab session", {}, provider, None)) as run:
+        _align3_enter_expand(run)
+        _align3_reply(run, ("round", "review"))
+        approve = ("round", "approve")
+        assert _align3_reply(run, approve) == "L2-SPEC"
+        assert run.step() == "L2-REVIEW" and run.step() == run.step() == "B"
+        assert _align3_reply(run, approve) == "L2-READY"
+        app = frontdoor.server()
+        spec = SpecStore(run.store)
+        for i, words in enumerate([kit, kit, "Withdraw the kit.", kit]):
+            result = asyncio.run(app.call_tool("note", dict(run=str(product), words=words, now=True)))
+            assert result.structured_content["saved"]
+            before = spec.snapshot()
+            run.step()
+            if i == 1:
+                assert not run.store.cursor().decision and spec.snapshot() == before
+                continue
+            card = _align3_offer(run)
+            rows = card["ask"]["changes"]["Your notes since the last card"]
+            if i == 2:
+                repeat, withdrawal = rows
+                assert repeat["title"] == kit and "Already saved · Wave 3" in repeat["summary"]
+                assert "Superseded" in repeat["summary"] and "Kit ready → outcome removed" in repeat["summary"]
+                assert "Kit ready → removed" in withdrawal["summary"]
+            else:
+                revision = card["subject"]["lead2_revision"]
+                assert f"Proposed in revision {revision}, awaiting approval" in rows[-1]["summary"]
+                assert "New link to Kit ready · Wave 3" in rows[-1]["summary"]
+            assert _align3_reply(run, approve) == "L2-READY"
+            graph = spec.snapshot().graph
+            promises = [ref for ref, node in graph.nodes.items() if node["kind"] == "promise"]
+            assert len(promises) == (0 if i == 2 else 1)
+            assert sum(target in promises for _, target in graph.links) == len(promises)
+        assert len(set(requests)) == 4
+
+
+@pytest.mark.fast
 def test_fresh_lead_owner_inbox(tmp_path, monkeypatch):
     """Card replies miss input arriving inside a call, stale offers and a done builder skipping new work."""
     import asyncio
@@ -4423,7 +4500,7 @@ def test_fresh_lead_owner_inbox(tmp_path, monkeypatch):
         assert run.step() == run.step() == "B"
         text = call("state").content[0].text
         assert "Your notes since the last card" in text and urgent not in text
-        assert all(line in text for line in ordinary) and text.count("Not applied:") == 2
+        assert all(line in text for line in ordinary) and text.count("Note recorded. No scope change shown") == 2
         reply("approve")
         assert run.step() == "L2-READY"
         before = SpecStore(run.store).snapshot()
@@ -4436,7 +4513,7 @@ def test_fresh_lead_owner_inbox(tmp_path, monkeypatch):
         card = call("state").structured_content["card"]
         assert card["gate"] == "scope" and SpecStore(run.store).snapshot() == before
         assert all(line in str(card["changes"]) for line in [
-            detail, "Not applied:", change, "Log retained → Copy sent", "Lost → Copy missing"])
+            detail, "Note recorded. No scope change shown", change, "Log retained → Copy sent", "Lost → Copy missing"])
 
 
 @pytest.mark.fast

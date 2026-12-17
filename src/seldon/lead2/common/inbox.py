@@ -35,8 +35,10 @@ def record(store, source, context, answer, refs, revision):
 
 
 def _effect(store, spec, row, revision, plan):
-    if store.read(row["source"])["answer"].get("build_action") == "qa":
-        return "Requested independent QA of the current build."
+    if not row["edits"]:
+        if store.read(row["source"]).get("answer", {}).get("build_action") == "qa":
+            return "Requested independent QA of the current build."
+        return "Note recorded. No scope change shown"
     before, after = spec.snapshot(row["before"]), spec.snapshot(revision)
     prior = store.read(row["plan"]) if row["plan"] else {}
     old = placements(before.graph, prior)
@@ -44,44 +46,70 @@ def _effect(store, spec, row, revision, plan):
     start = store.read(point)["through"] + 1 if point else 1
     corrected = placements(before.graph, prior, start) if start > 1 else old
     new = placements(after.graph, plan, start)
-    saved = spec.snapshot(row["after"]).graph
+    saved = after.graph if row["after"] == revision else spec.snapshot(row["after"]).graph
+    version = f"in revision {revision}" + ("" if after.accepted else ", awaiting approval")
     lines = []
     for ref, field, value in row["edits"]:
         if field == "defer":
-            lines.append("Not applied: " + value)
+            lines.append("Declined · " + value)
             continue
         left, right = before.graph.nodes.get(ref, {}), after.graph.nodes.get(ref, {})
-        node = right or left
+        written = saved.nodes.get(ref, {})
+        node = right or written or left
         title = node.get("title") or node.get("story") or node.get("action") or node.get("decision", "Request")
         target = value if field == "acceptance" else ref
-        wave = new.get(target, corrected.get(target))
+        wave = corrected.get(target) if field == "remove" else new.get(target)
         where = f"Wave {wave}" if wave else "No wave assigned"
         if field == "acceptance":
             retained = (ref, value) in before.graph.links
-            matches = (ref, value) in saved.links and (ref, value) in after.graph.links
-            delta = ("" if retained else "unlinked → ") + after.graph.nodes.get(value, {}).get("result", "")
+            recorded = (ref, value) in saved.links
+            current = (ref, value) in after.graph.links
+            outcome = after.graph if current else saved
+            delta = outcome.nodes.get(value, {}).get("result", "Acceptance link")
+            if current and not retained:
+                delta = "New link to " + delta
+            replacement = "link removed" if value in after.graph.nodes else "outcome removed"
         elif field == "remove":
             retained = False
-            matches = left and ref not in saved.nodes and not right
+            recorded = bool(left) and not written
+            current = not right
             delta = (left.get("result") or title) + " → removed"
+            replacement = "restored"
         elif field == "wave":
-            retained = old.get(ref) == value
-            matches = new.get(ref) == value and saved.nodes.get(ref, {}).get(field) == value
-            previous = f"Wave {old[ref]}" if ref in old else "Unassigned"
-            delta = where if retained else f"{previous} → {where}"
+            # Completing a delivery moves the schedule, not the story's saved wave.
+            previous = left.get(field, old.get(ref))
+            retained = previous == value
+            recorded = written.get(field) == value
+            current = right.get(field) == value
+            start_wave = f"Wave {previous}" if previous else "Unassigned"
+            delta = f"Wave {value}" if retained else f"{start_wave} → Wave {value}"
+            replacement = f"Wave {right[field]}" if field in right else "wave removed"
         else:
             retained = left.get(field) == value
-            matches = right.get(field) == value and saved.nodes.get(ref, {}).get(field) == value
+            recorded = written.get(field) == value
+            current = right.get(field) == value
             delta = str(value) if retained else f"{left.get(field, 'unset')} → {value}"
-        if not matches:
-            delta = f"Not applied: no matching saved {field} change"
+            replacement = right.get(field, "unset") if right else "removed"
+        if field == "wave" and not recorded:
+            actual = f"saved Wave {written[field]}" if field in written else "no wave saved"
+            delta = f"Requested Wave {value} · {actual} in revision {row['after']}"
+        elif not recorded:
+            delta = f"No matching {field} saved in revision {row['after']}"
+        elif not current:
+            delta = f"Superseded {version} · {delta} → {replacement}"
+        elif field == "wave" and wave != value:
+            delta = f"Saved for Wave {value}"
+            if not after.accepted and not (retained and before.accepted):
+                delta = f"Proposed {version} · {delta}"
+        elif retained and before.accepted:
+            delta = f"Already saved · {delta}"
         else:
-            status = "Applied" if after.accepted else "Proposed"
-            if retained:
-                status = "Already saved" if before.accepted else "Already proposed"
+            status = "Applied" if after.accepted else f"Proposed {version}"
             delta = f"{status} · {delta}"
-        lines.append(f"{title} · {field} · {delta}" + (f" · {where}" if field != "wave" or not matches else ""))
-    return " · ".join(lines) or "Not applied: no story edit was saved for this request."
+        if field == "wave" and wave != right.get(field):
+            delta += f" · scheduled for {where}" if wave else " · No wave scheduled"
+        lines.append(f"{title} · {field} · {delta}" + (f" · {where}" if field != "wave" else ""))
+    return " · ".join(lines)
 
 
 def timing(cursor):

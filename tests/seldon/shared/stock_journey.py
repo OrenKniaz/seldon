@@ -689,8 +689,9 @@ def journey(tmp_path, monkeypatch):
     assert snapshot().revision == demo["subject"]["lead2_revision"]
     change, = scope["changes"]["Your notes since the last card"]
     assert change["title"] == NOTE
-    assert "Receive · acceptance · Proposed · unlinked → Discard negative intake · Wave 2" in change["summary"]
-    assert "Value · priority · Proposed · nice → must · Wave 3" in change["summary"]
+    proposed = f"Proposed in revision {scope['subject']['lead2_revision']}, awaiting approval"
+    assert f"Receive · acceptance · {proposed} · New link to Discard negative intake · Wave 2" in change["summary"]
+    assert f"Value · priority · {proposed} · nice → must · Wave 3" in change["summary"]
     assert "Receive · priority · Already saved · must" in change["summary"]
     assert "Receive · acceptance · Already saved · Add inbound units" in change["summary"]
     assert "Value · wave · Already saved · Wave 3" in change["summary"]
