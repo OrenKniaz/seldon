@@ -5,6 +5,10 @@ def access_fields(plan):
     return {row.get("id") or f"field-{i}": row for i, row in enumerate(plan.get("access", []), 1)}
 
 
+def access_ids(wave):
+    return list(dict.fromkeys(key for value in wave.get("access", ()) if (key := value.strip().lstrip("$"))))
+
+
 def merge_access(previous, updates, references):
     fields = access_fields(previous)
     for i, row in enumerate(updates, 1):

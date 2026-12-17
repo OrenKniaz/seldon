@@ -10,6 +10,8 @@ from seldon.shared import coaching
 from seldon.shared.answers import Mismatch
 from seldon.shared.questions import decode
 from . import align_expansion, dream_map, review_options
+from seldon.lead2.common.delivery_plan import wave_label
+from seldon.lead2.common.field_access import access_fields, access_ids, merge_access
 from seldon.lead2.store.contracts import normalise_edits, typed_reply
 from seldon.lead2.store.graph import Graph, edited
 from seldon.shared.schema import declared_fields, validation_errors
@@ -35,6 +37,22 @@ def resolve(rows, references):
         return list(dict.fromkeys(references.get(key, key) for key in keys))
 
     return [{**row, "stories": ids(row["stories"]), "after": ids(row.get("after", ()))} for row in rows]
+
+
+def plan_access(previous, answer, references, errors):
+    access = merge_access(previous, answer.get("access", []), references)
+    fields = access_fields({"access": access})
+    order = answer.get("build_order") or previous.get("build_order", [])
+    for i, wave in enumerate(order):
+        for key in access_ids(wave):
+            if key in fields:
+                continue
+            fix = "Use a declared ID in this wave's access list."
+            if "access" in answer:
+                fix = f"Add a declaration with id {key!r} to answer.access or correct the wave's access ID."
+            errors.append(f"answer.build_order[{i}]: {wave_label(i + 1, wave)} names access {key!r} "
+                          f"without a declaration. {fix}")
+    return access
 
 
 def validate(answer, snapshot, apply=None):
@@ -155,7 +173,12 @@ def check(draft, question):
     if not (snapshot := question.get("renderContext", {}).get("answerCheck")):
         return ["Use the question.json from the planner call that asked for this draft."]
     answer = reply["answer"]
-    issues = validate(answer, snapshot)[-1]
+    references, _, _, issues = validate(answer, snapshot)
+    if "build_order" in answer:
+        facts = question["facts"]
+        previous = dict(access=facts.get("Proposed access needs", []),
+                        build_order=facts.get("Proposed build order", []))
+        plan_access(previous, answer, references, issues)
     align = snapshot.get("align", {})
     if answer.get("topics") and not (answer["reopenUnderstanding"].strip()
                                      and (align.get("newChoices") or align.get("newDirection"))):

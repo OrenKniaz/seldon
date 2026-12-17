@@ -5296,13 +5296,15 @@ require(process.argv[1])(process.argv[2], async ({page, errors}) => {
 
 @pytest.mark.fast
 def test_fresh_lead_revises_priorities_and_exposes_indirect_access_in_chat(tmp_path):
-    """Widget overrides miss dropped Other edits, stale titles and indirect access after reordering."""
+    """Already declared access hides silent loss before B and after a priority-only edit."""
     from seldon.lead2.store import SpecStore
     from seldon.shared import owner_cards
     from seldon.shared.owner_card_views import compact, describe, offer
+    from seldon.shared.providers import render_question
 
     request = "Make Preview a must. Confirm the review date."
     outstanding = "The review date still needs confirmation from the team."
+    corrections = []
 
     def provider(question):
         kind, facts = question["kind"], question["facts"]
@@ -5311,6 +5313,11 @@ def test_fresh_lead_revises_priorities_and_exposes_indirect_access_in_chat(tmp_p
                 reason="Publish entries", product_name="Publisher", size="big", size_reason="Multiple stages"))
         elif kind == "LEAD2-STACK":
             answer = dict(reason="Use local storage")
+        elif "Rejected draft addresses" in facts:
+            corrections.append(render_question(question)[0])
+            printer = dict(id="printer", need="Print on the office printer.", supplier="Office",
+                           stand_in="Render a PDF.", deferred=False)
+            answer = dict(changes=[dict(field="access", id="", value=printer)], correction_note="")
         elif kind == "REVIEW":
             answer = dict(reason="Check the plan", findings="Check all published entries.")
         elif "B condition" in facts:
@@ -5323,13 +5330,11 @@ def test_fresh_lead_revises_priorities_and_exposes_indirect_access_in_chat(tmp_p
             answer = dict(reason="Prepare a draft and proofs",
                           story=[dict(ref=name, story=name, core_job=False, core_job_why="A convenience.",
                                       nice=True, nice_why="Optional for launch.") for name in names],
-                          access=[dict(id="printer", need="Print on the office printer.", supplier="Office",
-                                       stand_in="Render a PDF.", deferred=False)],
                           build_order=[dict(outcome="Wave 4 — Preview", stories=["Preview"], after=["Export"]),
                                        dict(outcome="Wave 1: Draft version 2", stories=["Draft"]),
                                        dict(outcome="Wave 3 · Export", stories=["Export"], after=["Print"]),
-                                       dict(outcome="Wave 2. Print", stories=["Print"], access=["printer"],
-                                            after=["Draft"])])
+                                       dict(outcome="Wave 2. Print", stories=["Print"],
+                                            access=["$printer", "printer"], after=["Draft"])])
         return json.dumps(answer)
 
     def reply(option):
@@ -5354,6 +5359,10 @@ def test_fresh_lead_revises_priorities_and_exposes_indirect_access_in_chat(tmp_p
         assert run.step() == "L2-SPEC" and run.step() == "L2-REVIEW"
         assert run.step() == run.step() == "B"
         initial = card()
+        correction, = corrections
+        assert "Wave 2" in correction and "printer" in correction and "answer.access" in correction
+        assert '"value": null' not in correction
+        assert "printer: Print on the office printer." in initial["proposal"]
         for n, title in enumerate(["Draft version 2", "Print", "Export", "Preview"], 1):
             assert f"Wave {n} · {title} ·" in initial["overview"]
         export = re.search(r"Export · nice · (\d+)M", describe(compact(initial)))[1]
@@ -5361,6 +5370,10 @@ def test_fresh_lead_revises_priorities_and_exposes_indirect_access_in_chat(tmp_p
         assert say(request) == "L2-SPEC" and run.step() == "L2-REVIEW"
         assert run.step() == run.step() == "B"
         revised = card()
+        assert len(corrections) == 1
+        assert "printer: Print on the office printer." in revised["proposal"]
+        assert [line.strip() for line in revised["proposal"].splitlines()
+                if "External checks" in line] == ["External checks · printer"]
         text = describe(compact(revised))
         assert outstanding in text and "Preview · must" in text
         assert "Wave 4 lists no access needs but depends on Wave 2" in text

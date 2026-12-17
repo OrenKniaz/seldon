@@ -5,7 +5,7 @@ from graphlib import CycleError, TopologicalSorter
 
 from seldon.lead2.build import build_brief
 from seldon.lead2.common.delivery_plan import delivery_name, wave_number
-from seldon.lead2.common.field_access import access_fields
+from seldon.lead2.common.field_access import access_fields, access_ids
 from seldon.shared import inference
 from seldon.shared.providers import ProviderFailure
 from seldon.shared.questions import AnswerRejected
@@ -39,10 +39,8 @@ def delivery_plan(store, provider, plan, graph):
     waves = []
     for row in plan["build_order"]:
         members = list(dict.fromkeys(ref for ref in row["stories"] if ref in stories))
-        access = list(dict.fromkeys(key for value in row.get("access", ())
-                                    if (key := value.strip().lstrip("$")) in fields))
         waves.append({**row, "number": wave_number(0, row), "outcome": delivery_name(row),
-                      "stories": members, "access": access})
+                      "stories": members, "access": access_ids(row)})
         if row.get("demo"):
             waves[-1]["demo"] = delivery_name(row, "demo")
     if not waves:

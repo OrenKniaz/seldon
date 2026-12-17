@@ -81,6 +81,9 @@ def message(question, draft, errors, *, syntax=None, field=None):
     if field and name in addresses:
         index = int(path.split("[")[1].split("]")[0]) if "[" in path else 0
         address = addresses[name][index]
+        if name == "build_order":
+            # The missing record can be elsewhere. A null example would delete the wave.
+            return f"Draft {address} is {_json(got)}.\n" + "\n".join(errors)
         help_text = f"Correct {path} using its draft address. " + schema["properties"]["changes"]["description"]
         if isinstance(got, list):
             got = got[index]

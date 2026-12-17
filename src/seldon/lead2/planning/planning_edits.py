@@ -4,11 +4,11 @@ from dataclasses import replace
 
 from seldon.shared import inference
 from . import alignment, required_proof, revisions
-from .planner_check import validate
+from .planner_check import plan_access, validate
 from seldon.lead2.common import beads, chat, crossings, inbox
 from seldon.lead2.common.delivery_plan import place
 from .align_questions import decisions, display
-from seldon.lead2.common.field_access import access_fields, merge_access
+from seldon.lead2.common.field_access import access_fields
 from .planning_look import prepare_screens, resolve_look
 from .planning_review import _finish_review
 from seldon.shared.states import advance
@@ -92,7 +92,7 @@ def _propose(store, spec, snapshot, answer_ref, answer, size, context, look, ali
         "choices": [*(display(row) for _, row in decisions(align).values()), *stack.get("stack_direction", [])],
         **{key: align[key] for key in ("build_work", "inScope", "uses") if align.get(key)},
         "build_order": previous.get("build_order", []),
-        "access": merge_access(previous, answer.get("access", []), references),
+        "access": plan_access(previous, answer, references, errors),
     }
     if answer.get("beads"):
         plan["beads"] = beads.resolve(answer["beads"], references)
