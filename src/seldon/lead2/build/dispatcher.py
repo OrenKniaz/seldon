@@ -103,11 +103,15 @@ def _question(store, template, task, start, progress):
         facts["Previous progress"] = progress
     mission = dict(facts["Mission"], base=base, bead=task["id"], outcomes=task["outcomes"], area=task["area"])
     facts["Mission"] = mission
+    facts["Replay argv"] = {ext: [*runner, "./<file>"] for ext, runner in bead_checks.RUNNERS.items()}
     prompt = template["prompt"] + """
-Build only this bead's Remaining outcomes. The file area is a hint. Run a focused check yourself.
-Give check_file as a tracked project-relative .py, .js or .cjs script (exit zero on success).
-Seldon replays it on integrated checkouts. It must be repeatable, offline, local, with no external
-effects. Leave it empty if unsafe. Do not stage a branch runtime. Only when the replay supplies
+Build only this bead's Remaining outcomes. The file area is a hint. Run your focused check from
+the project root using Replay argv with <file> replaced by the tracked relative check_file path.
+Replay uses a fresh integrated checkout, no stdin, TMP/TEMP/TMPDIR set to SELDON_EVIDENCE_DIR
+and Playwright at SELDON_PLAYWRIGHT. Python ignores PYTHON* settings and user site packages,
+keeps sibling imports and writes no bytecode. Exit zero on success.
+Keep checks repeatable, offline and local with no external effects. Leave check_file empty if unsafe.
+Do not stage a branch runtime. Only when the replay supplies
 SELDON_PREPARED_DIR, prepare the combined project there. Reuse SELDON_RUNTIME_DIR read-only
 or build missing dependencies there once from the combined lockfiles. Give launch_recipe and list
 large read-only inputs in data_paths for the final manifest."""
@@ -140,8 +144,8 @@ large read-only inputs in data_paths for the final manifest."""
         facts["Crossing checks"] = task["crossings"]
         fields["crossing_file"] = build_brief.STRING
         prompt += """
-Give a separate tracked crossing_file script using the same offline rules. It runs once per
-direct input after check_file. Each JSON file contains one Crossing checks entry with input and
+Use the same Replay argv and rules for a separate tracked crossing_file. It runs after check_file
+per direct input. SELDON_CROSSING_FILE points to JSON with one Crossing checks entry, input and
 expected strings and a fresh nonce. Exercise the real producer into this consumer and compare
 the full result with the supplied expectation. Exit nonzero on mismatch. Preserve it on repair.
 """ + READ_CASE
@@ -178,7 +182,6 @@ def dispatch(store, spec, provider, question, tasks, proposal, limit, last, norm
         task["idle"] = idle.get(name, 0)
     waiting, running = dict(tasks), {}
     proof = last.get("beadProof", {})
-    repaired = set()
     for name, reason in last.get("failedChecks", {}).items():
         if name in tasks:
             tasks[name]["repair"] = dict(failed=name, integrated=last["integrated"], reason=reason)
@@ -229,9 +232,7 @@ def dispatch(store, spec, provider, question, tasks, proposal, limit, last, norm
         if any(progress[k].get("advanced") for k in task["outcomes"]):
             waiting[name] = task
         for key, reason in saved["failedChecks"].items():
-            if (key in tasks and key not in repaired and key not in running.values()
-                    and idle[key] < repeated_work.ROUTE_AFTER):
-                repaired.add(key)
+            if key in tasks and key not in running.values() and idle[key] < repeated_work.ROUTE_AFTER:
                 tasks[key]["idle"] = idle[key]
                 tasks[key]["repair"] = dict(failed=key, integrated=name, reason=reason,
                                              intents={k: proof[k]["outcomes"] for k in {key, name} if k in proof})

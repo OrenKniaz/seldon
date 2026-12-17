@@ -52,7 +52,7 @@ def example(second):
     return dict(input=json.dumps(inputs), expected=json.dumps(rows))
 
 
-def journey(tmp_path, monkeypatch, late, fault=None):
+def journey(tmp_path, monkeypatch, late, fault=None, before_digest=False):
     monkeypatch.setenv("SELDON_CONCURRENT", "2")
     monkeypatch.delenv("SELDON_OFF", raising=False)
     product = tmp_path / "bookings"
@@ -142,9 +142,18 @@ def journey(tmp_path, monkeypatch, late, fault=None):
                         assert "SELDON_CROSSING_FILE" in facts["Integration repair"]["reason"]
                         other = sha256((root / "control.json").read_bytes()).hexdigest() if fault == "wrong-file" else None
                         assert failed["readSha256"] == other != failed["inputSha256"]
+                    elif before_digest:
+                        assert failed["status"] == "unexercised" and not failed["readSha256"]
                     else:
                         assert proof["status"] == "unverified" and failed["status"] == "failed"
                         assert (Path(failed["evidenceDir"]) / "stdout.bin").read_text().splitlines()[-1] == "['8']"
+                    if not fault:
+                        reason = facts["Integration repair"]["reason"]
+                        error = "ValueError: unreadable booking" if before_digest else "AssertionError"
+                        assert json.dumps(failed["argv"], ensure_ascii=False) in reason and error in reason
+                        assert "expected exit 0" in reason and "got exit 1" in reason
+                        if before_digest:
+                            assert failed["inputSha256"] in reason and "no digest" in reason
             key = "r['slot_id']" if repair and not fault else "r['starts_at'].split('T')[1]"
             (root / "export.py").write_text(EXPORT.replace("KEY", key))
             answer["crossing_file"] = "cross.py"
@@ -157,6 +166,8 @@ case = json.loads(data)
 """
             if fault == "ignored" and not repair:
                 read = ""
+            if before_digest and not repair:
+                read = "raise ValueError('unreadable booking')\n" + read
             if fault == "wrong-file" and not repair:
                 (root / "control.json").write_text(json.dumps(control))
                 read = read.replace("os.environ['SELDON_CROSSING_FILE']", "'control.json'")
@@ -201,7 +212,8 @@ case = json.loads(data)
             assert not fault, "W3 released a broken exporter"
         assert len(walks) == 1 and len(reviews) == (2 if late else 1)
         receipts = [row for _, _, row in run.store.records("lead2_builder_proof") if row.get("crossing")]
-        assert [r["status"] for r in receipts] == ["unexercised" if fault else "failed", "proven", "proven"]
+        first = "unexercised" if fault or before_digest else "failed"
+        assert [r["status"] for r in receipts] == [first, "proven", "proven"]
         assert len({r["inputSha256"] for r in receipts}) == len(receipts)
         for row in receipts:
             data = (Path(row["evidenceDir"]) / "crossing.json").read_bytes()

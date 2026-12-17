@@ -66,6 +66,11 @@ def replay(store, delivery, last):
         if not read or read != expected:
             detail = row.get("reason") or f"Expected input SHA-256 {expected}, got {read or 'no digest'}."
             row.update(status="unexercised", reason=f"{detail} {READ_CASE}")
+    if "item" in last and argv and row["status"] != "proven":
+        got = f"exit {exit_code}" if exit_code is not None else "no exit code"
+        detail = f"Replay {json.dumps(argv, ensure_ascii=False)} expected exit 0, got {got}."
+        tail = (output["stderr"] or output["stdout"]).decode(errors="replace").splitlines()[-6:]
+        row["reason"] = "\n".join(filter(None, [detail, row.get("reason"), *tail]))
     ref = rule_hits.replay_result(store, RECORD, row, output, last.get("item", delivery))
     stalls.dispose(store, workspace, ref, row)
     stalls.check_replay_cleanup(ref, row)

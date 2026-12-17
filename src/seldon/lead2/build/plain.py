@@ -102,8 +102,12 @@ def step(store, spec, provider, user):
         bead_checks.finish(store, spec)
         return
     fresh = {ref for ref, _, _ in store.records("lead2_walk_repair") if ref not in last.get("feedback", ())}
+    targets = store.records("lead2_walk_target")
+    target = targets[-1][2] if targets else {}
+    interim = target.get("interim") and target["delivery"] == cursor.leadReturn
     job = mission(store, revision)
-    same_scope = (last.get("revision") == revision and last.get("candidate") == cursor.candidate and not fresh
+    same_scope = (last.get("revision") == revision and last.get("candidate") == cursor.candidate
+                  and (not fresh or interim)
                   and last.get("mission", {}).get("destination") == job["destination"]
                   and not preparation.missing(last))
     directions = [(ref, row) for ref, _, row in store.records("lead2_build_direction")
@@ -140,7 +144,7 @@ def step(store, spec, provider, user):
             return _blocker(store, revision, cursor.leadReturn, pending, dict(last, idle=idle))
         handoff = True
 
-    def hand_over():
+    def hand_over(check=()):
         batch = environment.requests(store, provider, revision, last, store.read(job["plan"]))
         with store.transaction():
             if batch:
@@ -148,10 +152,17 @@ def step(store, spec, provider, user):
             incomplete = last["outcome"] in {"blocked", "not_yet"}
             if incomplete and last["repairs"]:
                 _record_repair(store, cursor.leadReturn, revision, last["repair_ids"], last["repair_changed"])
-            return _walk(store, cursor.leadReturn, last["repairs"], change, qa_now=incomplete)
+            return _walk(store, cursor.leadReturn, last["repairs"], change, qa_now=incomplete and not check,
+                         interim=check)
 
     if same_scope and handoff and not grants:
         return hand_over()
+    # Let idle attempts take their existing direction route. Productive turns cannot starve W3.
+    if pending and not (interim or grants or direction or idle):
+        due = [key for key, age in last.get("qaWait", {}).items() if age >= loop.ROUTE_AFTER
+               and (progress[key]["status"] == "met" or last["waveReady"] and progress[key].get("reported"))]
+        if due:
+            return hand_over(due)
     approved = store.read(job["plan"])
     full_graph = snapshot.graph
     snapshot, plan = scope(snapshot, approved, job)
@@ -162,8 +173,10 @@ def step(store, spec, provider, user):
         session = None
     elif gitwork.git(workspace, "rev-parse", "HEAD") != cursor.candidate:
         chat.pause_run(store, f"Builder HEAD changed. Reconcile {workspace} with {cursor.candidate} before resume.")
-    continuation = bool(session and same_scope and progress)
-    repairs = sorted(fresh) if fresh else last.get("repairs", []) if same_scope and not handoff else []
+    continuation = bool(session and same_scope and progress and not fresh)
+    repairs = sorted(fresh)
+    if not repairs and same_scope and not handoff and not interim:
+        repairs = last.get("repairs", [])
     graph = snapshot.graph
     held = environment.held(store, revision, granted=grants)
     findings = {ref: {**store.read(ref), "findings": {
@@ -277,6 +290,8 @@ def step(store, spec, provider, user):
         continued=continuation, repairIds=repair_ids, planIds=sorted(references.keys() | held),
         accessIds=sorted(access), returnToQA=bool(same_scope and grants and handoff), idle=idle, asked=asked,
         evidence=str(output / "findings"), prepared=str(output / "ready"))
+    if interim and not fresh:
+        question["execution"]["walked"] = target["instruction"]["only"]
     if existing:
         question["execution"]["projectRules"] = True
     if concurrent:
@@ -359,7 +374,8 @@ def _returned(store, spec, source, answer, session=None, *, combined=None, tree=
     changed = (candidate != cursor.candidate and gitwork.git(workspace, "rev-parse", f"{candidate}^{{tree}}")
                != gitwork.git(workspace, "rev-parse", f"{cursor.candidate}^{{tree}}"))
     repairs = execution["feedback"]
-    repair_changed = changed or bool(question["facts"].get("Previous progress") and last.get("repair_changed"))
+    repair_changed = changed or bool(repairs and repairs == last.get("repairs")
+                                     and last.get("repair_changed"))
     plan = store.read(store.read(cursor.B)["subject"]["plan"])
     fields = deferred_fields(plan) if job["final"] else {}
     progress, marks, dependencies, changes = _access(store, attempt, question, answer, last)
@@ -380,19 +396,32 @@ def _returned(store, spec, source, answer, session=None, *, combined=None, tree=
     extra = {}
     if combined:
         extra = bead_state
-        counts = extra["beadIdle"]
-        counts[execution["bead"]] = execution["idle"] if all(
-            progress[k]["status"] == "met" for k in question["facts"]["Remaining outcomes"]) else idle
-        idle = max(counts.values())
-        ready = not pending
         bead_checks.begin(extra, execution, answer, progress, question["facts"]["Remaining outcomes"],
                           candidate, attempt)
+        name = execution["bead"]
+        if name in extra["beadProof"]:
+            # Only a passing replay clears a failed check. finish counts fresh replays.
+            idle = execution["idle"] + int(extra["beadProof"][name]["receipt"] is not None)
+        extra["beadIdle"][name] = idle
+        idle = max(extra["beadIdle"].values())
+        ready = not pending
         if ready and all(row["status"] == "met" for row in progress.values()):
             bundle = Path(execution["evidence"]).with_name("ready")
             bundle.mkdir(parents=True, exist_ok=True)
             execution["prepared"] = str(bundle)
     elif feedback := question["facts"].get("Bead feedback"):
         extra["beadFeedback"] = feedback
+    if pending and not combined:
+        # A clean walk retires that status for this ID. A later change puts it back in scope.
+        waiting = last.get("qaWait", dict.fromkeys(previous, 0)) if previous else {}
+        walked = set(execution.get("walked", ()))
+        nodes = question["facts"]["Approved spec"]["outcomes"]
+        extra["waveReady"] = answer["outcome"] == "done"
+        extra["qaWait"] = {
+            key: waiting.get(key, 0) + 1 for key, row in progress.items()
+            if nodes.get(key, {}).get("kind") == "promise" and row["status"] in ("met", "not_yet")
+            and (key in waiting and key not in walked or previous.get(key, {}).get("status") != row["status"])
+        }
     asked = execution.get("asked")
     blocked = any(row["status"] == "blocked" for row in progress.values())
     state = "done" if job["final"] else "demo"

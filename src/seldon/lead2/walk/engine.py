@@ -43,7 +43,7 @@ def step(store, spec, provider, user):
         except UncertainCleanup as error:
             chat.pause_run(store, str(error))
     notes = release_notes(store, run)
-    disk.checkpoint(store, run["ref"], notes["recommendAccept"])
+    disk.checkpoint(store, run["ref"], notes["recommendAccept"] and not request.get("interim"))
     items = [row for row in notes["items"] if row["repair"]]
     history, capped, answered_ids = loop.work_guard(store, run["revision"], (row["id"] for row in items))
     assigned = {key for _, _, repair in store.records("lead2_walk_repair") for key in repair["defects"]}
@@ -58,6 +58,8 @@ def step(store, spec, provider, user):
                       question="The earlier attempts left these findings open. What should happen now?",
                       repair_ids=sorted(escalated), threshold=sorted(escalated),
                       counts={key: len(history[key]) for key in escalated})
+    if request.get("interim"):
+        return advance(store, "continue", run["ref"])
     delivery = environment.delivery(store, run["source"])
     debts = environment.deferred(delivery)
     if debts:

@@ -78,6 +78,15 @@ def test_fresh_lead_w3_reaches_c_with_candidate_evidence(tmp_path, monkeypatch, 
 
 
 @pytest.mark.fast
+@pytest.mark.parametrize("case", ["qa-reach", "qa-operator"])
+def test_fresh_lead_walks_ready_work_while_export_advances(tmp_path, monkeypatch, case):
+    """An improving export must not starve board QA. Idle and access journeys never keep advancing."""
+    from shared.lean_journey import lean_journey
+
+    lean_journey(tmp_path, monkeypatch, case)
+
+
+@pytest.mark.fast
 @pytest.mark.parametrize("case", ["runtime-reuse", "runtime-missing", "runtime-upgrade"])
 def test_fresh_lead_runtime_checkpoint(tmp_path, monkeypatch, case):
     """One-shot staging misses stale dependencies, a deleted environment and destructive round cleanup."""
@@ -5522,7 +5531,8 @@ def test_fresh_lead_stock_delivery(tmp_path, monkeypatch):
 
 @pytest.mark.fast
 @pytest.mark.parametrize("case", ["baseline", "one", "combined", "three", "conflict", "death", "cycle", "unknown",
-                                  "off", "loss", "correct", "reject", "late", "missing", "contract"])
+                                  "off", "loss", "correct", "reject", "late", "missing", "contract",
+                                  "helper", "repairs", "stalled"])
 def test_fresh_lead_concurrent_build(tmp_path, monkeypatch, case):
     """Serial journeys miss sibling loss, conflicting edits and unsafe splits before integrated QA."""
     from shared.concurrent_journey import journey
@@ -5531,12 +5541,12 @@ def test_fresh_lead_concurrent_build(tmp_path, monkeypatch, case):
 
 
 @pytest.mark.fast
-@pytest.mark.parametrize("late", [False, True], ids=["contract", "steer"])
-def test_fresh_lead_contract_crossing(tmp_path, monkeypatch, late):
+@pytest.mark.parametrize("case", ["contract", "steer", "exception"])
+def test_fresh_lead_contract_crossing(tmp_path, monkeypatch, case):
     """Distinct-time checks miss a dropped ID. Require a reviewed collision before the ordering-only successor."""
     from shared.crossing_journey import journey
 
-    journey(tmp_path, monkeypatch, late)
+    journey(tmp_path, monkeypatch, case == "steer", before_digest=case == "exception")
 
 
 @pytest.mark.fast

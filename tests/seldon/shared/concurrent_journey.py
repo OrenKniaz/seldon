@@ -89,6 +89,8 @@ def journey(tmp_path, monkeypatch, case, width=2):
     else:
         monkeypatch.delenv("SELDON_CONCURRENT", raising=False)
     monkeypatch.setenv("SELDON_OFF", "other, concurrent" if case == "off" else "")
+    if case == "helper":
+        monkeypatch.setenv("PYTHONPATH", str(tmp_path))
     overlap, started = Barrier(min(n, 2) if decisive and n else max(n, 1), timeout=15), Event()
     calls, walks = [], []
     labels = {"Board": "15", "Export": "ready", "Receipt": "printed"}
@@ -191,7 +193,7 @@ def journey(tmp_path, monkeypatch, case, width=2):
             elif turn == 1:
                 assert k + ".txt" in str(facts["Mission"])
                 overlap.wait()
-                if k == "Export" and not conflict and not steer and n > 1:
+                if k == "Export" and not conflict and not steer and n > 1 and case != "stalled":
                     assert started.wait(20), "Receipt waited for unrelated Export"
                     if case == "death":
                         (root / "partial.txt").write_text("unfinished")
@@ -207,8 +209,12 @@ def journey(tmp_path, monkeypatch, case, width=2):
                 for ref in due:
                     old = facts["Previous progress"][ref]
                     assert old["status"] == "not_yet" and "exited 17" in old["progress"]
-            elif case == "missing":
+            elif case in ("missing", "repairs", "stalled"):
                 assert not started.is_set() and facts["Integration repair"]
+                if case != "missing":
+                    assert k == "Board" and turn <= 3
+                    reason = facts["Integration repair"]["reason"]
+                    assert f"ValueError: bad reading {turn - 1}" in reason and "./Board.py" in reason
             elif steer:
                 assert k == "Board" and turn == 2 and expected[k] in due.values()
             elif facts.get("Integration repair"):
@@ -246,9 +252,24 @@ print(Path(manifest['readOnlyData'][0]).read_text(), Path('Board.txt').read_text
             if case == "late" and k == "Board" and turn == 1:
                 script += (f"import time\nbase = Path({str(tmp_path)!r})\n(base/'checking').touch()\n"
                            "for _ in range(300):\n    if (base/'release').exists(): break\n    time.sleep(.05)\n")
+            if k == "Board" and (case == "stalled" or case == "repairs" and turn < 3):
+                script += f"raise ValueError('bad reading {turn}')\n"
             (root / (k + ".py")).write_text(script)
         check = "" if case == "missing" and key == "Board" and turn == 1 else key + ".py"
+        if case == "helper" and key == "Board":
+            # Top-level standalone scripts miss a sibling import lost only on integrated replay.
+            (root / "Board.py").rename(root / "checks" / "reading.py")
+            check = "checks/read board.py"
+            (root / check).write_text("import reading, site, sys\n"
+                                      f"assert {str(tmp_path)!r} not in sys.path\n"
+                                      "assert site.getusersitepackages() not in sys.path\n")
+            argv = [arg.replace("<file>", check) for arg in facts["Replay argv"][".py"]]
+            subprocess.check_call(argv, cwd=root)
         answer = dict(outcome="done", outcomes=met(facts, "Read the file"))
+        if case == "stalled" and key == "Board" and turn > 1:
+            # A partial edit can reset the attempt count even while the same check keeps failing.
+            return dict(outcome="blocked", outcomes=[dict(id=k, status="not_yet", advanced=True,
+                        progress="Changed the reader") for k in due])
         if decisive and "Board" in names:
             answer.update(launch_recipe="python show.py", data_paths=[str(data)])
         if not serial:
@@ -304,6 +325,13 @@ print(Path(manifest['readOnlyData'][0]).read_text(), Path('Board.txt').read_text
     with closing(run):
         while run.store.cursor().state != "C":
             run.step()
+            if case == "stalled" and calls and run.store.cursor().decision:
+                state = frontdoor.state(product)
+                assert state["waitingFor"]["gate"] == "Build blocker"
+                assert sum(names == ["Board"] for names, _, _ in calls) == 3
+                assert state["build"]["beads"]["Export"]["status"] == "checked"
+                return
+        assert case != "stalled"
         assert len(walks) == 1
         assert all(row["status"] == "met" for row in run.store.read(run.store.cursor().leadReturn)["outcomes"].values())
         if not serial:
@@ -319,8 +347,11 @@ print(Path(manifest['readOnlyData'][0]).read_text(), Path('Board.txt').read_text
         elif serial:
             assert len(calls) == 1
         else:
-            assert len(calls) == len(labels) + {"one": 1, "combined": 2, "missing": 1,
+            assert len(calls) == len(labels) + {"one": 1, "combined": 2, "missing": 1, "repairs": 2,
                                                 "conflict": 1, "death": 1}.get(case, 0)
+            if case == "repairs":
+                # Export waits for Receipt, so the second Board repair must run beside it.
+                assert [names for names, _, _ in calls[2:]] == [["Board"], ["Board"], ["Receipt"]]
             if case == "contract":
                 return
             initial = calls[:overlap.parties]

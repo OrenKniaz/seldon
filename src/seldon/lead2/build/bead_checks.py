@@ -9,6 +9,8 @@ from seldon.lead2.common import inbox, preparation
 from seldon.shared import desktop, gitwork
 
 PENDING = "merged-checks-pending"
+# Unlike -I, -E -s keeps the script directory for sibling imports.
+RUNNERS = {".py": [sys.executable, "-E", "-s", "-B"], ".cjs": [desktop.NODE], ".js": [desktop.NODE]}
 
 
 def begin(state, ex, answer, progress, assigned, candidate, attempt):
@@ -36,8 +38,8 @@ def _command(project, candidate, file):
     if not any(entry.startswith(b"100") and entry.split(b"\t", 1)[1].decode() == file
                for entry in gitwork.tree_entries(project, candidate)):
         return []
-    runner = {".py": [sys.executable, "-I", "-B"], ".cjs": [desktop.NODE], ".js": [desktop.NODE]}
-    return [*runner[Path(file).suffix], "./" + file] if Path(file).suffix in runner else []
+    runner = RUNNERS.get(Path(file).suffix)
+    return [*runner, "./" + file] if runner else []
 
 
 def finish(store, spec):
@@ -71,9 +73,6 @@ def finish(store, spec):
                 result = builder_proof.replay(store, ref, dict(merged, builder_test=argv, item=name,
                                                                crossing=case, prepared=""))
                 row.setdefault("crossingReceipts", {})[case["producer"]] = result["id"]
-                if result["status"] != "proven":
-                    detail = result.get("reason") or f"{row['crossing_file']} exited {result['exitCode']}."
-                    row["reason"] = f"Crossing {case['producer']} -> {name} failed. {detail}"
             row["status"] = "checked" if result["status"] == "proven" else "unverified"
             if "crossing" in result and result["status"] == "unexercised":
                 row["status"] = PENDING  # Keep the receipt until the coached WORK returns.
@@ -84,8 +83,9 @@ def finish(store, spec):
                 merged["beadIdle"][name] = 0
             else:
                 merged["beadIdle"][name] = merged["beadIdle"].get(name, 0) + 1
-                row["reason"] = (row["reason"] or result.get("reason") or
-                                 f"{row['file']} exited {result['exitCode']} on the integrated build.")
+                row["reason"] = result.get("reason") or f"Replay {argv} exited {result['exitCode']}."
+                if case := result.get("crossing"):
+                    row["reason"] = f"Crossing {case['producer']} -> {name} failed. {row['reason']}"
         if row["status"] != "checked":
             failed[name] = row["reason"]
             for key in row["outcomes"]:

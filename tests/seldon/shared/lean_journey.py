@@ -114,6 +114,8 @@ Run.reopen(sys.argv[1], Worker(), None).run()
 def lean_journey(tmp_path, monkeypatch, case, capsys=None):
     monkeypatch.delenv("SELDON_ON", raising=False)
     legacy = case == "legacy-qa"
+    operator = case == "qa-operator"
+    mixed = case == "qa-reach" or operator
     fault = case.startswith("walker-")
     kit = case.startswith("kit-")
     prep = None
@@ -176,6 +178,9 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
                   for label, (file, _) in counts.items()],
             link=[entry for file, _ in counts.values() for entry in
                   (dict(source=story[file], targets=[file]), dict(source=file, targets=[f"walk-{file}"]))])
+        if mixed:
+            answer["access"] = [dict(id="venue", need=env_step, supplier="Operator",
+                                     stand_in="Use the local board.", deferred=True)]
         if environment_case:
             answer["access"] = [dict(id="source", need=environment_need, supplier="Owner",
                                      deferred=False, promises=["board"])]
@@ -248,6 +253,11 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
                 scenarios = walker.scenarios(promise)
                 main = [ref for ref in scenarios if walker.nodes[ref]["kind"] == "walk"]
                 board = (walker.product / "board.txt").read_text(encoding="utf-8")
+                if mixed:
+                    exported = (walker.product / "export.txt").read_text().splitlines()
+                    assert exported == list("1234567"[:len(builds)])
+                    if len(builds) < 7 and not operator:
+                        assert {step["promise"] for step in walker.steps.values()} == {promise}
                 if ready:
                     # A granted check adds evidence without rebuilding the candidate.
                     staged = Path(execution["runtimeEnvironment"]["SELDON_PREPARED_DIR"])
@@ -299,6 +309,28 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
                     assert facts["Repair records"]
                 reports = met(facts, "Read board.txt and export.txt")
                 answer = dict(outcome="done", launch_recipe=recipe, outcomes=reports)
+                if mixed:
+                    assert turn <= (4 if operator else 3) or walks, "Ready board never reached independent QA"
+                    assert turn <= 7 and "Export readiness" in facts["Remaining outcomes"].values()
+                    if turn == 1:
+                        (workspace / "board.txt").write_text("14")
+                    if walks and (workspace / "board.txt").read_text() == "14":
+                        assert "The board displays 14 instead of 15" in prompt
+                        (workspace / "board.txt").write_text("15")
+                    with (workspace / "export.txt").open("a") as output:
+                        output.write(f"{turn}\n")
+                    if turn < 7:
+                        # At turns two and three no one claims readiness or advancement.
+                        active = not operator or turn not in (2, 3)
+                        answer["outcome"] = "done" if operator and active else "blocked"
+                        for row in reports:
+                            if references[row["id"]] == "Export readiness":
+                                row.update(status="not_yet", advanced=active, progress=f"Export row {turn}")
+                            elif operator:
+                                row.update(status="not_yet", progress="Waiting for a second reader")
+                    else:
+                        assert len(walks) == 2, "Recheck the repair once while export work continues"
+                    return json.dumps(answer), "builder"
                 if prep:
                     prep.build(workspace, execution, facts, prompt, answer)
                     return json.dumps(answer), "builder"
@@ -463,6 +495,15 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
         run = Run.reopen(product, provider, user)
     else:
         run = Run(product, tmp_path / "workers", words, {}, provider, user)
+    if mixed:
+        with closing(run):
+            while not walks and not run.store.cursor().failure:
+                run.step()
+            assert walks, run.store.cursor().failure
+            notes = frontdoor.state(product)["releaseNotes"]
+            assert notes["ownerFieldChecks"]["venue"]["observable"] == env_step
+            assert notes["requiredPromises"][required[0]]["status"] == "failed"
+        run = Run.reopen(product, provider, user)
     if case == "runtime-upgrade":
         with closing(run):
             while not run.store.cursor().leadReturn:
@@ -629,6 +670,14 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
             assert other["status"] == "unexercised"
             return
         check = notes["requiredPromises"][required[0]]
+        if mixed:
+            assert check["status"] == "passed" and check["receipt"]
+            assert notes["candidate"] == end.candidate == walks[-1]["facts"]["Candidate"]
+            assert len({step["promise"] for step in walks[-1]["facts"]["Evidence steps"].values()}) == 2
+            assert notes["ownerFieldChecks"]["venue"]["observable"] == env_step
+            assert not notes["recommendAccept"] and not state["pendingRequests"]
+            assert gitwork.git(product, "show", f"{end.candidate}:export.txt").splitlines() == list("1234567")
+            return
         if environment_case:
             assert not notes["recommendAccept"]
             assert len(builds) == 2 + ready and not owner_questions and not state["pendingRequests"]
