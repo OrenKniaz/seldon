@@ -72,8 +72,8 @@ def call(store, provider, question, check=lambda answer: None, retries=2, bindin
                 if previous_provider and previous_provider != chosen["provider"]:
                     session = None
                 break
-    if copilot and not session:
-        # Reopening an unchanged paused question uses the session the provider actually opened.
+    # The builder already reconciled its native receipt, including an intentional fresh start.
+    if copilot and not session and not (kind == "WORK" and lead):
         calls = store.records("attempt")
         if calls and (last := calls[-1][2])["operation"] == kind:
             ref = calls[-1][0]

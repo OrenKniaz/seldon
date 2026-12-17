@@ -1,6 +1,7 @@
 """C1/C4/C18/C20: GitHub Copilot CLI transport and native receipts."""
 
 import os
+import re
 import shutil
 import uuid
 from pathlib import Path
@@ -94,6 +95,28 @@ def errors(output):
 
 QUOTA_STATUSES = (402, 429)
 PAUSE_STATUSES = (401, 403, *QUOTA_STATUSES)
+
+
+_LIMIT = r"(?:prompt budget|context (?:length|window|limit))"
+_OVERFLOW = re.compile(rf"\b(?:exceeds? (?:the )?(?:model's )?(?:maximum )?{_LIMIT}|{_LIMIT} exceeded)\b", re.I)
+
+
+def rejected_before_generation(output):
+    """Only an explicit input overflow in a saved CLI error invalidates an idle thread."""
+    rejected = False
+    for event in events(output):
+        kind = event.get("type")
+        if kind in {"model.call_start", "assistant.message", "assistant.usage",
+                    "tool.execution_start", "tool.execution_complete"}:
+            return False
+        if kind == "session.error":
+            data = event.get("data", {})
+            if data.get("statusCode") in PAUSE_STATUSES:
+                return False
+            if not _OVERFLOW.search(str(data.get("message", "")).replace("_", " ")):
+                return False
+            rejected = True
+    return rejected
 
 
 def failure(output):

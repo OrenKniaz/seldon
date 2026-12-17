@@ -7,7 +7,7 @@ from seldon.shared.schema import REFS, TEXT, array, choice, obj
 from seldon.lead2.common.repeated_work import RETURN_FIELDS
 from seldon.lead2.store.contracts import REF_GUIDE, OPTION_FIELDS, STORY_EDIT, SPEC_EDITS, SPEC_STORY, TITLE, YES_NO, bind_edit_references
 from seldon.lead2.store.graph import CONTEXT, LINEAGE
-from seldon.lead2.common import beads
+from seldon.lead2.common import beads, context_files
 from . import align_prompts
 from .prices import DELIVERY_PRICES
 
@@ -210,20 +210,24 @@ split only independently checkable work, group inseparable edits. Seldon adds st
 
 def render(question):
     if question["renderContext"].get("flatAnswer"):
-        prompt, facts = question["prompt"], labelled(question["facts"])
+        prompt, facts = question["prompt"], question["facts"]
         if question["kind"] == "WORK":
-            resumed = question["execution"].get("session")
-            if resumed:
-                prompt = question["renderContext"].get("resumePrompt", "Continue.")
-                if question["execution"].get("continued"):
-                    facts = labelled({key: value for key, value in question["facts"].items()
-                                      if key in ("Owner decisions", "Owner's direction", "Owner notes", "Planner direction",
-                                                 "Remaining outcomes", "Previous progress", "Runtime",
-                                                 "Access and local substitutes", "Granted checks",
-                                                 "Verification on hold")})
-            return "\n\n".join(filter(None, (prompt, facts))), (
-                "Work here. Keep checks headless except for the product's own desktop window. "
+            context = question["renderContext"]
+            if question["execution"].get("session"):
+                prompt = context.get("resumePrompt", "Continue.")
+            opening = "Work here. "
+            if "brief" in context:
+                opening = "Read SELDON_EVIDENCE_DIR/../context/assignment.json first. "
+                facts = {k: v for k, v in facts.items() if k in context_files.INLINE} | context["brief"]
+                prompt = (f"Read-only context: {context['folder']}\n"
+                          "After compaction reopen assignment.json in this folder (SELDON_EVIDENCE_DIR/../context). "
+                          "Read the mission, progress, repairs and access there. Consult spec.json, changes.json, "
+                          "decisions.json, tests.json and references.json by ID, last-demo.json and guide.md as needed. "
+                          "Titles are indexes only. Read applicable full entries before acting.\n" + prompt)
+            return prompt + "\n\n" + labelled(facts), (
+                opening + "Keep checks headless except for the product's own desktop window. "
                 "Leave commits to Seldon.")
+        facts = labelled(facts)
         if question["kind"] == "LEAD2-W3":
             return facts, prompt
         return prompt + "\n\n" + facts, "Read the supplied facts and return one typed decision."

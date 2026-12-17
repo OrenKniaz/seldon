@@ -160,11 +160,16 @@ def journey(tmp_path, monkeypatch, case, width=2):
             return walker.save()
         assert kind == "WORK"
         root = Path(q["execution"]["cwd"])
-        due = facts["Remaining outcomes"]
+        # A sibling can integrate while this worker waits. Its file must describe this checkout alone.
+        file = Path(q["execution"]["evidence"]).with_name("context") / "assignment.json"
+        assignment = json.loads(file.read_bytes())
+        assert assignment["candidate"] == gitwork.git(root, "rev-parse", "HEAD")
+        due = assignment["Remaining outcomes"]
+        assert due == facts["Remaining outcomes"]
         names = [k for k in labels if "Read " + k in due.values()]
         key = names[0]
         turn = 1 + sum(ks == names for ks, _, _ in calls)
-        calls.append((names, root, gitwork.git(root, "rev-parse", "HEAD")))
+        calls.append((names, root, assignment["candidate"]))
         if serial:
             assert len(due) == 6 and len(calls) == 1
             if case in ("cycle", "unknown"):

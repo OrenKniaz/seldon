@@ -3543,25 +3543,29 @@ def _notes_delivery(tmp_path, monkeypatch, frame_fix):
             folder = Path(execution["cwd"])
             base = gitwork.git(folder, "rev-parse", "HEAD")
             prompt = render_question(question)[0]
-            assert failures[0] in prompt
+            context = Path(execution["evidence"]).with_name("context")
+            assert str(context) in prompt
+            spec = (context / "spec.json").read_text(encoding="utf-8")
+            assignment = (context / "assignment.json").read_text(encoding="utf-8")
+            assert failures[0] in spec
             if not builds:
-                assert "Authors save and share notes" in prompt and "Pick a draft using the shared notes" in prompt
-                assert failures[1] not in prompt and demos[0] in prompt
-                assert stack in prompt
+                assert "Authors save and share notes" in assignment and "Pick a draft using the shared notes" in assignment
+                assert failures[1] not in spec and failures[1] not in prompt and demos[0] in assignment
+                assert stack in spec
                 if not (folder / "notes.sh").exists():
                     (folder / "notes.sh").write_text("echo hello")
                     return dict(outcome="done", outcomes=met(facts, "sh notes.sh"),
                                 launch_recipe="sh notes.sh", deviations=[departure])
-                assert departure in prompt and "Only a shell entry point" in prompt
+                assert departure in assignment and "Only a shell entry point" in assignment
                 (folder / "notes.sh").unlink()
             elif len(builds) == 1:
-                assert not execution["session"] and base == walks[0] and base in prompt
-                assert failures[1] in prompt and "Local outbox" in prompt
+                assert not execution["session"] and base == walks[0] and base in assignment
+                assert failures[1] in spec and "Local outbox" in prompt
                 assert not frontdoor.state(product)["pendingRequests"]
                 assert launch(folder, "save", "cold") == "" and launch(folder, "read") == "cold"
             else:
                 assert execution["session"] == "notes-writer" and base == walks[-1]
-                assert "lost after restart" in prompt and "replay.py" in prompt
+                assert "lost after restart" in assignment and "replay.py" in assignment
             builds.append(base)
             app = ("from pathlib import Path\nimport sys\np = Path('note')\n"
                    "args = sys.argv[1:]\n"
@@ -5752,3 +5756,17 @@ def test_fresh_lead_ignored_crossing(tmp_path, monkeypatch, fault):
     from shared.crossing_journey import journey
 
     journey(tmp_path, monkeypatch, False, fault)
+
+
+@pytest.mark.fast
+@pytest.mark.parametrize("message,restart", [
+    ("Request exceeds the model's prompt budget after reserving output", True),
+    ("Context length exceeded", True),
+    ("connection reset", False),
+    ("service temporarily unavailable", False),
+], ids=["budget", "context", "reset", "unavailable"])
+def test_fresh_lead_reopens_large_work(tmp_path, message, restart):
+    """A budget refusal alone misses discarding a valid builder session on early transport errors."""
+    from shared.work_context_journey import journey
+
+    journey(tmp_path, message, restart)

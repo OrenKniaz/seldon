@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 from seldon.lead2.common.delivery_plan import wave_number
-from seldon.shared import gitwork
+from seldon.shared import copilot, gitwork
 from seldon.shared.processes import UncertainCleanup, reconcile_call
 from seldon.shared.providers import read_answer, recorded
 from seldon.shared.schema import validate
@@ -30,6 +30,8 @@ def recover_recording(question, folder):
     try:
         return read_answer(native, output, question, result.get("exitCode")), session
     except RuntimeError:
+        if native is copilot and copilot.rejected_before_generation(output):
+            return None, None
         return None, session
 
 
@@ -68,12 +70,12 @@ def _recover(store, spec, last, consume, normalise):
         result, session = (
             recover_return(store, ref, attempt["question"], folder, normalise)
             if folder
-            else (None, None)
+            else (None, last.get("session"))
         )
         if result:
             consume(store, spec, result, store.read(result)["answer"], session)
             store.record("attempt_end", {"attempt": ref, "result": result})
-    return session or last.get("session"), bool(result)
+    return session, bool(result)
 
 
 def returned_session(store, attempt, fallback):

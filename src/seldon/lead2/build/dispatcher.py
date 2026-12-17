@@ -6,7 +6,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 from uuid import uuid4
 
-from seldon.lead2.common import crossings, inbox, repeated_work
+from seldon.lead2.common import context_files, crossings, inbox, repeated_work
 from seldon.shared import desktop, gitwork, inference
 from seldon.shared.processes import reconcile_call
 from seldon.shared.providers import ProviderFailure
@@ -150,7 +150,9 @@ expected strings and a fresh nonce. Exercise the real producer into this consume
 the full result with the supplied expectation. Exit nonzero on mismatch. Preserve it on repair.
 """ + READ_CASE
     schema = obj(**fields)
-    return dict(template, schema=schema, facts=facts, prompt=prompt, execution=execution)
+    question = dict(template, schema=schema, facts=facts, prompt=prompt, execution=execution)
+    context_files.work(store, question)
+    return question
 
 
 def _merge(ex, current):

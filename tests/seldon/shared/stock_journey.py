@@ -184,6 +184,9 @@ class Script:
         root = Path(execution["cwd"])
         assert facts["Mission"]["through"] == wave
         assert "Granted checks" not in facts
+        context = Path(execution["evidence"]).with_name("context")
+        decisions = (context / "decisions.json").read_text(encoding="utf-8")
+        assert str(context) in providers.render_question(q)[0]
         if wave == 2:
             # A fresh brief alone misses the compact provider resume dropping the new assignment.
             prompt = providers.render_question(q, "copilot")[0]
@@ -204,7 +207,7 @@ class Script:
         reply = dict(outcome="done", outcomes=reports, launch_recipe="python stock.py 4 3 6 17")
         assert not self.stalled, "Wave ready for QA returned to the builder"
         if wave >= 2:
-            assert "Discard negative intake" in str(facts["Owner decisions"])
+            assert "Discard negative intake" in decisions
             assert "Use the opening balance for now." in providers.render_question(q)[0]
             approved, = [row["approved_waves"] for row in facts["Owner decisions"].values()
                          if isinstance(row, dict) and "approved_waves" in row]

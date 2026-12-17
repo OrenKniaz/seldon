@@ -732,7 +732,7 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
             assert len(owner_questions) == 1 and len(builds) == (8 if steering else 5)
             if case == "design-id-loss":
                 assert gitwork.git(product, "show", f"{end.candidate}:feature-4.txt") == "Saved once"
-            assert all(session == "builder" and prompt.splitlines()[0] == "Continue."
+            assert all(session == "builder" and "Continue." in prompt.splitlines() and "assignment.json" in prompt
                        for session, prompt in build_prompts[1:])
             assert check["status"] == "passed"
             assert any("Connect the venue display." in item["procedure"]

@@ -358,8 +358,11 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
             assert mock in (workspace / ".seldon/design/approved-mock.html").read_text(encoding="utf-8")
             from seldon.shared.providers import render_question
 
-            assert "Lose Wi-Fi just before the swap" in render_question(question)[0]
-            if "Export the closed night" in render_question(question)[0]:
+            prompt = render_question(question)[0]
+            context = Path(execution["evidence"]).with_name("context")
+            assert str(context) in prompt and "Swap leads while the door is busy" in prompt
+            assert "Lose Wi-Fi just before the swap" in (context / "tests.json").read_text(encoding="utf-8")
+            if "Export the closed night" in prompt:
                 (workspace / "count.csv").write_text("count\n15\n", encoding="utf-8")
             else:
                 count = 15 if "Repair records" in question["facts"] else 14

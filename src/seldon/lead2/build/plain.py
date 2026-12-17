@@ -6,7 +6,7 @@ from dataclasses import replace
 from pathlib import Path
 from uuid import uuid4
 
-from seldon.lead2.common import beads, chat, inbox, owner_decisions, repeated_work as loop, work_marks
+from seldon.lead2.common import beads, chat, context_files, inbox, owner_decisions, repeated_work as loop, work_marks
 from seldon.lead2.common.delivery_plan import mission, mission_brief, scope, wave_number
 from seldon.lead2.common.field_access import access_fields
 from seldon.lead2.common.views import _details, scope_text
@@ -305,6 +305,7 @@ def step(store, spec, provider, user):
         question["facts"]["Bead feedback"] = feedback
         question["prompt"] += "\n" + RUNNABLE
         question["renderContext"]["resumePrompt"] = question["prompt"] + "\n" + feedback
+    context_files.work(store, question)
     inference.call(store, provider, question, normalise=_normalise,
                    consume=lambda ref, answer: _returned(store, spec, ref, answer))
 
