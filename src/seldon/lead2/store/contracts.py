@@ -293,6 +293,11 @@ def normalise_edits(graph, answer, references, *, prefix="", steps=()):
         ref = references.get(name, name if name in graph.nodes else "$" + prefix + name) if name else "$"
         return aliases.get((ref, kind), ref)
 
+    def promise_conflict(label, field, first, second):
+        return (f"answer: Conflicting promise {_reference(label)!r} values for {field}: "
+                f"{first!r} and {second!r}. Reconcile both requirements and use the same value "
+                "in every row for this promise, keeping each request ID.")
+
     kinds = {ref: node["kind"] for ref, node in graph.nodes.items()}
     fixed = {ref for ref, node in graph.nodes.items() if node["kind"] == "dream" or "owner_choice" in node}
     edits, changed, errors = [], {}, []
@@ -334,6 +339,9 @@ def normalise_edits(graph, answer, references, *, prefix="", steps=()):
                 if (kind in CITED and ref.startswith("$") and ref not in aliases.values()
                         and all(resolve(label, kind) != ref for label in _pointers(answer))):
                     ref = local(f"{kind}-{number}")
+                elif kind == "promise":
+                    return [], [promise_conflict(row["ref"], key, changed[ref][key], node[key])
+                                for key in conflicts]
                 else:
                     errors.append(f"answer.{kind}[{number - 1}]: Conflicting {kind} {row['ref']!r} "
                                   f"values for {', '.join(conflicts)}. Keep one value or give distinct nodes separate IDs.")
@@ -346,6 +354,8 @@ def normalise_edits(graph, answer, references, *, prefix="", steps=()):
     if aliases:
         _bind_typed_fields(answer, aliases, resolve)
     # Merge field edits on each node before writing a single complete amendment.
+    # Only explicit writes compete. Fields inherited from the saved graph are still editable.
+    written = {(ref, key) for ref, node in changed.items() if node["kind"] == "promise" for key in node}
     retire = list(answer.get("retire", ()))
     for row, field, value in story_fields(answer):
         ref = resolve(row["ref"])
@@ -364,6 +374,10 @@ def normalise_edits(graph, answer, references, *, prefix="", steps=()):
                 or field == "decision" and node.get("owner_choice") is False):
             errors.append(f"answer.story_edits: Use a matching story, promise or assumption ID for {field}.")
             continue
+        if kind == "promise":
+            if (ref, field) in written and node[field] != value:
+                return [], [promise_conflict(row["ref"], field, node[field], value)]
+            written.add((ref, field))
         if ref not in changed:
             node = changed[ref] = node.copy()
             edits.append(dict(op="amend", id=ref, node=node))

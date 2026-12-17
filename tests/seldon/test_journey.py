@@ -4224,6 +4224,93 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
 
 
 @pytest.mark.fast
+@pytest.mark.parametrize("case", ["forward", "reverse", "alias", "full"])
+def test_fresh_lead_reconciles_two_notes_on_one_promise(tmp_path, case):
+    """Separate-note journeys miss a last writer dropping a requirement and its receipt."""
+    import asyncio
+    from copy import deepcopy
+
+    from seldon.lead2.planning.planner_check import check
+    from seldon.lead2.store import SpecStore
+    from seldon.shared import frontdoor
+
+    product = tmp_path / "meter"
+    first, second, joint = "Show filename", "Show units", "Show filename and units"
+    promise = dict(action="Reopen", result="Show reading", not_met_if="Missing reading")
+    full = dict(result=first, action="Reopen file", not_met_if="Missing units")
+    rows, issues, corrections = [], [], []
+    handle = None
+
+    def provider(q):
+        nonlocal handle
+        facts = q["facts"]
+        if q["kind"] == "LEAD2-ALIGN":
+            answer = expansion() if expanding(q) else understanding(dict(
+                reason="Read saved data", product_name="Meter", size="small", size_reason="One view"))
+        elif q["kind"] == "REVIEW":
+            answer = dict(reason="Reviewed", findings="Ready")
+        elif addresses := facts.get("Rejected draft addresses"):
+            corrections.append(q["prompt"])
+            assert spec.snapshot() == before and run.store.records("owner_note_effect") == prior
+            changes = [dict(field="story_edits", id=key, value=dict(row, result=joint))
+                       for key, row in zip(addresses["story_edits"][:2], rows, strict=True)]
+            if case == "full":
+                changes.append(dict(field="promise", id=handle, value=dict(full, ref=handle, result=joint)))
+            answer = dict(changes=changes, correction_note="")
+        elif "Owner notes" in facts:
+            handle, = re.findall(r"^\[(v[^\]]+)\]", facts["Current proposal"], re.M)
+            notes = {text: key for key, text in facts["Owner notes"].items()}
+            rows.extend([dict(request=notes[first], ref=handle, result=first, action="Reopen file"),
+                         dict(request=notes[second], ref="$" + handle if case == "alias" else handle,
+                              result=second, not_met_if="Missing units")])
+            if case == "reverse":
+                rows.reverse()
+            extra = [dict(promise, ref=name, result=name) for name in ("source", "units")]
+            if case == "full":
+                rows[0].pop("result")
+                extra.append(dict(full, ref=handle))
+            story, = facts["Proposed build order"][0]["stories"]
+            links = [dict(ref=story, request=notes[text], acceptance=[name])
+                     for text, name in [(first, "source"), (second, "units")]]
+            answer = dict(reason="Show context", promise=extra, story_edits=rows + links)
+            issues.extend(check(deepcopy(answer), q))
+        else:
+            answer = dict(reason="One meter", story=[dict(ref="read", story="Read data", core_job=True,
+                          core_job_why="Main task", nice=False, nice_why="")],
+                          promise=[dict(ref="data", **promise)], link=[dict(source="read", targets=["data"])])
+        return json.dumps(answer)
+
+    with closing(Run(product, tmp_path / "work", "Read saved data", {}, provider, None)) as run:
+        _align3_enter_expand(run)
+        _align3_reply(run, ("round", "review"))
+        approve = ("round", "approve")
+        assert _align3_reply(run, approve) == "L2-SPEC"
+        assert run.step() == "L2-REVIEW" and run.step() == run.step() == "B"
+        assert _align3_reply(run, approve) == "L2-READY"
+        spec = SpecStore(run.store)
+        before = spec.snapshot()
+        prior = run.store.records("owner_note_effect")
+        app = frontdoor.server()
+        for text in (first, second):
+            result = asyncio.run(app.call_tool("note", dict(run=str(product), words=text, now=True)))
+            assert result.structured_content["saved"]
+        run.step()
+        card = _align3_offer(run)
+        assert card["gate"] == "scope" and spec.snapshot() == before
+        assert card["subject"]["lead2_revision"] == before.revision + 1
+        graph = spec.snapshot(card["subject"]["lead2_revision"]).graph
+        receipts = card["ask"]["changes"]["Your notes since the last card"]
+        assert len(issues) == len(corrections) == 1, (issues, corrections, receipts)
+        for message in (issues[0], corrections[0]):
+            assert all(part in message for part in (handle, "result", first, second, "same value"))
+        assert {r["title"] for r in receipts if joint in r["summary"]} == {first, second}
+        assert {graph.nodes[b]["result"] for a, b in graph.links if graph.nodes[a]["kind"] == "story"} == {
+            joint, "source", "units"}
+        saved = next(node for node in graph.nodes.values() if node.get("result") == joint)
+        assert saved["action"] == "Reopen file" and saved["not_met_if"] == "Missing units"
+
+
+@pytest.mark.fast
 def test_fresh_lead_owner_inbox(tmp_path, monkeypatch):
     """Card replies miss input arriving inside a call, stale offers and a done builder skipping new work."""
     import asyncio
