@@ -77,7 +77,7 @@ def test_fresh_lead_comparison_evidence(tmp_path, status_process):
             return dict(outcome="done", outcomes=met(facts, "Open compare.html"), launch_recipe=json.dumps(recipe))
         assert kind == "LEAD2-W3"
         walk = Walker(q)
-        case = json.loads(facts["Local runner"]["startRecipe"])
+        case = json.loads(walk.checklist["Local runner"]["startRecipe"])
         env = q["execution"]["runtimeEnvironment"]
         script = walk.target / "findings/compare.cjs"
         script.write_text(replay)

@@ -216,7 +216,7 @@ def test_fresh_lead_day_two_keeps_prior_behavior_on_the_changed_build(tmp_path, 
 
             walker = Walker(question)
             board = (walker.product / "board.html").read_text(encoding="utf-8")
-            for ref, row in facts["Approved plan"]["nodes"].items():
+            for ref, row in walker.checklist["nodes"].items():
                 if row["kind"] != "promise":
                     continue
                 expected = "<h1>15</h1>" if row["result"] == retained_result else "<button>Export</button>"
@@ -3593,9 +3593,9 @@ def _notes_delivery(tmp_path, monkeypatch, frame_fix):
         assert kind == "LEAD2-W3"
         walker = Walker(question)
         # Earlier journeys check receipts but would miss advice leaking from a later demo.
-        plan = facts["Approved plan"]
-        assert set(facts["Everyday conditions"]["storySurfaces"]) == set(plan["stories"])
-        assert stack in render_question(question)[0]
+        plan = walker.context["Approved plan"]
+        assert set(walker.context["Everyday conditions"]["storySurfaces"]) == set(plan["stories"])
+        assert stack in str(walker.context)
         if (walker.product / "notes.sh").exists():
             walker.record("runtime", [], observed="shell", expected=stack, failure="Only a shell entry point")
             walker.ledger["findings"][0]["deviation"] = True
@@ -4047,7 +4047,7 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
         assert kind == "LEAD2-W3"
         walker = Walker(q)
         actual = (walker.product / "labels.txt").read_text().splitlines()
-        walks.append({n["result"] for n in facts["Approved plan"]["nodes"].values() if n["kind"] == "promise"})
+        walks.append({n["result"] for n in walker.context["Approved plan"]["nodes"].values() if n["kind"] == "promise"})
         if rig and blocked != "foundations":
             assert len(reviews) == (2 if blocked == "corrected" else 1)
             assert not walker.scenarios(rig_ids["Page count"])
@@ -5406,7 +5406,7 @@ print(json.dumps(dict(type="assistant.message", data=dict(content=json.dumps(dic
 
 
 @pytest.mark.fast
-@pytest.mark.parametrize("case", ["qa-now", "ready", "same-duty", "missing-recovery", "rig-and-sheet"])
+@pytest.mark.parametrize("case", ["qa-now", "ready", "same-duty", "missing-recovery", "rig-and-sheet", "compacted"])
 def test_fresh_lead_held_scale_and_audit(tmp_path, monkeypatch, case):
     """A met-only build misses an unfinished audit turning into an owner task or hiding a real duty."""
     from shared.stock_journey import audit_journey

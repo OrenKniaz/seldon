@@ -13,7 +13,7 @@ def same_walk(row, run):
     return all(row.get(key) == run[key] for key in ("target", "candidate", "revision"))
 
 
-def evidence_scope(graph, stories, promises):
+def evidence_scope(graph, stories, promises, target):
     scope = {}
     for promise in sorted(promises):
         owners = [key for key, story in stories.items() if promise in story["promises"]]
@@ -22,11 +22,12 @@ def evidence_scope(graph, stories, promises):
             for story in owners or [None]:
                 label = f"{stories[story]['title']} · {action}" if len(owners) > 1 else action
                 step = dict(story=story, promise=promise, scenario=scenario)
-                ordinary = f"e{len(scope) + 1}"
+                ordinary = f"{target}-e{len(scope) + 1}"
                 scope[ordinary] = dict(step, phase="ordinary", label=label)
                 if interruption:
-                    scope[f"e{len(scope) + 1}"] = dict(step, phase="recovery", after=ordinary,
-                                                       label=f"Recovery · {label} — {interruption}")
+                    recovery = f"{target}-e{len(scope) + 1}"
+                    scope[recovery] = dict(step, phase="recovery", after=ordinary,
+                                           label=f"Recovery · {label} — {interruption}")
     return scope
 
 

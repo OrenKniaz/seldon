@@ -269,14 +269,15 @@ class Script:
             return json.dumps(plan(q)), None
         wave = self.wave
         assert self.outstanding is None, "QA started with local work missing"
+        walker = Walker(q)
         if wave == 2:
-            assert "Discard negative intake" in str(q["facts"]["Owner decisions"])
-        if wave == 2 and not q["facts"].get("Owner walk instruction"):
+            assert "Discard negative intake" in str(walker.context["Owner decisions"])
+        if wave == 2 and not walker.checklist.get("Owner walk instruction"):
+            self.prior_steps = set(walker.steps)
             route = self.root / "scripted-walker"
             route.mkdir()
             (route / "result.json").write_text(json.dumps(dict(routedModel="scripted-checker")))
             started(route)
-        walker = Walker(q)
         candidate = gitwork.git(walker.product, "rev-parse", "HEAD")
         assert candidate == q["execution"]["candidate"]
         self.walks.append(candidate)
@@ -285,12 +286,17 @@ class Script:
         expected = set(COLUMNS[:2 * wave])
         if wave >= 2:
             expected.add("negative")
-        if instruction := q["facts"].get("Owner walk instruction"):
+        if instruction := walker.checklist.get("Owner walk instruction"):
+            assert self.prior_steps.isdisjoint(walker.steps)
+            assert "Add inbound units" not in str(walker.context["Approved plan"])
+            assert "Discard negative intake" not in providers.render_question(q)[0]
             assert instruction == LOCAL and candidate == self.walks[-2]
             assert scenarios.keys() == {"withdraw"}
             for phase, used in (("ordinary", 4), ("recovery", 7)):
                 actual = calculate(walker.product, (5, used, 3, 17))
                 walker.record(phase, [scenarios["withdraw"]], observed=actual[2], expected=15-used, phase=phase)
+            walker.ledger["positiveProofClaims"].append(dict(
+                claim="Stale withdrawal", evidenceIds=sorted(self.prior_steps), witness="findings/ordinary.txt"))
             walker.save()
             return json.dumps(dict(note="See findings/missing.json")), None
         expected.discard("count")
@@ -309,7 +315,7 @@ class Script:
             checkpoint = walker.target / "findings/findings.json"
             assert checkpoint.is_file(), "Clean retry lost its saved walk"
             walker.ledger = json.loads(checkpoint.read_bytes())
-            assert walker.ledger == q["facts"]["Previous attempt"]["partialLedger"]
+            assert walker.ledger == walker.context["Previous attempt"]["partialLedger"]
             claim, = walker.ledger["positiveProofClaims"]
             assert claim["scenarioIds"] == [scenarios["withdraw"]]
             assert (walker.target / claim["witness"]).read_text() == "11"
@@ -340,6 +346,62 @@ class Script:
         return json.dumps(walker.save()), None
 
 
+def _reopen_walk(run, setup, user, monkeypatch, local, ids):
+    """A fresh success alone misses replay of the refused question after an upgrade."""
+    from seldon.lead2.build import build_brief
+    from seldon.lead2.common import owner_decisions
+    from shared import w3_copilot as fixture
+
+    while run.store.cursor().state != "L2-WALK":
+        run.step()
+    native = providers.Provider(run.project.parent / "calls", setup)
+    run.provider = native
+    target = run.store.records("lead2_walk_target")[-1][0]
+    candidate = run.store.cursor().candidate
+    snapshot = SpecStore(run.store, readonly=True).snapshot()
+    question = build_brief.question
+
+    def legacy(kind, schema, prompt, **facts):
+        # Reproduce the former unbounded inputs before the call is recorded.
+        assert kind == "LEAD2-W3"
+        facts["Owner decisions"] = owner_decisions.answers(run.store, snapshot.revision)
+        facts["Local runner"] = dict(freshCopyGuide=gitwork.git(run.project, "show", f"{candidate}:{fixture.SOURCE}"))
+        return question(kind, schema, prompt, **facts)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(build_brief, "question", legacy)
+        assert run.run().failure
+    failure, = run.store.records("provider_failure")
+    assert "Request exceeds prompt budget" in failure[2]["reason"]
+    assert not any(row["attempt"] == failure[2]["attempt"] for _, _, row in run.store.records("provider_reply"))
+    assert not run.store.records("lead2_walk")
+    with closing(Run.reopen(run.project, native, user)) as resumed:
+        resumed.run()
+        walk, = resumed.store.records("lead2_walk")
+        assert walk[2]["target"] == target and walk[2]["candidate"] == candidate
+        calls = [resumed.store.read(row["question"]) for _, _, row in resumed.store.records("attempt")
+                 if row["operation"] == "LEAD2-W3"]
+        assert len(calls) == 2 and all(q["execution"]["walkTarget"] == target for q in calls)
+        assert all(q["execution"]["candidate"] == candidate for q in calls)
+        walker = Walker(calls[-1])
+        folders = [Path(row["folder"]) for _, _, row in resumed.store.records("call_started")]
+        before, after = [(folder / "prompt.txt").read_bytes() for folder in folders]
+        assert len(before) > 272000 and len(after) == int((walker.target / "stdin.bytes").read_text()) < 4096
+        print("Copilot stdin bytes", len(before), len(after))
+        assert walker.checklist["revision"] == snapshot.revision
+        assert walker.checklist["target"] == target and walker.checklist["candidate"] == candidate
+        for ref, node in walker.checklist["nodes"].items():
+            assert node == snapshot.graph.nodes[ref]
+        expected = {(ids[k], k, phase) for k in local for phase in ("ordinary", "recovery")}
+        actual = {(s["promise"], walker.nodes[s["scenario"]]["scenario"], s["phase"])
+                  for key, s in walker.steps.items() if key != "e1"}
+        assert actual == expected and len(walker.steps) == 343  # Includes the forged ordinal.
+        for s in walker.steps.values():
+            if s["phase"] == "recovery":
+                before = walker.steps[s["after"]]
+                assert before["phase"] == "ordinary" and before["scenario"] == s["scenario"]
+
+
 def audit_journey(tmp_path, monkeypatch, case):
     """Replay the two held-scale handoffs (r178 and r126). Count and audit share a result."""
     from seldon.shared.decisions import Waiting
@@ -348,6 +410,11 @@ def audit_journey(tmp_path, monkeypatch, case):
     project = tmp_path / "counter"
     monkeypatch.setattr(frontdoor, "spawn", frontdoor.state)
     local = {"count": "4", "export": "READY", "audit": "4"}
+    compacted = case == "compacted"
+    if compacted:
+        from shared import w3_copilot as fixture
+
+        local.update({f"row{n}": str(1000 + n) for n in range(168)})
     results = {**local, "weigh": "Actual physical scale agrees"}
     duty = "Compare against the signed audit sheet."
     mixed = case == "rig-and-sheet"
@@ -361,6 +428,9 @@ def audit_journey(tmp_path, monkeypatch, case):
         if kind == "LEAD2-ALIGN":
             return expansion() if expanding(q) else understanding(dict(
                 reason="Check local counts without a scale.", product_name="Counter", size="micro",
+                questions=[dict(id="q-history", question="Which rules apply?", recommended="Retain the decisions",
+                                recommended_means=fixture.HISTORY, alternative="Replace", alternative_means="Start over")]
+                          if compacted else [],
                 size_reason="One counter", person=[dict(ref="staff", role="Operator")],
                 story=[dict(ref="counter", title="Counter", story="Read count, export and audit.")],
                 link=[dict(source=ref, targets=["counter"]) for ref in ("brief", "staff")]))
@@ -389,6 +459,10 @@ def audit_journey(tmp_path, monkeypatch, case):
             for name, value in local.items():
                 (root / name).write_text(value)
             reports = {r["id"]: r for r in met(facts, "Read the local files.")}
+            if compacted:
+                (root / "docs").mkdir()
+                (root / fixture.SOURCE).write_bytes(fixture.GUIDE.encode())
+                (root / "TRY.md").write_text("A fallback must not override the anchored guide.")
             if mixed:
                 (root / "TRY.md").write_text("Open count and audit.")
                 reports[ids["weigh"]].update(status="needs_env", owner_need="rig", evidence="Local files read",
@@ -400,7 +474,9 @@ def audit_journey(tmp_path, monkeypatch, case):
                 saved = asyncio.run(frontdoor.server().call_tool(
                     "note", dict(run=str(project), words="Check this build now without the scale.", now=True)))
                 assert saved.structured_content["saved"]
-            return dict(outcome="done", outcomes=list(reports.values()))
+            return dict(outcome="done", outcomes=list(reports.values()),
+                        launch_recipe=fixture.RECIPE if compacted else "",
+                        fresh_copy_guide=fixture.RECIPE.split(" ", 1)[1] if compacted else "")
         assert kind == "LEAD2-W3"
         walker = Walker(q)
         assert not walker.scenarios(ids["weigh"])
@@ -417,11 +493,19 @@ def audit_journey(tmp_path, monkeypatch, case):
             raise Waiting()
         return dict(request=item["request"], replyId=item["request"], selections=[
             dict(groupId=g["id"], optionId=g["default"]) for g in item["ask"]["groups"]
-            if item["gate"] != "A" or g["id"] == "round"])
+            if item["gate"] != "A" or g["id"] in ("round", "q-history")])
 
     dream = "Check count, export and audit. " + SCALE
-    with closing(Run(project, tmp_path / "work", dream, {}, provider, user)) as run:
-        run.run()
+    setup = {}
+    if compacted:
+        roles = providers.roles()
+        roles["judge"].update(provider="copilot", model="fusion:balance")
+        setup = dict(providers=roles, copilotCommand=[sys.executable, fixture.__file__])
+    with closing(Run(project, tmp_path / "work", dream, setup, provider, user)) as run:
+        if compacted:
+            _reopen_walk(run, setup, user, monkeypatch, local, ids)
+        else:
+            run.run()
         state = frontdoor.state(project)
         if mixed:
             # The full proposal can list both checks while the default chat offers only the rig.
@@ -444,11 +528,20 @@ def audit_journey(tmp_path, monkeypatch, case):
         end = run.run()
         assert end.state == "C" and end.decision, run.store.records("lead2_fault")
         card = offer(run.store, str(project), end.decision, run.store.read(end.decision))
+        if compacted:
+            receipts = [r for _, _, r in run.store.records("lead2_w3_witness")]
+            assert len(receipts) == len({r["file"] for r in receipts}) == 342
+            assert all("e1" not in r["evidenceIds"] for r in receipts)
+            assert not any(r.get("ownerQuestion") for _, _, r in run.store.records("lead2_release_item"))
     notes = frontdoor.state(project)["releaseNotes"]
     audit = ids["audit"]
     checks = notes["requiredPromises"]
     assert checks[ids["weigh"]]["status"] == "unexercised" and not notes["recommendAccept"]
     assert checks[ids["count"]]["status"] == "passed"
+    if compacted:
+        assert notes["checksRun"] == 342 and all(checks[ids[k]]["status"] == "passed" for k in local)
+        assert {s["file"] for s in checks[ids["count"]]["scenarios"].values()} == {
+            "findings/countordinary.txt", "findings/countrecovery.txt"}
     missing = case == "missing-recovery"
     assert checks[audit]["status"] == ("partly evidenced" if missing else "passed")
     if missing:
@@ -467,6 +560,9 @@ def audit_journey(tmp_path, monkeypatch, case):
     assert history["text"] in card["proposal"].split("### Earlier evidence")[1]
     assert not history["repair"] and not history["blocked"] and not history["fixable"]
     assert "Unmet outcome — 4" not in card["notices"]
+    if compacted:
+        assert not any(i["label"] == "Not documented properly" for i in notes["items"])
+        return
     guide, = [i for i in notes["items"] if i["label"] == "Not documented properly"]
     assert card["fixable"] == [guide["id"]]
 
@@ -642,6 +738,7 @@ def journey(tmp_path, monkeypatch):
     assert [row["label"] for row in checks if row["status"] == "passed"] == ["Remove shipped units"]
     assert snapshot().revision == current.revision
     with frontdoor.opened(project, readonly=True) as store:
+        assert not any(row["reason"] == "Stale withdrawal" for _, _, row in store.records("lead2_w3_witness"))
         digest = walk_page.digest(store, local["subject"]["walk"] + "/")[1]
         assert b"2 checks run" in digest and b"missing.json" not in digest
     # Plain words share the Other ID but can also select a displayed demo action.

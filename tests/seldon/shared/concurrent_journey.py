@@ -151,7 +151,7 @@ def journey(tmp_path, monkeypatch, case, width=2):
                 assert (walker.product / "encoding.txt").read_text() == "decimal"
                 # Reading the product files alone misses missing dependencies and lost read-only inputs.
                 env = desktop.environment(q["execution"]["runtimeEnvironment"])
-                assert facts["Local runner"]["startRecipe"] == "python show.py"
+                assert walker.checklist["Local runner"]["startRecipe"] == "python show.py"
                 value = subprocess.check_output([sys.executable, "-I", "show.py"], cwd=walker.product, env=env)
                 assert value.strip() == b"count 15 decimal printed"
                 assert list((tmp_path / "work" / "runtimes").iterdir()) == [Path(env["SELDON_RUNTIME_DIR"])]

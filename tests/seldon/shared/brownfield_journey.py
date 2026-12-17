@@ -133,7 +133,7 @@ def journey(tmp_path, monkeypatch):
             from shared.w3_fixture import Walker
 
             walker = Walker(question)
-            for ref, row in facts["Approved plan"]["nodes"].items():
+            for ref, row in walker.checklist["nodes"].items():
                 if row["kind"] == "promise":
                     file, output = wanted[row["result"]]
                     observed = subprocess.check_output(["node", file], cwd=walker.product, text=True).strip()

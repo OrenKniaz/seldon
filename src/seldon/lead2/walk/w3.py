@@ -14,7 +14,7 @@ from seldon.shared.processes import UncertainCleanup, reconcile_call
 from seldon.shared.schema import REFS, choice, obj
 from seldon.shared.walk_activity import WalkStalled
 
-from . import builder_proof, stalls, walk_kit
+from . import builder_proof, coverage, stalls, walk_kit
 from .check_results import evidence_scope, record_results, step_id
 from .step_log import W3StepLog
 from .walk_record import finish_walk
@@ -82,14 +82,20 @@ def everyday_conditions(graph, stories):
     }
 
 
-def _context(store, graph, plan, stories, scope, dispositions, last, guide, prior):
-    cursor = store.cursor()
-    previous = {}
-    for ref in prior.get("notes", ()):
-        row = store.read(ref)
-        if (key := _text(row.get("finding"))).startswith("w3:"):
-            previous[key.removeprefix("w3:")] = row["reason"]
-    return {
+def _readonly(path, content):
+    # On resume replace the generated input without writing through an old link.
+    staged = path.with_suffix("." + uuid4().hex)
+    staged.write_bytes(content if isinstance(content, bytes) else content.encode("utf-8"))
+    staged.chmod(0o444)
+    if os.name == "nt" and not path.is_symlink() and path.is_file() and path.stat().st_nlink == 1:
+        path.chmod(0o600)
+    staged.replace(path)
+
+
+def _inputs(store, graph, plan, stories, runnable, dispositions, last, guide, prior, request):
+    refs = {step[k] for step in runnable.values() for k in ("story", "promise", "scenario") if step[k]}
+    checklist = {
+        "steps": runnable, "nodes": {key: graph.nodes[key] for key in sorted(refs)},
         "Local runner": {
             "startRecipe": last.get("launch_recipe", ""),
             "freshCopyGuide": guide, "demoUsers": last.get("demo_users", ""),
@@ -101,11 +107,27 @@ def _context(store, graph, plan, stories, scope, dispositions, last, guide, prio
                        "SELDON_PREVIEW_RECIPE with argv bound to 127.0.0.1 and a {port} placeholder, "
                        "and ready set to its localhost readiness path.",
         },
+    }
+    if request.get("words"):
+        checklist["Owner walk instruction"] = request["words"]
+    if request.get("instruction", {}).get("only"):
+        # Keep design context without pulling in sibling promises or the full delivery order.
+        for promise in {step["promise"] for step in runnable.values()}:
+            refs.update(k for k in graph.follow(promise) if graph.nodes[k]["kind"] in ("design", "interface"))
+        refs.update(k for k, row in graph.nodes.items() if row.get("owner_choice"))
+        graph = graph.select(refs)
+        stories, plan = coverage.stories(graph), {}
+    cursor = store.cursor()
+    previous = {}
+    for ref in prior.get("notes", ()):
+        row = store.read(ref)
+        if (key := _text(row.get("finding"))).startswith("w3:"):
+            previous[key.removeprefix("w3:")] = row["reason"]
+    return checklist, {
         "Kickoff": store.read(cursor.kickoff)["words"],
         "Approved expanded dream": store.read(cursor.vision)["answer"] if cursor.vision else {},
         "Approved plan": {"delivery": plan, "stories": stories, "nodes": graph.nodes,
                           "links": sorted(graph.links)},
-        "Evidence steps": scope,
         "Everyday conditions": everyday_conditions(graph, stories),
         "Earlier findings (reuse the local ID if the same finding still occurs)": previous,
         "Owner decisions": owner_decisions.answers(store, last["revision"]),
@@ -161,10 +183,13 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
     folder.mkdir(parents=True, exist_ok=True)
     paths = set(gitwork.paths(project, candidate))
     path = _text(last.get("fresh_copy_guide")).replace("\\", "/")
+    if path not in paths:
+        path = path.partition("#")[0]
     guides = [path] if (path in paths and Path(path).suffix.lower() in {".md", ".txt", ".rst"}
                        and not any(part.lower().startswith(".env") for part in Path(path).parts)) else []
-    guide = next((gitwork.git(project, "show", f"{candidate}:{path}")
-                  for path in (*guides, "TRY.md", "TRY.txt", "README.md") if path in paths), "")
+    source = next((name for name in (*guides, "TRY.md", "TRY.txt", "README.md") if name in paths), "")
+    blob = gitwork.git(project, "show", f"{candidate}:{source}", binary=True) if source else b""
+    guide = blob.decode("utf-8").strip()
     if "w3" in {name.strip() for name in os.getenv("SELDON_OFF", "").split(",")}:
         with store.transaction():
             finish_walk(store, target, snapshot, last, stories, prior, request, folder, stamp,
@@ -175,7 +200,7 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
     required = required_proof.for_revision(store, snapshot, plan)
     due = sorted(ref for ref in required
                  if ref in active or last["outcome"] == "done" or request.get("qaNow"))
-    scope = evidence_scope(graph, stories, active.union(due))
+    scope = evidence_scope(graph, stories, active.union(due), target)
     runnable, dispositions, held = _selection(store, revision, last, request, scope)
     reconcile_call(store)
     builder = dict(label=builder_proof.LABEL, status="unexercised", reason="No builder suite was exercised.")
@@ -220,27 +245,37 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
     browser = walk_kit.browser(store, revision, last.get("browser_checks"), folder, settings)
     settings.update(SELDON_WALK_KIT=str(walk_kit.HELPER.parent), PYTHONDONTWRITEBYTECODE="1",
                     **preparation.environment(last),
+                    SELDON_WALK_CHECKLIST=str(folder / "checklist.json"),
                     SELDON_PRODUCT_DIR=str(workspace), SELDON_EVIDENCE_DIR=str(folder / "findings"),
                     SELDON_PREVIEW_RECIPE=str(folder / "preview-launch.json"))
-    question = build_brief.question(KIND, obj(note=build_brief.STRING), PROMPT.read_text(encoding="utf-8"),
-                                    Candidate=candidate, **_context(store, graph, plan, stories, runnable,
-                                                                   dispositions, last, guide, prior))
-    if claims := environment.deferred(last):
-        question["facts"]["External checks still owed"] = claims
-        question["prompt"] += ("\nChallenge these claims with the strongest permitted local checks. "
-                               "Reproduce local defects as findings. Do not use unavailable inputs.")
-    if request.get("words"):
-        question["facts"]["Owner walk instruction"] = request["words"]
-    if retry:
-        question["facts"]["Previous attempt"] = retry
+    reference = None
+    if source:
+        file = folder / ("guide" + Path(source).suffix)
+        _readonly(file, blob)
+        reference = dict(source=source, path=file.name)
+    checklist, context = _inputs(store, graph, plan, stories, runnable, dispositions, last, reference, prior, request)
     if browser:
-        question["facts"]["Local runner"]["browser"] = browser
+        checklist["Local runner"]["browser"] = browser
+    if retry:
+        context["Previous attempt"] = retry
+    if claims := environment.deferred(last):
+        context["External checks still owed"] = claims
+    _readonly(folder / "context.json", json.dumps(context, ensure_ascii=False, indent=2))
+    _readonly(folder / "walk.md", PROMPT.read_text(encoding="utf-8"))
+    _readonly(folder / "checklist.json", json.dumps(stamp | checklist, ensure_ascii=False, indent=2))
+    question = build_brief.question(KIND, obj(note=build_brief.STRING),
+        "Walk checklist.json in your starting directory. Save a receipt per step in findings/findings.json. "
+        "Read walk.md first for the verification rules and receipt format. "
+        "After context loss reopen checklist.json (SELDON_WALK_CHECKLIST) and resume from the ledger. "
+        "Consult context.json as needed. Never ask the owner to resend supplied material. "
+        "Record unavailable inputs in notTried. steps.jsonl is activity only.",
+        Candidate=candidate, startRecipe=last.get("launch_recipe", ""))
     question["execution"] = dict(walkTarget=target, walk=str(folder), product=str(workspace), candidate=candidate,
                                  runtimeEnvironment=settings)
     if last.get("builder_test") and not (request.get("fieldOnly") and last["outcome"] != "done"):
         builder = builder_proof.replay(store, request["delivery"], last)
     log, events = folder / "steps.jsonl", W3StepLog()
-    events.event(log, "walker-start", candidate=candidate)
+    events.event(log, "walker-start", candidate=candidate, checklist="checklist.json")
 
     def unchanged():
         return not gitwork.git(workspace, "diff", "--name-only", candidate, "--")
@@ -319,6 +354,8 @@ def _publish(store, stamp, folder, ledger, scope, paths):
             if not reason or failed and not key:
                 continue
             keys = steps(raw)
+            if raw.get("evidenceIds") and not keys:
+                continue
             identities = [step_id(scope[k]) for k in keys]
             ids = sorted({scope[key]["scenario"] for key in keys})
             promised = sorted({scope[key]["promise"] for key in keys})

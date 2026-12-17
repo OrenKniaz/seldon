@@ -9,8 +9,10 @@ class Walker:
         self.target = Path(question["execution"]["walk"])
         self.product = Path(question["execution"]["product"])
         self.ledger = {key: [] for key in ("findings", "positiveProofClaims", "ownerQuestions", "notTried")}
-        self.steps = question["facts"]["Evidence steps"]
-        nodes = question["facts"]["Approved plan"]["nodes"]
+        self.checklist = json.loads((self.target / "checklist.json").read_bytes())
+        self.context = json.loads((self.target / "context.json").read_bytes())
+        self.steps = self.checklist["steps"]
+        nodes = self.checklist["nodes"]
         self.nodes = {step["scenario"]: nodes[step["scenario"]] for step in self.steps.values()}
 
     def scenarios(self, promise):

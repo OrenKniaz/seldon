@@ -16,6 +16,7 @@ from pathlib import Path
 prompt = sys.stdin.read()
 print(json.dumps({"type":"model.call_start","data":{"model":"observed-checker"}}), flush=True)
 ledger = Path(os.environ["SELDON_EVIDENCE_DIR"]) / "findings.json"
+steps = list(json.loads(Path(os.environ["SELDON_WALK_CHECKLIST"]).read_bytes())["steps"])
 if mode in {"walker-ledger", "walker-resume", "walker-edited"}:
     product = Path(os.environ["SELDON_PRODUCT_DIR"])
     if mode == "walker-ledger":
@@ -40,7 +41,8 @@ if mode in {"walker-ledger", "walker-resume", "walker-edited"}:
         witness = Path(f"findings/{key}.txt")
         observed = " ".join((product / name).read_text() for name in ("board.txt","export.txt"))
         witness.write_text(observed)
-        body["positiveProofClaims"].append({"claim":observed, "witness":str(witness), "evidenceIds":[key]})
+        step = steps[attempt - 1]
+        body["positiveProofClaims"].append({"claim":observed, "witness":str(witness), "evidenceIds":[step]})
         ledger.write_text(json.dumps(body))
         if attempt < (4 if mode == "walker-resume" else 2):
             time.sleep(12)
@@ -56,8 +58,8 @@ if mode == "walker-stream":
 else:
     Path("findings/read.js").write_text("console.log(15)")
     Path("findings/findings.json").write_text(json.dumps({
-        "launchRecipe":"node board.cjs --local", "currentStep":"e1", "activity":"Reading the counter",
-        "positiveProofClaims":[{"claim":"partial count", "witness":"findings/read.js","evidenceIds":["e1"]}]}))
+        "launchRecipe":"node board.cjs --local", "currentStep":steps[0], "activity":"Reading the counter",
+        "positiveProofClaims":[{"claim":"partial count", "witness":"findings/read.js","evidenceIds":[steps[0]]}]}))
     time.sleep(12)
 """
 
@@ -153,9 +155,11 @@ def assert_walker_fault(store, notes, offer, walks, case):
     assert all(limit in label for label in calls)
     if case == "walker-silent":
         prompt, _ = providers.render_question(walks[1])
+        context = (Path(walks[1]["execution"]["walk"]) / "context.json").read_text(encoding="utf-8")
+        assert "partial count" not in prompt
         for text in ("partial count", "node board.cjs --local", "Reading the counter", "read.js",
                      Path(stalls[0][2]["evidence"]).name):
-            assert text in prompt
+            assert text in context
 
 
 def replay_journey(tmp_path, monkeypatch):

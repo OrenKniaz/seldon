@@ -234,11 +234,13 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
                     return native.invoke(question, _started)
                 walker = Walker(question)
                 if prep:
-                    prep.launch(walker, execution, facts["Local runner"]["startRecipe"])
+                    prep.launch(walker, execution, walker.checklist["Local runner"]["startRecipe"])
                     return json.dumps(walker.save()), None
                 if kit:
-                    handoff = facts["Local runner"]
-                    assert handoff["startRecipe"] == recipe and "fresh board" in handoff["freshCopyGuide"]
+                    handoff = walker.checklist["Local runner"]
+                    guide = handoff["freshCopyGuide"]
+                    assert handoff["startRecipe"] == recipe and guide["source"] == "docs/start.md"
+                    assert "fresh board" in (walker.target / guide["path"]).read_text()
                     assert handoff["demoUsers"] == "Demo staff"
                     assert ("Skip UI" in handoff["browser"]) == (case == "kit-skip")
                     if case != "kit-skip":
@@ -249,6 +251,9 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
                         for phase, observed in zip(("ordinary", "recovery"), readings, strict=True):
                             walker.record(phase, scenarios, phase=phase, observed=observed, expected="15 ready")
                         return json.dumps(walker.save()), None
+                if case == "repeat":
+                    guide = walker.checklist["Local runner"]["freshCopyGuide"]
+                    assert guide["source"] == "TRY.md" and (walker.target / guide["path"]).read_text() == recipe
                 (promise,) = required
                 scenarios = walker.scenarios(promise)
                 main = [ref for ref in scenarios if walker.nodes[ref]["kind"] == "walk"]
@@ -257,7 +262,16 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
                     exported = (walker.product / "export.txt").read_text().splitlines()
                     assert exported == list("1234567"[:len(builds)])
                     if len(builds) < 7 and not operator:
-                        assert {step["promise"] for step in walker.steps.values()} == {promise}
+                        target = run.store.read(execution["walkTarget"])
+                        assert target["interim"] and target["instruction"]["only"] == [promise]
+                        assert {(s["promise"], s["phase"]) for s in walker.steps.values()} == {
+                            (promise, "ordinary"), (promise, "recovery")}
+                        assert "Export readiness" not in str(walker.checklist)
+                    if len(builds) == 7:
+                        export = set(walker.nodes) - set(main)
+                        for phase in ("ordinary", "recovery"):
+                            walker.record("export-" + phase, list(export), phase=phase, expected=list("1234567"),
+                                          observed=(walker.product / "export.txt").read_text().splitlines())
                 if ready:
                     # A granted check adds evidence without rebuilding the candidate.
                     staged = Path(execution["runtimeEnvironment"]["SELDON_PREPARED_DIR"])
@@ -659,10 +673,10 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
             assert notes["recommendAccept"] is False
             assert next(o["label"] for o in offer["ask"]["groups"][0]["options"]
                         if o["id"] == "approve") == "Accept anyway"
-            assert recipe == walks[0]["facts"]["Local runner"]["startRecipe"]
+            (step_log,) = saved_events
+            assert recipe == json.loads((step_log.parent / "checklist.json").read_bytes())["Local runner"]["startRecipe"]
             for gap in ("unexercised", "Reopen the file", "Should the board retain", "Offline export", "setup guide"):
                 assert gap in offer["ask"]["proposal"]
-            (step_log,) = saved_events
             steps = [json.loads(line)["step"] for line in step_log.read_text().splitlines()]
             assert steps == ["walker-start", "walker-returned", "result"]
             assert notes["requiredPromises"][required[0]]["status"] == "partly evidenced"
@@ -673,7 +687,18 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
         if mixed:
             assert check["status"] == "passed" and check["receipt"]
             assert notes["candidate"] == end.candidate == walks[-1]["facts"]["Candidate"]
-            assert len({step["promise"] for step in walks[-1]["facts"]["Evidence steps"].values()}) == 2
+            # A passed interim board can mask reusing old evidence on the last candidate.
+            final = json.loads((Path(walks[-1]["execution"]["walk"]) / "checklist.json").read_bytes())
+            assert final["candidate"] == end.candidate and len(final["steps"]) == 4
+            for prior in walks[:-1]:
+                earlier = json.loads((Path(prior["execution"]["walk"]) / "checklist.json").read_bytes())
+                assert earlier["candidate"] != end.candidate and final["steps"].keys().isdisjoint(earlier["steps"])
+            checks = notes["requiredPromises"]
+            assert {s["promise"] for s in final["steps"].values()} == checks.keys() and len(checks) == 2
+            for key, step in final["steps"].items():
+                receipt = run.store.read(checks[step["promise"]]["scenarios"][key]["receipt"])
+                assert receipt["candidate"] == end.candidate and receipt["target"] == final["target"]
+                assert receipt["evidenceIds"] == [key] and not receipt["failed"]
             assert notes["ownerFieldChecks"]["venue"]["observable"] == env_step
             assert not notes["recommendAccept"] and not state["pendingRequests"]
             assert gitwork.git(product, "show", f"{end.candidate}:export.txt").splitlines() == list("1234567")

@@ -404,7 +404,7 @@ run().catch(error => { console.error(error); process.exitCode = 1; });
         shot = "findings/handoff.png"
         seen, incoming = json.loads(subprocess.check_output(
             ["node", str(file), str(browser), str(walker.product), str(walker.target / shot)], text=True))
-        for ref, promise in question["facts"]["Approved plan"]["nodes"].items():
+        for ref, promise in walker.checklist["nodes"].items():
             if promise.get("result") == "See the same count":
                 walker.record("handoff", walker.scenarios(ref), observed=seen, expected="15 places",
                               failure="Handoff changed the count", replay="findings/handoff.cjs",
