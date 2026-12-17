@@ -2818,10 +2818,11 @@ def test_fresh_lead_attempt_and_pause_journey(tmp_path, monkeypatch):
     try:
         assert run.run().state == "A" and planner.calls == 4
         paused = frontdoor.pause(str(product))
-        assert paused["status"] == "PAUSED" and frontdoor.state(product)["status"] == "PAUSED"
+        detail = frontdoor.state(product)
+        assert paused["status"] == detail["status"] == "PAUSED"
         pane = status(run.store)
         assert not pane["waiting"] and pane["frames"][-1]["activity"] == "Paused"
-        request = paused["waitingFor"]["request"]
+        request = detail["waitingFor"]["request"]
     finally:
         run.close()
     reply = {"request": request, "replyId": "revise",
@@ -2912,7 +2913,8 @@ with closing(Run(product, workers, "Show a shared shelf.", {}, planner, None)) a
                 booked = before["phases"]["planning_pre_spec"]
                 assert booked["rounds"] == 2 and booked["seconds"] == 12
 
-                paused = frontdoor.pause(str(product))
+                frontdoor.pause(str(product))
+                paused = frontdoor.state(product)
                 assert paused["status"] == "PAUSED" and "attempt" not in paused
                 at_pause = browser()
                 assert paused["calls"] == live["calls"] and at_pause["phases"] == before["phases"]
@@ -4912,7 +4914,8 @@ def test_fresh_lead_background_wait(tmp_path, monkeypatch, status_process):
         env.pop("PYTHONPATH", None)
         # No lease between turns used to wake the relay even though the planner still owes its draft.
         run.close()
-        assert frontdoor.pause(project)["reason"]
+        frontdoor.pause(project)
+        assert frontdoor.state(project)["reason"]
         paused = wait("--timeout", "0")
         assert paused.returncode == 0 and "paused" in paused.stdout
         with closing(Run.reopen(project, planner, None)) as turn:
@@ -5512,6 +5515,22 @@ def test_fresh_lead_held_scale_and_audit(tmp_path, monkeypatch, case):
     from shared.stock_journey import audit_journey
 
     audit_journey(tmp_path, monkeypatch, case)
+    if case == "compacted":
+        # A small run hides a pause reply that echoes the entire walk and its open decision.
+        import asyncio
+        from seldon.shared import frontdoor
+
+        app = frontdoor.server()
+        args = {"run": str(tmp_path / "counter")}
+        reply = asyncio.run(app.call_tool("pause", args))
+        size = len(reply.model_dump_json(by_alias=True, exclude_none=True).encode())
+        assert not reply.is_error and size < 2000
+        receipt = reply.structured_content or json.loads(reply.content[0].text)
+        full = asyncio.run(app.call_tool("state", dict(args, full_spec=True)))
+        detail = full.structured_content or json.loads(full.content[0].text)
+        assert detail["releaseNotes"]["checksRun"] == 342 and detail["waitingFor"]["gate"] == "C"
+        assert receipt["status"] == "PAUSED" and receipt["controller"] == "idle"
+        assert receipt["next"] == detail["next"] and receipt["statusPage"] == detail["statusPage"]
 
 
 @pytest.mark.fast

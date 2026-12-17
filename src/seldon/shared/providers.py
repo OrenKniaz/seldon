@@ -315,8 +315,12 @@ def render_question(question, provider="codex", images=()):
     if question["kind"] == "WORK" or execution.get("walk") and question["kind"] != "LEAD2-W3":
         helper = question["facts"].get("Headless helper", "checks/kit/browser.cjs")
         prompt += "\n\n" + desktop.WRITE_RULE.format(helper=helper)
+    correction = provider == "copilot" and question["facts"].get("Exact corrections")
+    # Codex reads the instruction file. Claude and Copilot corrections need the walk brief on stdin.
+    if question["kind"] == "LEAD2-W3" and (provider == "claude" or correction):
+        prompt = instructions + "\n\n" + prompt
     if provider == "copilot":
-        if question["facts"].get("Exact corrections"):
+        if correction:
             instructions = "Correct only the previous final answer using the validation errors. Do not repeat tool work."
         prompt = copilot.question(prompt, instructions, question["schema"])
     if guide := question.get("renderContext", {}).get("coaching"):

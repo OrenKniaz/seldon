@@ -166,7 +166,7 @@ def spawn(run):
     return state(run)
 
 
-def pause(run: str):
+def _pause(run):
     """End the controller and wait for the existing lease to become available."""
     with opened(run) as store:
         if running(store):
@@ -181,7 +181,17 @@ def pause(run: str):
                 raise Refusal("Controller still owns the run; wait for it to exit, then use pause")
             time.sleep(.02)
         chat.set_paused(store, True)
-    return state(run)
+
+
+def pause(run: str):
+    """Pause the controller. Use state for decisions and history."""
+    from seldon.lead2.pages.status_page import current_links
+
+    _pause(run)
+    progress = state(run)
+    progress.update(current_links(Path(progress["run"])))
+    fields = ("status", "controller", "next", "statusPage", "statusError")
+    return {key: progress[key] for key in fields if key in progress}
 
 
 def read_answer(path):
@@ -402,7 +412,7 @@ def resume_run(run: str, cards=False):
     from . import owner_cards
     from seldon.lead2.planning import alignment
 
-    pause(run)
+    _pause(run)
     value = available(run)
     waiting = value["waitingFor"]
     if waiting and not (alignment.legacy_offer(waiting) or chat.legacy_b(waiting)):
@@ -523,7 +533,7 @@ def server(setup=None, *, paths=None):
                 if data is not None and name != "start" and "statusPage" not in data:
                     run = kwargs["run"]
                     path = Path(views.path(run) if views else run)
-                    # Only state restores a missing listener. Answer never waits for a page launch.
+                    # Pause supplies its own link. Answer never waits for a page launch.
                     page = current_links(path) if name == "state" else registered_links(path)
                     if name == "state" or page.get("statusMoved"):
                         data.update(page)
@@ -715,7 +725,7 @@ def server(setup=None, *, paths=None):
     @tool
     def stop(run: str):
         """Stop the controller and record the user's stop through the existing lifecycle."""
-        pause(run)
+        _pause(run)
         available(run)
         with opened(run) as store, store.claim_controller():
             decisions.stop(store, "Stopped by the user in chat")

@@ -225,7 +225,7 @@ def render(question):
                 "Work here. Keep checks headless except for the product's own desktop window. "
                 "Leave commits to Seldon.")
         if question["kind"] == "LEAD2-W3":
-            return prompt + "\n\n" + facts, prompt
+            return facts, prompt
         return prompt + "\n\n" + facts, "Read the supplied facts and return one typed decision."
     facts = {**question["facts"]}
     opening = facts.pop("Owner's words")

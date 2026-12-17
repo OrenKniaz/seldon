@@ -388,6 +388,13 @@ def _reopen_walk(run, setup, user, monkeypatch, local, ids):
         before, after = [(folder / "prompt.txt").read_bytes() for folder in folders]
         assert len(before) > 272000 and len(after) == int((walker.target / "stdin.bytes").read_text()) < 4096
         print("Copilot stdin bytes", len(before), len(after))
+        # Stdin alone misses a duplicate in Codex's model instructions.
+        walk = calls[-1]
+        stdin, instructions = providers.render_question(walk, "codex")
+        claude, _ = providers.render_question(walk, "claude")
+        for sent in (after.decode(), stdin + instructions, claude):
+            assert sent.count(walk["prompt"]) == sent.count("SELDON_EVIDENCE_DIR") == 1
+            assert fixture.RECIPE in sent
         assert walker.checklist["revision"] == snapshot.revision
         assert walker.checklist["target"] == target and walker.checklist["candidate"] == candidate
         for ref, node in walker.checklist["nodes"].items():
