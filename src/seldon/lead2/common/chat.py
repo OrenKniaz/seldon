@@ -137,14 +137,14 @@ def state(store, cursor, run, active, full_spec=False):
 
             result["waitingFor"]["ask"].update(align_turn.read(store, cursor.decision))
         if cursor.B and item["gate"] in {"C", "Walk decision"}:
-            from seldon.lead2.walk.engine import release_proposal
+            from seldon.lead2.walk.engine import release_summary
             from seldon.lead2.walk.walk_record import matches_offer
 
             notes = result["releaseNotes"]
             if matches_offer(walk, notes, subject):
                 waiting = result["waitingFor"]
                 waiting["recordedProposal"] = ask["proposal"]
-                waiting["ask"]["proposal"] = release_proposal(store, walk, notes)
+                waiting["ask"].update(release_summary(store, walk, notes))
         more = (" Use state with full_spec=true for the full spec." if item["gate"] in {"scope", "B"} else "")
         if ask.get("priorities"):
             more += " Show the story priority table with its IDs, picks and reasons."

@@ -77,9 +77,6 @@ def finish_walk(store, target, snapshot, last, stories, prior, request, evidence
     for detail in last.get("deviations", ()):
         notes.append(store.record("lead2_release_item", dict(
             stamp, kind="rough", deviation=True, reason=f"Builder reported a change of plan — {detail}", stories=[])))
-    for key, limit in fields.items():
-        notes.append(store.record("lead2_release_item", {**stamp, "kind": "untested", "source": request["delivery"],
-            "finding": key, "reason": f"{limit['check']} — {limit['why']}", "stories": [], "build_limit": True}))
     approved_review = store.read(store.cursor().B)["subject"].get("review")
     for ref, _, finding in store.records("lead2_planning_note"):
         if (finding["review"] == approved_review or finding.get("correction")) and finding["id"] not in fields:
@@ -135,8 +132,12 @@ def release_notes(store, run):
         checks[key] = dict(check=f"Needs {row['need']}: {row['label']} — {row['progress']}",
                            why="Reopens on access to " + (" · ".join(needs) or row["need"]))
     for key, row in rows.items():
-        if row.get("build_limit") and row.get("source") and store.read(row["source"]).get("environment_bound"):
-            checks[key] = {"check": row["reason"], "why": "Owner check."}
+        if row.get("build_limit") and (source := row.get("source")):
+            if source == run["source"]:
+                # Older walks copied the delivery into untested notes. Read its duties directly.
+                continue
+            if store.read(source).get("environment_bound"):
+                checks[key] = {"check": row["reason"], "why": "Owner check."}
         outcome, kind = row.get("outcome"), row["kind"]
         candidate, revision = row.get("candidate"), row.get("revision")
         current = (candidate, revision) == (run["candidate"], run["revision"])
@@ -169,6 +170,10 @@ def release_notes(store, run):
                           candidate=run["candidate"], revision=run["revision"], blocked=False,
                           repair=False, fixable=False, stories=[], observation=None))
     checks.update(owner_items(store, run["revision"], "field"))
+    items.extend(dict(id=key, label="Builder status before QA", text=f"Unfinished — {row['label']}",
+                      section="history", candidate=delivery["candidate"], revision=delivery["revision"],
+                      blocked=False, repair=False, fixable=False, stories=[], artifact=None, observation=run["source"])
+                 for key, row in delivery.get("outcomes", {}).items() if row["status"] == "not_yet")
     current_ids = {row["id"] for row in items}
     items.extend(dict(id=row["id"], text=row["reason"], artifact=row.get("artifact"), label="Earlier observation",
                       section="history", candidate=row["candidate"], revision=row["revision"], blocked=False,

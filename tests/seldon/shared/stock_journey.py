@@ -340,6 +340,137 @@ class Script:
         return json.dumps(walker.save()), None
 
 
+def audit_journey(tmp_path, monkeypatch, case):
+    """Replay the two held-scale handoffs (r178 and r126). Count and audit share a result."""
+    from seldon.shared.decisions import Waiting
+    from seldon.shared.owner_card_views import offer
+
+    project = tmp_path / "counter"
+    monkeypatch.setattr(frontdoor, "spawn", frontdoor.state)
+    local = {"count": "4", "export": "READY", "audit": "4"}
+    results = {**local, "weigh": "Actual physical scale agrees"}
+    duty = "Compare against the signed audit sheet."
+    mixed = case == "rig-and-sheet"
+    ids = {}
+
+    def provider(q):
+        return json.dumps(answer(q))
+
+    def answer(q):
+        kind, facts = q["kind"], q["facts"]
+        if kind == "LEAD2-ALIGN":
+            return expansion() if expanding(q) else understanding(dict(
+                reason="Check local counts without a scale.", product_name="Counter", size="micro",
+                size_reason="One counter", person=[dict(ref="staff", role="Operator")],
+                story=[dict(ref="counter", title="Counter", story="Read count, export and audit.")],
+                link=[dict(source=ref, targets=["counter"]) for ref in ("brief", "staff")]))
+        if kind == "LEAD2-SPEC":
+            if "Build in progress" in facts:
+                return dict(reason="Check this candidate now.", build_action="qa")
+            return dict(reason="Separate physical and local checks.",
+                promise=[dict(ref=k, action=k, result=v, not_met_if="Different reading") for k, v in results.items()],
+                walk=[dict(ref="read-" + k, scenario=k, interruption="Reopen") for k in results],
+                link=[dict(source="s1", targets=list(results)),
+                      *(dict(source=k, targets=["read-" + k]) for k in results)],
+                access=[dict(id="scale", need=SCALE, supplier="Owner", promises=["weigh"], deferred=False)],
+                build_order=[dict(outcome="Read the counter", stories=["s1"], access=["scale"])])
+        if kind == "REVIEW":
+            if "Proposed deferrals" in facts:
+                return dict(confirmed=[ids["weigh"]], reason="The physical comparison needs the rig.")
+            nodes = SpecStore(run.store, readonly=True).snapshot().graph.nodes
+            ids.update({n["action"]: k for k, n in nodes.items() if n["kind"] == "promise"})
+            return dict(reason="Keep physical checks separate.", findings="Local checks are independent.",
+                        access=[dict(id="sheet" if mixed else ids["audit"], need=duty, supplier="Manager",
+                                     deferred=True)] if mixed or case == "same-duty" else [])
+        if kind == "LEAD2-ACCESS-CHANGE":
+            return dict(decision="new", remaining="", reason="No scale available.")
+        if kind == "WORK":
+            root = Path(q["execution"]["cwd"])
+            for name, value in local.items():
+                (root / name).write_text(value)
+            reports = {r["id"]: r for r in met(facts, "Read the local files.")}
+            if mixed:
+                (root / "TRY.md").write_text("Open count and audit.")
+                reports[ids["weigh"]].update(status="needs_env", owner_need="rig", evidence="Local files read",
+                                             progress="Cannot compare the physical reading.", environment_check="No rig")
+                return dict(outcome="done", outcomes=list(reports.values()))
+            reports[ids["weigh"]].update(status="blocked", evidence="", owner_need=SCALE)
+            reports[ids["audit"]].update(status="not_yet", evidence="", advanced=case == "qa-now")
+            if case == "qa-now":
+                saved = asyncio.run(frontdoor.server().call_tool(
+                    "note", dict(run=str(project), words="Check this build now without the scale.", now=True)))
+                assert saved.structured_content["saved"]
+            return dict(outcome="done", outcomes=list(reports.values()))
+        assert kind == "LEAD2-W3"
+        walker = Walker(q)
+        assert not walker.scenarios(ids["weigh"])
+        for name, expected in local.items():
+            for phase in ("ordinary", "recovery"):
+                if case == "missing-recovery" and name == "audit" and phase == "recovery":
+                    continue
+                walker.record(name + phase, walker.scenarios(ids[name]), phase=phase,
+                              observed=(walker.product / name).read_text(), expected=expected)
+        return walker.save()
+
+    def user(item):
+        if item["gate"] == "C":
+            raise Waiting()
+        return dict(request=item["request"], replyId=item["request"], selections=[
+            dict(groupId=g["id"], optionId=g["default"]) for g in item["ask"]["groups"]
+            if item["gate"] != "A" or g["id"] == "round"])
+
+    dream = "Check count, export and audit. " + SCALE
+    with closing(Run(project, tmp_path / "work", dream, {}, provider, user)) as run:
+        run.run()
+        state = frontdoor.state(project)
+        if mixed:
+            # The full proposal can list both checks while the default chat offers only the rig.
+            assert state["waitingFor"]["gate"] == "C", run.store.records("lead2_fault")
+            assert not state["releaseNotes"]["recommendAccept"]
+            monkeypatch.setenv("SELDON_ON", "cards")
+            response = asyncio.run(frontdoor.server().call_tool("state", dict(run=str(project))))
+            assert not response.is_error, response
+            card = response.structured_content["card"]
+            assert card["gate"] == "C" and not card.get("fixable")
+            for text in (state["waitingFor"]["ask"]["proposal"], " ".join(card["notices"]), response.content[0].text):
+                assert "Needs rig" in text and duty in text, text
+            assert "only on" not in card["groups"][0]["question"]
+            return
+        assert state["pendingRequests"], run.store.records("lead2_fault")
+        access, = state["pendingRequests"]
+        frontdoor.relay_answer(project, access["request"], replyId="skip",
+                               selections=[dict(groupId="round", optionId="field")])
+    with closing(Run.reopen(project, provider, user)) as run:
+        end = run.run()
+        assert end.state == "C" and end.decision, run.store.records("lead2_fault")
+        card = offer(run.store, str(project), end.decision, run.store.read(end.decision))
+    notes = frontdoor.state(project)["releaseNotes"]
+    audit = ids["audit"]
+    checks = notes["requiredPromises"]
+    assert checks[ids["weigh"]]["status"] == "unexercised" and not notes["recommendAccept"]
+    assert checks[ids["count"]]["status"] == "passed"
+    missing = case == "missing-recovery"
+    assert checks[audit]["status"] == ("partly evidenced" if missing else "passed")
+    if missing:
+        recovery, = [s for s in checks[audit]["scenarios"].values() if s["phase"] == "recovery"]
+        assert recovery["status"] == "unexercised" and not recovery["receipt"]
+        assert any(recovery["label"] in line and "unexercised" in line for line in card["proposal"].splitlines())
+    fields = notes["ownerFieldChecks"]
+    assert fields["scale"]["observable"] == SCALE
+    if case == "same-duty":
+        assert fields[audit]["observable"] == duty and fields[audit]["procedure"] == "Manager"
+        assert card["proposal"].count(duty) == 1
+    else:
+        assert set(fields) == {"scale"}
+    history, = [i for i in notes["items"] if i["id"] == audit]
+    assert history["section"] == "history"
+    assert history["text"] in card["proposal"].split("### Earlier evidence")[1]
+    assert not history["repair"] and not history["blocked"] and not history["fixable"]
+    assert "Unmet outcome — 4" not in card["notices"]
+    guide, = [i for i in notes["items"] if i["label"] == "Not documented properly"]
+    assert card["fixable"] == [guide["id"]]
+
+
 def journey(tmp_path, monkeypatch):
     project = tmp_path / "stock"
     project.mkdir()

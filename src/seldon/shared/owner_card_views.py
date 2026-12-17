@@ -11,7 +11,7 @@ from seldon.lead2.common.views import scope_text
 from seldon.lead2.pages.walk_page import shot
 from seldon.lead2.planning import align_turn
 from seldon.lead2.store import SpecStore
-from seldon.lead2.walk.engine import release_proposal
+from seldon.lead2.walk.engine import release_summary
 
 from .store import state_path
 from . import card_run, model_settings, owner_cards
@@ -48,7 +48,7 @@ def offer(store, run, request, item):
                           for row in ask.get("retained", [])]}
     citations = {}
     if kind == "release" and (notes := release(store, subject)):
-        value["proposal"] = clean(release_proposal(store, store.read(subject["walk"]), notes), store)
+        value.update(clean(release_summary(store, store.read(subject["walk"]), notes), store))
         if any(o["id"] == chat.REVISE for g in groups if g["id"] == chat.ROUND for o in g["options"]):
             value["fixable"] = [row["id"] for row in notes["items"] if row["fixable"]]
         citations = {row["id"]: row["citation"] for row in notes["works"]}
@@ -58,7 +58,7 @@ def offer(store, run, request, item):
                             "uri": f"{FRAME}/{run}/{request}/{quote(row['id'], safe='')}"}
                            for row in frames]
     for key in ("overview", "priorities", "changes", "notices"):
-        if ask.get(key):
+        if key not in value and ask.get(key):
             value[key] = clean(ask[key], store)
     if pending := inbox.pending_rows(store, request):
         changes = value.setdefault("changes", {})

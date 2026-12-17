@@ -89,10 +89,10 @@ def step(store, spec, provider, user):
 
 
 def _obstacle(notes, delivery, debts):
-    for key, row in delivery["outcomes"].items():
+    for row in delivery["outcomes"].values():
         if row.get("unverified"):
             return f"No passing evidence for {row['label']} after access was granted. Recheck {row['need']}."
-        if key not in debts and row["status"] != "met":
+        if row["status"] == "blocked":
             return f"Still open: {row['label']}. {row.get('progress', '')}"
     for row in notes["items"]:
         if row["section"] != "history":
@@ -114,9 +114,9 @@ def _advance_offer(store, delivery, debts):
     job = delivery["mission"]
     names = ", ".join(sorted({row["need"] for row in debts.values()}))
     count = "1 outcome waits" if len(debts) == 1 else f"{len(debts)} outcomes wait"
-    question = f"{count} only on {names}. "
+    question = f"{count} for {names}. "
     if job["final"]:
-        question += "Accept this build with those checks still owed?"
+        question += "Accept this build with the listed checks still open?"
         close = (chat.APPROVE, "Accept with deferrals", "Keep the unverified checks in release notes.")
     else:
         plan = store.read(job["plan"])
@@ -231,22 +231,11 @@ def _offer(store, run, notes, gate="C", options=None, question="How should we co
         ]
     details, deferred = {}, {}
     if gate in (DEMO, "C"):
-        deviations = [item for item in notes["items"] if item.get("deviation")]
-        notices = [_check_line(notes, deviations)]
         delivery = environment.delivery(store, run["source"])
         deferred = environment.deferred(delivery)
         if deferred:
             question, choices = _advance_offer(store, delivery, deferred)
-        for key in deferred:
-            check = notes["ownerFieldChecks"][key]
-            notices.append(f"{check['observable']}. {check['procedure']}")
-        if notes.get("checksRun") != 0 and notes.get("tier") != "unchecked":
-            notices.extend("Unmet outcome — " + row["label"]
-                           for row in delivery.get("outcomes", {}).values()
-                           if row["status"] in ("blocked", "not_yet"))
-        notices.extend(promise_notices(notes["changes"]))
-        if deviations:
-            notices.extend("Plan deviation — " + " ".join(item["text"].split()) for item in deviations)
+        if any(item.get("deviation") for item in notes["items"]):
             question = "Keep the changes to the plan or rebuild?"
             keep = "Keep and continue" if gate == DEMO else "Keep and accept anyway"
             choices = [dict(option, label=keep) if option["id"] in ("continue", chat.APPROVE) else option
@@ -254,7 +243,6 @@ def _offer(store, run, notes, gate="C", options=None, question="How should we co
             choices[:0] = chat.options(("rebuild", "Rebuild to plan", "Return these deviations to the builder."))
         elif gate == DEMO and not deferred and not notes["recommendAccept"] and not notes.get("allHeld"):
             choices.sort(key=lambda option: option["id"] != "rewalk")
-        details["notices"] = notices
     frames = filmstrip.frames(store, run) if gate in ("C", DEMO) and owner_cards.enabled_for(store) else []
     if frames:
         details["frames"] = frames
@@ -281,7 +269,10 @@ def _offer(store, run, notes, gate="C", options=None, question="How should we co
                 revision=run["revision"], candidate=run["candidate"], walk=run["ref"], source=run["source"],
                 launch=run["launch"], guide=run["guide_text"], passed=passed, stories=list(run["stories"]),
                 reason=f'{job["demo"]} · {result} on walk {run["ref"]}'))
-        proposal = release_proposal(store, run, notes)
+        summary = release_summary(store, run, notes)
+        proposal = summary["proposal"]
+        if gate in (DEMO, "C"):
+            details["notices"] = summary["notices"]
         if repair_ids:
             proposal = loop.owner_history(store, run["revision"], repair_ids, proposal, work=True)
         ref = chat.request(store, gate, run["revision"], groups,
@@ -293,13 +284,25 @@ def _offer(store, run, notes, gate="C", options=None, question="How should we co
                 rule_hits.hit(store, "repair-attempts", key, count, "ask-owner", run["ref"], request=ref)
 
 
-def release_proposal(store, run, notes):
+def release_summary(store, run, notes):
     from seldon.lead2.pages.status_page import registered_links
     from seldon.lead2.pages.timing import walk_calls
 
     lines = [f"Build `{notes['candidate']}` · spec revision {notes['revision']}"]
     lines.extend(f"Checker · {call}" for call in walk_calls(store, run["target"]))
-    delivery = store.read(run["source"])
+    delivery = environment.delivery(store, run["source"])
+    deviations = [item for item in notes["items"] if item.get("deviation")]
+    notices = [_check_line(notes, deviations)]
+    deferred = environment.deferred(delivery)
+    # A deferred check already names the inputs that reopen it.
+    inputs = {ref for row in deferred.values() for ref in row["inputs"]}
+    notices.extend(f"{check['observable']} · {check['procedure']}"
+                   for key, check in notes["ownerFieldChecks"].items() if key in deferred or key not in inputs)
+    if notes.get("checksRun") != 0 and notes.get("tier") != "unchecked":
+        notices.extend("Unmet outcome — " + row["label"]
+                       for row in delivery.get("outcomes", {}).values() if row["status"] == "blocked")
+    notices.extend(promise_notices(notes["changes"]))
+    notices.extend("Plan deviation — " + " ".join(item["text"].split()) for item in deviations)
     job = delivery.get("mission")
     if branch := delivery.get("branch"):
         lines.append(f"Candidate branch · `{branch}`")
@@ -367,7 +370,7 @@ def release_proposal(store, run, notes):
             lines.append(f"- {address}{label}{row['text']}{provenance}")
     if notes["gaps"]:
         lines += ["", "### Missing links in the builder map", *(f"- {gap}" for gap in notes["gaps"])]
-    return "\n".join(lines + rule_hits.section(store))
+    return dict(proposal="\n".join(lines + rule_hits.section(store)), notices=notices)
 
 
 def _holds(store, delivery):

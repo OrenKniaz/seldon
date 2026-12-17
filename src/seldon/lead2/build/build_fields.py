@@ -13,10 +13,6 @@ def field_checks(delivery):
                 "check": row,
                 "why": "The builder needs access to the real place or device.",
             }
-    for key, row in delivery.get("outcomes", {}).items():
-        # Access debts and verified checks are already accounted for by environment.release.
-        if row["status"] == "not_yet":
-            fields[key] = dict(check=row["label"], why="Unfinished by the builder.")
     return fields
 
 

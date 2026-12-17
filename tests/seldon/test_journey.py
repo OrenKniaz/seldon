@@ -5397,6 +5397,15 @@ print(json.dumps(dict(type="assistant.message", data=dict(content=json.dumps(dic
 
 
 @pytest.mark.fast
+@pytest.mark.parametrize("case", ["qa-now", "ready", "same-duty", "missing-recovery", "rig-and-sheet"])
+def test_fresh_lead_held_scale_and_audit(tmp_path, monkeypatch, case):
+    """A met-only build misses an unfinished audit turning into an owner task or hiding a real duty."""
+    from shared.stock_journey import audit_journey
+
+    audit_journey(tmp_path, monkeypatch, case)
+
+
+@pytest.mark.fast
 def test_fresh_lead_stock_delivery(tmp_path, monkeypatch):
     """QA must reuse approved scope and walk the chosen build after partial work and a faulty CLI.
 
