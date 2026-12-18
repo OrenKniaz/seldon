@@ -221,7 +221,9 @@ def native_errors(output):
 def codex_command(setup, config, folder, worker, session, images):
     command = [*setup["codexCommand"], "exec"]
     command += ["resume", session] if session else ["--cd", str(config["cwd"])]
-    sandbox = "read-only" if config.get("inspectProject") else "danger-full-access"
+    # The Windows read-only sandbox blocks plain reads. Only a disposable export opts out of it.
+    inspects = config.get("inspectProject") and not config.get("exportedCopy")
+    sandbox = "read-only" if inspects else "danger-full-access"
     command += ["--json", "--skip-git-repo-check", "--ignore-user-config",
                "--model", config["model"], "-c", 'model_reasoning_effort=' + encode(config["effort"]),
                "-c", 'approval_policy="never"', "-c", 'sandbox_mode=' + encode(sandbox),
@@ -406,6 +408,7 @@ class Provider:
         if project := question["execution"].get("inspectProject"):
             cwd = Path(project)
             config["inspectProject"] = True
+            config["exportedCopy"] = question["execution"].get("exportedCopy", False)
         # The control arm uses producer order within each group of facts; keep it in the replay record.
         (folder / "question.json").write_text(
             json.dumps(question, separators=(",", ":"), ensure_ascii=False), encoding="utf-8")

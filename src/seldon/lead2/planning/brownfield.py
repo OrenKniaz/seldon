@@ -18,8 +18,8 @@ READING = "Planner's reading of the existing project"
 SECTIONS = {"working": "Existing behavior and evidence", "in_progress": "Work in progress",
             "decisions": "Open decisions"}
 INSPECT = (
-    "This is a file export without Git metadata. Do not run Git. Read files directly by their "
-    "listed relative paths in the export. On Windows use individual Get-Content -LiteralPath reads. "
+    "Read only. Do not modify files. This is an export without Git metadata. Do not run Git. "
+    "Read files directly by their listed relative paths in the export. On Windows use individual Get-Content -LiteralPath reads. "
     "Before reporting anything missing, search the tracked paths index of the current project and "
     "inspect the owner's cited revisions. Read matching files, including those outside the macro input. "
     "Cite the supplied commit and path. For inaccessible content report 'not inspected' and why. "
@@ -188,7 +188,7 @@ def survey(store, provider, kickoff):
         **{"Pinned Git files (path to blob hash)": manifest, "Additional owner direction": kickoff["words"],
            "Project inspection": view},
     )
-    question["execution"].update(inspectProject=str(root), candidate=base)
+    question["execution"].update(inspectProject=str(root), exportedCopy=True, candidate=base)
 
     def save(source, answer):
         paths = dict.fromkeys(answer["macro_paths"])
@@ -226,7 +226,7 @@ def attach_sources(store, record, question):
     cursor = store.cursor()
     commit = cursor.candidate if cursor.leadReturn else record["base"]
     root, manifest, view = _inspection(store, commit)
-    question["execution"].update(inspectProject=str(root), candidate=commit)
+    question["execution"].update(inspectProject=str(root), exportedCopy=True, candidate=commit)
     # Expose this tree directly, separately from any indexes for older cited revisions.
     view["Current tracked paths"] = list(manifest)
     question["facts"]["Project inspection"] = view
