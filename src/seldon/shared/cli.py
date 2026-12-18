@@ -101,6 +101,7 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("mcp", help="serve chat tools over stdio")
     commands.add_parser("status", help="show run state").add_argument("run")
+    commands.add_parser("spec-preview", help="print approved Markdown pages without writing").add_argument("run")
     commands.add_parser("resume").add_argument("run")
     commands.add_parser("state", help="show run state and its read-only status page").add_argument("run")
     watch = commands.add_parser(
@@ -136,6 +137,15 @@ def main():
             raise SystemExit(wait(args.run, args.timeout))
         except (ValueError, OSError, sqlite3.Error) as error:
             parser.exit(2, f"error {' '.join(str(error).split())}\n")
+    elif args.command == "spec-preview":
+        from seldon.lead2.store import SpecStore
+        from seldon.lead2.store.handbook import preview
+
+        try:
+            with opened(args.run, readonly=True) as store:
+                print(json.dumps(preview(SpecStore(store, readonly=True)), indent=2))
+        except ValueError as error:
+            parser.exit(1, f"{error}\n")
     elif args.command == "status":
         print(json.dumps(state(args.run), ensure_ascii=False))
     elif args.command in {"start", "state", "answer", "models", "resume"}:

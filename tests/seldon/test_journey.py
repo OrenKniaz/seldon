@@ -35,6 +35,82 @@ def card_map(desk, shift):
 
 
 @pytest.mark.fast
+def test_fresh_lead_project_pages_keep_the_approved_handoff_link(tmp_path, monkeypatch, capsys):
+    """A pending rename must not replace approved pages or hide a missing shared check."""
+    from lead2.store.test_lead2_spec_journey import add, amend, edit, grow, link, reply
+
+    from seldon.lead2.planning.prompts import question
+    from seldon.lead2.store.contracts import normalise_edits, typed_reply
+    from seldon.lead2.store.handbook import audit, render
+    from seldon.shared import cli
+    from seldon.shared.schema import validate
+    from seldon.shared.store import Store
+
+    project = tmp_path / "door"
+    project.mkdir()
+    (project / "notes.md").write_text("Unrelated local changes")
+    monkeypatch.setattr(sys, "argv", ["seldon", "spec-preview", str(project)])
+
+    def pages():
+        cli.main()
+        return json.loads(capsys.readouterr().out)
+
+    with closing(Store(project, external=True)) as store:
+        spec, ids, revision, _, _ = grow(store)
+        first = pages()["pages"]
+        path, before = next((k, v) for k, v in first.items() if "Volunteer admits a guest" in v)
+        assert "Yesterday" in before and "flowchart LR" in before
+        assert "Restart before reading the archive" in "".join(first.values())
+        check = "Both roles see the live count increase exactly once"
+        assert before.count(check) == 1
+        assert "Keep yesterday out of it" not in before
+        graph = spec.snapshot().graph
+        homes = {}
+        damaged = render(graph, homes)["pages"]
+        target = next(line for line in before.splitlines() if line.startswith("- Check ·"))
+        assert before.count(target) == 2
+        damaged[path] = before.replace(target, "", 1)
+        assert len(audit(graph, homes, damaged)) == 1
+        promise = ids["$enter"]
+        story = ids["$shift"]
+        monkeypatch.setenv("SELDON_SPEC_DOCS", "1")
+        proposal = question("LEAD2-SPEC", "Add a check", {}, nodes=graph.nodes,
+                            references={"entry": promise}, **{"Build in progress": True})
+        answer = typed_reply(dict(reason="Check after reopening", build_action="build",
+                                  check=[dict(ref="reopen", action="Recover last night", expected="No new guests",
+                                              evidence="", title="Reopen overnight")],
+                                  design=[dict(ref="save", decision="Store totals by day",
+                                               reason="Keep the last shift", words="Keep the count")]),
+                             proposal["schema"])
+        validate(answer, proposal["schema"], "draft")
+        edits, errors = normalise_edits(graph, answer["answer"], {"entry": promise})
+        assert not errors
+        draft = edit(spec, revision, "Rename the event and its first rule",
+                     *edits, link(promise, "$save"), link("$save", "$reopen"),
+                     add("loose", "check", action="Inspect D:/Archive/totals.csv", expected="One entry"),
+                     amend(story, **dict(graph.nodes[story], title="Evening shift")),
+                     amend(promise, **dict(graph.nodes[promise], title="Admission", result="Add one tonight")),
+                     mode="scope-proposal")
+        assert pages()["pages"] == first
+        approval = reply(store, "scope", draft.revision, "Keep the new names.")
+        spec.bind_decision("scope", draft.revision, approval)
+    result = pages()
+    after = result["pages"]
+    assert result["coverageComplete"] and result["hasPrivateReferences"]
+    warning = next(w for w in result["privateReferences"] if "Archive" in
+                   after[w["page"]].splitlines()[w["line"] - 1])
+    assert "One entry" in after[warning["page"]]
+    assert set(first) < set(after)
+    assert "Evening shift" in after[path] and "Add one tonight" in after[path]
+    assert "Reopen overnight" in after[path] and "Store totals by day" in after[path]
+    anchors = re.findall('<a id="([^"]+)"', before)
+    assert anchors and set(anchors) <= set(re.findall('<a id="([^"]+)"', after[path]))
+    assert not any(ref in str(after) for ref in ids.values())
+    assert [f.name for f in project.iterdir()] == ["notes.md"]
+    assert (project / "notes.md").read_text() == "Unrelated local changes"
+
+
+@pytest.mark.fast
 def test_fresh_lead_replay_process_journey(tmp_path, monkeypatch):
     """Saved commands return their observed exit or a durable reason why proof stopped."""
     from shared.walk_stall_journey import replay_journey

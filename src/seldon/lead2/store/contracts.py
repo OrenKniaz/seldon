@@ -15,7 +15,8 @@ NODE_BODIES = {
     "walk": obj(scenario=TEXT, interruption=TEXT),
 }
 LINK_ROWS = array(obj(source=TEXT, targets=REFS))
-TITLED = {"story": "title", "promise": "title", "walk": "title", "person": "name"}
+EDIT_LABELS = {"story": "title", "promise": "title", "walk": "title", "person": "name"}
+TITLED = EDIT_LABELS | {"design": "title", "check": "title"}
 TITLE = {"type": "string"}
 PRIORITY = choice("must", "should", "nice")
 YES_NO = {"type": "boolean"}
@@ -25,7 +26,7 @@ STORY_EDIT = obj(request=TITLE, ref=TITLE, priority=choice("", *PRIORITY["enum"]
                  action=TITLE, result=TITLE, not_met_if=TITLE, decision=TITLE, remove=YES_NO, defer=TITLE)
 EMPTY_EDIT = dict.fromkeys(STORY_EDIT["properties"], "") | dict(wave=0, acceptance=[], remove=False)
 SPEC_EDITS = {
-    **{kind: array(obj(ref=TEXT, **body["properties"], **({TITLED[kind]: TITLE} if kind in TITLED else {})))
+    **{kind: array(obj(ref=TEXT, **body["properties"], **({EDIT_LABELS[kind]: TITLE} if kind in EDIT_LABELS else {})))
        for kind, body in NODE_BODIES.items() if kind != "dream"},
     "retire": REFS, "link": LINK_ROWS, "unlink": LINK_ROWS, "replaces": LINK_ROWS,
 }
@@ -217,7 +218,7 @@ def typed_reply(body, schema):
             if (isinstance(answer.get(key), list)
                     and "surface" in fields.get(key, {}).get("items", {}).get("properties", {})):
                 answer[key] = [{"surface": "", **row} if isinstance(row, dict) else row for row in answer[key]]
-        for kind, key in (TITLED | {f"option_{k}": v for k, v in TITLED.items()}).items():
+        for kind, key in (TITLED | {f"option_{k}": v for k, v in TITLED.items()} | {"stack": "title"}).items():
             if (isinstance(answer.get(kind), list)
                     and key in fields.get(kind, {}).get("items", {}).get("properties", {})):
                 answer[kind] = [

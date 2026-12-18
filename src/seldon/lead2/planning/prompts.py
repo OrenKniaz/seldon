@@ -1,5 +1,6 @@
 """C1/C6/C9/C11: the product briefs and typed planning answers."""
 
+import os
 import re
 
 from seldon.shared.questions import labelled
@@ -202,6 +203,13 @@ alone. If this bead consumes a producer's output, use kind contract and give a o
 (fields, identity key and uniqueness scope). Separately list shared contracts this bead writes
 under contracts. A shared reference alone is not a prerequisite. Prefer one ready story,
 split only independently checkable work, group inseparable edits. Seldon adds stage prerequisites."""
+    if os.environ.get("SELDON_SPEC_DOCS") == "1":
+        titled = fields.keys() & {"design", "check", "option_design", "option_check", "stack"}
+        if titled:
+            fields = dict(fields)
+            for key in titled:
+                fields[key] = array(obj(**fields[key]["items"]["properties"], title=TITLE))
+            prompt += "\nGive each new design and check a short plain title. Keep existing titles on edits."
     fields = bind_edit_references(fields, nodes, references)
     return {"kind": kind, "execution": {}, "schema": obj(answer=obj(reason=TEXT, **fields)),
             "renderContext": {"lead2": True},
