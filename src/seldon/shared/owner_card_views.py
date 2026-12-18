@@ -104,7 +104,11 @@ def offer(store, run, request, item):
         setup = store.read(store.cursor().kickoff)["setup"]
         value["modelSetup"] = model_settings.view(store, setup.get("providerCatalog"), refresh=True)
     if gate in {"A", "Stack", "scope", "B", "Review choices"}:
-        return titled(value, store, subject.get("lead2_revision"))
+        value = titled(value, store, subject.get("lead2_revision"))
+        if pages := ask.get("projectPages"):
+            value.setdefault("changes", {})["Project pages to commit on approval"] = [
+                dict(title=path, summary="View Markdown", text=clean(text, store), markdown=True)
+                for path, text in pages.items()]
     return value
 
 

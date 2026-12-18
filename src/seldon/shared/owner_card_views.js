@@ -224,7 +224,13 @@ function showChanges(parent, offer) {
   for (const [title, rows] of Object.entries(offer.changes || {})) {
     const section = node("details", "", parent, "proposal");
     node("summary", title + " (" + rows.length + ")", section);
-    for (const row of rows) node("p", row.title + " · " + row.summary, section);
+    for (const row of rows) {
+      if (row.markdown) {
+        const page = node("details", "", section);
+        node("summary", row.title, page);
+        node("pre", row.text, page);
+      } else node("p", row.title + " · " + row.summary, section);
+    }
   }
 }
 

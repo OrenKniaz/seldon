@@ -61,6 +61,8 @@ def test_fresh_lead_project_pages_keep_the_approved_handoff_link(tmp_path, monke
         path, before = next((k, v) for k, v in first.items() if "Volunteer admits a guest" in v)
         assert "Yesterday" in before and "flowchart LR" in before
         assert "Restart before reading the archive" in "".join(first.values())
+        closing_page = next(page for page in first.values() if "Restart before reading the archive" in page)
+        assert "Close the night and reopen as door lead" in closing_page.split("~~~")[1]
         check = "Both roles see the live count increase exactly once"
         assert before.count(check) == 1
         assert "Keep yesterday out of it" not in before
@@ -119,11 +121,12 @@ def test_fresh_lead_replay_process_journey(tmp_path, monkeypatch):
 
 
 @pytest.mark.fast
-def test_fresh_lead_brownfield_keeps_project_sources_and_reaches_c(tmp_path, monkeypatch):
+@pytest.mark.parametrize("pages", [False, True, "edited", "private"])
+def test_fresh_lead_brownfield_keeps_project_sources_and_reaches_c(tmp_path, monkeypatch, pages):
     """A repository's original docs drive planning, and its working behavior survives a delivery."""
     from shared.brownfield_journey import journey
 
-    journey(tmp_path, monkeypatch)
+    journey(tmp_path, monkeypatch, pages=pages)
 
 
 @pytest.mark.fast
@@ -208,8 +211,9 @@ def test_fresh_lead_reopens_legacy_q_journey(tmp_path, monkeypatch):
 
 
 @pytest.mark.fast
-@pytest.mark.parametrize("with_access", [False, True, "shared"])
-def test_fresh_lead_day_two_keeps_prior_behavior_on_the_changed_build(tmp_path, monkeypatch, with_access):
+@pytest.mark.parametrize(("with_access", "pages"), [
+    (False, False), (True, False), ("shared", False), (False, True), (False, "identity")])
+def test_fresh_lead_day_two_keeps_prior_behavior_on_the_changed_build(tmp_path, monkeypatch, with_access, pages):
     """Reopen after an edit. Same-revision checks miss repeated asks and stale access grants."""
     import asyncio
     import os
@@ -386,6 +390,10 @@ def test_fresh_lead_day_two_keeps_prior_behavior_on_the_changed_build(tmp_path, 
 
     setup = {"ownerCards": True}
     with closing(Run(product, tmp_path / "workers", "Keep a count visible.", setup, provider, initial)) as run:
+        if pages:
+            monkeypatch.setenv("SELDON_SPEC_DOCS", "1")
+            gitwork.git(product, "config", "user.name", "Board Team")
+            gitwork.git(product, "config", "user.email", "board@example.test")
         if with_access:
             run.run()
             access, = frontdoor.state(product)["pendingRequests"]
@@ -396,10 +404,23 @@ def test_fresh_lead_day_two_keeps_prior_behavior_on_the_changed_build(tmp_path, 
                 assert sum(need in g["question"] for g in groups) == 1
             public("answer", request=access["request"], replyId="skip-reader", selections=[
                 dict(groupId=g["id"], optionId="field") for g in groups])
-        assert run.run().state == "C", run.store.records("lead2_fault")
+        if pages == "identity":
+            for _ in range(30):
+                if run.step() == "L2-READY":
+                    break
+            assert run.store.cursor().B and not builds
+            gitwork.git(product, "config", "user.email", "")
+        else:
+            assert run.run().state == "C", run.store.records("lead2_fault")
         initial_pins = SpecStore(run.store).pins()
+    if pages == "identity":
+        assert drive().state == "C"
+        gitwork.git(product, "config", "user.email", "board@example.test")
     state = frontdoor.state(str(product))
     first = state["waitingFor"]
+    if pages == "identity":
+        assert any("Git user name and email" in n for n in first["ask"]["notices"])
+        assert not gitwork.git(product, "ls-tree", first["subject"]["candidate"], "docs/design")
     initial_status = "unexercised" if with_access else "passed"
     assert [row["status"] for row in state["releaseNotes"]["requiredPromises"].values()] == [initial_status]
     address = first["request"]
@@ -458,7 +479,24 @@ print(json.dumps(state(sys.argv[1])))
     assert drive().state == "C"
     final = frontdoor.state(str(product))
     assert final["waitingFor"]["subject"]["candidate"] != first["subject"]["candidate"]
-    assert len(builds) == 3 and builds[1] == first["subject"]["candidate"]
+    assert len(builds) == 3
+    previous = first["subject"]["candidate"]
+    if pages:
+        assert gitwork.git(product, "rev-parse", f"{builds[1]}^") == previous
+        paths = gitwork.git(product, "diff", "--name-only", previous, builds[1]).splitlines()
+        assert set(paths) == offer["ask"]["projectPages"].keys()
+        if pages == "identity":
+            paths.remove("docs/design/README.md")
+            assert not any("Git user name" in n for n in final["waitingFor"]["ask"]["notices"])
+        path, = paths
+        assert path.startswith("docs/design/features/")
+        text = gitwork.git(product, "show", f"{builds[1]}:{path}", binary=True).decode()
+        assert retained_result in text and changed_result in text
+        assert offer["ask"]["projectPages"][path] == text
+        if pages != "identity":
+            assert changed_result not in gitwork.git(product, "show", f"{previous}:{path}")
+    else:
+        assert builds[1] == previous
     with closing(Run.reopen(product, None, None)) as run:
         assert not run.store.records("lead2_replay")
         assert SpecStore(run.store).pins() == initial_pins

@@ -504,7 +504,7 @@ div.option{border:0;border-top:1px solid var(--sd-line);border-radius:0;padding-
       for (const row of rows) {
         const detail = node("details", "", node("li", "", list));
         node("span", row.summary, node("summary", row.title, detail), "note");
-        node("p", row.text, detail);
+        node(row.markdown ? "pre" : "p", row.text, detail);
       }
     }
     if (card.prices) showPrices(card.prices);

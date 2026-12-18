@@ -93,6 +93,8 @@ def _addresses(graph, homes):
 
 def _link(graph, homes, ref):
     home = homes[ref]
+    if home.get("omitted"):
+        return _text(_name(graph.nodes[ref]))
     return f'[{_text(_name(graph.nodes[ref]))}]({home["page"]}.md#{home["anchor"]})'
 
 
@@ -100,14 +102,22 @@ def _targets(graph, ref):
     return [b for a, b in graph.links if a == ref and graph.kinds((a, b)) in PROOF]
 
 
-def _chain(graph, ref):
-    def summary(kind, absent):
-        names = [_name(graph.nodes[k]) for k in _targets(graph, ref) if graph.nodes[k]["kind"] == kind]
-        if not names:
-            return absent
-        return names[0] + (f" +{len(names) - 1} more" if len(names) > 1 else "")
-    return [_name(graph.nodes[ref]), summary("design", "No design choice recorded"), "Code planned",
-            summary("check", "No direct check"), summary("walk", "No direct walk")]
+def _diagram(graph, promises):
+    rows, missing = [], {}
+    for ref in promises:
+        row = [_name(graph.nodes[ref])]
+        related = [graph.nodes[k] for k in sorted(graph.follow(ref, PROOF))]
+        for kind in ("design", "check", "walk"):
+            if kind == "check":
+                row.append("Code planned")
+            names = [_name(node) for node in related if node["kind"] == kind]
+            if names:
+                row.append(names[0] + (f" +{len(names) - 1} more" if len(names) > 1 else ""))
+            else:
+                missing[kind] = None
+        rows.append(row)
+    note = "\n\nSome rules lack a recorded " + " or ".join(missing) + "." if missing else ""
+    return _map(rows) + note
 
 
 def _section(graph, homes, ref):
@@ -149,11 +159,12 @@ def _private(pages):
             for i, line in enumerate(page.splitlines(), 1) if pattern.search(line)]
 
 
-def render(graph, homes):
+def render(graph, homes, omitted=()):
     stories = _addresses(graph, homes)
     sections = defaultdict(list)
     for ref, home in homes.items():
         if ref in graph.nodes:
+            home["omitted"] = f'features/{home["page"]}.md' in omitted
             sections[home["page"]].append(ref)
     pages, index, waves = {}, ["# Product agreement"], defaultdict(list)
     parts = defaultdict(int)
@@ -169,7 +180,7 @@ def render(graph, homes):
             parts[heading] += 1
             if parts[heading] > 1:
                 heading += f" · Part {parts[heading]}"
-            lines.append(_map([_chain(graph, r) for r in promises]))
+            lines.append(_diagram(graph, promises))
             for ref, parents in stories.items():
                 if story in parents and homes[ref]["story"] != story:
                     lines.append("See " + _link(graph, homes, ref) + ".")
@@ -178,7 +189,7 @@ def render(graph, homes):
         path = f"features/{page}.md"
         lines.extend(_section(graph, homes, ref) for ref in refs)
         pages[path] = "\n\n".join(["# " + _text(heading), *lines]) + "\n"
-        index.append(f"- [{_text(heading)}]({path})")
+        index.append("- " + _text(heading) if path in omitted else f"- [{_text(heading)}]({path})")
     if len(waves) > 1:
         flow = [f"Wave {n} · {', '.join(dict.fromkeys(waves[n]))}" for n in sorted(waves)]
         index.insert(1, _map([flow]))
@@ -189,16 +200,27 @@ def render(graph, homes):
                 hasPrivateReferences=bool(private), privateReferences=private)
 
 
-def preview(spec):
-    """Use the approved history to keep existing public links stable without a second store."""
+def history(spec, proposed=None):
     revisions = spec.revisions()
     start = spec.pins().get("B") if revisions else None
+    if not start and proposed:
+        return [spec.snapshot(proposed).graph]
     if not start:
         raise ValueError("Approve the plan before previewing the project agreement.")
+    graphs = [spec.snapshot(start).graph]
+    graphs.extend(spec.snapshot(r).graph for r, _ in revisions if r > start and spec.decision("scope", r))
+    if proposed:
+        graphs.append(spec.snapshot(proposed).graph)
+    return graphs
+
+
+def compose(graphs, omitted=()):
+    """Use the approved history to keep existing public links stable without a second store."""
     homes = {}
-    current = spec.snapshot(start)
-    for revision, _ in revisions:
-        if revision > start and spec.decision("scope", revision):
-            _addresses(current.graph, homes)
-            current = spec.snapshot(revision)
-    return render(current.graph, homes)
+    for graph in graphs[:-1]:
+        _addresses(graph, homes)
+    return render(graphs[-1], homes, omitted)
+
+
+def preview(spec):
+    return compose(history(spec))

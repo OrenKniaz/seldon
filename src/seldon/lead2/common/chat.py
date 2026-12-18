@@ -15,7 +15,7 @@ from seldon.shared.states import LEAD2_BUILT as BUILT
 from seldon.shared.states import LEAD2_MODE as MODE
 from seldon.shared.states import LEAD2_READY as READY
 from seldon.shared.states import LEAD2_WALK as WALK
-from seldon.lead2.store import SpecStore
+from seldon.lead2.store import SpecStore, project_pages
 from . import inbox
 from .priorities import overrides
 from .views import render_person
@@ -305,6 +305,14 @@ def gate_group(gate, *, recommend=True):
 
 
 def request(store, gate, revision, groups, *, proposal, summary, details=None, background=False, **subject):
+    if gate in {"B", "scope"}:
+        cursor = store.cursor()
+        draft = project_pages.offer(store, SpecStore(store, readonly=True), cursor, gate, revision)
+        if draft is not None:
+            pages, notices = draft
+            subject["pageBase"] = cursor.candidate
+            details = dict(details or {}, projectPages=pages)
+            details["notices"] = [*details.get("notices", ()), *notices]
     if gate in ("C", "Walk decision"):
         for option in groups[0]["options"]:
             if option["id"] in {REVISE, CHANGE}:

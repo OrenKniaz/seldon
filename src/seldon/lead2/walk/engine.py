@@ -295,6 +295,10 @@ def release_summary(store, run, notes):
     delivery = environment.delivery(store, run["source"])
     deviations = [item for item in notes["items"] if item.get("deviation")]
     notices = [_check_line(notes, deviations)]
+    pages = next((row for _, _, row in reversed(store.records("lead2_project_pages"))
+                  if row["revision"] <= run["revision"]), None)
+    if pages and pages["notice"]:
+        notices.append(pages["notice"])
     deferred = environment.deferred(delivery)
     # A deferred check already names the inputs that reopen it.
     inputs = {ref for row in deferred.values() for ref in row["inputs"]}

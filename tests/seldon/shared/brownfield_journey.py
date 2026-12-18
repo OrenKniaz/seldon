@@ -46,9 +46,21 @@ def fixture(project):
     return gitwork.git(project, "rev-parse", "HEAD")
 
 
-def journey(tmp_path, monkeypatch):
+def journey(tmp_path, monkeypatch, *, pages=False):
     project = tmp_path / "fixture"
     base = fixture(project)
+    shown = {}
+    if pages:
+        monkeypatch.setenv("SELDON_SPEC_DOCS", "1")
+        gitwork.git(project, "config", "user.name", "Fixture Owner")
+        gitwork.git(project, "config", "user.email", "fixture@example.test")
+        if pages == "edited":
+            index = project / "docs/design/README.md"
+            index.parent.mkdir()
+            index.write_text("# Our hand-maintained board guide")
+            gitwork.git(project, "add", "docs/design/README.md")
+            gitwork.git(project, "commit", "-m", "Explain the board")
+            base = gitwork.git(project, "rev-parse", "HEAD")
     original_rule = (project / "AGENTS.md").read_bytes()
     side = frontdoor.side(project)
     monkeypatch.delenv("SELDON_ON", raising=False)
@@ -107,7 +119,8 @@ def journey(tmp_path, monkeypatch):
             assert label == "On shift" and label not in prompt
             return dict(reason=f"Keep the {label} label from src/display.js", build_order=[
                 dict(outcome="Keep count and add export", stories=["s1"])],
-                promise=[dict(ref=f"command-{i}", action=f"Run {file}", result=label, not_met_if="Wrong CLI output")
+                promise=[dict(ref=f"command-{i}", action=f"Run {file}", result=label,
+                              not_met_if="Output contains C:/private" if pages in ("edited", "private") else "Wrong CLI output")
                          for i, (label, (file, _)) in enumerate(wanted.items())],
                 walk=[dict(ref=f"w{i}", scenario=f"Run {file}", interruption="Run again in a new process")
                       for i, (file, _) in enumerate(wanted.values())],
@@ -124,6 +137,8 @@ def journey(tmp_path, monkeypatch):
             prompt = render_question(question)[0]
             assert "AGENTS.md" in prompt and "update the project's plan documents" in prompt
             assert (workspace / "PLAN.md").read_bytes() == DOCS["PLAN.md"].encode()
+            for path, text in shown.items():
+                assert (workspace / path).read_bytes() == text.encode()
             subprocess.run(["node", "test_board.cjs"], cwd=workspace, check=True)
             (workspace / "export.cjs").write_text("console.log('count\\n15');\n", encoding="utf-8")
             with (workspace / "PLAN.md").open("a", encoding="utf-8") as plan:
@@ -162,6 +177,25 @@ def journey(tmp_path, monkeypatch):
     for gate, option in (("A", "confirm"), ("A", "review"), ("A", "approve"), ("B", "approve")):
         offer = drive()
         assert offer["gate"] == gate
+        if pages and gate == "B":
+            from seldon.shared import owner_card_views
+
+            with frontdoor.opened(project, readonly=True) as store:
+                ref = offer["request"]
+                card = owner_card_views.offer(store, "board", ref, store.read(ref))
+                shown.update((row["title"], row["text"]) for group in card.get("changes", {}).values()
+                             for row in group if row.get("markdown"))
+            if pages == "edited":
+                assert not shown
+                assert any("README.md" in n and "Line 1" in n for n in card["notices"])
+                assert any("shift-board.md" in n and "private reference on line" in n for n in card["notices"])
+            elif pages == "private":
+                assert set(shown) == {"docs/design/README.md"}
+                assert "Shift board" in shown["docs/design/README.md"]
+                assert "shift-board.md" not in shown["docs/design/README.md"]
+            else:
+                assert "docs/design/README.md" in shown and any("CSV" in text for text in shown.values())
+            monkeypatch.delenv("SELDON_SPEC_DOCS")
         frontdoor.relay_answer(project, offer["request"], replyId=offer["request"], selections=[
             {"groupId": "round", "optionId": option}])
     assert drive()["gate"] == "C"
@@ -177,6 +211,12 @@ def journey(tmp_path, monkeypatch):
     assert (project / "draft.txt").read_text() == "Still editing"
     candidate = gitwork.git(project, "rev-parse", "seldon/wave-1")
     assert state["waitingFor"]["subject"]["candidate"] == candidate
+    if shown:
+        parent = gitwork.git(project, "rev-parse", f"{candidate}^")
+        assert gitwork.git(project, "rev-parse", f"{parent}^") == base
+        assert set(gitwork.git(project, "diff", "--name-only", base, parent).splitlines()) == shown.keys()
+        assert gitwork.git(project, "show", "-s", "--format=%an <%ae>", parent) == "Fixture Owner <fixture@example.test>"
+        base = parent
     assert gitwork.git(project, "rev-parse", f"{candidate}^") == base
     assert gitwork.git(project, "diff", "--name-only", base, candidate).splitlines() == ["PLAN.md", "export.cjs"]
     assert gitwork.git(project, "show", "-s", "--format=%s", candidate) == (

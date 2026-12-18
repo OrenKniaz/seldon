@@ -13,6 +13,7 @@ from seldon.lead2.common.views import _details, scope_text
 from seldon.lead2.planning.release_change import approved_change, owner_words
 from seldon.lead2 import planning
 from seldon.lead2.planning import brownfield
+from seldon.lead2.store import project_pages
 from seldon.shared import desktop, gitwork, inference
 from seldon.shared.schema import REFS, array, choice, obj
 from . import bead_checks, build_brief, dispatcher, environment, items, outcomes
@@ -85,7 +86,7 @@ def step(store, spec, provider, user):
         if item["gate"] == loop.GATE:
             return planning.step(store, provider, user)
         return _answer(store, spec, user, cursor.decision, provider)
-    if _scope_question(store, spec):
+    if project_pages.publish(store, spec) or _scope_question(store, spec):
         return
     snapshot = spec.snapshot()
     revision = snapshot.revision

@@ -16,7 +16,11 @@ def clean(text, store):
         return [clean(value, store) for value in text]
     if not isinstance(text, str):
         return text
-    for root in (store.project, store.cursor().scratch):
+    return clean_text(text, store.project, store.cursor().scratch)
+
+
+def clean_text(text, project, scratch):
+    for root in (project, scratch):
         text = owner_text(text, root)
     text = re.sub(r"\[[^\]\n]+\]\((?:https?://(?:localhost|127\.0\.0\.1)[^\s)]*|file:[^\s)]*)\)", "", text)
     return re.sub(r"""(?:file://|https?://(?:localhost|127\.0\.0\.1)|[A-Za-z]:[/\\]|\\\\|(?<![\w:/<])/)
