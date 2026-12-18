@@ -3085,6 +3085,71 @@ def _align3_enter_expand(run):
 
 
 @pytest.mark.fast
+@pytest.mark.parametrize("scope", ["in", "out", "open", None])
+def test_fresh_lead_existing_project_correction_placement(tmp_path, scope):
+    from seldon.shared.providers import render_question
+
+    accessible = scope is not None
+    needs_placement = scope in {"open", None}
+    project = tmp_path / "project"
+    project.mkdir()
+    base = gitwork.init(project)
+    guide = project / "README.md"
+    guide.write_text("Shift leads review the queue.")
+    gitwork.git(project, "add", "README.md")
+    base = gitwork.commit(project, gitwork.git(project, "write-tree"), base)
+    gitwork.git(project, "update-ref", "HEAD", base)
+    guide.write_text("Uncommitted change.")
+    correction = "Show the queue history."
+
+    def planner(q):
+        facts = q["facts"]
+        if q["kind"] == "LEAD2-EXISTING-PROJECT":
+            folder = Path(q["execution"]["inspectProject"])
+            assert not (folder / ".git").exists()
+            if not accessible:
+                return json.dumps(dict(macro_paths=[], working=[], in_progress=["Unavailable"], decisions=[]))
+            text = (folder / "README.md").read_text()
+            return json.dumps(dict(macro_paths=["README.md"], working=[text], in_progress=[], decisions=[]))
+        if expanding(q):
+            prompts = [v for k, v in facts.items() if k.startswith("Not placed yet")]
+            assert prompts == ([{"history": correction}] if needs_placement else [])
+            return json.dumps(expansion())
+        if "Product understanding" not in facts:
+            if accessible:
+                assert "Shift leads review the queue." in render_question(q)[0]
+            return json.dumps(_align3_understanding())
+        answer = _align3_understanding(
+            named=[dict(id="history", kind="step", quote=correction, person="lead", reason="Requested history")],
+            turn=[dict(kind="propose", text=correction, focus=["history"], payoff="Trace changes",
+                       cost="One view", branches=[])],
+            placements=[dict(tile="history", stories=[], feature="History", scope=scope,
+                             confidence="asked for", decision="", why="Needs saved logs.")] if accessible else [])
+        answer["map"]["tiles"][0]["id"] = "history"
+        return json.dumps(answer)
+
+    with closing(Run(project, tmp_path / "workers", "Keep a queue", {}, planner, None,
+                     existing_candidate=base)) as run:
+        run.step()
+        assert run.step() == "A"
+        assert _align3_reply(run, words=correction) == "ALIGN"
+        assert run.step() == "A"
+        offer = _align3_offer(run)
+        record = run.store.read(offer["subject"]["alignment"])
+        assert record["deferred"] == ([correction + " — Needs saved logs."] if scope == "out" else [])
+        assert record["unresolved"] == ([correction + " — Not placed yet"] if needs_placement else [])
+        assert ("Deferred · " in offer["ask"]["delta"]) == (scope == "out")
+        if accessible:
+            assert [t["scope"] for t in record["map"]["tiles"] if t["id"] == "history"] == [scope]
+        assert _align3_reply(run, ("round", "confirm")) == "ALIGN"
+        assert run.step() == "A"
+        assert _align3_reply(run, ("round", "review")) == "A"
+        if not accessible:
+            assert "Project not inspected" in _align3_offer(run)["ask"]["delta"]
+    assert guide.read_text() == "Uncommitted change."
+
+
+@pytest.mark.fast
 @pytest.mark.parametrize("missing", [False, True])
 def test_fresh_lead_step_order_needs_no_link_repair(tmp_path, missing):
     """A previous round owns the step IDs. A missing story beside a redundant step still needs repair."""

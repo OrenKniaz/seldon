@@ -9,7 +9,7 @@ from seldon.shared import rule_hits
 from seldon.shared.answers import Mismatch
 from seldon.shared.states import advance
 
-from . import align_expansion, align_questions, align_reply, align_turn, dream_map, map_view, revisions
+from . import align_expansion, align_questions, align_reply, align_turn, brownfield, dream_map, map_view, revisions
 from .align_turn import settled as settled
 
 RECORD = "lead2_alignment"
@@ -114,6 +114,8 @@ def facts(current, references):
                                            if receipt in current.get("newChoices", [])],
         "Named by the owner": [dict(id=r["id"], kind=r["kind"], person=handles.get(r["person"]))
                                for r in current.get("named", [])],
+        "Not placed yet. Which tile covers each step? Use reflect with both IDs in focus":
+            {r["id"]: r["quote"] for r in current.get("named", []) if r.get("unplaced")},
         "Latest owner message ID": latest,
         "Latest owner direction": bool(current.get("newDirection")),
         "Why understanding reopened": current.get("reopenReason"),
@@ -184,7 +186,7 @@ def offer(store, snapshot, source, answer, references, chosen_size, current):
     if effects and effects[0]["effect"] == "uncertain":
         current["readiness"] = {"ready": False, "why": effects[0]["why"]}
     named = {(row["kind"], row["id"]): row for row in current.get("named", [])}
-    prior_ids = {key for kind, key in named if kind == "step"}
+    prior_ids = {key for (kind, key), row in named.items() if kind == "step" and not row.get("unplaced")}
     for row in answer.get("named", []):
         key = row["kind"], row["id"].strip()
         if row["kind"] == "question" and current.get("previous"):
@@ -251,6 +253,12 @@ def _request(store, current, stage, summary, changes=()):
 
     mapped = current["map"]
     prior = set(current.get("deferred", []))
+    survey = brownfield.latest(store)
+    if survey and not survey["sources"] and not survey["status"]["working"]:
+        warning = "Project not inspected during the initial survey. Check the existing files before relying on this plan."
+        if not current.get("readiness") or current["readiness"]["ready"]:
+            current["readiness"] = {"ready": False, "why": warning}
+        changes = [warning, *changes]
     align_turn.review(current)
     attention = align_turn.attention(current)
     if stage != "lock":

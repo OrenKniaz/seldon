@@ -18,6 +18,11 @@ def bind(current, answer, refs, nodes, idea_ids, source):
 
     reflected = {key for move in current["moves"] if move["kind"] == "reflect" for key in move["focus"]}
     placements = {row["tile"].strip().lstrip("$"): row for row in answer["placements"]}
+    # A proposal may place the exact named step without a separate reflection.
+    proposed = {key for move in current["moves"] if move["kind"] == "propose" for key in move["focus"]}
+    for step in current.get("named", []):
+        if step["kind"] == "step" and step["id"] in proposed and step["id"] in placements:
+            step["targets"] = list(dict.fromkeys([*step.get("targets", []), step["id"]]))
     for tile in mapped["tiles"]:
         if row := placements.get(tile["id"]):
             stories = [key for label in row["stories"] if nodes.get(key := resolve(label), {}).get("kind") == "story"]
@@ -112,14 +117,22 @@ def corrections(current, nodes):
 def deferrals(current):
     placed = {item for t in current["map"]["tiles"] if t.get("scope") in {"in", "later"}
               for item in (t["id"], *t.get("stories", []))}
+    excluded = {t["id"]: t["why"] for t in current["map"]["tiles"] if t.get("scope") == "out"}
     active = {r["id"] for r in current.get("ideas", []) if r["status"] in {"proposed", "accepted"}}
     placed.update(g["idea"] for g in current.get("ghosts", []) if g["idea"] in active)
     for row in current.get("named", []):
-        if row["kind"] == "step" and not placed.intersection(row.get("targets", [])):
-            row["deferred"] = row["reason"] or "No linked step in Now or Later."
-            yield bool(row["reason"]), f"{row['quote']} — {row['deferred']}"
+        row.pop("deferred", None)
+        row.pop("unplaced", None)
+        targets = row.get("targets", [])
+        if row["kind"] != "step" or placed.intersection(targets):
+            continue
+        reason = next((excluded[key] for key in targets if key in excluded), None)
+        if reason is not None:
+            row["deferred"] = reason
+            yield True, f"{row['quote']} — {reason}"
         else:
-            row.pop("deferred", None)
+            row["unplaced"] = "Not placed yet"
+            yield False, f"{row['quote']} — {row['unplaced']}"
 
 
 def _unplaced(current, steps, stories):
@@ -140,8 +153,8 @@ def _unplaced(current, steps, stories):
                        ownerSource=idea.get("ownerSource"),
                        why="This idea has no placement with a known role and moment.")
     for row in current.get("named", []):
-        if row.get("deferred"):
-            yield dict(id="step:" + row["id"], label=row["quote"], why=row["deferred"])
+        if row.get("unplaced"):
+            yield dict(id="step:" + row["id"], label=row["quote"], why=row["unplaced"])
     for index, move in enumerate(current.get("moves", [])):
         if move["kind"] == "reflect" and not covered.intersection(move["focus"]):
             yield dict(id=f"reflection:{index}", label=move["text"], ownerSource=current.get("trigger"),

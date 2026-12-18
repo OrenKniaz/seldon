@@ -18,9 +18,12 @@ READING = "Planner's reading of the existing project"
 SECTIONS = {"working": "Existing behavior and evidence", "in_progress": "Work in progress",
             "decisions": "Open decisions"}
 INSPECT = (
+    "This is a file export without Git metadata. Do not run Git. Read files directly by their "
+    "listed relative paths in the export. On Windows use individual Get-Content -LiteralPath reads. "
     "Before reporting anything missing, search the tracked paths index of the current project and "
     "inspect the owner's cited revisions. Read matching files, including those outside the macro input. "
-    "Cite the commit and path. If a view is unavailable, say what you could not inspect. "
+    "Cite the supplied commit and path. For inaccessible content report 'not inspected' and why. "
+    "A path or hash alone does not verify behavior. "
     "Prior source directions are context, subject to later corrections. Keep the specified regression "
     "baseline separate from existing checks."
 )
@@ -179,6 +182,7 @@ def survey(store, provider, kickoff):
         "and search for prior work and counter-evidence to potential blockers. Cite paths. "
         "Give a short, separate reading of current behavior with evidence paths, work in progress, and open "
         "decisions. Distinguish inspected evidence from behavior independently exercised. "
+        "If no files could be read, leave working and macro_paths empty and report why in in_progress. "
         "Inspect only the listed project files. Do not write files, run the product or tests, launch providers, "
         "or read .env files or sealed directories. Quote the owner's terms for requirements. " + INSPECT,
         **{"Pinned Git files (path to blob hash)": manifest, "Additional owner direction": kickoff["words"],
