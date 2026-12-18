@@ -4987,6 +4987,7 @@ status_server.serve(Path(sys.argv[1]))
 def test_fresh_lead_phone_status(tmp_path, monkeypatch, status_process):
     """Local-only journeys miss unusable phone links and accidental remote preview or registry writes."""
     import asyncio
+    from http.client import HTTPConnection
     from urllib.error import HTTPError, URLError
     from urllib.parse import urljoin, urlsplit
     from urllib.request import ProxyHandler, Request, build_opener
@@ -5028,6 +5029,17 @@ def test_fresh_lead_phone_status(tmp_path, monkeypatch, status_process):
         with pytest.raises(HTTPError) as denied:
             read(url, data, **headers)
         assert denied.value.code == 404
+
+    # The registration body can arrive in a later TCP segment than its headers.
+    with closing(HTTPConnection(urlsplit(phone).netloc, timeout=3)) as client:
+        client.putrequest("POST", "/register")
+        client.putheader("X-Seldon-Key", key)
+        client.putheader("Content-Length", str(len(os.fsencode(project))))
+        client.endheaders()
+        time.sleep(0.01)
+        client.send(os.fsencode(project))
+        with client.getresponse() as reply:
+            assert reply.status == 404 and reply.read()
 
     monkeypatch.setenv("SELDON_LAN", "0")
     state = asyncio.run(app.call_tool("state", dict(run=project)))

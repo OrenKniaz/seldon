@@ -15,6 +15,7 @@ from secrets import token_urlsafe
 from select import select
 from socketserver import TCPServer
 from string import Template
+from time import monotonic
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from seldon.shared.version import code_version
@@ -140,20 +141,39 @@ class Handler(BaseHTTPRequestHandler):
             (head + '<p><a href="../walk">← The walk</a></p><h1>Build preview</h1>' + stop + body).encode(),
         )
 
+    def refuse_post(self, code, message=None):
+        # Closing with an unread POST can reset the socket before Windows delivers the error.
+        # The listeners share one thread. Bound both discarded bytes and total wait.
+        timeout = self.connection.gettimeout()
+        try:
+            remaining = min(int(self.headers.get("Content-Length", "0")), 8192)
+            deadline = monotonic() + 0.1
+            while remaining > 0 and (left := deadline - monotonic()) > 0:
+                self.connection.settimeout(left)
+                chunk = self.rfile.read1(remaining)
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+        except (ValueError, OSError):
+            pass  # Missing or malformed data cannot change the refusal.
+        finally:
+            self.connection.settimeout(timeout)
+        return self.send_error(code, message)
+
     def do_POST(self):
         if not self.local_host():
-            return self.send_error(404)
+            return self.refuse_post(404)
         if self.path != "/register":
             return self.preview_post()
         if not self.authorized(self.headers.get("X-Seldon-Key", "")):
-            return self.send_error(404)
+            return self.refuse_post(404)
         if self.headers.get("X-Seldon-Version", self.server.version) != self.server.version:
             self.server.retire = True
-            return self.send_error(409)
+            return self.refuse_post(409)
         try:
             size = int(self.headers["Content-Length"])
             if not 0 < size <= 131072:
-                raise ValueError("Invalid local path length")
+                return self.refuse_post(400)
             project = Path(os.fsdecode(self.rfile.read(size))).resolve()
             run = self.server.pages.register(project)
         except (KeyError, TypeError, ValueError, OSError, sqlite3.Error):
@@ -166,7 +186,7 @@ class Handler(BaseHTTPRequestHandler):
         run, _, name = route.partition("/")
         action, _, item = name.partition("/")
         if action != "walk-preview":
-            return self.send_error(501)
+            return self.refuse_post(501)
         candidate, _, suffix = item.partition("/")
         origin = self.headers.get("Origin")
         if (
@@ -178,11 +198,11 @@ class Handler(BaseHTTPRequestHandler):
             or len(run) > 18
             or suffix not in ("", "stop")
         ):
-            return self.send_error(404)
+            return self.refuse_post(404)
         pages = self.server.pages
         row = pages.db.execute("SELECT folder FROM run WHERE id = ?", (run,)).fetchone()
         if not row:
-            return self.send_error(404)
+            return self.refuse_post(404)
         path = f"/{key}/{run}/walk"
         try:
             if suffix == "stop":
@@ -190,9 +210,9 @@ class Handler(BaseHTTPRequestHandler):
             elif pages.open_preview(int(run), Path(row[0]), candidate):
                 path += "-preview/" + candidate
             else:
-                return self.send_error(404)
+                return self.refuse_post(404)
         except (OSError, RuntimeError):
-            return self.send_error(500, "The candidate preview could not be started or closed.")
+            return self.refuse_post(500, "The candidate preview could not be started or closed.")
         self.send_response(303)
         self.send_header("Location", path)
         self.end_headers()
