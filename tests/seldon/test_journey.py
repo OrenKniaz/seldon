@@ -6372,6 +6372,19 @@ def test_fresh_lead_reviews_owner_words_until_success(tmp_path, monkeypatch, leg
                               link=[dict(source="log", targets=["keep"])])
         else:
             assert kind == "REVIEW"
+            if saved in facts.get("Current proposal", ""):
+                proposal = facts["Current proposal"].splitlines()
+                story, promise = [next(line[1:].split("]")[0] for line in proposal if text in line)
+                                  for text in (download, saved)]
+                assert correction in facts["Scope already accepted"]
+                return json.dumps(dict(reason="Cover the download", findings="Include a check",
+                    story_edits=[dict(ref=story, acceptance=[promise],
+                                      decision="Include downloads at launch")],
+                    build_order=[dict(outcome="Journal",
+                                      stories=[story, *facts["Proposed build order"][0]["stories"]])],
+                    check=[dict(ref="all", action="Download", expected=saved)],
+                    link=[dict(source=promise, targets=["all"])],
+                    scope_changes=[dict(sentence=correction, refs=[story, promise])]))
             expected = [later] if corrected else [] if legacy else messages
             assert list(notes.values()) == expected
             assert all(text in render_question(q)[0] for text in expected)
@@ -6449,6 +6462,11 @@ def test_fresh_lead_reviews_owner_words_until_success(tmp_path, monkeypatch, leg
         if legacy:
             _align3_reply(run, ("round", "approve"))
             assert spec.snapshot().graph == proposed
+            assert run.step() == "B"
+            run.step()
+            assert _align3_offer(run)["gate"] == "B" and "B" not in spec.pins()
+            graph = spec.snapshot().graph
+            assert any(graph.nodes[k].get("expected") == saved for k in graph.follow(promise))
         else:
             from seldon.shared import owner_cards
 

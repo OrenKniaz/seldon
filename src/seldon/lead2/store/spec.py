@@ -107,7 +107,8 @@ class SpecStore:
                         if source == node and graph.nodes[target]["kind"] == "walk")
         return snapshot.revision, graph.select(refs)
 
-    def apply(self, batch: dict, *, author: str, owner_answer=None, draft=None, reply=None) -> EditResult:
+    def apply(self, batch: dict, *, author: str, owner_answer=None, draft=None,
+              reply=None, review_changes=None) -> EditResult:
         validate(batch, BATCH_SCHEMA, "batch")
         if not batch["reason"].strip() or not author.strip():
             raise ValueError("Supply an author and a reason for the edit.")
@@ -128,7 +129,7 @@ class SpecStore:
             mode = batch["mode"]
             if graph == current.graph:
                 return EditResult(current.revision, True)
-            scope = self.scope_changes(delta)
+            scope = self._needs_scope(delta, review_changes)
             if owner_answer and owner_answer == self._store.cursor().requestedChange:
                 self._record("approval", owner_answer)
                 batch["reason"] += f" (owner answer {owner_answer})"
@@ -267,17 +268,33 @@ class SpecStore:
         return self._store.db.execute(
             "SELECT MAX(revision) FROM lead2_spec_decision WHERE gate = 'scope'").fetchone()[0]
 
-    def scope_changes(self, delta: Delta) -> set[str]:
-        """The exact changes that need separate scope approval."""
+    def _needs_scope(self, delta, review_changes):
         pins = self.pins()
         if "A" not in pins:
-            return set()
+            return False
         if "B" in pins:
-            return promise_changes(delta)
-        locked = self.snapshot(self.scope_revision() or pins["A"]).graph.nodes
-        return {ref for ref in delta.nodes & locked.keys()
-                if locked[ref]["kind"] in {"story", "promise"}
-                and not _presentation_only(delta.before.nodes.get(ref), delta.after.nodes.get(ref))}
+            return bool(promise_changes(delta))
+        consent = self.scope_revision()
+        locked = self.snapshot(consent or pins["A"]).graph
+        before, after = delta.before, delta.after
+        if consent and review_changes is not None:
+            promises = promise_changes(delta)
+            if (promises & before.nodes.keys() or before.nodes.keys() - after.nodes.keys()
+                    or set(before.links) - set(after.links)):
+                return True
+            if not review_changes:
+                return False
+            # A decision appended to a story can restate an unchanged, already accepted promise.
+            pairs = {frozenset(edge) for edge in locked.links if locked.kinds(edge) == ("story", "promise")}
+            if promises or any(refs not in pairs for refs in review_changes):
+                return True
+            cited = set().union(*review_changes)
+            return any(ref not in cited or not after.nodes[ref]["story"].startswith(
+                before.nodes[ref]["story"] + "\n")
+                for ref in delta.nodes if after.nodes[ref]["kind"] == "story")
+        return any(locked.nodes[ref]["kind"] in {"story", "promise"}
+                   and not _presentation_only(before.nodes.get(ref), after.nodes.get(ref))
+                   for ref in delta.nodes & locked.nodes.keys())
 
     def _check_approval(self, gate: str, revision: int, approval: str) -> dict:
         receipt = self._record("approval", approval)

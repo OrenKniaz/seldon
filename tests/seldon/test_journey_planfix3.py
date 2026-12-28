@@ -68,7 +68,12 @@ def test_fresh_lead_keeps_locked_scope_choices_and_review_through_qualified_b(tm
                                      dict(outcome="Share", stories=["share"], demo="Read a shared version")])
         assert kind == "REVIEW"
         if revised in proposal:
-            return dict(reason="Check the new rule", findings="Offline reading reviewed")
+            if saved_choices:
+                reader = next(line[1:].split("]")[0] for line in proposal.splitlines() if "Recipient" in line)
+                return dict(reason="Check the new rule", findings="Offline reading reviewed",
+                            unlink=[dict(source="s1", targets=[reader])], scope_changes=[])
+            return dict(reason="Check the new rule", findings="Offline reading reviewed",
+                        story_edits=[dict(ref="s1", decision="Include offline reading")], scope_changes=[])
         choices = [("save", "a", "Local"), ("save", "b", "Remote"),
                    ("read", "a", "Private"), ("read", "b", "Shared")]
         return dict(reason="Choose access", findings="Two choices",
@@ -152,14 +157,22 @@ def test_fresh_lead_keeps_locked_scope_choices_and_review_through_qualified_b(tm
         assert warning not in str(followup["ask"]["notices"]) and "2" in followup["ask"]["notices"][0]
         assert _align3_reply(run, ("round", "approve")) == "L2-REVIEW"
         assert "B" not in spec.pins()
-        assert run.step() == "B"
+        if saved_choices:
+            before = spec.snapshot()
+            run.step()
+            removal = _align3_offer(run)
+            assert removal["gate"] == "scope" and spec.snapshot() == before
+            assert any("Recipient" in row for row in removal["ask"]["notices"])
+            assert _align3_reply(run, ("round", "approve")) == "B"
+        else:
+            assert run.step() == "B"
         run.step()
         offer = _align3_offer(run)
         assert offer["gate"] == "B" and "B" not in spec.pins()
         review = run.store.read(offer["subject"]["review"])
         assert review["kind"] == "REVIEW" and review["answer"]["findings"] == "Offline reading reviewed"
         assert revised in offer["ask"]["proposal"]
-        assert not offer["ask"]["changes"]  # The second consent already covered the offline revision.
+        assert bool(offer["ask"]["changes"]) == (not saved_choices)
         assert _align3_reply(run, ("round", "approve")) == "L2-READY"
         receipt = run.store.read(run.store.cursor().B)
         assert receipt["subject"] == offer["subject"]

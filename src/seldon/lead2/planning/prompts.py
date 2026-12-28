@@ -190,7 +190,8 @@ A defer explanation does not stop work. Leave timing empty for unrelated changes
     if kind in {"LEAD2-SPEC", "REVIEW"}:
         fields["scope_changes"] = array(obj(sentence=TEXT, refs=array(TEXT, 1)))
         prompt += """
-In scope_changes compare your edits with the locked vision and agreed choices. Name only what is new,
+In scope_changes compare your edits with the current agreement, including any scope already accepted.
+Name only what is new,
 removed or different for the owner. Give one plain sentence per consequence and the refs it covers
 (shown handles or local names, both ends for links). Leave out unselected options and implementation
 detail. Use [] if nothing changes for the owner."""

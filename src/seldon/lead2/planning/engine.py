@@ -147,6 +147,10 @@ def _plan(store, spec, provider, cursor):
             facts["Owner-settled choices"] = alignment.settled(align)
     if kind == "REVIEW":
         facts["Missing proof links"] = review_issues(snapshot.graph)
+        if consent := spec.scope_revision():
+            approval = store.read(spec.decision("scope", consent))
+            agreed = store.read(approval["request"])["ask"]
+            facts["Scope already accepted"] = agreed.get("notices") or agreed["proposal"]
         if cursor.review:
             last_review = store.read(cursor.review)["answer"]
             facts["Focus on this unresolved issue"] = last_review.get("unresolved_issue")

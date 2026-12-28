@@ -73,8 +73,13 @@ def _propose(store, spec, snapshot, answer_ref, answer, size, context, look, ali
                                for ref in targets)]
         batch = dict(revision=snapshot.revision, reason=answer["reason"].strip() or "Plan the product",
                      mode="scope-proposal" if scope_edit else "substantive", edits=edits)
+        review_changes = None
+        if reviewing:
+            refs = context["references"]
+            review_changes = [frozenset(refs.get(label.strip().lstrip("$")) for label in row["refs"])
+                              for row in answer["scope_changes"]]
         result = spec.apply(batch, author="reviewer" if reviewing else "planner",
-                            owner_answer=owner_answer, reply=words)
+                            owner_answer=owner_answer, reply=words, review_changes=review_changes)
         updated = spec.snapshot(result.revision)
         return updated.graph, result.names
 
