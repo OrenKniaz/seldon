@@ -4028,7 +4028,8 @@ def test_fresh_lead_alignment_history_after_partial_reply(tmp_path):
 
 @pytest.mark.fast
 @pytest.mark.parametrize("blocked", [False, True, "foundations", "close", "keep", "wait",
-                                     "unknown", "denied", "unchecked", "unproven", "corrected"])
+                                     "unknown", "denied", "unchecked", "unproven", "corrected",
+                                     "forward", "reverse"])
 def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
     """A final-only walk misses phantom retirements and corrections parked behind future work.
     A review override changes the graph. Here only the schedule moves a completed wave forward.
@@ -4048,6 +4049,9 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
     results = ["Short date", "Preview available", "Archive retained", "Page count", "Archive listing"]
     # The old access case grants before Continue. It cannot catch a premature close,
     # a rejected proposal turning into a hold or a later wave forgetting the device.
+    collision = blocked if blocked in ("forward", "reverse") else None
+    if collision:
+        blocked = True
     rig = isinstance(blocked, str)
     reviews, rig_ids = [], {}
     missing = {"Short date": "No calibrated paper feed", "Page count": "No physical tray reading"}
@@ -4060,7 +4064,48 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
     def promise(ref, text):
         return dict(ref=ref, action="Read the label", result=text, not_met_if="Missing " + text)
 
+    corrections = []
+    pending = {}
+
     def provider(q):
+        if not collision or q["kind"] != "WORK":
+            return respond(q)
+        if "Exact corrections" in q["facts"]:
+            from seldon.shared.providers import render_question
+
+            field, key, gap = pending["conflict"]
+            assert field not in corrections
+            assert run.store.cursor().candidate == pending["candidate"]
+            assert run.store.cursor().leadReturn == pending["delivery"]
+            message = render_question(q)[0]
+            assert field in message and key in message and gap in message
+            assert "conflicting" in message.lower()
+            assert gap in str(q["facts"]["Exact corrections"][-1]["Errors"])
+            corrections.append(field)
+            return json.dumps(pending["answer"])
+        answer = json.loads(respond(q))
+        if len(builds) == 2:
+            return json.dumps(answer)
+        # One return says both "done" and "still blocked" for the same outcome or field check.
+        field = "real_checks" if "real_checks" in answer else "outcomes"
+        rows = answer[field]
+        if field == "outcomes":
+            row = next(r for r in rows if r.get("owner_need") == "Supply original for Short date")
+            gap = row["owner_need"]
+            opposite = dict(status="met", evidence="Sample file opened")
+        else:
+            row, = rows
+            gap = "No signal from the printer"
+            opposite = dict(passed=False, observed=gap)
+        key = row["id"]
+        alias = dict(row, id=" $" + key + " ")
+        pending.update(answer=dict(answer, **{field: rows + [alias]}), conflict=(field, key, gap),
+                       candidate=run.store.cursor().candidate, delivery=run.store.cursor().leadReturn)
+        pair = [row, dict(opposite, id=alias["id"])]
+        answer[field] = [r for r in rows if r != row] + (pair[::-1] if collision == "reverse" else pair)
+        return json.dumps(answer)
+
+    def respond(q):
         kind, facts = q["kind"], q["facts"]
         if kind == "LEAD2-ALIGN":
             return json.dumps(expansion() if expanding(q) else understanding(dict(
@@ -4354,6 +4399,8 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
                 assert "Needs printer:" not in notices and "Needs tray:" in notices
             return
         if blocked:
+            if collision:
+                assert corrections == ["outcomes"]
             assert builds == [{"Short date", "Page count"}] * 2 and not walks
             assert "0 checks run: all on hold" in demo["notices"][0]
             pending, = frontdoor.state(product)["pendingRequests"]
@@ -4371,6 +4418,13 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
             assert not frontdoor.state(product)["pendingRequests"]
             assert any("Page count" in text for text in updated["notices"])
             assert not any("Short date" in text for text in updated["notices"])
+            if collision:
+                assert corrections == ["outcomes", "real_checks"]
+                for _, _, saved in run.store.records("answer"):
+                    if saved["kind"] == "WORK":
+                        for field in corrections:
+                            ids = [r["id"].lstrip("$") for r in saved["answer"].get(field, [])]
+                            assert len(ids) == len(set(ids))
             return
         assert builds == walks == [{"Short date", "Page count"}]
         printer, = frontdoor.state(product)["pendingRequests"]

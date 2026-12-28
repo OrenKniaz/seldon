@@ -200,7 +200,7 @@ def call(store, provider, question, check=lambda answer: None, retries=2, bindin
         retries = None  # Planner draft formatting is never an owner decision.
     elif copilot:
         retries = 1
-    elif normalise:
+    elif normalise and kind != "WORK":
         retries = 0
     schema_normaliser = normalise or (declared_fields if planner else None)
     while True:

@@ -205,7 +205,7 @@ def dispatch(store, spec, provider, question, tasks, proposal, limit, last, norm
                 task["original"] = ex["cwd"]
                 waiting[name] = task
                 return
-            answer = dict(answer, outcomes=[r for r in answer["outcomes"] if r["id"].lstrip("$") in task["outcomes"]])
+            answer = dict(answer, outcomes=[r for r in answer["outcomes"] if r["id"] in task["outcomes"]])
         else:
             answer = normalise(dict(outcome="blocked", outcomes=[
                 dict(id=k, status="not_yet", progress=failure) for k in task["outcomes"]]), question["schema"])

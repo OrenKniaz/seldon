@@ -90,7 +90,7 @@ def attach(facts, due, previous, grants, held):
 
 def collect(facts, answer, inputs):
     previous = facts.get("Previous progress", {})
-    reports = {row["id"].lstrip("$"): row for row in answer["outcomes"]}
+    reports = {row["id"]: row for row in answer["outcomes"]}
     requested = facts["Remaining outcomes"]
     result = {key: dict(row) for key, row in previous.items()}
     for key in sorted(requested.keys() | (reports.keys() & previous.keys())):

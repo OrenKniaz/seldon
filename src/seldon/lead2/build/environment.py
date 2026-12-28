@@ -252,7 +252,7 @@ def check_results(question, answer, candidate):
     from seldon.lead2.walk.w3 import artifact
 
     execution = question["execution"]
-    reported = {row["id"].lstrip("$"): row for row in answer.get("real_checks", ())}
+    reported = {row["id"]: row for row in answer.get("real_checks", ())}
     for key, grant in question["facts"].get("Granted checks", {}).items():
         row = reported.get(key, {})
         folder = Path(execution["evidence"]).parent

@@ -74,6 +74,22 @@ def _normalise(body, schema):
             except ValueError:
                 pass
     answer = build_brief.normalise(body, schema)
+    # Resolve aliases before a return can be recorded, merged or used as evidence.
+    conflicts = []
+    for field in ("outcomes", "real_checks"):
+        reports = {}
+        for row in answer.get(field, ()):
+            key = row["id"] = row["id"].lstrip("$").strip()
+            prior = reports.setdefault(key, row)
+            if prior != row:
+                details = sorted({r[k] for r in (prior, row) for k in
+                                  ("owner_need", "conflicting_rule", "progress", "observed") if r.get(k)})
+                conflicts.append(f"answer.{field}: Conflicting reports for {key!r}. " + " / ".join(details))
+        if reports:
+            answer[field] = list(reports.values())
+    if conflicts:
+        raise ValueError("\n".join(conflicts) + "\nReturn one row per ID. Keep unresolved blockers and "
+                         "failed checks visible. Correct the report without repeating work or real checks.")
     if answer["outcome"] != "done":
         answer["outcome"] = "blocked"
     return answer
