@@ -60,6 +60,8 @@ def test_fresh_lead_keeps_locked_scope_choices_and_review_through_qualified_b(tm
                 return dict(reason="Change acceptance", story_edits=[
                     dict(ref=ref, result=revised, not_met_if="Reading needs a connection")])
             return dict(reason="Plan both milestones", owner_staged=True, check=checks,
+                        person=[dict(ref="reader", role="Recipient")],
+                        link=[dict(source="reader", targets=["s1", "share"])],
                         scope_changes=[dict(sentence=warning, refs=["s1", "$share"])],
                         story=[_story("s1", replacement), _story("share", "Share a version")],
                         build_order=[dict(outcome="Save", stories=["s1"], demo="Reopen a version"),
@@ -94,7 +96,7 @@ def test_fresh_lead_keeps_locked_scope_choices_and_review_through_qualified_b(tm
 
         card = owner_card_views.offer(run.store, "drafts", run.store.cursor().decision, scope)
         short = owner_card_views.describe(owner_card_views.compact(card))
-        assert warning in short and str(len(checks)) in card["notices"][-1]
+        assert warning in short and int(card["notices"][-1].split()[0]) == len(checks) + 1
         assert all(row["expected"] in card["proposal"] and row["expected"] not in short for row in checks)
         header = card_run.glance(run.store, "drafts", scope, [])
         state = dict(card=card, living=dict(header, cardButtons=not saved_choices))
@@ -104,7 +106,8 @@ def test_fresh_lead_keeps_locked_scope_choices_and_review_through_qualified_b(tm
   assert.ok((await card.locator("#body").innerText()).includes(""" + json.dumps(warning) + """));
   assert.equal(await comparison.locator("li:visible").count(), 0);
   await comparison.locator("summary").click();
-  assert.equal(await comparison.locator("li:visible").count(), 41);
+  assert.equal(await comparison.locator("li:visible").count(), 44);
+  assert.equal(await comparison.locator("ul").last().locator("li").count(), 3);
 """)
         assert spec.snapshot() == locked
         _align3_reply(run, ("round", "approve"))

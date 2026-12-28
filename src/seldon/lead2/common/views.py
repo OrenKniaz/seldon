@@ -96,14 +96,13 @@ def scope_review(prior, current, changes, references):
     """Bind the planner's sentences to this proposal. Code owns every row and every removal."""
     delta = Delta(prior, current)
     touched = delta.nodes | {ref for link in delta.links for ref in link}
-    coverage, notices, rows = [], [], []
+    covered, notices, rows = set(), [], []
     for change in changes or ():
         labels = (label.strip().lstrip("$") for label in change["refs"])
         refs = {references.get(label, label) for label in labels} & touched
         if refs and (sentence := change["sentence"].strip()):
             notices.append(sentence)
-            coverage.append(refs)
-    covered = set().union(*coverage)
+            covered.update(refs)
     other = 0
     for ref, row in _changes(delta, complete=True):
         rows.append(f"- {row['title']} · {row['text']}")
@@ -112,14 +111,14 @@ def scope_review(prior, current, changes, references):
                            "Retired · " + (row["summary"] or row["text"]))
         elif ref not in covered:
             other += 1
+    if delta.links:
+        rows.extend(("", "### Links"))
     for link, text in delta.link_rows():
         rows.append("- " + text)
         if link not in current.links and all(ref in current.nodes for ref in link):
             notices.append(text)
-        elif not any(refs.issuperset(link) for refs in coverage):
-            other += 1
     noun = "change" if other == 1 else "changes"
-    if not notices and changes is not None and not changes:
+    if not notices and changes == [] and other:
         notices.append(f"Only more detail, nothing new · {other} {noun}")
     elif other:
         notices.append(f"{other} other {noun} to review")

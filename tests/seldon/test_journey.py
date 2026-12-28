@@ -6437,6 +6437,7 @@ def test_fresh_lead_reviews_owner_words_until_success(tmp_path, monkeypatch, leg
         shown = owner_card_views.offer(run.store, "journal", run.store.cursor().decision, scope)
         short = owner_card_views.describe(owner_card_views.compact(shown))
         assert shown["notices"][0] == correction and correction in short
+        assert int(shown["notices"][-1].split()[0]) == 1  # The reply itself, regardless of links.
         assert ("Keep all characters" in short) == (not legacy)
         proposed = spec.snapshot(scope["subject"]["lead2_revision"]).graph
         story, = [k for k, node in proposed.nodes.items() if download in node.get("story", "")]
