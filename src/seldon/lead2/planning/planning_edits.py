@@ -88,8 +88,10 @@ def _propose(store, spec, snapshot, answer_ref, answer, size, context, look, ali
     plan_ref = cursor.leadPlan
     previous = store.read(plan_ref) if plan_ref else {}
     stack = next((r for _, _, r in reversed(store.records("approval")) if r.get("stack_direction")), {})
+    vision = store.read(cursor.A)
     plan = {
-        "choices": [*(display(row) for _, row in decisions(align).values()), *stack.get("stack_direction", [])],
+        "choices": [*(display(row) for _, row in decisions(align).values()),
+                    *vision.get("visionNote", []), *stack.get("stack_direction", [])],
         **{key: align[key] for key in ("build_work", "inScope", "uses") if align.get(key)},
         "build_order": previous.get("build_order", []),
         "access": plan_access(previous, answer, references, errors),
@@ -106,7 +108,7 @@ def _propose(store, spec, snapshot, answer_ref, answer, size, context, look, ali
         plan["investigations"] = previous["investigations"]
     if "acceptance_base" in previous:
         plan["acceptance_base"] = previous["acceptance_base"]
-    compact = store.read(cursor.A)["size"] in {"micro", "small"}
+    compact = vision["size"] in {"micro", "small"}
     if not plan_ref and (not order or compact and len(order) > 1 and not answer.get("owner_staged")):
         stories = [ref for ref, node in updated.graph.nodes.items() if node["kind"] == "story"]
         order = [dict(outcome="Complete product", stories=stories,

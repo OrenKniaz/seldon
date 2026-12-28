@@ -3433,8 +3433,10 @@ def test_fresh_lead_confirm_with_unreviewed_map_and_ideas(tmp_path):
             return json.dumps(dict(answer=answer))
         inputs.append(question["facts"])
         if question["facts"].get("Checking explicit Lock with planning note"):
-            return json.dumps(dict(answer={**expansion(), "note_effect": [dict(effect="handoff", why="Local build.")]}))
-        return json.dumps(dict(answer={**expansion(), "ideas": [_align3_idea(str(i)) for i in range(5)]}))
+            return json.dumps(dict(answer=dict(expansion(), synthesis=answer["synthesis"],
+                note_effect=[dict(effect="handoff", why="Local build.")])))
+        return json.dumps(dict(answer=dict(expansion(), ideas=[_align3_idea(str(i)) for i in range(5)],
+                                           readiness=[dict(ready=True, why="Ready for local use.")])))
 
     run = Run(tmp_path / "desk", tmp_path / "workers", "Check the shifts.",
               {"ownerCards": True}, planner, None)

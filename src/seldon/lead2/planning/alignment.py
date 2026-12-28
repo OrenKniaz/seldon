@@ -147,11 +147,12 @@ def offer(store, snapshot, source, answer, references, chosen_size, current):
         if current["lockIntent"] and phase == "expand":
             current["returnToLock"] = True
     readiness = answer["readiness"]
-    if (pending and len(effects) == 1 and effects[0]["effect"] == "handoff"
-            and (len(readiness) == 1 and readiness[0]["ready"] or not readiness and not current["readiness"])
-            and (not answer["thin"] or answer["thin"] == current.get("plannerRisks"))
-            and not any(value for key, value in answer.items()
-                        if key not in {"reason", "note_effect", "readiness", "thin", "lock_intent"})):
+    # Lock the displayed offer. A handoff can restate it without proposing another decision.
+    if (pending and effects and all(row["effect"] == "handoff" for row in effects)
+            and intent != "withdrawn" and all(row["ready"] for row in readiness)
+            and not answer["reopenUnderstanding"] and not answer["questions"]
+            and not any(row["needs_choice"] for row in answer["revisions"])
+            and not set(answer["thin"]).difference(current.get("plannerRisks", []))):
         advance(store, "aligned", source)
         return _lock(store, SpecStore(store), current, pending, source)
     if pending:

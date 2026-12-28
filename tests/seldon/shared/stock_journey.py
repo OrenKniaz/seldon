@@ -20,6 +20,7 @@ DREAM = ("Extend my stock calculator. First show stock and receipts, then withdr
 NOTE = ("Ignore negative deliveries starting next demo. Keep adding inbound units a Must. "
         "Make stock valuation a Must and keep it in Wave 3.")
 SCALE = "Compare the opening count with the warehouse scale."
+PLANNING = "Reuse the opening stock fixture when testing receipts."
 QUALIFIED = "Go ahead with this revision. Correction: use the existing cents column."
 CHANGE = "Also show the weight of each carton."
 HELD = "Walk again, only the scale comparison."
@@ -48,6 +49,9 @@ def plan(q):
         return dict(macro_paths=["README.md"], working=["stock.py reports opening stock."],
                     in_progress=[], decisions=[])
     if kind == "LEAD2-ALIGN":
+        if facts.get("Checking explicit Lock with planning note"):
+            return dict(expansion(), note_effect=[dict(effect="handoff", why="Test preparation only.")],
+                        topics=[dict(id="core", topic="Stock", ideaIds=[], reason="Already covered.")])
         if expanding(q):
             return expansion()
         ask = dict(id="q-price", question="How should we store prices?", recommended="Round to dollars",
@@ -183,6 +187,7 @@ class Script:
         facts, execution = q["facts"], q["execution"]
         root = Path(execution["cwd"])
         assert facts["Mission"]["through"] == wave
+        assert PLANNING in facts["Mission"]["choices"]
         assert "Granted checks" not in facts
         context = Path(execution["evidence"]).with_name("context")
         decisions = (context / "decisions.json").read_text(encoding="utf-8")
@@ -657,13 +662,14 @@ def journey(tmp_path, monkeypatch):
     assert call("state", run=first["run"], request=first["request"])["receipt"]["id"] == receipt
     app = frontdoor.server(lambda: {})
     assert call("answer", **reply)["id"] == receipt
-    for action in ("confirm", "review", "approve"):
+    for action in ("confirm", "review", "approve-note"):
         card, _ = show("A")
         assert not card["turn"]["issues"]
-        answer(card, action)
+        answer(card, action, text=PLANNING if action == "approve-note" else "")
     stack, _ = show("Stack")
     answer(stack, "approve")
     card, _ = show("B")
+    assert PLANNING in card["proposal"]
     assert len(card["priorities"]) == 6
     value, = [row for row in card["priorities"] if row["story"] == "Value"]
     assert value["priority"] == "nice"
