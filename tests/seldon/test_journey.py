@@ -4029,7 +4029,7 @@ def test_fresh_lead_alignment_history_after_partial_reply(tmp_path):
 @pytest.mark.fast
 @pytest.mark.parametrize("blocked", [False, True, "foundations", "close", "keep", "wait",
                                      "unknown", "denied", "unchecked", "unproven", "corrected",
-                                     "forward", "reverse"])
+                                     "forward", "reverse", "persistent"])
 def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
     """A final-only walk misses phantom retirements and corrections parked behind future work.
     A review override changes the graph. Here only the schedule moves a completed wave forward.
@@ -4049,7 +4049,7 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
     results = ["Short date", "Preview available", "Archive retained", "Page count", "Archive listing"]
     # The old access case grants before Continue. It cannot catch a premature close,
     # a rejected proposal turning into a hold or a later wave forgetting the device.
-    collision = blocked if blocked in ("forward", "reverse") else None
+    collision = blocked if blocked in ("forward", "reverse", "persistent") else None
     if collision:
         blocked = True
     rig = isinstance(blocked, str)
@@ -4074,7 +4074,7 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
             from seldon.shared.providers import render_question
 
             field, key, gap = pending["conflict"]
-            assert field not in corrections
+            assert collision == "persistent" or field not in corrections
             assert run.store.cursor().candidate == pending["candidate"]
             assert run.store.cursor().leadReturn == pending["delivery"]
             message = render_question(q)[0]
@@ -4082,7 +4082,10 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
             assert "conflicting" in message.lower()
             assert gap in str(q["facts"]["Exact corrections"][-1]["Errors"])
             corrections.append(field)
-            return json.dumps(pending["answer"])
+            return pending["bad"] if collision == "persistent" else json.dumps(pending["answer"])
+        if collision == "persistent" and builds:
+            assert "Short date" in (Path(q["execution"]["cwd"]) / "labels.txt").read_text()
+            return pending["bad"]
         answer = json.loads(respond(q))
         if len(builds) == 2:
             return json.dumps(answer)
@@ -4103,6 +4106,7 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
                        candidate=run.store.cursor().candidate, delivery=run.store.cursor().leadReturn)
         pair = [row, dict(opposite, id=alias["id"])]
         answer[field] = [r for r in rows if r != row] + (pair[::-1] if collision == "reverse" else pair)
+        pending["bad"] = json.dumps(answer)
         return json.dumps(answer)
 
     def respond(q):
@@ -4319,6 +4323,17 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
         return owner_card_views.offer(run.store, "labels", row.decision, run.store.read(row.decision))
 
     with closing(Run(product, tmp_path / "work", "Print, preview and archive labels.", {}, provider, owner)) as run:
+        if collision == "persistent":
+            end = run.run()
+            state = frontdoor.state(product)
+            assert state["status"] == "PAUSED" and "Conflicting reports" in state["reason"], state
+            assert corrections == ["outcomes"] * 2 and len(builds) == 1 and not walks
+            assert end.candidate == pending["candidate"] and not end.leadReturn
+            assert "Short date" in (Path(end.scratch) / "builder" / "labels.txt").read_text()
+            with closing(Run.reopen(product, provider, owner)) as run:
+                assert run.run().failure == end.failure
+                assert corrections == ["outcomes"] * 4 and not walks
+            return
         demo = card(run)
         if blocked == "corrected":
             # A one-shot denial misses stale decisions when only the evidence changes.
