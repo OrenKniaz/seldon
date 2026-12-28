@@ -113,17 +113,14 @@ def validate(answer, snapshot, apply=None):
         start = snapshot.get("start", 1)
         waves = place(graph, order or snapshot.get("order", []), start, before)
         scheduled = placements(graph, {"build_order": waves}, start)
-        for row, field, value in inherited:
+        for row, value in inherited:
             label = row["ref"].strip().lstrip("$")
             ref = references.get(label, label)
-            if field == "decision" and value != graph.nodes.get(ref, {}).get("story"):
-                errors.append(f"answer.story_edits: {label!r} is a story. Put {value!r} in story "
-                              "or use the matching assumption ref for decision.")
-            elif field == "wave" and value != scheduled.get(ref):
+            if value != scheduled.get(ref):
                 errors.append(f"answer.story_edits: {label!r} is a promise. Set wave {value} on its "
                               "story or link the promise to a story in that wave.")
             else:
-                row[field] = 0 if field == "wave" else ""
+                row["wave"] = 0
     return references, groups, order, errors
 
 

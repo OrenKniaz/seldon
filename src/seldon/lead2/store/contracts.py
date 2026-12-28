@@ -382,7 +382,8 @@ def normalise_edits(graph, answer, references, *, prefix="", steps=(), inherited
         changed[ref] = node
         edits.append(dict(op="add", name=ref, node=node))
     for index, row in enumerate(rows):
-        if _reference(row["ref"]) and resolve(row["ref"]) not in kinds:
+        ref = resolve(row["ref"])
+        if _reference(row["ref"]) and ref not in kinds:
             errors.append(f"answer.story_edits[{index}]: Unknown ref {row['ref']!r}. Use a shown ID, "
                           "give story text or supply both action and result.")
     retire = list(answer.get("retire", ()))
@@ -398,11 +399,10 @@ def normalise_edits(graph, answer, references, *, prefix="", steps=(), inherited
             edits.append(dict(op="link", source=ref, target=resolve(value)))
             continue
         node = changed.get(ref, graph.nodes.get(ref, {}))
-        if inherited is not None and (kind, field) in {("story", "decision"), ("promise", "wave")}:
-            # Only the final links and delivery order can say whether the field is redundant.
-            inherited.append((row, field, value))
+        if inherited is not None and kind == "promise" and field == "wave":
+            inherited.append((row, value))
             continue
-        if not (kind == "story" and field in {"story", "priority", "wave"}
+        if not (kind == "story" and field in {"story", "priority", "wave", "decision"}
                 or kind == "promise" and (field == "timing" or field in NODE_BODIES["promise"]["properties"])
                 or field == "decision" and node.get("owner_choice") is False):
             errors.append(f"answer.story_edits: Use a matching story, promise or assumption ID for {field}.")
@@ -417,11 +417,19 @@ def normalise_edits(graph, answer, references, *, prefix="", steps=(), inherited
         if field == "priority" and node.get(field) != value:
             node.pop("priority_reason", None)
         if field == "decision":
+            if kind == "story":
+                continue  # Fold the words into the final story after all edits to this ref.
             node.update(owner_choice=True, words=value)
         if field == "timing" and value == "resume":
             node.pop(field, None)
         else:
             node[field] = value
+    for row in rows:
+        node = changed.get(resolve(row["ref"]), {})
+        if node.get("kind") == "story" and (words := row.get("decision")):
+            if words != node["story"] and words not in node["story"].splitlines():
+                node["story"] += "\n" + words
+            row.update(story=node["story"], decision="")
     for label in dict.fromkeys(retire):
         ref = resolve(label)
         if ref in kinds and ref not in fixed:

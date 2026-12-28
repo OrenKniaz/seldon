@@ -6345,7 +6345,8 @@ def test_fresh_lead_reviews_owner_words_until_success(tmp_path, monkeypatch, leg
             answer = expansion() if expanding(q) else _align3_understanding()
         elif "B condition" in facts:
             assert facts["B condition"] == correction
-            rows = [dict(ref="copy", story=download, acceptance=["$file"], priority="should"),
+            rows = [dict(ref="copy", story=download, acceptance=["$file"], priority="should",
+                         decision="Include the original spacing"),
                     dict(ref="file", action="Download", result=saved)]
             answer = dict(reason="Allow downloads", story_edits=rows[::-1] if legacy else rows)
         elif kind == "LEAD2-SPEC":
@@ -6364,12 +6365,8 @@ def test_fresh_lead_reviews_owner_words_until_success(tmp_path, monkeypatch, leg
             assert all(text in render_question(q)[0] for text in expected)
             if addresses := facts.get("Rejected draft addresses"):
                 assert len(reviews) == 2 and not corrected
-                assert "Preserve spacing" in q["prompt"] and "assumption" in q["prompt"]
-                assert "wave 2" in q["prompt"] and "story" in q["prompt"]
                 corrected.append(True)
-                answer = dict(changes=[dict(field="story_edits", id=addresses["story_edits"][0],
-                                            value=dict(ref="s1", story="Preserve spacing")),
-                                       dict(field="story_edits", id=addresses["story_edits"][1], value=None)],
+                answer = dict(changes=[dict(field="story_edits", id=addresses["story_edits"][1], value=None)],
                               correction_note="")
             else:
                 reviews.append(list(notes))
@@ -6386,7 +6383,7 @@ def test_fresh_lead_reviews_owner_words_until_success(tmp_path, monkeypatch, leg
                         dict(ref=story, decision="Preserve spacing"), dict(ref=promise, wave=2)])
                     note(later)
                 else:
-                    assert "Preserve spacing" in facts["Current proposal"]
+                    assert title in facts["Current proposal"] and "Preserve spacing" in facts["Current proposal"]
         return json.dumps(answer)
 
     with closing(Run(product, tmp_path / "work", "Save my journal", {}, provider, None)) as run:
@@ -6410,6 +6407,7 @@ def test_fresh_lead_reviews_owner_words_until_success(tmp_path, monkeypatch, leg
         assert run.step() == "L2-SPEC"
         assert run.step() == "L2-REVIEW" and run.step() == run.step() == "B"
         assert _align3_offer(run)["gate"] == "B"
+        assert "Preserve spacing" in _align3_offer(run)["ask"]["proposal"]
         assert corrected and reviews[0] == reviews[1] and len(reviews[2]) == 1
 
         from seldon.lead2.store import SpecStore
@@ -6421,7 +6419,8 @@ def test_fresh_lead_reviews_owner_words_until_success(tmp_path, monkeypatch, leg
         scope = _align3_offer(run)
         assert scope["gate"] == "scope" and spec.snapshot() == before
         proposed = spec.snapshot(scope["subject"]["lead2_revision"]).graph
-        story, = [k for k, node in proposed.nodes.items() if node.get("story") == download]
+        story, = [k for k, node in proposed.nodes.items() if download in node.get("story", "")]
+        assert "Include the original spacing" in proposed.nodes[story]["story"]
         promise, = [k for k, node in proposed.nodes.items() if node.get("result") == saved]
         assert proposed.nodes[story]["priority"] == "should" and (story, promise) in proposed.links
         _align3_reply(run, ("round", "approve"))
