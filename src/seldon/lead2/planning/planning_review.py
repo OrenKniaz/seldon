@@ -67,14 +67,12 @@ def _finish_review(store, revision, answer_ref, groups=(), *, source=None):
                     failed=open_issues, count_withheld=True)
         loop.round_result(store, cycle, "review", answer_ref, assigned, verified - open_issues.keys())
     limits = loop.limits(store, cycle)
-    blocked = answer.get("cannot_complete", [])
-    if blocked and not deferred:
-        key = key or blocked[0]["id"]
-        limits.setdefault(key, blocked[0])
+    blocked = {row["id"]: row for row in answer.get("cannot_complete", ())
+               if not fields.get(row["id"], {}).get("deferred")}
+    limits.update(blocked)
     offered = {group["id"] for group in groups}
-    if key in limits:
-        groups = [group for group in groups if group["id"] != key]
-    groups = [group for group in groups if not (group["id"] == key and deferred)]
+    groups = [group for group in groups
+              if group["id"] not in limits and not (group["id"] == key and deferred)]
     if repeated:
         earlier_choices = [item for _, _, item in store.records("decision_request")
                            if item["gate"] == "Review choices"]
@@ -112,13 +110,14 @@ def _finish_review(store, revision, answer_ref, groups=(), *, source=None):
             advance(store, "focus", answer_ref, review=answer_ref, requestedChange=None)
             return
         limits.setdefault(key, dict(reason=issue, environment_bound=False))
-    for key, limit in limits.items():
-        # Keep the technical explanation in the review record, outside the owner's open list.
-        reason = " ".join((issue or limit["reason"]).split())
-        if blocked and not limit["environment_bound"]:
+    for finding, limit in limits.items():
+        reason = issue if finding == key and issue else limit["reason"]
+        if finding in blocked and not limit["environment_bound"]:
             reason = "The reviewer couldn’t finish checking the plan against your request."
-        store.record("lead2_planning_note", {"id": key, "reason": reason, "review": answer_ref,
-                                             "environment_bound": limit["environment_bound"], "limited": True})
+        store.record("lead2_planning_note", {
+            "id": finding, "reason": " ".join(reason.split()), "review": answer_ref,
+            "environment_bound": limit["environment_bound"], "limited": True,
+        })
     # Only the successful question's inputs count. More notes can arrive during the call.
     if not issue:
         attempt = store.read(store.read(answer_ref)["attempt"])

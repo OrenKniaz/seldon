@@ -1268,7 +1268,12 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer):
             if amendment["not_met_if"] in proposal:
                 assert amendment["result"] in proposal
                 assert "Focus on this unresolved issue" not in facts
-                return json.dumps(dict(reason="Check the new acceptance rule", findings=amended_review))
+                return json.dumps(dict(reason="Check the new acceptance rule", findings=amended_review,
+                    finding_id="undo", unresolved_issue="Undo can erase the correction reason.",
+                    retry=[dict(id="undo", different=False, reason="No further example.", owner_need="",
+                                environment_bound=False)],
+                    cannot_complete=[dict(id="trace", reason="Review storage is unavailable.", owner_need="",
+                                          environment_bound=False)]))
             if calls.count(kind) > 1:
                 gaps = facts["Missing proof links"]
                 earlier_finding = ("Link the pickup queue to the export." if calls.count(kind) == 2
@@ -1562,6 +1567,11 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer):
             assert review["kind"] == "REVIEW" and review["answer"]["findings"] == amended_review
             assert "B" not in spec.pins()
             summary = revised["ask"]["proposal"]
+            checks = run.store.read(revised["subject"]["plan"])["open"]
+            gap = review["answer"]["unresolved_issue"]
+            limit, = review["answer"]["cannot_complete"]
+            assert gap in checks and summary.count(gap) == 1
+            assert note in checks and limit["reason"] not in summary
             assert not revised["ask"]["changes"]
             assert any(node.get("words") == qualification for node in spec.snapshot().graph.nodes.values())
             assert "The CSV omits any correction reason" in summary

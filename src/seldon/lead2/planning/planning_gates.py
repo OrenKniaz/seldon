@@ -80,8 +80,8 @@ def _offer_b(store, spec, cursor, provider, *, refresh=False):
     if base:
         sections["Earlier acceptance changes — decide separately"] = list(
             change_rows(spec.snapshot(base).graph, snapshot.graph))
-    plan["open"] = [row["reason"] for _, _, row in store.records("lead2_planning_note")
-                    if row["review"] == cursor.review]
+    plan["open"] = list(dict.fromkeys(row["reason"] for _, _, row in store.records("lead2_planning_note")
+                                      if row["review"] == cursor.review))
     retained = []
     if refresh:
         retained = [row for row in store.read(cursor.decision)["ask"]["retained"]
