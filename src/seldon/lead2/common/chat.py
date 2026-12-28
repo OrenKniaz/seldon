@@ -352,6 +352,12 @@ def read_reply(store, user, ref, item):
     try:
         if words is not None and (not isinstance(words, str) or not words.strip()):
             raise ValueError("Use the person's nonempty words.")
+        if words and not reply.get("selections") and (pick := decisions.label_pick(ask["groups"], words)):
+            from seldon.shared import owner_cards
+
+            reply = {**reply, **owner_cards.normalise(store, item, {"selections": pick})}
+            del reply["words"]
+            words = None
         if reply.get("selections"):
             picked = decisions.picked_options(groups.values(), reply["selections"], gate=item["gate"])
             if item["gate"] == "B":

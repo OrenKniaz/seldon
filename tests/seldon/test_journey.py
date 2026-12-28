@@ -3301,23 +3301,43 @@ def test_fresh_lead_align3_repairs_uncovered_owner_topics(tmp_path):
 @pytest.mark.fast
 def test_fresh_lead_align3_lock_words_receive_one_expansion(tmp_path):
     """A missing item at Lock must be visible on the very next Lock offer."""
-    words = "Add a way to save a handoff draft."
+    from seldon.shared import cli, frontdoor
+
+    def say(text):
+        cli.cli_answer(str(run.project), text, run.store.cursor().decision)
+        run.user = lambda item: frontdoor.delivery(run.project, item)
+        return run.step()
+
+    def label(option):
+        return next(o["label"] for g in _align3_offer(run)["ask"]["groups"] if g["id"] == "round"
+                    for o in g["options"] if o["id"] == option)
+
+    words = None
     contradiction = "The handoff is for dispatchers instead of shift leads."
 
     def grow(question):
         direction = question["facts"].get("Earlier replies", [])
         if contradiction in direction:
             return {**expansion(), "reopenUnderstanding": "The owner changed who uses the handoff."}
-        if words in direction:
+        if words and words in direction:
             return {**expansion(), "ideas": [_align3_idea("drafts")],
                     "topics": [dict(id="drafts", topic="Drafts", ideaIds=["drafts"], reason="")]}
-        return expansion()
+        return dict(expansion(), ideas=[_align3_idea("backup"), _align3_idea("archive")])
 
     run = _align3_run(tmp_path, _align3_understanding(), grow)
     try:
-        _align3_enter_expand(run)
-        assert _align3_reply(run, ("round", "review")) == "A"
-        assert _align3_reply(run, words=words) == "ALIGN"
+        assert run.step() == "A"
+        assert say("  " + label("confirm").swapcase() + ".  ") == "ALIGN"
+        assert run.step() == "A" and _align3_offer(run)["subject"]["alignStage"] == "expand"
+        duplicate = next(o["label"] for g in _align3_offer(run)["ask"]["groups"]
+                         if g["id"].startswith("idea:") for o in g["options"] if o["id"] == "accept")
+        assert say(duplicate) == "ALIGN"
+        assert run.store.records("user_words")[-1][2]["ownerWords"] == duplicate
+        assert run.step() == "A"
+        assert say(label("review")) == "A"
+        words = label("approve") + " only after adding a way to save a handoff draft."
+        assert say(words) == "ALIGN"
+        assert run.store.records("user_words")[-1][2]["ownerWords"] == words
         assert run.step() == "A"
         offer = _align3_offer(run)
         assert offer["subject"]["alignStage"] == "lock"

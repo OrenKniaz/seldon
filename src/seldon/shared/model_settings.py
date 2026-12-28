@@ -156,8 +156,6 @@ def accept(store, user):
             store.cursor(replace(cursor, decision=None))
             chat.set_paused(store, True)
         raise Waiting()
-    if action == "other":
-        action = {"Use recommended": "recommended", "Same as last time": "previous"}.get(words, "other")
     try:
         updates = setup[action] if action in {"recommended", "previous"} else json.loads(words)
         if set(updates) != ROLES.keys():

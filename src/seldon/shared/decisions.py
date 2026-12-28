@@ -28,6 +28,17 @@ def offered(ask):
                               for key, title in ask.get("corrections", {}).items())]
 
 
+def label_pick(groups, words):
+    def key(text):
+        return text.strip().removesuffix(".").casefold()
+
+    label = key(words)
+    matches = [dict(groupId=group["id"], optionId=option["id"])
+               for group in groups for option in group["options"]
+               if option["id"] != "other" and key(option["label"]) == label]
+    return matches if len(matches) == 1 else None
+
+
 def picked_options(groups, selections, *, gate):
     if not selections:
         raise ValueError("Expected at least one selected option; got an empty reply.")
