@@ -235,11 +235,11 @@ def typed_reply(body, schema):
 
 
 def story_fields(answer):
-    for row in answer.get("story_edits", ()):
+    for index, row in enumerate(answer.get("story_edits", ())):
         for key, value in row.items():
             if value and key not in {"request", "ref"}:
                 for item in value if key == "acceptance" else [value]:
-                    yield row, key, item
+                    yield index, row, key, item
 
 
 def _bind_typed_fields(answer, aliases, resolve):
@@ -300,8 +300,8 @@ def normalise_edits(graph, answer, references, *, prefix="", steps=(), inherited
         ref = references.get(name, name if name in graph.nodes else "$" + prefix + name) if name else "$"
         return aliases.get((ref, kind), ref)
 
-    def promise_conflict(label, field, first, second):
-        return (f"answer: Conflicting promise {_reference(label)!r} values for {field}: "
+    def promise_conflict(path, label, field, first, second):
+        return (f"{path}: Conflicting promise {_reference(label)!r} values for {field}: "
                 f"{first!r} and {second!r}. Reconcile both requirements and use the same value "
                 "in every row for this promise, keeping each request ID.")
 
@@ -349,8 +349,8 @@ def normalise_edits(graph, answer, references, *, prefix="", steps=(), inherited
                         and all(resolve(label, kind) != ref for label in _pointers(answer))):
                     ref = local(f"{kind}-{number}")
                 elif kind == "promise":
-                    return [], [promise_conflict(row["ref"], key, changed[ref][key], node[key])
-                                for key in conflicts]
+                    return [], [promise_conflict(f"answer.promise[{number - 1}]", row["ref"], key,
+                                                 changed[ref][key], node[key]) for key in conflicts]
                 else:
                     errors.append(f"answer.{kind}[{number - 1}]: Conflicting {kind} {row['ref']!r} "
                                   f"values for {', '.join(conflicts)}. Keep one value or give distinct nodes separate IDs.")
@@ -386,31 +386,33 @@ def normalise_edits(graph, answer, references, *, prefix="", steps=(), inherited
         if _reference(row["ref"]) and ref not in kinds:
             errors.append(f"answer.story_edits[{index}]: Unknown ref {row['ref']!r}. Use a shown ID, "
                           "give story text or supply both action and result.")
-    retire = list(answer.get("retire", ()))
-    for row, field, value in story_fields(answer):
+    retire = {label: f"answer.retire[{i}]" for i, label in enumerate(answer.get("retire", ()))}
+    for index, row, field, value in story_fields(answer):
+        path = f"answer.story_edits[{index}]"
         ref = resolve(row["ref"])
         kind = kinds.get(ref)
         if field == "defer" or kind is None and _reference(row["ref"]):
             continue
         if field == "remove":
-            retire.append(row["ref"])
+            retire[row["ref"]] = path
             continue
         if field == "acceptance" and kind == "story" and kinds.get(resolve(value)) == "promise":
             edits.append(dict(op="link", source=ref, target=resolve(value)))
             continue
         node = changed.get(ref, graph.nodes.get(ref, {}))
         if inherited is not None and kind == "promise" and field == "wave":
-            inherited.append((row, value))
+            inherited.append((path, row, value))
             continue
         if not (kind == "story" and field in {"story", "priority", "wave", "decision"}
                 or kind == "promise" and (field == "timing" or field in NODE_BODIES["promise"]["properties"])
                 or field == "decision" and node.get("owner_choice") is False):
-            errors.append(f"answer.story_edits: Use a matching story, promise or assumption ID for {field}.")
+            errors.append(f"{path}: {row['ref']!r} cannot use {field}={value!r}. "
+                          "Use a matching story, promise or assumption ID.")
             continue
         if kind == "promise":
             previous = written.setdefault((ref, field), value)
             if previous != value:
-                return [], [promise_conflict(row["ref"], field, previous, value)]
+                return [], [promise_conflict(path, row["ref"], field, previous, value)]
         if ref not in changed:
             node = changed[ref] = node.copy()
             edits.append(dict(op="amend", id=ref, node=node))
@@ -430,17 +432,17 @@ def normalise_edits(graph, answer, references, *, prefix="", steps=(), inherited
             if words != node["story"] and words not in node["story"].splitlines():
                 node["story"] += "\n" + words
             row.update(story=node["story"], decision="")
-    for label in dict.fromkeys(retire):
+    for label, path in retire.items():
         ref = resolve(label)
         if ref in kinds and ref not in fixed:
             edits.append(dict(op="retire", id=ref))
             del kinds[ref]
         else:
-            errors.append(f"answer.retire: Retire {label!r}: use an existing editable ID.")
-    for row in answer.get("replaces", ()):
+            errors.append(f"{path}: Retire {label!r}: use an existing editable ID.")
+    for index, row in enumerate(answer.get("replaces", ())):
         original = resolve(row["source"])
         if graph.nodes.get(original, {}).get("kind") != "promise":
-            errors.append(f"answer.replaces: Replace {row['source']!r}: use an existing promise ID.")
+            errors.append(f"answer.replaces[{index}]: Replace {row['source']!r}: use an existing promise ID.")
             continue
         for label in row["targets"]:
             replacement = resolve(label, "promise")
@@ -451,7 +453,7 @@ def normalise_edits(graph, answer, references, *, prefix="", steps=(), inherited
                              for source, target in graph.links if source == original and target in kinds
                              and graph.kinds((source, target)) in PROOF)
             else:
-                errors.append(f"answer.replaces: Replacement {label!r}: use a declared promise ID.")
+                errors.append(f"answer.replaces[{index}]: Replacement {label!r}: use a declared promise ID.")
     steps = {resolve(key) for key in steps} - graph.nodes.keys() - kinds.keys()
     steps |= {ref for row in answer.get("placements", ()) if resolve(row["tile"]) in steps
               for label in row["stories"] if kinds.get(ref := resolve(label)) == "story"}
@@ -485,7 +487,7 @@ def normalise_edits(graph, answer, references, *, prefix="", steps=(), inherited
                     edits.append(dict(op=op, source=start, target=end))
                 elif set(pair) == {"story", "design"}:
                     story, design = (source, target) if pair[0] == "story" else (target, source)
-                    story_design.append((op, story, design))
+                    story_design.append((op, offset, story, design))
                 elif op == "unlink" and (source, target) in graph.links and (source not in kinds or target not in kinds):
                     errors.append(f"answer.{op}[{offset}]: Unlink {row['source']!r} from {label!r}: retiring the node already removes this link.")
                 elif pair[0] is None and pair[1] is not None and source not in graph.nodes:
@@ -501,9 +503,10 @@ def normalise_edits(graph, answer, references, *, prefix="", steps=(), inherited
             if edit["op"] in {"link", "unlink"}:
                 edge = (edit["source"], edit["target"])
                 (links.add if edit["op"] == "link" else links.discard)(edge)
-        for op, story, design in story_design:
+        for op, offset, story, design in story_design:
             promises = sorted(b for a, b in links if a == story and kinds.get(b) == "promise")
             if not promises:
-                errors.append(f"answer.{op}: {op} {story!r} and {design!r}: link the design to a promise for this story.")
+                errors.append(f"answer.{op}[{offset}]: {op} {story!r} and {design!r}: "
+                              "link the design to a promise for this story.")
             edits.extend(dict(op=op, source=promise, target=design) for promise in promises)
     return edits, errors

@@ -6349,6 +6349,11 @@ def test_fresh_lead_reviews_owner_words_until_success(tmp_path, monkeypatch, leg
                          decision="Include the original spacing"),
                     dict(ref="file", action="Download", result=saved)]
             answer = dict(reason="Allow downloads", story_edits=rows[::-1] if legacy else rows)
+            from seldon.lead2.planning.planner_check import check
+
+            invalid = dict(answer, story_edits=[*rows, dict(ref="absent", priority="nice")])
+            issue, = check(invalid, q)
+            assert issue.partition(":")[0] == "answer.story_edits[2]" and "absent" in issue
         elif kind == "LEAD2-SPEC":
             assert list(notes.values()) == ([later] if reviews else messages)
             answer = dict(reason="One journal")
@@ -6366,8 +6371,10 @@ def test_fresh_lead_reviews_owner_words_until_success(tmp_path, monkeypatch, leg
             if addresses := facts.get("Rejected draft addresses"):
                 assert len(reviews) == 2 and not corrected
                 corrected.append(True)
-                answer = dict(changes=[dict(field="story_edits", id=addresses["story_edits"][1], value=None)],
-                              correction_note="")
+                # Apply the offered repair address. A field-only error used to delete the first, valid edit.
+                example = next(json.loads(line[line.index("{"):]) for line in
+                               q["renderContext"]["coaching"].splitlines() if '{"changes":' in line)
+                answer = dict(changes=example["changes"], correction_note="")
             else:
                 reviews.append(list(notes))
                 story, = facts["Proposed build order"][0]["stories"]

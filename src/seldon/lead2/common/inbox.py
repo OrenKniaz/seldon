@@ -35,7 +35,7 @@ def record(store, source, context, answer, refs, revision):
     requests = context.get("requests", {})
     for key, words in requests.items():
         edits = []
-        for row, field, value in story_fields(answer):
+        for _, row, field, value in story_fields(answer):
             if row.get("request") != key and (row.get("request") or len(requests) != 1):
                 continue
             ref = refs.get(row["ref"].strip().lstrip("$"))

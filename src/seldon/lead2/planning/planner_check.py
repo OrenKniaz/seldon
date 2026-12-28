@@ -71,15 +71,17 @@ def validate(answer, snapshot, apply=None):
     before, inherited = graph, []
     edits, edit_errors = normalise_edits(graph, answer, references, steps=steps, inherited=inherited)
     errors.extend(edit_errors)
-    for row, key, value in story_fields(answer):
+    for index, row, key, value in story_fields(answer):
         if key != "timing":
             continue
         ref = references.get(row["ref"].strip().lstrip("$"))
         if (snapshot.get("mode") != "scope-proposal" or row["request"] not in snapshot.get("requests", {})
                 or graph.nodes.get(ref, {}).get("kind") != "promise"):
-            errors.append("Use timing with an existing promise and its exact owner request ID.")
+            errors.append(f"answer.story_edits[{index}]: Use timing with an existing promise "
+                          "and its exact owner request ID.")
         elif any(e["op"] == "retire" and e["id"] == ref for e in edits):
-            errors.append("Choose one timing change or remove the promise, never both.")
+            errors.append(f"answer.story_edits[{index}]: Choose one timing change or remove the promise, "
+                          "never both.")
     for row in answer.get("beads", ()):
         for edge in row["after"]:
             if edge["kind"] == "contract" and not edge["contract"].strip():
@@ -113,11 +115,11 @@ def validate(answer, snapshot, apply=None):
         start = snapshot.get("start", 1)
         waves = place(graph, order or snapshot.get("order", []), start, before)
         scheduled = placements(graph, {"build_order": waves}, start)
-        for row, value in inherited:
+        for path, row, value in inherited:
             label = row["ref"].strip().lstrip("$")
             ref = references.get(label, label)
             if value != scheduled.get(ref):
-                errors.append(f"answer.story_edits: {label!r} is a promise. Set wave {value} on its "
+                errors.append(f"{path}: {label!r} is a promise. Set wave {value} on its "
                               "story or link the promise to a story in that wave.")
             else:
                 row["wave"] = 0
