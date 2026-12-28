@@ -73,11 +73,15 @@ def summary(setup):
     return lines
 
 
-def view(store, catalog=None, *, refresh=False):
-    setup = store.read(store.cursor().kickoff)["setup"]
-    catalog = provider_catalog.catalog(setup, refresh=refresh) if catalog is None else catalog
+def view(store, catalog=None):
+    if catalog is None:
+        from .providers import setup_facts
+
+        catalog = provider_catalog.discover(setup_facts())
+    installed = [name for name, row in catalog.items() if row["installed"]]
+    catalog = {name: catalog[name] for name in installed if catalog[name]["signedIn"]}
     choices = _choices(store)
-    fallback = next(((provider, model, efforts) for provider, row in catalog.items() if row["signedIn"]
+    fallback = next(((provider, model, efforts) for provider, row in catalog.items()
                      for model, efforts in row["models"].items() if efforts), None)
     defaults = {}
     saved = json.loads(card_run.setting(SETTING) or "{}")
@@ -89,25 +93,48 @@ def view(store, catalog=None, *, refresh=False):
             defaults[family] = choice
     previous = saved if set(saved) == ROLES.keys() and all(_valid(c, catalog) for c in saved.values()) else {}
     metrics = {row["attempt"]: row for _, _, row in store.records("lead2_call_metric")}
-    return dict(choices=choices, recommended=defaults, catalog=catalog, previous=previous,
-                routes=routes(store.records("attempt"), metrics), fusion=FUSION,
-                selected=choices if store.records("provider_setup") else previous or defaults)
+    sign_in = ""
+    if not catalog:
+        commands = " or ".join(provider_catalog.LOGIN[name] for name in installed or provider_catalog.NAMES)
+        first = "" if installed else "Install Codex, Claude Code or GitHub Copilot first. "
+        sign_in = f"{first}Sign in to start planning. In a terminal, run {commands}, then check again."
+    return dict(choices=defaults, recommended=defaults, catalog=catalog, previous=previous,
+                routes=routes(store.records("attempt"), metrics), fusion=FUSION, signIn=sign_in,
+                selected=defaults if store.records("provider_setup") else previous or defaults)
 
 
-def offer(store, catalog=None, *, revision=0, reason="", waiting=False, refresh=False):
+def start(store, catalog):
+    setup = view(store, catalog)
+    if setup["signIn"]:
+        offer(store, setup)
+        return False
+    change(store, setup["recommended"], setup, automatic=True)
+    return True
+
+
+def announcement(store):
+    choices = _choices(store)
+    models = dict.fromkeys(f"{c['provider']} {c['model']}" for c in choices.values())
+    return "Using " + ", ".join(models) + ". Say “change models” to switch."
+
+
+def offer(store, setup, *, revision=0, reason="", waiting=False):
     from seldon.lead2.common import chat
 
-    setup = view(store, catalog, refresh=refresh)
+    if message := setup["signIn"]:
+        retry = chat.options(("retry", "Check again", "Use the recommended setup once you’re signed in."))
+        chat.request(store, GATE, revision, [chat.group(chat.ROUND, message, retry)],
+                     proposal="", summary=message, details={"modelSetup": setup})
+        return
     choices = [("recommended", "Use recommended", "Use the displayed provider, model and effort for each role.")]
     if waiting:
         choices.append(("wait", "Wait for reset", "Pause with the current provider setup."))
     elif setup["previous"]:
         choices.append(("previous", "Same as last time", "Reuse your saved provider choices."))
-    hints = [f"{name}: {row['hint']}" for name, row in setup["catalog"].items() if row["hint"]]
     defaults = summary(setup)
     chat.request(store, GATE, revision, [chat.group(chat.ROUND, "Which models should Seldon use?",
-                 chat.options(*choices))], proposal="\n".join(defaults + [CHECKER_GUIDANCE] + hints),
-                 summary=reason or "Confirm your provider setup before planning.",
+                 chat.options(*choices))], proposal="\n".join(defaults + [CHECKER_GUIDANCE]),
+                 summary=reason,
                  details={"modelSetup": setup})
 
 
@@ -122,12 +149,12 @@ def suggest_quota(store):
     if not attempts:
         return
     family = family_for(attempts[-1][2]["operation"])
-    offer(store, kickoff.get("providerCatalog"), revision=SpecStore(store).snapshot().revision,
+    offer(store, view(store, kickoff.get("providerCatalog")), revision=SpecStore(store).snapshot().revision,
           reason=f"The {family} reached its usage limit. Choose an available provider or wait for reset.",
           waiting=True)
 
 
-def change(store, updates, current, *, request=None):
+def change(store, updates, current, *, request=None, automatic=False):
     if not isinstance(updates, dict) or not updates or updates.keys() - ROLES.keys():
         raise ValueError("Supply planner, builder or checker choices.")
     choices = {**_choices(store), **updates}
@@ -137,7 +164,8 @@ def change(store, updates, current, *, request=None):
             raise ValueError(f"Choose an available provider, model and effort for {role}.")
     versions = {name: row["version"] for name, row in current["catalog"].items()}
     store.record("provider_setup", {"choices": choices, "request": request, "versions": versions})
-    card_run.setting(SETTING, json.dumps(choices))
+    if not automatic:
+        card_run.setting(SETTING, json.dumps(choices))
     return choices
 
 
@@ -157,16 +185,18 @@ def accept(store, user):
             chat.set_paused(store, True)
         raise Waiting()
     try:
-        updates = setup[action] if action in {"recommended", "previous"} else json.loads(words)
+        kickoff = store.read(cursor.kickoff)["setup"]
+        current = view(store, kickoff.get("providerCatalog"))
+        if current["signIn"]:
+            raise ValueError(current["signIn"])
+        if action == "retry":
+            updates = current["recommended"]
+        else:
+            updates = setup[action] if action in {"recommended", "previous"} else json.loads(words)
         if set(updates) != ROLES.keys():
             raise ValueError("Confirm choices for all three roles.")
         with store.transaction():
-            kickoff = store.read(cursor.kickoff)["setup"]
-            catalog = kickoff.get("providerCatalog")
-            if catalog is None:
-                catalog = provider_catalog.cached()
-            change(store, updates, {**setup, "catalog": catalog if catalog is not None else setup["catalog"]},
-                   request=cursor.decision)
+            change(store, updates, current, request=cursor.decision, automatic=action == "retry")
             store.record("user_words", {**reply, "words": words, "origin": item["origin"]})
             store.cursor(replace(cursor, decision=None, failure=""))
     except (TypeError, ValueError) as error:

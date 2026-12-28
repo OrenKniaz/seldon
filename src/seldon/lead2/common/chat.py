@@ -306,6 +306,12 @@ def gate_group(gate, *, recommend=True):
 
 
 def request(store, gate, revision, groups, *, proposal, summary, details=None, background=False, **subject):
+    if gate == "A" and store.records("provider_setup") and not any(
+            row["gate"] == "A" for _, _, row in store.records("decision_request")):
+        from seldon.shared.model_settings import announcement
+
+        details = dict(details or {})
+        details["notices"] = [announcement(store), *details.get("notices", ())]
     if gate in {"B", "scope"}:
         cursor = store.cursor()
         draft = project_pages.offer(store, SpecStore(store, readonly=True), cursor, gate, revision)

@@ -14,7 +14,7 @@ function price(option) {
 
 function modelChoices(setup, defaults, parent) {
   const values = {};
-  const providers = Object.entries(setup.catalog).filter(([, row]) => row.installed && row.signedIn);
+  const providers = Object.entries(setup.catalog);
   const fill = (select, items, preferred) => {
     select.replaceChildren();
     for (const [value, label] of items) {
@@ -120,6 +120,7 @@ function drawHeader(view, archived) {
       editor.replaceChildren();
       try {
         const setup = await tool("models", {run: living.run});
+        if (setup.signIn) return node("p", setup.signIn, editor, "note");
         const selected = modelChoices(setup, setup.choices, editor);
         button("Apply choices", editor, async () => {
           try {
@@ -311,6 +312,7 @@ function conversation(view) {
   const selected = new Map(), drafts = new Map();
   const panes = node("div", "", body, "conversation");
   const thread = node("section", "", panes, "exchange");
+  for (const line of card.notices || []) node("p", line, thread, "note");
   node("div", "Round " + turn.round + " · " + turn.issues.length + " open · " +
     turn.settled.length + " settled", thread, "note");
   if (turn.owner.receipt) node("div", "You · Recorded", thread, "speaker");

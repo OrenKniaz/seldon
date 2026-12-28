@@ -240,6 +240,11 @@ def drive(run):
     os.environ["SELDON_EVIDENCE_DIR"] = str(root / "evidence")
     with opened(run) as store:
         setup = store.read(store.cursor().kickoff)["setup"]
+    if "providerCatalog" not in setup:
+        # A provider may have been installed in response to the sign-in card.
+        missing = {key: value for key, value in providers.setup_facts().items()
+                   if key.endswith("Command") and value and not setup.get(key)}
+        setup = {**setup, **missing}
     provider = providers.Provider(root / "calls", setup)
 
     deadline = time.monotonic() + 2
@@ -303,14 +308,14 @@ def start_run(dream: str, folder: str, *, existing=False, setup=None, cards=Fals
     if cards:
         facts.update(ownerCards=True, ownerCardsStartedAt=time.time())
     loop = Run(project, root / "workers", dream, facts, None, None, existing_candidate=candidate)
-    configure = setup is None or facts.get("providerCatalog") is not None
+    ready = True
     try:
-        if configure:
+        if setup is None or facts.get("providerCatalog") is not None:
             from . import model_settings
-            model_settings.offer(loop.store, facts.get("providerCatalog"), refresh=True)
+            ready = model_settings.start(loop.store, facts.get("providerCatalog"))
     finally:
         loop.close()
-    return display(project, None if configure else spawn(project))
+    return display(project, spawn(project) if ready else None)
 
 
 def reserve(run, request, words, reply_id, selections):
@@ -430,7 +435,7 @@ def models_run(run: str, choices=None):
 
     with opened(run) as store:
         config = store.read(store.cursor().kickoff)["setup"]
-        value = model_settings.view(store, config.get("providerCatalog"), refresh=True)
+        value = model_settings.view(store, config.get("providerCatalog"))
         if choices is not None:
             request = store.cursor().decision
             if request and store.read(request)["gate"] == model_settings.GATE:

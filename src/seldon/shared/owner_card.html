@@ -488,6 +488,11 @@ div.option{border:0;border-top:1px solid var(--sd-line);border-radius:0;padding-
       get("reply").before(status, recovery);
       return;
     }
+    if (card.modelSetup?.signIn) {
+      heading("Sign in to start", card.modelSetup.signIn);
+      actions(card.groups.find(g => g.id === "round"), body);
+      return;
+    }
     const titles = {plan:"Approve the plan", release:"Review the release", mockups:"Choose a look",
       models:"Choose your models",
       questions:"Owner questions"};

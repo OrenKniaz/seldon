@@ -892,7 +892,7 @@ def test_fresh_lead_cli_model_choice_applies_to_next_provider(tmp_path, monkeypa
 
     monkeypatch.setenv("SELDON_HOME", str(tmp_path / "status"))
     native = tmp_path / "native.py"
-    native.write_text("""
+    native.write_text(r"""
 import json, os, sys
 profile = sys.argv[1]
 assert "--resume" not in sys.argv
@@ -902,7 +902,21 @@ if "--version" in sys.argv:
     print("Fake provider 1")
     sys.exit()
 if "login" in sys.argv:
-    sys.exit(0)
+    sys.exit(int(bool(os.getenv("TEST_SIGNED_OUT"))))
+if "--headless" in sys.argv:
+    stream = sys.stdin.buffer
+    while header := stream.readline():
+        stream.readline()
+        request = json.loads(stream.read(int(header.split(b":")[1])))
+        if request["method"] == "auth.getStatus":
+            result = dict(isAuthenticated=not os.getenv("TEST_SIGNED_OUT"))
+        else:
+            assert request["method"] == "models.list"
+            result = dict(models=[dict(id="gpt-6.1-terra", supportedReasoningEfforts=["medium"])])
+        data = json.dumps(dict(id=request["id"], result=result)).encode()
+        sys.stdout.buffer.write(f"Content-Length: {len(data)}\r\n\r\n".encode() + data)
+        sys.stdout.buffer.flush()
+    sys.exit()
 if "auth" in sys.argv:
     send(loggedIn=False)
     sys.exit()
@@ -940,15 +954,7 @@ else:
     send(type="item.completed", item={"type":"agent_message","text":'{"label":"codex"}'})
     send(type="turn.completed")
 """, encoding="utf-8")
-    catalog = {
-        "codex": dict(installed=True, signedIn=True, verified=True, version="fake",
-                      models={"gpt-6.1-sol": ["medium"]}, hint=""),
-        "copilot": dict(installed=True, signedIn=True, verified=True, version="fake",
-                        models={"gpt-6.1-terra": ["medium"]}, hint=""),
-        "claude": dict(installed=True, signedIn=False, verified=False, version="fake",
-                       models={}, hint="Run claude auth login to sign in."),
-    }
-    setup = dict(providers=providers.roles(), providerCatalog=catalog,
+    setup = dict(providers=providers.roles(), claudeCommand=[sys.executable, str(native), "claude"],
                  codexCommand=[sys.executable, str(native), "codex"],
                  copilotCommand=[sys.executable, str(native), "copilot"])
     fusion = dict(provider="copilot", model="fusion:intelligence", effort="high")
@@ -972,15 +978,12 @@ else:
 
     initial = cli("start", "Share a small local roster.", "--folder", str(project))
     assert initial["statusPage"].endswith("/read-only/")
-    assert initial["waitingFor"]["gate"] == model_settings.GATE
-    # A free-form effort used to surface the JSON parser error before the owner could choose.
-    from seldon.shared.decisions import Waiting
-    with closing(Run.reopen(project, None, lambda item: dict(
-            request=item["request"], replyId="effort", words="Use standard effort."))) as pending:
-        with pytest.raises(Waiting):
-            model_settings.accept(pending.store, pending.user)
-        assert "medium" in frontdoor.state(project)["reason"]
-        assert not pending.store.records("provider_setup")
+    assert not initial["waitingFor"]
+    available = cli("models", str(project))
+    assert set(available["catalog"]) == {"codex", "copilot"}
+    assert available["choices"]["planner"] == fusion
+    with frontdoor.opened(project, readonly=True) as store:
+        assert not store.records("user_words") and not store.records("decision_request")
     picked = {"provider": "codex", "model": "gpt-6.1-sol", "effort": "medium"}
     copilot = {"provider": "copilot", "model": "gpt-6.1-terra", "effort": "medium"}
     cli("models", str(project), "--set", json.dumps(dict(planner=picked, builder=copilot, checker=copilot)))
@@ -988,8 +991,7 @@ else:
     provider = providers.Provider(side / "calls", setup)
     run = Run.reopen(project, provider, lambda _: frontdoor.read_answer(side / "answer.json"))
     try:
-        assert run.step() == "ALIGN"
-        assert not run.store.records("attempt") and len(run.store.records("provider_setup")) == 1
+        assert not run.store.records("attempt") and len(run.store.records("provider_setup")) == 2
         question = build_brief.question("WORK", obj(label=TEXT), "Return your provider label.")
         question["execution"]["cwd"] = str(project)
         planner = {**question, "kind": "LEAD2-STEER", "execution": {}}
@@ -1035,8 +1037,26 @@ else:
             "recommended", "wait", "other"]
     finally:
         run.close()
-    next_run = cli("start", "Start a second roster.", "--folder", str(tmp_path / "next"))
-    assert next_run["waitingFor"]["ask"]["modelSetup"]["selected"]["builder"] == picked
+    from seldon.shared.decisions import Waiting
+    with closing(Run.reopen(project, None, lambda item: dict(
+            request=item["request"], replyId="effort", words="Use standard effort."))) as pending:
+        with pytest.raises(Waiting):
+            model_settings.accept(pending.store, pending.user)
+        assert "medium" in frontdoor.state(project)["reason"]
+
+    # Losing sign-in after a successful start must not reuse cached access or a saved preference.
+    monkeypatch.setenv("TEST_SIGNED_OUT", "1")
+    second = tmp_path / "next"
+    next_run = cli("start", "Start a second roster.", "--folder", str(second))
+    waiting = next_run["waitingFor"]
+    assert waiting["gate"] == model_settings.GATE and not waiting["ask"]["modelSetup"]["catalog"]
+    assert all(command in waiting["ask"]["delta"] for command in provider_catalog.LOGIN.values())
+    with closing(Run.reopen(second, None, lambda item: dict(request=item["request"], replyId="retry",
+            selections=[dict(groupId="round", optionId="retry")]))) as pending:
+        assert not pending.store.records("attempt") and not pending.store.records("provider_setup")
+        monkeypatch.delenv("TEST_SIGNED_OUT")
+        assert pending.step() == "ALIGN" and not pending.store.cursor().decision
+        assert cli("models", str(second))["choices"]["planner"] == fusion
 
 
 @pytest.mark.fast
@@ -5245,6 +5265,7 @@ def test_fresh_lead_phone_status(tmp_path, monkeypatch, status_process):
                              models={"gpt-6.1-terra": ["medium"]})}
     app = frontdoor.server(lambda: dict(providers=providers.roles(), providerCatalog=catalog))
     project = str(tmp_path / "desk")
+    catalog["codex"]["signedIn"] = False
     start = asyncio.run(app.call_tool("start", dict(folder=project, dream="Close each shift.")))
     local = start.structured_content["statusPage"]
     phone = start.structured_content["onYourPhone"]
@@ -5294,6 +5315,17 @@ def test_fresh_lead_phone_status(tmp_path, monkeypatch, status_process):
     assert isinstance(closed.value.reason, ConnectionRefusedError)
 
 
+def _first_product_card(project):
+    from seldon.shared import frontdoor
+
+    def planner(question):
+        return json.dumps(dict(answer=_align3_understanding(questions=[_align3_question(2)])))
+
+    with closing(Run.reopen(project, planner, None)) as run:
+        assert run.step() == "A"
+    return frontdoor.state(project)
+
+
 @pytest.mark.fast
 def test_fresh_lead_reconnect_links_and_note(tmp_path, monkeypatch, status_process):
     """A clean restart misses a different listener taking the address and a handle-only state read."""
@@ -5314,6 +5346,7 @@ def test_fresh_lead_reconnect_links_and_note(tmp_path, monkeypatch, status_proce
         assert not result.is_error, result
         return result.structured_content
 
+    monkeypatch.setattr(frontdoor, "spawn", _first_product_card)
     first = call("start", folder=project, dream="Keep track of drafts.")
     status_process()
     # The first restart after upgrade reads the original two-column registry.
@@ -5452,6 +5485,7 @@ def test_fresh_lead_mcp_update_keeps_first_card_and_refreshes_status(tmp_path, m
         version = subprocess.check_output([sys.executable, "-B", "-c",
             "from seldon.shared.version import code_version; print(code_version())"], text=True).strip()
         old.setattr(status_page, "code_version", lambda: version)
+        old.setattr(frontdoor, "spawn", _first_product_card)
         app = frontdoor.server(lambda: dict(providers=providers.roles(), providerCatalog=catalog))
         start = asyncio.run(app.call_tool("start", dict(folder=str(project), dream="Close each shift.")))
         page = start.structured_content["statusPage"]
@@ -5464,7 +5498,7 @@ def test_fresh_lead_mcp_update_keeps_first_card_and_refreshes_status(tmp_path, m
         with urlopen(page + "state.json", timeout=5) as response:
             return json.load(response)
 
-    assert status()["waiting"]["gate"] == "Model setup"
+    assert status()["waiting"]["gate"] == "A"
     params = StdioServerParameters(command=sys.executable, args=["-B", "-m", "seldon.shared.frontdoor", "mcp"],
                                   cwd=tmp_path, env={"SELDON_HOME": os.environ["SELDON_HOME"], "SELDON_ON": "cards,card-buttons"})
 
@@ -5482,7 +5516,9 @@ def test_fresh_lead_mcp_update_keeps_first_card_and_refreshes_status(tmp_path, m
                 assert "seldon wait" in initial.content[0].text and "background" in initial.content[0].text
                 assert initial.content[0].text.count(initial.structured_content["whenWorking"]) == 1
             card = first.structured_content["card"]
-            assert card["kind"] == "models" and card == start.structured_content["card"]
+            assert card["kind"] == "map" and card == start.structured_content["card"]
+            assert first.structured_content["living"]["offerModels"]
+            assert any("gpt-6.1-terra" in line for line in card["notices"])
             assert card["request"] == start.structured_content["waitingFor"]["request"]
             with (package / "shared/owner_card_views.py").open("a") as release:
                 release.write("\noriginal = describe\ndef describe(card): return 'Updated ' + original(card)\n")
@@ -5498,9 +5534,9 @@ def test_fresh_lead_mcp_update_keeps_first_card_and_refreshes_status(tmp_path, m
                 # Do not advance the controller until chat has its receipt and can read status.
                 async with asyncio.timeout(30):
                     reply = await client.call_tool("answer", dict(run=card["run"], request=card["request"],
-                        replyId="setup", selections=[dict(groupId="round", optionId="recommended")]))
+                        replyId="revise", words="Close the first shift instead."))
                     saved = reply.structured_content
-                    assert saved["status"] == "submitted" and saved["replyId"] == "setup"
+                    assert saved["status"] == "submitted" and saved["replyId"] == "revise"
                     assert "card" not in saved and owner_cards.pending(run.store, card["request"])
                     assert "queued" in saved["message"] and saved["message"] in reply.content[0].text
                     assert "seldon wait" in saved["next"] and "background" in reply.content[0].text
@@ -5514,7 +5550,8 @@ def test_fresh_lead_mcp_update_keeps_first_card_and_refreshes_status(tmp_path, m
             question = await client.call_tool("state", dict(run=str(project)))
             assert "How should shift 1 close?" in question.content[0].text
             assert question.structured_content["card"]["request"] != card["request"]
-            recorded = await client.call_tool("state", dict(run=card["run"], request=card["request"], replyId="setup"))
+            recorded = await client.call_tool("state", dict(
+                run=card["run"], request=card["request"], replyId="revise"))
             assert recorded.structured_content["statusPage"] == page
             assert recorded.structured_content["receipt"]["id"] == saved["id"]
             assert recorded.structured_content["receipt"]["status"] == "recorded"

@@ -101,8 +101,7 @@ def offer(store, run, request, item):
                 for row in screens
             ]
     if kind == "models":
-        setup = store.read(store.cursor().kickoff)["setup"]
-        value["modelSetup"] = model_settings.view(store, setup.get("providerCatalog"), refresh=True)
+        value["modelSetup"] = ask["modelSetup"]
     if gate in {"A", "Stack", "scope", "B", "Review choices"}:
         value = titled(value, store, subject.get("lead2_revision"))
         if pages := ask.get("projectPages"):
@@ -155,7 +154,7 @@ def acknowledgement(receipt):
 
 def conversation(card):
     turn, mapped = card["turn"], card["mapView"]
-    lines = ["Seldon · " + STAGES[turn["stage"]], card["overview"]]
+    lines = ["Seldon · " + STAGES[turn["stage"]], *card.get("notices", []), card["overview"]]
     if rows := card.get("changes", {}).get(inbox.HEADING):
         lines.extend([inbox.HEADING, *(r["title"] + " · " + r["summary"] for r in rows)])
     lines.extend(" · ".join(filter(None, pair)) for pair in card["passage"])
@@ -199,6 +198,8 @@ def conversation(card):
 
 
 def model_overview(card):
+    if message := card["modelSetup"].get("signIn"):
+        return message
     return "\n".join([card["delta"], *model_settings.summary(card["modelSetup"]),
                       "Use these models or change them?"])
 
