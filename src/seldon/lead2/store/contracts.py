@@ -366,11 +366,30 @@ def normalise_edits(graph, answer, references, *, prefix="", steps=(), inherited
     # Only explicit writes compete. Fields inherited from the saved graph are still editable.
     written = {(ref, key): node[key] for ref, node in changed.items() if node["kind"] == "promise"
                for key in node if key != "timing"}
+    # Declare local additions before resolving acceptance links in either direction.
+    rows = answer.get("story_edits", ())
+    for row in rows:
+        ref = resolve(row["ref"])
+        if ref in kinds or ref == "$":
+            continue
+        if row.get("story", "").strip():
+            node = dict(kind="story", priority="must")
+        elif row.get("action", "").strip() and row.get("result", "").strip():
+            node = dict(kind="promise", not_met_if="The expected result is missing.")
+        else:
+            continue
+        kinds[ref] = node["kind"]
+        changed[ref] = node
+        edits.append(dict(op="add", name=ref, node=node))
+    for index, row in enumerate(rows):
+        if _reference(row["ref"]) and resolve(row["ref"]) not in kinds:
+            errors.append(f"answer.story_edits[{index}]: Unknown ref {row['ref']!r}. Use a shown ID, "
+                          "give story text or supply both action and result.")
     retire = list(answer.get("retire", ()))
     for row, field, value in story_fields(answer):
         ref = resolve(row["ref"])
         kind = kinds.get(ref)
-        if field == "defer":
+        if field == "defer" or kind is None and _reference(row["ref"]):
             continue
         if field == "remove":
             retire.append(row["ref"])

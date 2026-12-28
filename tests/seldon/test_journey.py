@@ -6331,6 +6331,8 @@ def test_fresh_lead_reviews_owner_words_until_success(tmp_path, monkeypatch, leg
     later = "Keep the archive offline."
     reviews, corrected = [], []
     title = "Read saved entries"
+    correction = "Let me download a copy of my journal."
+    download, saved = "Download my journal", "A local copy contains every entry"
 
     def note(words):
         response = asyncio.run(app.call_tool("note", dict(run=str(product), words=words)))
@@ -6341,6 +6343,11 @@ def test_fresh_lead_reviews_owner_words_until_success(tmp_path, monkeypatch, leg
         notes = facts.get("Owner notes", {})
         if kind == "LEAD2-ALIGN":
             answer = expansion() if expanding(q) else _align3_understanding()
+        elif "B condition" in facts:
+            assert facts["B condition"] == correction
+            rows = [dict(ref="copy", story=download, acceptance=["$file"], priority="should"),
+                    dict(ref="file", action="Download", result=saved)]
+            answer = dict(reason="Allow downloads", story_edits=rows[::-1] if legacy else rows)
         elif kind == "LEAD2-SPEC":
             assert list(notes.values()) == ([later] if reviews else messages)
             answer = dict(reason="One journal")
@@ -6404,3 +6411,18 @@ def test_fresh_lead_reviews_owner_words_until_success(tmp_path, monkeypatch, leg
         assert run.step() == "L2-REVIEW" and run.step() == run.step() == "B"
         assert _align3_offer(run)["gate"] == "B"
         assert corrected and reviews[0] == reviews[1] and len(reviews[2]) == 1
+
+        from seldon.lead2.store import SpecStore
+
+        spec = SpecStore(run.store)
+        before = spec.snapshot()
+        assert _align3_reply(run, words=correction) == "L2-SPEC"
+        run.step()
+        scope = _align3_offer(run)
+        assert scope["gate"] == "scope" and spec.snapshot() == before
+        proposed = spec.snapshot(scope["subject"]["lead2_revision"]).graph
+        story, = [k for k, node in proposed.nodes.items() if node.get("story") == download]
+        promise, = [k for k, node in proposed.nodes.items() if node.get("result") == saved]
+        assert proposed.nodes[story]["priority"] == "should" and (story, promise) in proposed.links
+        _align3_reply(run, ("round", "approve"))
+        assert spec.snapshot().graph == proposed
