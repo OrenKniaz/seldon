@@ -69,42 +69,78 @@ def _next_delivery(order, shown=()):
     return next((ref for ref in order if ref not in shown), None)
 
 
-def mission(store, revision):
+def _holds(graph, plan):
+    held = {ref for ref, node in graph.nodes.items() if node.get("timing")}
+    if not held:
+        return {}, set()
+    links = [(a, b) for a, b in graph.links if graph.nodes[b]["kind"] == "promise"]
+    waiting = {a for a, b in links if b in held} - {a for a, b in links if b not in held}
+    # The approved order puts prerequisites first, including access supplied by a held wave.
+    unavailable = {key for key, row in access_fields(plan).items()
+                   if row.get("promises") and set(row["promises"]) <= held}
+    for wave in plan["build_order"]:
+        if (waiting | unavailable).intersection(wave.get("after", ())):
+            waiting.update(wave["stories"])
+    held |= {b for a, b in links if a in waiting} - {b for a, b in links if a not in waiting}
+    return {ref: graph.nodes[ref]["result"] for ref in sorted(held)}, waiting
+
+
+def mission(store, snapshot, change=None):
     cursor = store.cursor()
     approval = store.read(cursor.B)
     plan, order, selected = _deliveries(store, approval, cursor.leadPlan)
     previous = store.read(cursor.checkin) if cursor.checkin else {}
-    start = previous.get("through", 0)
-    destination = next((ref for ref in list(order)[start:] if ref in selected), next(reversed(order)))
-    end = list(order).index(destination) + 1
+    point = store.read(previous["point"]) if previous else {}
     waves = plan["build_order"]
+    _, waiting = _holds(snapshot.graph, plan)
+    parked = {ref: order[ref] for ref, row in zip(order, waves, strict=True) if row["stories"]
+              and set(row["stories"]) <= waiting}
+    # C has no Continue handoff. Releasing an earlier wave preserves the reviewed build.
+    released = {}
+    if change and point.get("revision") != snapshot.revision:
+        walk = store.read(store.read(change)["subject"]["walk"])
+        prior = store.read(walk["source"])["mission"]
+        if prior["final"] and prior.get("on_hold", {}).keys() - parked.keys():
+            point = walk
+            released = dict(preserveRevision=walk["revision"])
+    shown = set(point.get("stories", ())) - waiting
+    preserve = [ref for row in waves for ref in row["stories"] if ref in shown]
+    pending = [i for i, row in enumerate(waves, 1) if set(row["stories"]) - shown - waiting]
+    if not pending and parked:
+        return dict(build=[], on_hold=parked, preserve=preserve)
+    pending = pending or [len(waves)]  # Final also covers unplaced post-B edits.
+    end = next((i for i in pending if f"delivery-{i}" in selected), pending[-1])
+    destination = f"delivery-{end}"
+    future = [i for i in pending if i > end]
     demo = waves[end - 1].get("demo") or delivery_name(waves[end - 1])
     return dict(acceptance=ACCEPTANCE, investigations=plan.get("investigations", {}),
-                choices=plan.get("choices", []), approval=cursor.B, revision=revision,
+                choices=plan.get("choices", []), approval=cursor.B, revision=snapshot.revision,
                 plan=cursor.leadPlan,
                 base=cursor.candidate, previous=cursor.checkin, destination=destination,
-                through=end, final=end == len(order), build=waves[start:end],
-                preserve=[ref for row in waves[:start] for ref in row["stories"]],
-                demo=demo if destination in selected else "",
-                future=[delivery_name(row) for row in waves[end:]])
+                through=end, final=not future, build=[waves[i - 1] for i in pending if i <= end],
+                preserve=preserve,
+                demo=demo if destination in selected else "", **released,
+                **(dict(on_hold=parked) if parked else {}),
+                **(dict(upcoming=future) if len(future) != len(waves) - end else {}),
+                future=[delivery_name(waves[i - 1]) for i in future])
 
 
 def mission_brief(job, plan, graph):
     """Number the displayed waves without changing the saved assignment used for recovery."""
-    end = job["through"]
-    start = end - len(job["build"])
     waves = plan["build_order"]
+    future = job.get("upcoming", range(job["through"] + 1, len(waves) + 1))
     return dict(job, investigations={k: v for k, v in job["investigations"].items() if k in graph.nodes},
+                **(dict(following=future[0]) if future else {}),
                 build=[dict(row, outcome=wave_label(i, row),
                             stories=[s for s in row["stories"] if s in graph.nodes])
-                       for i, row in enumerate(job["build"], start + 1)],
-                future=[wave_label(i, row) for i, row in enumerate(waves[end:], end + 1)])
+                       for i, row in enumerate(waves, 1) if row in job["build"]],
+                future=[wave_label(i, waves[i - 1]) for i in future])
 
 
 def scope(snapshot, plan, job):
     """Use the same accepted prefix for WORK and W3. Final includes post-B edits."""
     graph = snapshot.graph
-    held = {ref: node["result"] for ref, node in graph.nodes.items() if node.get("timing")}
+    held, waiting = _holds(graph, plan)
     if held:
         # Keep shared proof for active siblings. The stored graph retains the whole branch.
         excluded = {child for ref in held for child in graph.follow(ref)}
@@ -112,9 +148,7 @@ def scope(snapshot, plan, job):
             if any(parent not in held and graph.nodes[parent]["kind"] == "promise"
                    for parent in graph.follow(ref, upstream=True)):
                 excluded.discard(ref)
-        parents = {a for a, b in graph.links if b in held}
-        active_parents = {a for a, b in graph.links if b not in held and graph.nodes[b]["kind"] == "promise"}
-        excluded.update(parents - active_parents)
+        excluded.update(waiting)
         active = graph.nodes.keys() - excluded
         snapshot = replace(snapshot, graph=replace(graph,
             nodes={k: v for k, v in graph.nodes.items() if k in active},
@@ -135,7 +169,9 @@ def agreement(snapshot, plan, job):
     """The accepted prefix keeps even promises that are temporarily on hold."""
     if not job or len(plan["build_order"]) == 1:
         return snapshot, plan
-    waves = plan["build_order"][:job["through"]]
+    preserved = set(job["preserve"])
+    waves = [row for i, row in enumerate(plan["build_order"], 1)
+             if i <= job["through"] or preserved.intersection(row["stories"])]
     graph = snapshot.graph
     if not job["final"]:
         stories = {ref for row in waves for ref in row["stories"] if ref in graph.nodes}
@@ -157,11 +193,15 @@ def agreement(snapshot, plan, job):
 
 def delivery_progress(order, last, shown, state, started):
     reached = max((i for i, ref in enumerate(order, 1) if ref in shown), default=0)
-    through = last.get("mission", {}).get("through", 0)
+    job = last.get("mission", {})
+    through = job.get("through", 0)
     progress = {}
     for index, ref in enumerate(order, 1):
-        if index <= reached:
-            progress[ref] = "built" if through == reached and state != LEAD2_READY else "stale"
+        if ref in job.get("on_hold", {}):
+            progress[ref] = "on hold"
+        elif index <= reached:
+            current = through == reached or job.get("final")
+            progress[ref] = "built" if current and state != LEAD2_READY else "stale"
         elif index <= through and state != LEAD2_READY:
             progress[ref] = "under review" if state == LEAD2_WALK else "built"
         elif index == reached + 1 and started and state == LEAD2_READY:

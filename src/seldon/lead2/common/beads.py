@@ -142,7 +142,9 @@ def revise(store, old_plan, before, after):
         store.cursor(replace(cursor, leadPlan=ref))
     if "beadStart" not in last:
         return
-    job = mission(store, after.revision)
+    job = mission(store, after)
+    if not job["build"]:
+        return
     scoped, _ = scope(after, plan, job)
     due = outcomes.assigned(store, SpecStore(store, readonly=True), scoped.graph, job)
     progress = {k: last["outcomes"][k] if k in last["outcomes"] and k not in changed

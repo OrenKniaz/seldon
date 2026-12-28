@@ -4029,7 +4029,8 @@ def test_fresh_lead_alignment_history_after_partial_reply(tmp_path):
 @pytest.mark.fast
 @pytest.mark.parametrize("blocked", [False, True, "foundations", "close", "keep", "wait",
                                      "unknown", "denied", "unchecked", "unproven", "corrected",
-                                     "forward", "reverse", "persistent"])
+                                     "forward", "reverse", "persistent", "Print", "Preview", "Archive",
+                                     "dependent", "all"])
 def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
     """A final-only walk misses phantom retirements and corrections parked behind future work.
     A review override changes the graph. Here only the schedule moves a completed wave forward.
@@ -4047,10 +4048,12 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
     monkeypatch.setenv("SELDON_HOME", str(tmp_path / "settings"))
     stages = ["Print", "Preview", "Archive"]
     results = ["Short date", "Preview available", "Archive retained", "Page count", "Archive listing"]
+    labels = {"Print": {results[0], results[3]}, "Preview": {results[1]}, "Archive": {results[2], results[4]}}
     # The old access case grants before Continue. It cannot catch a premature close,
     # a rejected proposal turning into a hold or a later wave forgetting the device.
+    parked = blocked if blocked in [*stages, "dependent", "all"] else None
     collision = blocked if blocked in ("forward", "reverse", "persistent") else None
-    if collision:
+    if collision or parked:
         blocked = True
     rig = isinstance(blocked, str)
     reviews, rig_ids = [], {}
@@ -4138,6 +4141,16 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
             return json.dumps(dict(reason="All stages covered", findings="Ready."))
         if kind == "LEAD2-ACCESS-CHANGE":
             return json.dumps(dict(decision="new", remaining="", reason="Original still required."))
+        if parked and kind == "LEAD2-SPEC" and "Proposed build order" in facts:
+            request = facts.get("Owner answer ID") or next(iter(facts["Owner notes"]))
+            held = results if parked == "all" else labels["Print" if parked == "dependent" else parked]
+            timing = "hold" if facts.get("Owner notes", {}).get(request, "").startswith("Hold ") else "resume"
+            if "Release change" in facts:
+                assert not facts["Proposed build order"][0]["delivered"]
+            return json.dumps(dict(reason=timing, story_edits=[
+                dict(ref=ref, request=request, timing=timing) for ref, body in
+                re.findall(r"^\[(v[^\]]+)\] (.+)$", facts["Current proposal"], re.M)
+                if json.loads(body)["result"] in held]))
         if kind == "LEAD2-SPEC" and not builds:
             access = [] if blocked else [dict(id="printer", need="Enable the printer", supplier="Owner",
                                                deferred=False)]
@@ -4158,7 +4171,8 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
                 story_edits=[dict(ref="Print", wave=1)] if not blocked else [],
                 access=access,
                 build_order=[dict(outcome=f"Wave {n} — {name}", stories=[name], demo=f"Wave {n}: {name}",
-                                  after=(["printer"] if blocked == "wait" else [] if rig else ["Print"])
+                                  after=(["printer"] if blocked == "wait" else []
+                                         if rig or parked == "Print" else ["Print"])
                                   if name == "Preview" else [],
                                   access=[a["id"] for a in access] if name == "Print" else [])
                              for n, name in zip((1, 3, 2), stages)]))
@@ -4198,7 +4212,7 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
                 subprocess.run([*launcher(tmp_path, q["execution"]["markTool"]), "printer", "env",
                                 "--missing", "Enable the printer"], cwd=folder, check=True)
             result = folder / "labels.txt"
-            if not rig and "Preview available" in values and "Archive retained" not in values:
+            if not rig and not parked and "Preview available" in values and "Archive retained" not in values:
                 if "Preview available" not in builds[-1]:
                     assert "Full date" in remaining.values() and "Searchable index" not in remaining.values()
                     values.remove("Full date")
@@ -4210,6 +4224,11 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
             result.write_text("\n".join(sorted(values)))
             (folder / "TRY.md").write_text("Read labels.txt")
             reports = met(facts, "Read labels.txt")
+            if parked:
+                stage = facts["Mission"]["demo"]
+                pending.setdefault("assignments", []).append(stage)
+                assert set(remaining.values()) == {stage} | labels[stage]
+                return json.dumps(dict(outcome="done", outcomes=reports))
             if rig:
                 rig_ids.update({label: ref for ref, label in remaining.items()})
                 turn = len(builds)
@@ -4314,12 +4333,13 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
                 for g in item["ask"]["groups"] if item["gate"] != "A" or g["id"] == "round"])
         if option := replies.get(item["request"]):
             return dict(request=item["request"], replyId=item["request"],
+                        **({"words": "Resume Print"} if option == "change" else {}),
                         selections=[dict(groupId="round", optionId=option)])
         raise Waiting()
 
     def card(run):
         row = run.run()
-        assert row.decision and not row.failure, run.store.records("lead2_fault")
+        assert row.decision and not row.failure, (row.failure, run.store.records("lead2_fault"))
         return owner_card_views.offer(run.store, "labels", row.decision, run.store.read(row.decision))
 
     with closing(Run(product, tmp_path / "work", "Print, preview and archive labels.", {}, provider, owner)) as run:
@@ -4333,6 +4353,41 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
             with closing(Run.reopen(product, provider, owner)) as run:
                 assert run.run().failure == end.failure
                 assert corrections == ["outcomes"] * 4 and not walks
+            return
+        if parked:
+            while run.step() != "L2-READY":
+                pass
+            note_args = dict(run=str(product), words="Hold " + parked)
+            response = asyncio.run(frontdoor.server().call_tool("note", note_args))
+            assert response.structured_content["saved"]
+            offer = card(run)
+            assert offer["gate"] == "scope"
+            replies[offer["request"]] = "approve"
+            demo = card(run)
+            if parked == "all":
+                assert not builds and not walks and "on hold" in str(demo).lower()
+                assert card(run)["request"] == demo["request"]
+                replies[demo["request"]] = "release"
+                assert card(run)["gate"] == "scope" and not builds
+                return
+            if parked == "Preview":
+                assert "start wave 2" in demo["groups"][0]["question"]
+            while demo["gate"] == "Walk decision":
+                replies[demo["request"]] = "continue"
+                demo = card(run)
+            expected = ["Archive"] if parked == "dependent" else [s for s in stages if s != parked]
+            assert pending["assignments"] == expected
+            assert demo["gate"] == "C" and builds == walks == [
+                set().union(*(labels[s] for s in expected[:i])) for i in range(1, len(expected) + 1)]
+            for stage in set(stages) - set(expected):
+                assert any("on hold" in line and stage in line for line in demo["notices"])
+            if parked == "Print":
+                replies[demo["request"]] = "change"
+                change = card(run)
+                assert change["gate"] == "scope"
+                replies[change["request"]] = "approve"
+                assert card(run)["gate"] == "C"
+                assert pending["assignments"] == [*expected, "Print"] and walks[-1] == set(results)
             return
         demo = card(run)
         if blocked == "corrected":
@@ -4375,8 +4430,8 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
                 end = run.run()
                 assert not end.decision and "Waiting for" in end.failure and "printer" in end.failure
                 run.close()
-                with closing(Run.reopen(product, provider, owner)) as parked:
-                    assert parked.run().failure == end.failure
+                with closing(Run.reopen(product, provider, owner)) as paused:
+                    assert paused.run().failure == end.failure
                 assert len(builds) == len(walks) == len(reviews) == 1
                 if blocked == "wait":
                     return

@@ -73,10 +73,12 @@ def step(store, spec, provider, user):
     if cursor.state == "C":
         return _offer(store, run, notes)
     if not run["final"]:
-        position = store.read(run["source"])["mission"]["through"]
+        job = delivery["mission"]
+        position = job["through"]
         order = store.read(cursor.leadPlan)["build_order"]
         wave = wave_number(position, order[position - 1])
-        following = wave_number(position + 1, order[position])
+        upcoming = job.get("following", position + 1)
+        following = wave_number(upcoming, order[upcoming - 1])
         question = (f"Close wave {wave} and start wave {following}?" if notes["recommendAccept"]
                     else f"Wave {wave} has outstanding checks. How should we continue?")
         return _offer(store, run, notes, gate=DEMO, question=question, options=chat.options(
@@ -122,7 +124,7 @@ def _advance_offer(store, delivery, debts):
         close = (chat.APPROVE, "Accept with deferrals", "Keep the unverified checks in release notes.")
     else:
         plan = store.read(job["plan"])
-        wave = plan["build_order"][job["through"]]
+        wave = plan["build_order"][job.get("following", job["through"] + 1) - 1]
         snapshot = SpecStore(store, readonly=True).snapshot(delivery["revision"])
         snapshot, plan = scope(snapshot, plan, None)
         ready, waiting = outcomes.available(snapshot.graph, plan, wave, debts)
@@ -311,6 +313,8 @@ def release_summary(store, run, notes):
     notices.extend(promise_notices(notes["changes"]))
     notices.extend("Plan deviation — " + " ".join(item["text"].split()) for item in deviations)
     job = delivery.get("mission")
+    if job and job.get("on_hold"):
+        notices.append("Still on hold · " + " · ".join(job["on_hold"].values()))
     if branch := delivery.get("branch"):
         lines.append(f"Candidate branch · `{branch}`")
     if job and job["demo"]:

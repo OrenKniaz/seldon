@@ -122,7 +122,15 @@ def step(store, spec, provider, user):
     targets = store.records("lead2_walk_target")
     target = targets[-1][2] if targets else {}
     interim = target.get("interim") and target["delivery"] == cursor.leadReturn
-    job = mission(store, revision)
+    change = approved_change(store, spec, snapshot)
+    job = mission(store, snapshot, change)
+    if not job["build"]:
+        title = "All remaining work is on hold."
+        options = chat.options(("release", "Propose resuming held work", "Review before building."),
+                               ("stop", "Stop here", "Keep the current candidate and end the run."))
+        return chat.request(store, "Build blocker", revision, [chat.group(chat.ROUND, title, options)],
+                            proposal="\n".join(job["on_hold"].values()), summary=title,
+                            source=cursor.leadReturn)
     same_scope = (last.get("revision") == revision and last.get("candidate") == cursor.candidate
                   and (not fresh or interim)
                   and last.get("mission", {}).get("destination") == job["destination"]
@@ -135,7 +143,6 @@ def step(store, spec, provider, user):
         last = environment.delivery(store, cursor.leadReturn)
     progress = last.get("outcomes", {}) if same_scope else {}
     pending = {key: row for key, row in progress.items() if row["status"] == "not_yet"}
-    change = approved_change(store, spec, snapshot)
     handoff = direction["option"] == "qa" if direction else last.get("ready", not pending)
     idle = last.get("idle", 0) if same_scope and not direction else 0
     # An interrupted WORK has no return or call metric. Count it once on this assignment only.
@@ -183,9 +190,6 @@ def step(store, spec, provider, user):
     approved = store.read(job["plan"])
     agreed = snapshot
     snapshot, plan = scope(snapshot, approved, job)
-    if plan.get("excluded") and not any(n["kind"] in {"promise", "story"}
-                                        for n in snapshot.graph.nodes.values()):
-        chat.pause_run(store, "All work in this delivery is on hold. Add a note when it can resume.")
     existing = brownfield.latest(store)
     workspace = Path(cursor.scratch) / "builder"
     if not workspace.exists():
@@ -395,7 +399,8 @@ def _returned(store, spec, source, answer, session=None, *, combined=None, tree=
     question = combined or store.read(store.read(attempt)["question"])
     execution = question["execution"]
     workspace, revision = execution["cwd"], execution["revision"]
-    current = mission(store, spec.snapshot().revision)
+    snapshot = spec.snapshot()
+    current = mission(store, snapshot, approved_change(store, spec, snapshot))
     job = execution.get("mission") or current
     if (job != current or Path(workspace) == store.project or gitwork.git(workspace, "branch", "--show-current")
             or gitwork.git(workspace, "rev-parse", "HEAD") != job["base"]):

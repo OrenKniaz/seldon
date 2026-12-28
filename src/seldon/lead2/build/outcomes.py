@@ -41,8 +41,8 @@ def assigned(store, spec, graph, job):
     prior = set(job["preserve"])
     due = {key for key, node in graph.nodes.items() if node["kind"] in ("story", "promise")}
     if prior:
-        point = store.read(store.read(job["previous"])["point"])
-        before = spec.snapshot(point["revision"]).graph
+        revision = job.get("preserveRevision") or store.read(store.read(job["previous"])["point"])["revision"]
+        before = spec.snapshot(revision).graph
         preserved = prior | {key for story, key in before.links if story in prior}
         due -= {key for key in preserved if graph.nodes.get(key) == before.nodes.get(key)}
         due.update(key for story, key in graph.links if story not in prior and graph.nodes[key]["kind"] == "promise")
