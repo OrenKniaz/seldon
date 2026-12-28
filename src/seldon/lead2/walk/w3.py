@@ -108,6 +108,8 @@ def _inputs(store, graph, plan, stories, runnable, dispositions, last, guide, pr
                        "and ready set to its localhost readiness path.",
         },
     }
+    if plan.get("excluded"):
+        checklist["On hold. Do not exercise, even in shared scenarios"] = plan["excluded"]
     if request.get("words"):
         checklist["Owner walk instruction"] = request["words"]
     if request.get("instruction", {}).get("only"):

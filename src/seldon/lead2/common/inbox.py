@@ -1,6 +1,6 @@
 """C8/C10. Bind each request to saved fields. Only the displayed revision can show its effect."""
 
-from seldon.lead2.store.contracts import story_fields
+from seldon.lead2.store.contracts import TIMING, story_fields
 from .delivery_plan import placements
 
 HINT = "Add a note any time: say 'note: ...'"
@@ -60,6 +60,12 @@ def _effect(store, spec, row, revision, plan):
         target = value if field == "acceptance" else ref
         wave = corrected.get(target) if field == "remove" else new.get(target)
         where = f"Wave {wave}" if wave else "No wave assigned"
+        if field == "timing":
+            expected = None if value == "resume" else value
+            saved_timing = written.get("timing") == expected and right.get("timing") == expected
+            label = TIMING[value] if saved_timing and right else "No longer current"
+            lines.append(f"{title} · {label}" if after.accepted else f"{title} · Proposed · {label}")
+            continue
         if field == "acceptance":
             retained = (ref, value) in before.graph.links
             recorded = (ref, value) in saved.links

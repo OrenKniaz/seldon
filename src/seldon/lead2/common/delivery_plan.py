@@ -89,18 +89,50 @@ def mission(store, revision):
                 future=[delivery_name(row) for row in waves[end:]])
 
 
-def mission_brief(job, plan):
+def mission_brief(job, plan, graph):
     """Number the displayed waves without changing the saved assignment used for recovery."""
     end = job["through"]
     start = end - len(job["build"])
     waves = plan["build_order"]
-    return dict(job, build=[dict(row, outcome=wave_label(i, row))
-                            for i, row in enumerate(job["build"], start + 1)],
+    return dict(job, investigations={k: v for k, v in job["investigations"].items() if k in graph.nodes},
+                build=[dict(row, outcome=wave_label(i, row),
+                            stories=[s for s in row["stories"] if s in graph.nodes])
+                       for i, row in enumerate(job["build"], start + 1)],
                 future=[wave_label(i, row) for i, row in enumerate(waves[end:], end + 1)])
 
 
 def scope(snapshot, plan, job):
     """Use the same accepted prefix for WORK and W3. Final includes post-B edits."""
+    graph = snapshot.graph
+    held = {ref: node["result"] for ref, node in graph.nodes.items() if node.get("timing")}
+    if held:
+        # Keep shared proof for active siblings. The stored graph retains the whole branch.
+        excluded = {child for ref in held for child in graph.follow(ref)}
+        for ref in tuple(excluded):
+            if any(parent not in held and graph.nodes[parent]["kind"] == "promise"
+                   for parent in graph.follow(ref, upstream=True)):
+                excluded.discard(ref)
+        parents = {a for a, b in graph.links if b in held}
+        active_parents = {a for a, b in graph.links if b not in held and graph.nodes[b]["kind"] == "promise"}
+        excluded.update(parents - active_parents)
+        active = graph.nodes.keys() - excluded
+        snapshot = replace(snapshot, graph=replace(graph,
+            nodes={k: v for k, v in graph.nodes.items() if k in active},
+            links=tuple(link for link in graph.links if set(link) <= active)))
+        fields = []
+        for key, row in access_fields(plan).items():
+            if promises := row.get("promises"):
+                if not (remaining := [ref for ref in promises if ref in active]):
+                    continue
+                row = dict(row, promises=remaining)
+            fields.append(dict(row, id=key))
+        plan = dict(plan, access=fields, excluded=held,
+                    required_proof=[k for k in plan.get("required_proof", ()) if k in active])
+    return agreement(snapshot, plan, job)
+
+
+def agreement(snapshot, plan, job):
+    """The accepted prefix keeps even promises that are temporarily on hold."""
     if not job or len(plan["build_order"]) == 1:
         return snapshot, plan
     waves = plan["build_order"][:job["through"]]

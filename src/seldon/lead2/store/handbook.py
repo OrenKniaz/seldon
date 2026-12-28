@@ -7,6 +7,7 @@ from collections import defaultdict
 from itertools import count
 from pathlib import Path
 
+from .contracts import TIMING
 from .graph import PROOF
 
 # The original message, citations and evidence remain private. These are the agreement fields.
@@ -126,6 +127,8 @@ def _section(graph, homes, ref):
     parts = dict.fromkeys(_text(node[field]) for field in FIELDS[kind])
     body = " ".join(part if part.endswith((".", "?", "!")) else part + "." for part in parts if part)
     lines = [f'<a id="{homes[ref]["anchor"]}"></a>', f"## {kind.title()} · {_text(_name(node))}", body]
+    if node.get("timing"):
+        lines.insert(2, f"**{TIMING[node['timing']]}**")
     for target in _targets(graph, ref):
         lines.append(f'- {graph.nodes[target]["kind"].title()} · {_link(graph, homes, target)}')
     return "\n\n".join(lines)

@@ -58,6 +58,18 @@ def facts(store, change, refs, requested):
 
 
 def propose(store, spec, before, source, answer, context):
+    if candidates := answer.get("which_promise"):
+        options = []
+        for handle in dict.fromkeys(candidates):
+            key = context["references"].get(handle.strip().lstrip("$"))
+            node = before.graph.nodes.get(key, {})
+            if node.get("kind") != "promise":
+                inference.correct(store, source, answer, ["Use displayed promise refs in which_promise."])
+            options.append((key, node["result"], "Apply your direction to this outcome."))
+        return chat.request(store, "Build blocker", before.revision, [
+            chat.group(chat.ROUND, "Which outcome did you mean?", chat.options(*options))],
+            proposal="\n".join(context["requests"].values()), summary="Clarify scope",
+            source=store.cursor().leadReturn, clarify=True)
     change = store.cursor().requestedChange
     words = owner_words(store, direction(store, change))
     draft = before if not before.accepted else None
@@ -69,8 +81,18 @@ def propose(store, spec, before, source, answer, context):
     def apply(edits, owner_answer):
         nonlocal proposed, changes
         batch = list(edits)
+        base = (draft or before).graph
+        dropped = [row["id"] for row in edits if row["op"] == "retire"
+                   and base.nodes.get(row["id"], {}).get("kind") == "promise"]
+        if dropped or words:
+            graph, names = edited(base, {"edits": edits})
+        if dropped:
+            # A retired promise must not leave its old test in the builder's checklist.
+            for key in sorted({key for ref in dropped for key in base.follow(ref)} & graph.nodes.keys()):
+                if graph.nodes[key]["kind"] in {"check", "walk"} and not any(
+                        graph.nodes[k]["kind"] == "promise" for k in graph.follow(key, upstream=True)):
+                    batch.append(dict(op="retire", id=key))
         if words:
-            graph, names = edited(before.graph, {"edits": edits})
             names_by_id = {ref: name for name, ref in names.items()}
             delta = Delta(before.graph, graph)
             changes = delta.describe(references=False)

@@ -12,7 +12,7 @@ from seldon.shared.questions import decode
 from . import align_expansion, dream_map, review_options
 from seldon.lead2.common.delivery_plan import wave_label
 from seldon.lead2.common.field_access import access_fields, access_ids, merge_access
-from seldon.lead2.store.contracts import normalise_edits, typed_reply
+from seldon.lead2.store.contracts import normalise_edits, story_fields, typed_reply
 from seldon.lead2.store.graph import Graph, edited
 from seldon.shared.schema import declared_fields, validation_errors
 
@@ -70,6 +70,15 @@ def validate(answer, snapshot, apply=None):
     steps = snapshot.get("steps", []) + step_ids(answer) + answer["build_work"] if "build_work" in answer else []
     edits, edit_errors = normalise_edits(graph, answer, references, steps=steps)
     errors.extend(edit_errors)
+    for row, key, value in story_fields(answer):
+        if key != "timing":
+            continue
+        ref = references.get(row["ref"].strip().lstrip("$"))
+        if (snapshot.get("mode") != "scope-proposal" or row["request"] not in snapshot.get("requests", {})
+                or graph.nodes.get(ref, {}).get("kind") != "promise"):
+            errors.append("Use timing with an existing promise and its exact owner request ID.")
+        elif any(e["op"] == "retire" and e["id"] == ref for e in edits):
+            errors.append("Choose one timing change or remove the promise, never both.")
     for row in answer.get("beads", ()):
         for edge in row["after"]:
             if edge["kind"] == "contract" and not edge["contract"].strip():

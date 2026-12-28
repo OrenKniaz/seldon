@@ -9,7 +9,8 @@ from textwrap import shorten
 TESTS = "Test these yourself before you return done"
 FILES = {"Approved spec": "spec.json", TESTS: "tests.json", "Plan references": "references.json",
          "Owner decisions": "decisions.json", "Approved changes": "changes.json"}
-INLINE = {"Runtime", "Approved look", "Access and local substitutes", "Granted checks",
+INLINE = {"On hold. Do not build or test",
+          "Runtime", "Approved look", "Access and local substitutes", "Granted checks",
           "Owner's change", "Owner's direction", "Owner notes", "Planner direction", "Bead feedback",
           "Replay argv", "Integration repair", "Crossing checks", "Exact corrections"}
 

@@ -123,8 +123,9 @@ def _advance_offer(store, delivery, debts):
     else:
         plan = store.read(job["plan"])
         wave = plan["build_order"][job["through"]]
-        graph = SpecStore(store, readonly=True).snapshot(delivery["revision"]).graph
-        ready, waiting = outcomes.available(graph, plan, wave, debts)
+        snapshot = SpecStore(store, readonly=True).snapshot(delivery["revision"])
+        snapshot, plan = scope(snapshot, plan, None)
+        ready, waiting = outcomes.available(snapshot.graph, plan, wave, debts)
         if not ready:
             reason = ", ".join(sorted({row["need"] for row in waiting.values()})) or names
             return question + f"{wave['outcome']} needs {reason}. Nothing offline can start.", chat.options(

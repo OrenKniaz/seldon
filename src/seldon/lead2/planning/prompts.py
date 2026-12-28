@@ -179,6 +179,18 @@ to a story in that wave, creating one if needed. Keep unrelated current work in 
 Edit acceptance by promise ref with action, result or not_met_if. To attach promises list their refs
 in acceptance on the story. Set remove only for explicit removal, decision for an assumption, defer
 for a gap and its reason. Leave unchanged fields "", 0, false or []. Never report success in prose."""
+        if "Build in progress" in facts or "Release change" in facts:
+            fields["story_edits"] = array(obj(**STORY_EDIT["properties"],
+                                             timing=choice("", "hold", "later", "resume")))
+            prompt += """
+For an existing promise set timing only on explicit owner direction. Use its ref and the request ID.
+Use hold to stop work and checks until the owner says go, later for not this release, resume only for
+explicit release of a held promise. Keep the promise and links. Use remove for a permanent drop.
+A defer explanation does not stop work. Leave timing empty for unrelated changes."""
+            if "Build in progress" in facts:
+                fields["which_promise"] = REFS
+                prompt += ("\nIf ambiguous, list candidate refs in which_promise for one owner choice. "
+                           "Otherwise [].")
     if kind != "LEAD2-ALIGN" and ("story" in fields or "option_story" in fields):
         prompt += ("\nFor each story you add or edit, set surface to its one primary ID from Product surfaces. "
                    "Keep the current ID if it still applies, or use an empty string if no surface applies.")

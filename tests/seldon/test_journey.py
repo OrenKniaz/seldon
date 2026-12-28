@@ -5961,3 +5961,148 @@ def test_fresh_lead_reopens_large_work(tmp_path, message, restart):
     from shared.work_context_journey import journey
 
     journey(tmp_path, message, restart)
+
+
+@pytest.mark.fast
+@pytest.mark.parametrize("concurrent", [False, True])
+def test_fresh_lead_owner_hold_survives_restart(tmp_path, monkeypatch, concurrent):
+    """The planner once acknowledged the hold but left the trial and its walk active."""
+    import asyncio
+
+    from shared.w3_fixture import Walker
+    from seldon.lead2.store import SpecStore
+    from seldon.shared import frontdoor
+
+    product = tmp_path / "journal"
+    monkeypatch.setattr(frontdoor, "spawn", frontdoor.state)
+    server = frontdoor.server()
+    monkeypatch.setenv("SELDON_CONCURRENT", "2" if concurrent else "0")
+    jobs = ["Save counts", "Try reminders", "Print badges", "Compare months"]
+    updates = "Hold the trial, drop badges, leave month comparisons out of this release."
+    release = "Go ahead with the reminder trial now."
+    builds, walks = [], []
+    resume = {}
+
+    def note(text):
+        response = asyncio.run(server.call_tool("note", dict(run=str(product), words=text)))
+        assert response.structured_content["saved"]
+
+    def provider(q):
+        kind, facts = q["kind"], q["facts"]
+        if kind == "LEAD2-ALIGN":
+            result = expansion() if expanding(q) else understanding(dict(
+                reason="Track counts", product_name="Journal", size="small", size_reason="One view"))
+        elif kind == "REVIEW":
+            result = dict(reason="Reviewed", findings="Ready")
+        elif kind == "LEAD2-SPEC" and not builds:
+            result = dict(reason="Journal", story=[dict(ref="log", story="Keep a journal",
+                          core_job=True, core_job_why="Main task", nice=False, nice_why="")],
+                          promise=[], walk=[], link=[])
+            result["story"].append(dict(ref="trial", story="Reminder trial", core_job=False,
+                                        core_job_why="Optional experiment", nice=True, nice_why="Optional"))
+            for i, name in enumerate(jobs):
+                p, w = f"job{i}", f"walk{i}"
+                result["promise"].append(dict(ref=p, action="Open journal", result=name, not_met_if="Absent"))
+                result["walk"].append(dict(ref=w, scenario=name, interruption="Reopen"))
+                owner = "trial" if i == 1 else "log"
+                result["link"].extend([dict(source=owner, targets=[p]), dict(source=p, targets=[w])])
+            # The count is also checked by the trial. Holding the trial must keep this walk.
+            result["link"].append(dict(source="job1", targets=["walk0"]))
+            if concurrent:
+                result["beads"] = [
+                    dict(id="counts", outcomes=["log", "trial", "job0", "job1", "job2"],
+                         area="", after=[]),
+                    dict(id="months", outcomes=["job3"], area="", after=["counts"])]
+        elif "Rejected draft addresses" in facts:
+            assert "owner request ID" in q["prompt"] and not resume.get("corrected")
+            address, = facts["Rejected draft addresses"]["story_edits"]
+            result = dict(changes=[dict(field="story_edits", id=address, value=resume.copy())],
+                          correction_note="")
+            resume["corrected"] = True
+        elif kind == "LEAD2-SPEC":
+            handles = {json.loads(body)["result"]: ref for ref, body in
+                       re.findall(r"^\[(v[^\]]+)\] (.+)$", facts["Current proposal"], re.M)}
+            messages = {v: k for k, v in facts["Owner notes"].items()}
+            if release in messages:
+                edits = [dict(request=messages[release], ref=handles[jobs[1]], timing="resume")]
+            elif len(messages) == 1:
+                return json.dumps(dict(reason="Two trials", which_promise=[handles[jobs[i]] for i in (1, 3)]))
+            else:
+                assert jobs[1] in messages
+                edits = [dict(request=messages[updates], ref=handles[jobs[i]], **change) for i, change in
+                         enumerate((dict(timing="hold"), dict(remove=True), dict(timing="later")), 1)]
+            result = dict(reason="Apply the note", story_edits=edits)
+            if release in messages:
+                resume.update(edits[0])
+                edits[0]["request"] = "missing"
+        elif kind == "WORK":
+            if concurrent:
+                assert facts["Mission"]["bead"] == "counts"
+            tests = str(facts["Test these yourself before you return done"])
+            assert jobs[0] in tests
+            if not builds:
+                # A note during WORK must reach planning before another build or walk starts.
+                note(updates)
+            else:
+                assert jobs[2] not in tests and jobs[3] not in tests
+                assert (jobs[1] in tests) == (len(builds) > 1)
+                assert ("Reminder trial" in facts["Remaining outcomes"].values()) == (len(builds) > 1)
+            builds.append(set(facts["Remaining outcomes"]))
+            cwd = Path(q["execution"]["cwd"])
+            (cwd / "journal.txt").write_text("15")
+            (cwd / "TRY.md").write_text("Read journal.txt")
+            result = dict(outcome="done", summary="Save count", acknowledged=True,
+                          outcomes=met(facts, "Read journal.txt") if len(builds) == 2 else [])
+            if concurrent:
+                (cwd / "check.py").write_text("assert open('journal.txt').read() == '15'")
+                result["check_file"] = "check.py"
+        elif kind == "LEAD2-W3":
+            walker = Walker(q)
+            walks.append({step["promise"] for step in walker.steps.values()})
+            note(release)
+            result = walker.save()
+        else:
+            raise AssertionError(kind)
+        return json.dumps(result)
+
+    with closing(Run(product, tmp_path / "work", "Keep a journal", {}, provider, None)) as run:
+        _align3_enter_expand(run)
+        _align3_reply(run, ("round", "review"))
+        approve = ("round", "approve")
+        assert _align3_reply(run, approve) == "L2-SPEC"
+        assert run.step() == "L2-REVIEW" and run.step() == run.step() == "B"
+        assert _align3_reply(run, approve) == "L2-READY"
+        spec = SpecStore(run.store)
+        before = spec.snapshot()
+        ids = {node["result"]: k for k, node in before.graph.nodes.items() if node["kind"] == "promise"}
+        count, trial, badge, month = (ids[name] for name in jobs)
+        run.step()
+        assert trial in builds[0]
+        run.step()
+        choice, = _align3_offer(run)["ask"]["groups"]
+        assert {o["label"] for o in choice["options"]} == {jobs[1], jobs[3]}
+        _align3_reply(run, ("round", trial))
+        run.step()
+        card = _align3_offer(run)
+        assert card["gate"] == "scope" and len(builds) == 1 and not walks and spec.snapshot() == before
+        assert "On hold, waiting for your go-ahead" in card["ask"]["proposal"]
+        assert "Not in this release" in card["ask"]["proposal"]
+        _align3_reply(run, approve)
+    with closing(Run.reopen(product, provider, None)) as run:
+        graph = SpecStore(run.store).snapshot().graph
+        assert badge not in graph.nodes
+        assert graph.nodes[trial]["timing"] == "hold" and graph.nodes[month]["timing"] == "later"
+        for _ in range(8):
+            run.step()
+            if walks:
+                break
+        assert walks == [{count}]
+        assert count in builds[1] and not builds[1].intersection({trial, badge, month})
+        for _ in range(4):
+            run.step()
+            if run.store.cursor().decision:
+                break
+        assert "Back in active delivery" in _align3_offer(run)["ask"]["proposal"]
+        _align3_reply(run, approve)
+        run.step()
+        assert resume["corrected"] and trial in builds[-1] and not builds[-1].intersection({badge, month})

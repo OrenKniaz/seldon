@@ -55,7 +55,7 @@ def available(graph, plan, wave, debts):
     """Project the approved prerequisite links, without moving any story to a different wave."""
     fields = access_fields(plan)
     stories = {s: {p for p in graph.follow(s) if graph.nodes[p]["kind"] == "promise"}
-               for s in wave["stories"]}
+               for s in wave["stories"] if s in graph.nodes}
     labels = catalog(graph, {p for s, promises in stories.items() for p in promises or {s}})
     after = set(wave.get("after", ()))
     prerequisites = {ref for story in after if story in graph.nodes for ref in graph.follow(story)}

@@ -1,7 +1,7 @@
 """C9/C19: person-facing and planner-facing views of the same spec."""
 
 from seldon.shared.store import encode
-from seldon.lead2.store.contracts import NODE_BODIES
+from seldon.lead2.store.contracts import NODE_BODIES, TIMING
 from .delivery_plan import ACCEPTANCE, delivery_name, demonstrations, wave_label, wave_number
 from seldon.lead2.store.evidence import promise_status
 from .field_access import access_fields
@@ -27,7 +27,8 @@ def render_person(spec: SpecStore, *, revision: int | None = None, commit: str |
     def promise_line(ref):
         node = graph.nodes[ref]
         detail = f"\n  Not met if {node['not_met_if']}" if detailed else ""
-        return f"- **{node['action']}** — {node['result']} ({status[ref]}){detail}"
+        state = TIMING.get(node.get("timing"), status[ref])
+        return f"- **{node['action']}** — {node['result']} ({state}){detail}"
 
     for story, roles, children in _stories(graph):
         lines += ["", f"## {story}", *roles]
@@ -74,6 +75,8 @@ def change_rows(prior, current):
             continue
         verb = "Added" if old is None else "Removed" if new is None else "Updated"
         title = node.get("title") or node.get("action") or node.get("scenario") or "Story"
+        if old and new and old.get("timing") != new.get("timing"):
+            verb = TIMING[new.get("timing", "resume")]
         previous = f"\nPreviously {_details(old)}" if old and new else ""
         yield dict(title=f"{verb} · {title}", summary=node[field], text=_details(node) + previous)
 
@@ -94,7 +97,10 @@ def promise_sections(promises, *, kept=False):
         headings["kept"] = "What must still work"
     for kind, heading in headings.items():
         if nodes := promises.get(kind):
-            yield from ("", f"### {heading}", *(f"- {ref} · {node['result']}" for ref, node in nodes.items()))
+            yield from ("", f"### {heading}")
+            for ref, node in nodes.items():
+                label = TIMING.get(node.get("timing"), "")
+                yield f"- {ref} · {node['result']}" + (f" · {label}" if label else "")
 
 
 def b_changes(before, after, prior, current):

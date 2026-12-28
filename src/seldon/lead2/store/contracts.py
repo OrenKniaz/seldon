@@ -21,6 +21,8 @@ TITLE = {"type": "string"}
 PRIORITY = choice("must", "should", "nice")
 YES_NO = {"type": "boolean"}
 WAVE = {"type": "integer", "minimum": 1}
+TIMING = {"hold": "On hold, waiting for your go-ahead", "later": "Not in this release",
+          "resume": "Back in active delivery"}
 STORY_EDIT = obj(request=TITLE, ref=TITLE, priority=choice("", *PRIORITY["enum"]),
                  wave={"type": "integer", "minimum": 0}, story=TITLE, acceptance=REFS,
                  action=TITLE, result=TITLE, not_met_if=TITLE, decision=TITLE, remove=YES_NO, defer=TITLE)
@@ -57,6 +59,8 @@ for kind, contract in zip(NODE_BODIES, NODE["anyOf"], strict=True):
         contract["properties"][TITLED[kind]] = TITLE
     if kind == "story":
         contract["properties"].update(priority=PRIORITY, wave=WAVE, planner_priority=PRIORITY, priority_reason=TITLE, surface=TITLE)
+    if kind == "promise":
+        contract["properties"]["timing"] = choice("hold", "later")
     if kind == "design":
         contract["properties"]["owner_choice"] = YES_NO
 
@@ -151,6 +155,8 @@ def typed_reply(body, schema):
         if isinstance(answer.get("story_edits"), list):
             for row in answer["story_edits"]:
                 if isinstance(row, dict):
+                    if "timing" in fields["story_edits"]["items"]["properties"]:
+                        row.setdefault("timing", "")
                     for key, default in EMPTY_EDIT.items():
                         row.setdefault(key, default)
                     if isinstance(row["priority"], str):
@@ -322,6 +328,8 @@ def normalise_edits(graph, answer, references, *, prefix="", steps=()):
             node = {"kind": kind, **{key: row[key] for key in fields["properties"]}}
             if kind in CITED and (citation := row.get("evidence") or graph.nodes.get(ref, {}).get("evidence")):
                 node["evidence"] = citation
+            if kind == "promise" and ref in graph.nodes and graph.nodes[ref].get("timing"):
+                node["timing"] = graph.nodes[ref]["timing"]
             if kind == "story":
                 node = {"priority": "must", **graph.nodes.get(ref, {}), **node}
                 if row.get("surface"):
@@ -356,7 +364,8 @@ def normalise_edits(graph, answer, references, *, prefix="", steps=()):
         _bind_typed_fields(answer, aliases, resolve)
     # Merge field edits on each node before writing a single complete amendment.
     # Only explicit writes compete. Fields inherited from the saved graph are still editable.
-    written = {(ref, key) for ref, node in changed.items() if node["kind"] == "promise" for key in node}
+    written = {(ref, key): node[key] for ref, node in changed.items() if node["kind"] == "promise"
+               for key in node if key != "timing"}
     retire = list(answer.get("retire", ()))
     for row, field, value in story_fields(answer):
         ref = resolve(row["ref"])
@@ -371,14 +380,14 @@ def normalise_edits(graph, answer, references, *, prefix="", steps=()):
             continue
         node = changed.get(ref, graph.nodes.get(ref, {}))
         if not (kind == "story" and field in {"story", "priority", "wave"}
-                or kind == "promise" and field in NODE_BODIES["promise"]["properties"]
+                or kind == "promise" and (field == "timing" or field in NODE_BODIES["promise"]["properties"])
                 or field == "decision" and node.get("owner_choice") is False):
             errors.append(f"answer.story_edits: Use a matching story, promise or assumption ID for {field}.")
             continue
         if kind == "promise":
-            if (ref, field) in written and node[field] != value:
-                return [], [promise_conflict(row["ref"], field, node[field], value)]
-            written.add((ref, field))
+            previous = written.setdefault((ref, field), value)
+            if previous != value:
+                return [], [promise_conflict(row["ref"], field, previous, value)]
         if ref not in changed:
             node = changed[ref] = node.copy()
             edits.append(dict(op="amend", id=ref, node=node))
@@ -386,7 +395,10 @@ def normalise_edits(graph, answer, references, *, prefix="", steps=()):
             node.pop("priority_reason", None)
         if field == "decision":
             node.update(owner_choice=True, words=value)
-        node[field] = value
+        if field == "timing" and value == "resume":
+            node.pop(field, None)
+        else:
+            node[field] = value
     for label in dict.fromkeys(retire):
         ref = resolve(label)
         if ref in kinds and ref not in fixed:

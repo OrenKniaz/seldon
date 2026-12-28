@@ -38,6 +38,9 @@ def _answer(store, spec, user, ref, provider):
             subject = item["subject"]
             if revision != spec.snapshot().revision or subject["source"] != store.cursor().leadReturn:
                 return
+            if subject.get("clarify"):
+                store.record("owner_note", dict(words=words, now=True))
+                return
             if option == "stop":
                 return decisions.stop(store, words)
             words = "\n".join([*item["ask"].get("notices", ()), words])

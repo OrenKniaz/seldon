@@ -7,7 +7,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from seldon.lead2.common import beads, chat, context_files, inbox, owner_decisions, repeated_work as loop, work_marks
-from seldon.lead2.common.delivery_plan import mission, mission_brief, scope, wave_number
+from seldon.lead2.common.delivery_plan import agreement, mission, mission_brief, scope, wave_number
 from seldon.lead2.common.field_access import access_fields
 from seldon.lead2.common.views import _details, scope_text
 from seldon.lead2.planning.release_change import approved_change, owner_words
@@ -165,8 +165,11 @@ def step(store, spec, provider, user):
         if due:
             return hand_over(due)
     approved = store.read(job["plan"])
-    full_graph = snapshot.graph
+    agreed = snapshot
     snapshot, plan = scope(snapshot, approved, job)
+    if plan.get("excluded") and not any(n["kind"] in {"promise", "story"}
+                                        for n in snapshot.graph.nodes.values()):
+        chat.pause_run(store, "All work in this delivery is on hold. Add a note when it can resume.")
     existing = brownfield.latest(store)
     workspace = Path(cursor.scratch) / "builder"
     if not workspace.exists():
@@ -180,9 +183,16 @@ def step(store, spec, provider, user):
         repairs = last.get("repairs", [])
     graph = snapshot.graph
     held = environment.held(store, revision, granted=grants)
-    findings = {ref: {**store.read(ref), "findings": {
-        key: store.read(obs) for key, obs in store.read(ref)["observations"].items() if key not in held}}
-        for ref in repairs}
+    findings = {}
+    for ref in repairs:
+        repair = store.read(ref)
+        active = {}
+        for key, obs in repair["observations"].items():
+            row = store.read(obs)
+            if key not in held and (not row.get("promises") or graph.nodes.keys() & set(row["promises"])):
+                active[key] = row
+        if active:
+            findings[ref] = dict(repair, findings=active)
     repair_ids = {key: row["reason"] for repair in findings.values()
                   for key, row in repair["findings"].items()}
     held |= loop.limits(store, revision).keys() - repair_ids.keys()
@@ -196,7 +206,7 @@ def step(store, spec, provider, user):
     facts = {"Approved spec": {"outcomes": nodes, "links": [
         (left, right) for left, right in graph.links if left in nodes and right in nodes]}}
     facts["Headless helper"] = str(Path(desktop.__file__).with_name("kit") / "browser.cjs")
-    facts["Mission"] = mission_brief(job, approved)
+    facts["Mission"] = mission_brief(job, approved, graph)
     facts["Runtime"] = preparation.brief(store, cursor)
     due = outcomes.assigned(store, spec, graph, job)
     previous = progress if pending or grants else {}
@@ -204,7 +214,7 @@ def step(store, spec, provider, user):
         previous = {key: row for key, row in environment.deferred(last).items() if key in nodes}
         if previous and last["mission"]["destination"] != job["destination"]:
             for wave in job["build"]:
-                _, waiting = outcomes.available(graph, approved, wave, previous)
+                _, waiting = outcomes.available(graph, plan, wave, previous)
                 previous.update({key: row for key, row in waiting.items() if key in due})
                 held.update(key for key, row in waiting.items() if held.intersection(row["inputs"]))
     outcomes.attach(facts, due, previous, grants, held)
@@ -215,8 +225,10 @@ def step(store, spec, provider, user):
         from seldon.lead2.store.graph import Delta
 
         previous = last.get("mission", {}).get("plan") or store.read(cursor.B)["subject"]["plan"]
-        before, _ = scope(spec.snapshot(since), store.read(previous), job)
-        facts["Approved changes"] = Delta(before.graph, graph).describe()
+        # Compare agreements, not assignments. Parking a promise is not a retirement.
+        before, _ = agreement(spec.snapshot(since), store.read(previous), job)
+        after, _ = agreement(agreed, approved, job)
+        facts["Approved changes"] = Delta(before.graph, after.graph).describe()
     facts["Agreed scope"] = scope_text(plan)
     if cursor.checkin:
         facts["Last demonstration"] = store.read(cursor.checkin)
@@ -226,7 +238,7 @@ def step(store, spec, provider, user):
 
     if build_work := plan.get("build_work"):
         facts["Development work"] = build_work
-    if repairs:
+    if findings:
         facts["Repair records"] = findings
         if earlier := loop.context(store, revision, repair_ids, work=True):
             facts["Earlier attempts"] = earlier
@@ -244,6 +256,8 @@ def step(store, spec, provider, user):
     owed, _ = environment.release(store, revision)
     if held:
         facts["Verification on hold"] = {key: owed.get(key, "On hold") for key in sorted(held)}
+    if plan.get("excluded"):
+        facts["On hold. Do not build or test"] = plan["excluded"]
     if grants:
         facts["Granted checks"] = grants
     if change:
@@ -270,7 +284,7 @@ def step(store, spec, provider, user):
             "and update the project's plan documents with each delivery as its rules require. "
             "Use the project's tools and tests."
         )
-    if repairs:
+    if findings:
         prompt += "\nFix the supplied QA findings. Keep the rest of the product working."
     schema = WORK
     if grants:
@@ -297,7 +311,8 @@ def step(store, spec, provider, user):
         question["execution"]["projectRules"] = True
     if concurrent:
         proof = prior.get("beadProof", {})
-        tasks, feedback = beads.schedule(proposal, facts["Remaining outcomes"], full_graph, job, progress, proof)
+        tasks, feedback = beads.schedule(proposal, facts["Remaining outcomes"], agreed.graph,
+                                         job, progress, proof)
         if not feedback:
             if not any(task["after"] <= proof.keys() for task in tasks.values()):
                 return hand_over()  # Only consumers of blocked inputs remain.
