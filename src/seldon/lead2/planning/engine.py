@@ -212,8 +212,16 @@ def _plan(store, spec, provider, cursor):
             question["schema"] = obj(answer=obj(**fields, crossings=crossings.schema(pairs)))
         question["prompt"], question["facts"] = loop.brief(
             store, planning_review.scope(store), focused_findings(store), question["prompt"], question["facts"])
+    if cursor.leadPlan and kind != "LEAD2-ALIGN":
+        context["order"] = [dict(number=wave_number(i, wave), stories=wave["stories"])
+                            for i, wave in enumerate(plan["build_order"], 1)]
+        context["start"] = store.read(cursor.checkin)["through"] + 1 if cursor.checkin else 1
     question["renderContext"]["answerCheck"] = context
     notes = inbox.unread(store)
+    if kind == "REVIEW":
+        pending_notes = inbox.unreviewed(store)
+        context["previously_read"] = sorted(pending_notes.keys() - notes.keys())
+        notes = pending_notes
     requests = {ref: row["words"] for ref, row in notes.items()}
     if requests and not look and kind != "LEAD2-STACK":
         question["facts"][inbox.INPUT] = requests.copy()
@@ -257,6 +265,8 @@ def _plan(store, spec, provider, cursor):
             request, apply = repair_screens(question, reason, draft, field)
         else:
             request, apply = correction.question(question, reason, draft)
+        if kind == "REVIEW" and inbox.INPUT in question["facts"]:
+            request["facts"][inbox.INPUT] = question["facts"][inbox.INPUT]
         if "Project inspection" in question["facts"]:
             request["facts"]["Project inspection"] = question["facts"]["Project inspection"]
             request["prompt"] += "\n" + brownfield.INSPECT

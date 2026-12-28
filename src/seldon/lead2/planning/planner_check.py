@@ -10,7 +10,7 @@ from seldon.shared import coaching
 from seldon.shared.answers import Mismatch
 from seldon.shared.questions import decode
 from . import align_expansion, dream_map, review_options
-from seldon.lead2.common.delivery_plan import wave_label
+from seldon.lead2.common.delivery_plan import place, placements, wave_label
 from seldon.lead2.common.field_access import access_fields, access_ids, merge_access
 from seldon.lead2.store.contracts import normalise_edits, story_fields, typed_reply
 from seldon.lead2.store.graph import Graph, edited
@@ -68,7 +68,8 @@ def validate(answer, snapshot, apply=None):
     }}
     merges, errors = people_merges(graph, answer, references)
     steps = snapshot.get("steps", []) + step_ids(answer) + answer["build_work"] if "build_work" in answer else []
-    edits, edit_errors = normalise_edits(graph, answer, references, steps=steps)
+    before, inherited = graph, []
+    edits, edit_errors = normalise_edits(graph, answer, references, steps=steps, inherited=inherited)
     errors.extend(edit_errors)
     for row, key, value in story_fields(answer):
         if key != "timing":
@@ -108,6 +109,21 @@ def validate(answer, snapshot, apply=None):
             errors.append("answer.owner_person: Use the named owner's person ID, or leave owner_person empty.")
     groups = review_options.offer(graph, answer, references, errors) if "findings" in answer else []
     order = resolve(answer.get("build_order", ()), references)
+    if inherited:
+        start = snapshot.get("start", 1)
+        waves = place(graph, order or snapshot.get("order", []), start, before)
+        scheduled = placements(graph, {"build_order": waves}, start)
+        for row, field, value in inherited:
+            label = row["ref"].strip().lstrip("$")
+            ref = references.get(label, label)
+            if field == "decision" and value != graph.nodes.get(ref, {}).get("story"):
+                errors.append(f"answer.story_edits: {label!r} is a story. Put {value!r} in story "
+                              "or use the matching assumption ref for decision.")
+            elif field == "wave" and value != scheduled.get(ref):
+                errors.append(f"answer.story_edits: {label!r} is a promise. Set wave {value} on its "
+                              "story or link the promise to a story in that wave.")
+            else:
+                row[field] = 0 if field == "wave" else ""
     return references, groups, order, errors
 
 

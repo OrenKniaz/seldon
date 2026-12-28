@@ -282,7 +282,7 @@ def _pointers(answer):
         yield row["ref"]
 
 
-def normalise_edits(graph, answer, references, *, prefix="", steps=()):
+def normalise_edits(graph, answer, references, *, prefix="", steps=(), inherited=None):
     """Resolve shown references and identify edits that cannot be applied."""
     from .graph import CONTEXT, LINEAGE, PROOF
 
@@ -379,6 +379,10 @@ def normalise_edits(graph, answer, references, *, prefix="", steps=()):
             edits.append(dict(op="link", source=ref, target=resolve(value)))
             continue
         node = changed.get(ref, graph.nodes.get(ref, {}))
+        if inherited is not None and (kind, field) in {("story", "decision"), ("promise", "wave")}:
+            # Only the final links and delivery order can say whether the field is redundant.
+            inherited.append((row, field, value))
+            continue
         if not (kind == "story" and field in {"story", "priority", "wave"}
                 or kind == "promise" and (field == "timing" or field in NODE_BODIES["promise"]["properties"])
                 or field == "decision" and node.get("owner_choice") is False):

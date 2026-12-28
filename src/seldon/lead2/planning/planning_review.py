@@ -1,6 +1,6 @@
 """C11: offer review choices and route unresolved review findings."""
 
-from seldon.lead2.common import chat
+from seldon.lead2.common import chat, inbox
 from seldon.lead2.common.field_access import access_fields
 from seldon.lead2.common import repeated_work as loop
 from seldon.shared import rule_hits
@@ -120,6 +120,11 @@ def _finish_review(store, revision, answer_ref, groups=(), *, source=None):
         reason = " ".join(filter(None, (limit["reason"], limit["owner_need"])))
         store.record("lead2_planning_note", {"id": key, "reason": reason, "review": answer_ref,
                                              "environment_bound": limit["environment_bound"], "limited": True})
+    # Only the successful question's inputs count. More notes can arrive during the call.
+    if not issue:
+        attempt = store.read(store.read(answer_ref)["attempt"])
+        if notes := store.read(attempt["question"])["facts"].get(inbox.INPUT):
+            store.record("owner_notes_reviewed", dict(review=answer_ref, notes=list(notes)))
     advance(store, "reviewed", source or answer_ref, review=answer_ref, requestedChange=None)
 
 

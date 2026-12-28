@@ -4114,6 +4114,7 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
                                   access=[a["id"] for a in access] if name == "Print" else [])
                              for n, name in zip((1, 3, 2), stages)]))
         if kind == "LEAD2-SPEC":
+            assert "Rejected draft addresses" not in facts, q["prompt"]
             assert note in facts["Owner notes"].values()
             assert "Short date" in (Path(q["execution"]["inspectProject"]) / "labels.txt").read_text()
             ids = {json.loads(line.split("] ", 1)[1])["result"]: line[1:].split("]")[0]
@@ -4129,6 +4130,7 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
                 link=[dict(source=archive, targets=["date", "index"])],
                 story_edits=[dict(ref=printed, wave=1, acceptance=["$date"]),
                              dict(ref=count, remove=True),
+                             dict(ref="date", wave=3),
                              dict(ref=archive, acceptance=["index"])]))
         if kind == "WORK":
             values = {n["result"] for n in facts["Approved spec"]["outcomes"].values() if n["kind"] == "promise"}
@@ -6106,3 +6108,84 @@ def test_fresh_lead_owner_hold_survives_restart(tmp_path, monkeypatch, concurren
         _align3_reply(run, approve)
         run.step()
         assert resume["corrected"] and trial in builds[-1] and not builds[-1].intersection({badge, month})
+
+
+@pytest.mark.fast
+def test_fresh_lead_reviews_owner_words_until_success(tmp_path, monkeypatch):
+    """SPEC reading a note, an unresolved review and a rejected edit used to lose owner intent."""
+    import asyncio
+
+    from seldon.shared import frontdoor
+    from seldon.shared.providers import render_question
+
+    product = tmp_path / "journal"
+    monkeypatch.setattr(frontdoor, "spawn", frontdoor.state)
+    app = frontdoor.server()
+    messages = [f"Keep entry {n} exactly as entered — including  spaces." for n in range(20)]
+    later = "Keep the archive offline."
+    reviews, corrected = [], []
+    title = "Read saved entries"
+
+    def note(words):
+        response = asyncio.run(app.call_tool("note", dict(run=str(product), words=words)))
+        assert response.structured_content["saved"]
+
+    def provider(q):
+        kind, facts = q["kind"], q["facts"]
+        notes = facts.get("Owner notes", {})
+        if kind == "LEAD2-ALIGN":
+            answer = expansion() if expanding(q) else _align3_understanding()
+        elif kind == "LEAD2-SPEC":
+            assert list(notes.values()) == ([later] if reviews else messages)
+            answer = dict(reason="One journal")
+            if not reviews:
+                answer.update(story=[dict(ref="log", story=title, core_job=True,
+                                          core_job_why="Essential", nice=False, nice_why="")],
+                              promise=[dict(ref="keep", action="Reopen", result="Text saved",
+                                            not_met_if="Missing")],
+                              link=[dict(source="log", targets=["keep"])])
+        else:
+            assert kind == "REVIEW"
+            expected = [later] if len(reviews) >= 2 and corrected else messages
+            assert list(notes.values()) == expected
+            assert all(text in render_question(q)[0] for text in expected)
+            if addresses := facts.get("Rejected draft addresses"):
+                assert len(reviews) == 2 and not corrected
+                assert "Preserve spacing" in q["prompt"] and "assumption" in q["prompt"]
+                assert "wave 2" in q["prompt"] and "story" in q["prompt"]
+                corrected.append(True)
+                answer = dict(changes=[dict(field="story_edits", id=addresses["story_edits"][0],
+                                            value=dict(ref="s1", story="Preserve spacing")),
+                                       dict(field="story_edits", id=addresses["story_edits"][1], value=None)],
+                              correction_note="")
+            else:
+                reviews.append(list(notes))
+                story, = facts["Proposed build order"][0]["stories"]
+                promise, = re.findall(r"^\[(v[^\]]+)\]", facts["Current proposal"], re.M)
+                answer = dict(reason="Checked the notes", findings="Reviewed")
+                if len(reviews) == 1:
+                    answer.update(unresolved_issue="Check spacing on reopen", finding_id="spacing",
+                                  story_edits=[dict(ref=story, story=title, decision=title),
+                                               dict(ref=promise, wave=1, result="Keep all characters")])
+                elif len(reviews) == 2:
+                    assert "Keep all characters" in facts["Current proposal"]
+                    answer.update(verified=["spacing"], story_edits=[
+                        dict(ref=story, decision="Preserve spacing"), dict(ref=promise, wave=2)])
+                    note(later)
+                else:
+                    assert "Preserve spacing" in facts["Current proposal"]
+        return json.dumps(answer)
+
+    with closing(Run(product, tmp_path / "work", "Save my journal", {}, provider, None)) as run:
+        _align3_enter_expand(run)
+        _align3_reply(run, ("round", "review"))
+        assert _align3_reply(run, ("round", "approve")) == "L2-SPEC"
+        for message in messages:
+            note(message)
+        assert run.step() == run.step() == "L2-REVIEW"
+    with closing(Run.reopen(product, provider, None)) as run:
+        assert run.step() == "B"
+        assert run.step() == "L2-SPEC"
+        assert run.step() == "L2-REVIEW" and run.step() == run.step() == "B"
+        assert _align3_offer(run)["gate"] == "B"
+        assert corrected and reviews[0] == reviews[1] and len(reviews[2]) == 1

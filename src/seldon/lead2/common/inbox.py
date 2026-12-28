@@ -15,6 +15,11 @@ def unread(store):
     return notes
 
 
+def unreviewed(store):
+    seen = {key for _, _, row in store.records("owner_notes_reviewed") for key in row["notes"]}
+    return {ref: row for ref, _, row in store.records("owner_note") if ref not in seen}
+
+
 def urgent(notes):
     return next((ref for ref, row in notes.items() if row["now"]), None)
 
@@ -30,6 +35,8 @@ def record(store, source, context, answer, refs, revision):
             if field == "acceptance":
                 value = refs.get(value.strip().lstrip("$"))
             edits.append((ref, field, value))
+        if not edits and key in context.get("previously_read", ()):
+            continue
         store.record("owner_note_effect", dict(note=key, source=source, words=words, edits=edits,
                      before=context["revision"], after=revision, plan=store.cursor().leadPlan))
 
