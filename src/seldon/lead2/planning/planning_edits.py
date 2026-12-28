@@ -13,7 +13,7 @@ from .planning_look import prepare_screens, resolve_look
 from .planning_review import _finish_review
 from seldon.shared.states import advance
 from .prices import for_plan
-from seldon.lead2.common.views import changed_promises
+from seldon.lead2.common.views import scope_review
 
 
 def _add_words(spec, revision, words, reason):
@@ -135,7 +135,7 @@ def _propose(store, spec, snapshot, answer_ref, answer, size, context, look, ali
             "scope",
             updated.revision,
             [chat.gate_group("scope")],
-            proposal="\n".join(changed_promises(snapshot.graph, updated.graph, detailed=True)),
+            **scope_review(snapshot.graph, updated.graph, answer["scope_changes"], references),
             summary="Changes to the agreed scope",
             proposed_plan=plan_ref, **pending,
         )

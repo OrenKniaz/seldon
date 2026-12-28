@@ -287,7 +287,7 @@ function chatTiles(offer) {
     }
   } else if (offer.proposal || offer.overview) {
     const more = node("details", "", thread);
-    node("summary", "More", more);
+    node("summary", offer.gate === "scope" ? "Show all changes" : "More", more);
     showText(more, offer.overview || offer.proposal);
   }
   showChanges(thread, offer);

@@ -60,25 +60,70 @@ def promise_notices(changes):
 
 
 def change_rows(prior, current):
+    for _, row in _changes(Delta(prior, current)):
+        yield row
+
+
+def _changes(delta, *, complete=False):
+    prior, current = delta.before, delta.after
     fields = {"story": "story", "promise": "result", "check": "expected", "walk": "interruption"}
-    delta = Delta(prior, current)
     replacements = delta.promises()["replaced"]
     for ref in sorted(delta.nodes, key=lambda ref: (ref in prior.nodes, ref)):
         if ref in replacements:
             line = replacement_line(replacements[ref])
-            yield dict(title="Reissued", summary=line, text=line)
+            yield ref, dict(title="Reissued", summary=line, text=line)
             continue
         old, new = prior.nodes.get(ref), current.nodes.get(ref)
         node = new or old
         field = fields.get(node["kind"])
-        if not field or field == "story" and old and new and old[field] == new[field]:
+        if not complete and (not field or field == "story" and old and new and old[field] == new[field]):
             continue
         verb = "Added" if old is None else "Removed" if new is None else "Updated"
         title = node.get("title") or node.get("action") or node.get("scenario") or "Story"
         if old and new and old.get("timing") != new.get("timing"):
             verb = TIMING[new.get("timing", "resume")]
         previous = f"\nPreviously {_details(old)}" if old and new else ""
-        yield dict(title=f"{verb} · {title}", summary=node[field], text=_details(node) + previous)
+        text = _details(node) + previous
+        if complete and old and new:
+            for key in ("wave", "priority", "surface", "title", "name", "evidence"):
+                if old.get(key) != new.get(key):
+                    text += f" · {key.capitalize()} {old.get(key, '—')} → {new.get(key, '—')}"
+        yield ref, dict(title=f"{verb} · {title if field else node['kind']}", summary=node.get(field),
+                        text=text)
+
+
+def scope_review(prior, current, changes, references):
+    """Bind the planner's sentences to this proposal. Code owns every row and every removal."""
+    delta = Delta(prior, current)
+    touched = delta.nodes | {ref for link in delta.links for ref in link}
+    coverage, notices, rows = [], [], []
+    for change in changes or ():
+        labels = (label.strip().lstrip("$") for label in change["refs"])
+        refs = {references.get(label, label) for label in labels} & touched
+        if refs and (sentence := change["sentence"].strip()):
+            notices.append(sentence)
+            coverage.append(refs)
+    covered = set().union(*coverage)
+    other = 0
+    for ref, row in _changes(delta, complete=True):
+        rows.append(f"- {row['title']} · {row['text']}")
+        if ref not in current.nodes:
+            notices.append(row["summary"] if ref in current.replacements else
+                           "Retired · " + (row["summary"] or row["text"]))
+        elif ref not in covered:
+            other += 1
+    for link, text in delta.link_rows():
+        rows.append("- " + text)
+        if link not in current.links and all(ref in current.nodes for ref in link):
+            notices.append(text)
+        elif not any(refs.issuperset(link) for refs in coverage):
+            other += 1
+    noun = "change" if other == 1 else "changes"
+    if not notices and changes is not None and not changes:
+        notices.append(f"Only more detail, nothing new · {other} {noun}")
+    elif other:
+        notices.append(f"{other} other {noun} to review")
+    return dict(proposal="\n".join(rows), details={"notices": list(dict.fromkeys(notices))})
 
 
 def changed_promises(prior, current, *, detailed=False):

@@ -4,23 +4,19 @@ from dataclasses import replace
 
 from seldon.shared import decisions
 from seldon.lead2.common import beads, chat, owner_decisions
-from seldon.lead2.common.views import changed_promises
+from seldon.lead2.common.views import scope_review
 
 
-def _scope_question(store, spec, notices=(), proposed_plan=None):
+def _scope_question(store, spec, proposal=None, proposed_plan=None, changes=None, refs=None):
     head = spec.snapshot()
-    declined = {row["proposal"] for _, _, row in store.records("lead2_scope_declined")}
-    proposals = (p for p in spec.proposals() if p.parent == head.revision and p.revision not in declined)
-    if proposal := next(proposals, None):
-        chat.request(
-            store,
-            "scope",
-            proposal.revision,
-            [chat.gate_group("scope")],
-            proposal="\n".join(changed_promises(head.graph, proposal.graph, detailed=True)),
-            summary="Change the agreed scope during the build", proposed_plan=proposed_plan,
-            details={"notices": notices} if notices else None,
-        )
+    if proposal is None:
+        declined = {row["proposal"] for _, _, row in store.records("lead2_scope_declined")}
+        proposal = next((p for p in spec.proposals()
+                         if p.parent == head.revision and p.revision not in declined), None)
+    if proposal:
+        chat.request(store, "scope", proposal.revision, [chat.gate_group("scope")],
+                     summary="Change the agreed scope during the build", proposed_plan=proposed_plan,
+                     **scope_review(head.graph, proposal.graph, changes, refs))
     return proposal is not None
 
 

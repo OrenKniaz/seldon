@@ -191,6 +191,13 @@ A defer explanation does not stop work. Leave timing empty for unrelated changes
                 fields["which_promise"] = REFS
                 prompt += ("\nIf ambiguous, list candidate refs in which_promise for one owner choice. "
                            "Otherwise [].")
+    if kind in {"LEAD2-SPEC", "REVIEW"}:
+        fields["scope_changes"] = array(obj(sentence=TEXT, refs=array(TEXT, 1)))
+        prompt += """
+In scope_changes compare your edits with the locked vision and agreed choices. Name only what is new,
+removed or different for the owner. Give one plain sentence per consequence and the refs it covers
+(shown handles or local names, both ends for links). Leave out unselected options and implementation
+detail. Use [] if nothing changes for the owner."""
     if kind != "LEAD2-ALIGN" and ("story" in fields or "option_story" in fields):
         prompt += ("\nFor each story you add or edit, set surface to its one primary ID from Product surfaces. "
                    "Keep the current ID if it still applies, or use an empty string if no surface applies.")

@@ -203,12 +203,15 @@ class Delta:
                 fields = [f"{key} from {old.get(key)!r} to {new.get(key)!r}"
                           for key in sorted(old.keys() | new.keys()) if old.get(key) != new.get(key)]
                 changes.append(f"Amended {new['kind']}{label}: " + ", ".join(fields))
+        changes.extend(text for _, text in self.link_rows(references=references))
+        return tuple(changes)
+
+    def link_rows(self, *, references=False):
         for source, target in sorted(self.links):
             verb = "Linked" if (source, target) in self.after.links else "Unlinked"
             graph = self.after if verb == "Linked" else self.before
             left, right = (_label(graph, ref, references) for ref in (source, target))
-            changes.append(f"{verb} {left} → {right}")
-        return tuple(changes)
+            yield (source, target), f"{verb} {left} → {right}"
 
 
 def _body(node: dict) -> str:

@@ -6360,10 +6360,14 @@ def test_fresh_lead_reviews_owner_words_until_success(tmp_path, monkeypatch, leg
             rows = [dict(ref="copy", story=download, acceptance=["$file"], priority="should",
                          decision="Include the original spacing"),
                     dict(ref="file", action="Download", result=saved)]
-            answer = dict(reason="Allow downloads", story_edits=rows[::-1] if legacy else rows)
+            if not legacy:
+                old, = re.findall(r"^\[(v[^\]]+)\]", facts["Current proposal"], re.M)
+                rows.append(dict(ref=old, remove=True))
+            answer = dict(reason="Allow downloads", story_edits=rows[::-1] if legacy else rows,
+                          scope_changes=[dict(sentence=correction, refs=["$file", "copy"])])
             from seldon.lead2.planning.planner_check import check
 
-            invalid = dict(answer, story_edits=[*rows, dict(ref="absent", priority="nice")])
+            invalid = dict(answer, story_edits=[*rows[:2], dict(ref="absent", priority="nice")])
             issue, = check(invalid, q)
             assert issue.partition(":")[0] == "answer.story_edits[2]" and "absent" in issue
         elif kind == "LEAD2-SPEC":
@@ -6437,6 +6441,12 @@ def test_fresh_lead_reviews_owner_words_until_success(tmp_path, monkeypatch, leg
         run.step()
         scope = _align3_offer(run)
         assert scope["gate"] == "scope" and spec.snapshot() == before
+        from seldon.shared import owner_card_views
+
+        shown = owner_card_views.offer(run.store, "journal", run.store.cursor().decision, scope)
+        short = owner_card_views.describe(owner_card_views.compact(shown))
+        assert shown["notices"][0] == correction and correction in short
+        assert ("Keep all characters" in short) == (not legacy)
         proposed = spec.snapshot(scope["subject"]["lead2_revision"]).graph
         story, = [k for k, node in proposed.nodes.items() if download in node.get("story", "")]
         assert "Include the original spacing" in proposed.nodes[story]["story"]

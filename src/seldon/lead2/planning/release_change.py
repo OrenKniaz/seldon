@@ -5,7 +5,7 @@ from dataclasses import replace
 from seldon.shared import decisions, inference
 from seldon.lead2.common import beads, chat, inbox, owner_decisions
 from seldon.lead2.common.delivery_plan import place
-from seldon.lead2.common.views import promise_notices, promise_sections
+from seldon.lead2.common.views import promise_sections, scope_review
 from seldon.lead2.store.graph import Delta, edited
 from .planner_check import validate
 from seldon.shared.states import advance
@@ -76,10 +76,9 @@ def propose(store, spec, before, source, answer, context):
     if draft:
         before = spec.snapshot()
     proposed = before
-    changes = ()
 
     def apply(edits, owner_answer):
-        nonlocal proposed, changes
+        nonlocal proposed
         batch = list(edits)
         base = (draft or before).graph
         dropped = [row["id"] for row in edits if row["op"] == "retire"
@@ -95,8 +94,7 @@ def propose(store, spec, before, source, answer, context):
         if words:
             names_by_id = {ref: name for name, ref in names.items()}
             delta = Delta(before.graph, graph)
-            changes = delta.describe(references=False)
-            if not changes:
+            if not delta.nodes and not delta.links:
                 return graph, names
             touched = delta.affected_stories() & graph.nodes.keys()
             for index, message in enumerate(words):
@@ -116,15 +114,12 @@ def propose(store, spec, before, source, answer, context):
     if change and proposed is before:
         origin = store.read(change)["subject"]["originState"]
         return advance(store, "keep-" + origin, source, requestedChange=None, decision=None, failure="")
-    promises = Delta(before.graph, proposed.graph).promises()
     rows = beads.resolve(answer.get("beads", []), refs)
     pending = next((store.read(note["request"])["subject"].get("proposed_plan")
                     for _, _, note in store.records("owner_note")
                     if draft and note.get("refine") == draft.revision), None) if draft else None
     plan = proposal_plan(store, before.graph, proposed.graph, source, rows, pending)
     if not change:
-        from seldon.lead2.build.build_tasks import _scope_question
-
         if proposed.accepted:
             action = answer.get("build_action", "build")
             if action == "stop":
@@ -135,12 +130,13 @@ def propose(store, spec, before, source, answer, context):
                 advice["beads"] = beads.resolve(answer["beads"], refs)
             store.record("lead2_build_direction", advice)
         else:
-            _scope_question(store, spec, list(promise_notices(promises)), plan)
+            from seldon.lead2.build.build_tasks import _scope_question
+
+            _scope_question(store, spec, proposed, plan, answer["scope_changes"], refs)
         return
-    lines = ["\n\n".join(words)]
-    if not any(value for key, value in promises.items() if key != "kept"):
-        lines.extend(changes)
-    lines.extend(promise_sections(promises, kept=True))
+    review = scope_review(before.graph, proposed.graph, answer["scope_changes"], refs)
+    promises = Delta(before.graph, proposed.graph).promises()
+    lines = [review["proposal"], *promise_sections({"kept": promises["kept"]}, kept=True)]
     if promises["added"] or promises["changed"]:
         lines.append("New and changed promises will need independent evidence at release.")
     choices = chat.options(
@@ -151,7 +147,7 @@ def propose(store, spec, before, source, answer, context):
     chat.request(store, "scope", proposed.revision, [chat.group(chat.ROUND, "How should we continue?", choices)],
                  proposal="\n".join(lines), summary="Proposed changes", change=change, plan_answer=source,
                  proposed_plan=plan,
-                 details={"notices": list(promise_notices(promises))})
+                 details=review["details"])
 
 
 def reply(store, spec, cursor, item, envelope, words, picks, provider):

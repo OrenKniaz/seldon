@@ -13,7 +13,7 @@ from .planning_edits import _add_words, _finish_plan
 from .planning_look import answer_look
 from .planning_review import _finish_review
 from seldon.shared.states import advance
-from seldon.lead2.common.views import b_summary, changed_promises, planning_facts
+from seldon.lead2.common.views import b_summary, planning_facts, scope_review
 
 
 def _answer(store, spec, user, cursor, provider):
@@ -91,16 +91,15 @@ def _answer(store, spec, user, cursor, provider):
             if subject.get("options"):
                 revision = spec.apply_review_options(revision, approval)
             else:
-                selected = review_options.apply(spec, revision, approval, ask["groups"], picked, words)
+                selected, consequences = review_options.apply(
+                    spec, revision, approval, ask["groups"], picked, words)
                 if not selected.accepted:
                     chat.request(
                         store,
                         "scope",
                         selected.revision,
                         [chat.gate_group("scope")],
-                        proposal="\n".join(
-                            changed_promises(spec.snapshot(revision).graph, selected.graph, detailed=True)
-                        ),
+                        **scope_review(spec.snapshot(revision).graph, selected.graph, consequences, {}),
                         summary="Changes to the agreed scope",
                         review=subject["review"],
                     )

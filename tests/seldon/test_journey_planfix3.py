@@ -7,7 +7,8 @@ import pytest
 
 from seldon.lead2.store import SpecStore
 from test_journey import (
-    Run, _align3_enter_expand, _align3_offer, _align3_reply, expanding, expansion, understanding,
+    Run, _align3_enter_expand, _align3_offer, _align3_reply, _card_browser, expanding, expansion,
+    understanding,
 )
 
 
@@ -37,13 +38,18 @@ def _story(ref, text):
 
 
 @pytest.mark.fast
-def test_fresh_lead_keeps_locked_scope_choices_and_review_through_qualified_b(tmp_path):
+@pytest.mark.parametrize("saved_choices", [False, True])
+def test_fresh_lead_keeps_locked_scope_choices_and_review_through_qualified_b(tmp_path, monkeypatch,
+                                                                           saved_choices):
     """Shared journeys use unique option IDs and unchanged proof targets. Crossed edits, silent scope
     loss or reuse of the earlier review would let the owner approve a different product here.
     """
     original, replacement = "Save and restore every version", "Save only the latest version"
     condition = "Only if the recipient can read it offline"
     revised = "The recipient can read offline"
+    warning = "Sharing now replaces the previous version instead of keeping a history."
+    checks = [dict(ref=f"check{i}", action=f"Save version {i}", expected=f"Restore version {i}")
+              for i in range(38)]
 
     def provider(kind, facts):
         proposal = facts["Current proposal"]
@@ -53,7 +59,8 @@ def test_fresh_lead_keeps_locked_scope_choices_and_review_through_qualified_b(tm
                 ref = next(line[1:].split("]")[0] for line in proposal.splitlines() if "Shared" in line)
                 return dict(reason="Change acceptance", story_edits=[
                     dict(ref=ref, result=revised, not_met_if="Reading needs a connection")])
-            return dict(reason="Plan both milestones", owner_staged=True,
+            return dict(reason="Plan both milestones", owner_staged=True, check=checks,
+                        scope_changes=[dict(sentence=warning, refs=["s1", "$share"])],
                         story=[_story("s1", replacement), _story("share", "Share a version")],
                         build_order=[dict(outcome="Save", stories=["s1"], demo="Reopen a version"),
                                      dict(outcome="Share", stories=["share"], demo="Read a shared version")])
@@ -69,6 +76,8 @@ def test_fresh_lead_keeps_locked_scope_choices_and_review_through_qualified_b(tm
                                for key, title, first, second in (
                                    ("save", "Save where?", "Local", "Remote"),
                                    ("read", "Who can read?", "Private", "Shared"))],
+                    option_story=[dict(question_id="read", option_id="b", ref="s1",
+                                       story="Save a shared copy of the latest version", surface="")],
                     option_promise=[dict(question_id=key, option_id=pick, **_promise("access", text))
                                     for key, pick, text in choices])
 
@@ -81,14 +90,48 @@ def test_fresh_lead_keeps_locked_scope_choices_and_review_through_qualified_b(tm
         scope = _align3_offer(run)
         assert scope["gate"] == "scope"
         assert all(text in scope["ask"]["proposal"] for text in (original, replacement))
+        from seldon.shared import card_run, owner_card_views
+
+        card = owner_card_views.offer(run.store, "drafts", run.store.cursor().decision, scope)
+        short = owner_card_views.describe(owner_card_views.compact(card))
+        assert warning in short and str(len(checks)) in card["notices"][-1]
+        assert all(row["expected"] in card["proposal"] and row["expected"] not in short for row in checks)
+        header = card_run.glance(run.store, "drafts", scope, [])
+        state = dict(card=card, living=dict(header, cardButtons=not saved_choices))
+        _card_browser(tmp_path, state, lambda *a, **kw: state, """
+  const comparison = card.locator("#body details").filter({hasText:"Restore version 37"});
+  await comparison.locator("summary").waitFor();
+  assert.ok((await card.locator("#body").innerText()).includes(""" + json.dumps(warning) + """));
+  assert.equal(await comparison.locator("li:visible").count(), 0);
+  await comparison.locator("summary").click();
+  assert.equal(await comparison.locator("li:visible").count(), 40);
+""")
+        assert spec.snapshot() == locked
         _align3_reply(run, ("round", "approve"))
         assert spec.snapshot().graph.nodes[story]["story"] == replacement
+        if saved_choices:
+            # Earlier offers carried the edits on each option, without a separate approval binding.
+            from seldon.lead2.common import chat
+
+            request = chat.request
+
+            def earlier_offer(*args, **kwargs):
+                kwargs.pop("options", None)
+                return request(*args, **kwargs)
+
+            monkeypatch.setattr(chat, "request", earlier_offer)
         run.step()
         choices = _align3_offer(run)
         assert [g["id"] for g in choices["ask"]["groups"]] == ["save", "read"]
         _align3_reply(run, ("save", "a"))
         assert _align3_offer(run)["gate"] == "Review choices"
         _align3_reply(run, ("read", "b"))
+        if saved_choices:
+            pending = _align3_offer(run)
+            assert pending["gate"] == "scope" and spec.snapshot().graph.nodes[story]["story"] == replacement
+            assert pending["ask"]["notices"][:2] == ["Local", "Shared"]
+            assert "Remote" not in pending["ask"]["proposal"] and "Private" not in pending["ask"]["proposal"]
+            _align3_reply(run, ("round", "approve"))
         assert {n["result"] for n in spec.snapshot().graph.nodes.values() if n["kind"] == "promise"} == {
             "Local", "Shared"}
         run.step()
@@ -101,7 +144,9 @@ def test_fresh_lead_keeps_locked_scope_choices_and_review_through_qualified_b(tm
         _align3_reply(run, ("round", "approve"), words=condition)
         assert "B" not in spec.pins()
         run.step()
-        assert _align3_offer(run)["gate"] == "scope"
+        followup = _align3_offer(run)
+        assert followup["gate"] == "scope"
+        assert warning not in str(followup["ask"]["notices"]) and "2" in followup["ask"]["notices"][0]
         assert _align3_reply(run, ("round", "approve")) == "L2-REVIEW"
         assert "B" not in spec.pins()
         assert run.step() == "B"
