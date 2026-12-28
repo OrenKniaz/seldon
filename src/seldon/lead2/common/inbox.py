@@ -16,7 +16,14 @@ def unread(store):
 
 
 def unreviewed(store):
-    seen = {key for _, _, row in store.records("owner_notes_reviewed") for key in row["notes"]}
+    receipts = store.records("owner_notes_reviewed")
+    seen = {key for _, _, row in receipts for key in row["notes"]}
+    # Older reviews have no note IDs. Exclude only effects already recorded when review closed.
+    first = int(receipts[0][0][1:]) if receipts else None
+    boundary = next((int(ref[1:]) for ref, _, row in reversed(store.records("transition"))
+                     if row["event"] == "reviewed" and (not first or int(ref[1:]) < first)
+                     and store.read(row["cause"]).get("kind") == "REVIEW"), 0)
+    seen.update(row["note"] for ref, _, row in store.records("owner_note_effect") if int(ref[1:]) < boundary)
     return {ref: row for ref, _, row in store.records("owner_note") if ref not in seen}
 
 

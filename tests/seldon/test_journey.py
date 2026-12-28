@@ -6165,7 +6165,8 @@ def test_fresh_lead_owner_hold_survives_restart(tmp_path, monkeypatch, concurren
 
 
 @pytest.mark.fast
-def test_fresh_lead_reviews_owner_words_until_success(tmp_path, monkeypatch):
+@pytest.mark.parametrize("legacy", [False, True])
+def test_fresh_lead_reviews_owner_words_until_success(tmp_path, monkeypatch, legacy):
     """SPEC reading a note, an unresolved review and a rejected edit used to lose owner intent."""
     import asyncio
 
@@ -6200,7 +6201,7 @@ def test_fresh_lead_reviews_owner_words_until_success(tmp_path, monkeypatch):
                               link=[dict(source="log", targets=["keep"])])
         else:
             assert kind == "REVIEW"
-            expected = [later] if len(reviews) >= 2 and corrected else messages
+            expected = [later] if corrected else [] if legacy else messages
             assert list(notes.values()) == expected
             assert all(text in render_question(q)[0] for text in expected)
             if addresses := facts.get("Rejected draft addresses"):
@@ -6236,9 +6237,18 @@ def test_fresh_lead_reviews_owner_words_until_success(tmp_path, monkeypatch):
         assert _align3_reply(run, ("round", "approve")) == "L2-SPEC"
         for message in messages:
             note(message)
-        assert run.step() == run.step() == "L2-REVIEW"
+        assert run.step() == "L2-REVIEW"
+        if legacy:
+            # Older reviewers received only unread notes. SPEC had already applied these.
+            from seldon.lead2.common import inbox
+
+            modern = inbox.unreviewed
+            monkeypatch.setattr(inbox, "unreviewed", inbox.unread)
+        assert run.step() == "L2-REVIEW"
     with closing(Run.reopen(product, provider, None)) as run:
         assert run.step() == "B"
+        if legacy:
+            monkeypatch.setattr(inbox, "unreviewed", modern)
         assert run.step() == "L2-SPEC"
         assert run.step() == "L2-REVIEW" and run.step() == run.step() == "B"
         assert _align3_offer(run)["gate"] == "B"
