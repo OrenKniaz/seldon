@@ -766,6 +766,14 @@ def test_fresh_lead_native_liveness_journey(tmp_path, monkeypatch):
         assert _align3_offer(run)["subject"]["alignStage"] == "expand"
         calls = chat.state(run.store, run.store.cursor(), run.project, False)["calls"]
         assert [row["frozen"] for row in calls if row["kind"] == "LEAD2-ALIGN"] == [False, True, True, False]
+
+        turns = iter([*[(2000, _align3_understanding())] * 3, (1, _align3_understanding())])
+        with closing(Run(tmp_path / "quiet", tmp_path / "retry", "Build a tool.", setup, provider, None)) as quiet:
+            pause = quiet.run()
+            assert pause.state == "ALIGN" and pause.failure and not pause.decision
+            assert quiet.store.records("rule_hit")[-1][2]["next"] == "pause"
+        with closing(Run.reopen(tmp_path / "quiet", provider, None)) as resumed:
+            assert resumed.run().state == "A"
     finally:
         run.close()
 
@@ -2002,6 +2010,7 @@ def test_spec_correction_addresses_journey(tmp_path, monkeypatch, unknown):
             nonlocal absent
             kind = question["kind"]
             if "Rejected draft addresses" in question["facts"]:
+                assert len(run.store.records("consumption_failure")) <= 3
                 assert kind == "LEAD2-SPEC" and "Exact corrections" not in question["facts"]
                 correction_facts.update(question["facts"])
                 assert "s2" in question["prompt"]
@@ -2048,12 +2057,12 @@ def test_spec_correction_addresses_journey(tmp_path, monkeypatch, unknown):
         approved = spec.snapshot(spec.pins()["A"])
 
         if unknown:
-            assert run.step() == "L2-SPEC"
+            paused = run.run()
+            assert paused.state == "L2-SPEC" and paused.failure
+            assert len(run.store.records("consumption_failure")) == 3
             first, rejected = [row for _, _, row in run.store.records("consumption_failure")][:2]
             assert first["field"] == "retire"
             assert rejected["field"] == "story" and "s2" in rejected["reason"]
-            for _ in range(2):
-                assert run.step() == "L2-SPEC"
             assert not run.store.cursor().decision
             assert spec.snapshot().revision == approved.revision
             assert run.store.cursor().B is None
@@ -2811,7 +2820,7 @@ def test_fresh_lead_retries_typed_corrections(tmp_path):
                               story=[dict(ref="paper" if initial else "screen",
                                           story=old_story if initial else new_story)],
                               link=[dict(source="brief", targets=["paper" if initial else "screen"])]))
-                if not initial and failed_drafts:
+                if not initial and failed_drafts % 3:
                     assert "story[0].story" in str(facts["Exact corrections"])
                 if not initial and failed_drafts < 7:
                     failed_drafts += 1
@@ -2844,6 +2853,11 @@ def test_fresh_lead_retries_typed_corrections(tmp_path):
         assert run.step() == "A"
         reply("Revise the paper workflow into a screen.")
         assert run.step() == "ALIGN"
+        for failures in (3, 6):
+            paused = run.run()
+            assert paused.state == "ALIGN" and paused.failure and failed_drafts == failures
+            run.close()
+            run = Run.reopen(product, planner, None)
         assert run.step() == "A" and failed_drafts == 7
         stories = {node["story"] for node in SpecStore(run.store).snapshot().graph.nodes.values()
                    if node["kind"] == "story"}

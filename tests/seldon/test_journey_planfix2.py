@@ -38,7 +38,7 @@ def test_resume_from_rejected_answers(tmp_path):
     """Broken JSON must not consume any of the subsequent review's real decision attempts."""
     project = tmp_path / "product"
     valid = json.dumps({"answer": draft()})
-    # Each failed round includes one automatic correction. The last correction succeeds.
+    # The malformed replies span two pauses before the final correction succeeds.
     raw = iter([valid + valid] * 7 + ["```json\n" + valid + "}]\n```"])
     checks = []
 
@@ -53,6 +53,12 @@ def test_resume_from_rejected_answers(tmp_path):
 
     setup = {"providers": {"planner": {"provider": "copilot"}}}
     with closing(Run(project, tmp_path / "scratch", "Save a choice", setup, planner, None)) as run:
+        run.run()
+        assert frontdoor.state(project)["status"] == "PAUSED" and len(checks) == 3
+    with closing(Run.reopen(project, planner, None)) as run:
+        run.run()
+        assert frontdoor.state(project)["status"] == "PAUSED" and len(checks) == 6
+    with closing(Run.reopen(project, planner, None)) as run:
         run.run()
         current = frontdoor.state(project)
         assert checks == [1] * 7 + [0]
@@ -92,8 +98,8 @@ def test_planner_repairs_only_the_unresolved_link(tmp_path):
         return json.dumps(answer)
 
     with closing(Run(project, tmp_path / "scratch", "Save a choice", {}, planner, None)) as run:
-        for _ in range(3):
-            assert run.step() == "ALIGN" and not run.store.cursor().decision
+        paused = run.run()
+        assert paused.state == "ALIGN" and paused.failure and not paused.decision
         assert not any(n["kind"] == "story" for n in SpecStore(run.store).snapshot().graph.nodes.values())
 
     def resume(question):

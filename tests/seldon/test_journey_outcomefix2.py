@@ -125,6 +125,9 @@ def test_outcomefix2_carries_the_outcome_across_reopen_and_retry(tmp_path):
         assert status(run.store)["idea"]["line"] == revised
         assert _align3_reply(run, words="Keep the order.") == "ALIGN"
         run.user = None
+        paused = run.run()
+        assert paused.failure and not paused.decision and repairs == 2
+    with closing(Run.reopen(product, planner, None)) as run:
         run.run()
         assert card(run)["gate"] == "A" and card(run)["turn"]["round"] >= 6
         assert calls == 7 and repairs == 4

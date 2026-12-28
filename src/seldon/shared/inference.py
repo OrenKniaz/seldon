@@ -3,7 +3,6 @@
 import json
 import os
 import time
-from itertools import count
 from pathlib import Path
 
 from . import answers, coaching, questions, rule_hits
@@ -95,7 +94,9 @@ def call(store, provider, question, check=lambda answer: None, retries=2, bindin
                 store.record("call_session", {"attempt": attempt, "session": session})
             return raw
         previous, silences = attempt if fresh else None, 0
-        for recovery in count():
+        waits = []
+        recoveries = 3 if fresh else 2
+        for recovery in range(1 + recoveries + (2 if planner else 0)):
             if lead or walk or fresh or copilot:
                 current = {**current, "execution": {**current["execution"], "session": session}}
             if planner and silences:
@@ -141,7 +142,14 @@ def call(store, provider, question, check=lambda answer: None, retries=2, bindin
                             session = error.session or session
                             if session:
                                 store.record("call_session", {"attempt": attempt, "session": session})
-                            if planner or not silences:
+                            if planner and quiet is not None:
+                                waits.append(f"{quiet / 60:g}")
+                            if planner and silences == 2:
+                                duration = f" ({', '.join(waits)} minutes)" if waits else ""
+                                error.pause_reason = (
+                                    f"The planner went quiet three times{duration}. "
+                                    "Check that your provider is available, then resume planning.")
+                            elif planner or not silences:
                                 silences += 1
                                 rule = "provider-silence"
                                 action = "resume-provider-thread" if session else "retry-provider-call"
@@ -160,7 +168,7 @@ def call(store, provider, question, check=lambda answer: None, retries=2, bindin
                                 rule = "provider-deadline"
                     # Verified planner silence extends the next wait without spending transport retries.
                     charged = recovery - silences if planner else recovery
-                    if action and charged < (3 if fresh else 2):
+                    if action and charged < recoveries:
                         rule_hits.hit(store, rule, attempt, recovery + 1, action, failure)
                         previous = attempt
                         continue
@@ -201,14 +209,13 @@ def call(store, provider, question, check=lambda answer: None, retries=2, bindin
     original, correction, apply_patch = question, None, None
     if rejected:
         question, apply_patch = repair(store.read(rejected))
-    if repair or planner:
-        retries = None  # Planner draft formatting is never an owner decision.
-    elif copilot:
-        retries = 1
-    elif normalise and kind != "WORK":
-        retries = 0
+    if not (repair or planner):
+        if copilot:
+            retries = 1
+        elif normalise and kind != "WORK":
+            retries = 0
     schema_normaliser = normalise or (declared_fields if planner else None)
-    while True:
+    for _ in range(3):
         if retained:
             body = store.read(retained)
             attempt, answer = body.get("attempt"), body["answer"]
@@ -241,8 +248,12 @@ def call(store, provider, question, check=lambda answer: None, retries=2, bindin
                    f"unexpected {type(error).__name__} while turning this field into records. "
                    "Send this field using the supplied handles and facts; if it repeats, pause for a Seldon fix."))
             # An unbound operation needs fresh context against the retained draft.
-            exact = (fresh and isinstance(error, Mismatch) and apply_patch is None
-                     and (repair or session and correction is None))
+            exact = fresh and isinstance(error, Mismatch) and (repair or session and correction is None)
+            if exact and apply_patch:
+                # A bad patch address cannot replace the draft it was meant to repair.
+                draft = store.read(rejected)
+                answer = draft["answer"]
+                reason = "\n".join(dict.fromkeys([*draft["reason"].splitlines(), reason]))
             disabled = {name.strip() for name in os.getenv("SELDON_OFF", "").split(",")}
             fallback = normalise is None and correction is None and not walk and "answerRepair" not in disabled
             with store.transaction():
@@ -254,6 +265,7 @@ def call(store, provider, question, check=lambda answer: None, retries=2, bindin
             if exact:
                 correction, retained = reason, None
                 if repair:
+                    rejected = failed
                     question, apply_patch = repair(store.read(failed), failed)
                     continue
                 schema = original["schema"]
@@ -273,3 +285,4 @@ def call(store, provider, question, check=lambda answer: None, retries=2, bindin
             retained = None
             question = coaching.retry(original, answer, [reason], field=failed_field)
             question["facts"] = {**original["facts"], "Exact corrections": [correction]}
+    raise questions.AnswerRejected([correction], True)

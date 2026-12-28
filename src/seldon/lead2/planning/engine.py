@@ -4,7 +4,7 @@ from dataclasses import replace
 from functools import partial
 
 from seldon.shared import coaching, inference, owner_cards
-from seldon.shared.answers import ConsumptionFailure, Mismatch
+from seldon.shared.answers import Mismatch
 from seldon.shared.decisions import Waiting
 from .planner_check import check_context, planning_reply
 from seldon.shared.processes import reconcile_call
@@ -293,20 +293,14 @@ def _plan(store, spec, provider, cursor):
         except Mismatch as error:
             pending["reason"] = error.reason
 
-    try:
-        inference.call(
-            store,
-            provider,
-            question,
-            normalise=planning_reply,
-            repair=repair, rejected=None if notes else pending.get("draft"),
-            consume=accept,
-        )
-    except ConsumptionFailure as error:
-        if not isinstance(error.__cause__, Mismatch):
-            raise
-        # A patch with a bad address cannot replace the retained draft.
-        correction.failed(store, cycle, correction.pending(store, cycle)["draft"], str(error.__cause__))
+    inference.call(
+        store,
+        provider,
+        question,
+        normalise=planning_reply,
+        repair=repair, rejected=None if notes else pending.get("draft"),
+        consume=accept,
+    )
 
 
 def _prompt_facts(store, cursor, kind, facts):
