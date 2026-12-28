@@ -5,6 +5,7 @@ import os
 import queue
 import subprocess
 import threading
+from concurrent.futures import ThreadPoolExecutor
 
 from . import claude, copilot
 
@@ -98,38 +99,41 @@ def _copilot(ask):
                   and row.get("policy", {}).get("state", "enabled") == "enabled"}
 
 
+def _probe(name, setup):
+    command = setup.get(name + "Command")
+    version = _run(command, "--version") if command else None
+    catalog = None
+    installed = bool(version and version.returncode == 0)
+    if installed and name == "codex":
+        status = _run(command, "login", "status")
+        signed_in = bool(status and status.returncode == 0)
+        catalog = _rpc([*command, "app-server"], _codex) if signed_in else None
+        defaults = {row["model"] for row in setup["providers"].values()
+                    if isinstance(row, dict) and row.get("provider") == name} | {"gpt-6.1-sol"}
+    elif installed and name == "claude":
+        auth = _run(command, "auth", "status", "--json")
+        try:
+            signed_in = bool(auth and auth.returncode == 0
+                             and json.loads(auth.stdout).get("loggedIn") is True)
+        except ValueError:
+            signed_in = False
+        defaults = set(claude.MODELS.values())
+    elif installed:
+        catalog = _rpc([*command, "--headless", "--stdio", "--disable-builtin-mcps"],
+                       _copilot, framed=True)
+        signed_in = bool(catalog and catalog[0])
+        defaults = set(copilot.MODELS.values())
+    else:
+        signed_in, defaults = False, set()
+    models = catalog[1] if catalog else {}
+    return dict(installed=installed, signedIn=signed_in,
+                version=(version.stdout.splitlines() or [""])[0] if version else None,
+                verified=bool(models),
+                models=(models or {model: EFFORTS for model in sorted(defaults)}) if signed_in else {},
+                hint=f"Run {LOGIN[name]} to sign in." if command and not signed_in else "")
+
+
 def discover(setup):
-    result = {}
-    for name in NAMES:
-        command = setup.get(name + "Command")
-        version = _run(command, "--version") if command else None
-        catalog = None
-        installed = bool(version and version.returncode == 0)
-        if installed and name == "codex":
-            status = _run(command, "login", "status")
-            signed_in = bool(status and status.returncode == 0)
-            catalog = _rpc([*command, "app-server"], _codex) if signed_in else None
-            defaults = {row["model"] for row in setup["providers"].values()
-                        if isinstance(row, dict) and row.get("provider") == name} | {"gpt-6.1-sol"}
-        elif installed and name == "claude":
-            auth = _run(command, "auth", "status", "--json")
-            try:
-                signed_in = bool(auth and auth.returncode == 0
-                                 and json.loads(auth.stdout).get("loggedIn") is True)
-            except ValueError:
-                signed_in = False
-            defaults = set(claude.MODELS.values())
-        elif installed:
-            catalog = _rpc([*command, "--headless", "--stdio", "--disable-builtin-mcps"],
-                           _copilot, framed=True)
-            signed_in = bool(catalog and catalog[0])
-            defaults = set(copilot.MODELS.values())
-        else:
-            signed_in, defaults = False, set()
-        models = catalog[1] if catalog else {}
-        result[name] = dict(installed=installed, signedIn=signed_in,
-                            version=(version.stdout.splitlines() or [""])[0] if version else None,
-                            verified=bool(models),
-                            models=(models or {model: EFFORTS for model in sorted(defaults)}) if signed_in else {},
-                            hint=f"Run {LOGIN[name]} to sign in." if command and not signed_in else "")
-    return result
+    with ThreadPoolExecutor(max_workers=len(NAMES)) as pool:
+        checks = {name: pool.submit(_probe, name, setup) for name in NAMES}
+        return {name: check.result() for name, check in checks.items()}

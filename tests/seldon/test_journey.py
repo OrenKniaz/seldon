@@ -901,6 +901,13 @@ def send(**value):
 if "--version" in sys.argv:
     print("Fake provider 1")
     sys.exit()
+if probes := os.getenv("TEST_SIGN_IN"):
+    import time
+    from pathlib import Path
+    here = Path(probes)
+    (here / profile).touch()
+    while not all((here / tool).exists() for tool in ("codex", "claude", "copilot")):
+        time.sleep(0.02)
 if "login" in sys.argv:
     sys.exit(int(bool(os.getenv("TEST_SIGNED_OUT"))))
 if "--headless" in sys.argv:
@@ -976,7 +983,12 @@ else:
         frontdoor.main()
         return json.loads(capsys.readouterr().out)
 
-    initial = cli("start", "Share a small local roster.", "--folder", str(project))
+    # Each sign-in command waits for the other two to start before reporting its status.
+    probes = tmp_path / "sign-in"
+    probes.mkdir()
+    with monkeypatch.context() as start:
+        start.setenv("TEST_SIGN_IN", str(probes))
+        initial = cli("start", "Share a small local roster.", "--folder", str(project))
     assert initial["statusPage"].endswith("/read-only/")
     assert not initial["waitingFor"]
     available = cli("models", str(project))
@@ -984,6 +996,7 @@ else:
     assert available["choices"]["planner"] == fusion
     with frontdoor.opened(project, readonly=True) as store:
         assert not store.records("user_words") and not store.records("decision_request")
+        assert set(store.records("provider_setup")[0][2]["versions"]) == {"codex", "copilot"}
     picked = {"provider": "codex", "model": "gpt-6.1-sol", "effort": "medium"}
     copilot = {"provider": "copilot", "model": "gpt-6.1-terra", "effort": "medium"}
     cli("models", str(project), "--set", json.dumps(dict(planner=picked, builder=copilot, checker=copilot)))
