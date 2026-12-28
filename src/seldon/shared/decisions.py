@@ -49,6 +49,8 @@ def picked_options(groups, selections, *, gate):
         if gate == "Mockups" and group == "mockup" and choice == "unclear":
             choice = "other" if text else "redraw"
         known = group in options and choice in options[group]
+        if known and gate in {"scope", "B"} and group == "round" and choice == "revise" and text:
+            choice = "other"
         note = gate in {"A", "Stack"} or known and options[group].get(choice, {}).get("note")
         valid = (isinstance(text, str) and bool(text.strip()) if choice == "other"
                  else known and (text == "" or note and isinstance(text, str) and bool(text.strip())))

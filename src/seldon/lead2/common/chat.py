@@ -299,8 +299,9 @@ def gate_group(gate, *, recommend=True):
         "scope": ("Accept this change", "Update the agreed scope as shown."),
     }
     approved_label, approved_means = approved[gate]
-    revise = ("Keep shaping this", "Use Other or pick a product option to say what needs to change.")
+    revise = ("Keep shaping this", "Tell us what needs to change.")
     choices = options((APPROVE, approved_label, approved_means), (REVISE, *revise))
+    choices[1]["note"] = True
     return group(ROUND, "How should we continue?", choices if recommend else choices[::-1])
 
 

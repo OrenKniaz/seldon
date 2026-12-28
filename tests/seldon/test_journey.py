@@ -6430,5 +6430,18 @@ def test_fresh_lead_reviews_owner_words_until_success(tmp_path, monkeypatch, leg
         assert "Include the original spacing" in proposed.nodes[story]["story"]
         promise, = [k for k, node in proposed.nodes.items() if node.get("result") == saved]
         assert proposed.nodes[story]["priority"] == "should" and (story, promise) in proposed.links
-        _align3_reply(run, ("round", "approve"))
-        assert spec.snapshot().graph == proposed
+        if legacy:
+            _align3_reply(run, ("round", "approve"))
+            assert spec.snapshot().graph == proposed
+        else:
+            from seldon.shared import owner_cards
+
+            text = "Include the dates in the download."
+            ref = run.store.cursor().decision
+            owner_cards.submit(run.store, ref, None, ref, [
+                dict(groupId="round", optionId="revise", text=text)], None, ValueError)
+            run.user = lambda item: owner_cards.deliver(run.store, item)
+            assert run.step() == "L2-SPEC"
+            change = run.store.read(run.store.cursor().requestedChange)
+            assert run.store.read(change["userWords"])["words"] == text
+            assert not spec.snapshot(scope["subject"]["lead2_revision"]).accepted
