@@ -75,8 +75,8 @@ def _offer_b(store, spec, cursor, provider, *, refresh=False):
         sections["Changes since the last offer"] = list(
             b_changes(before, snapshot.graph, store.read(prior["plan"]), plan))
     elif consent:
-        sections["Changes since scope consent"] = list(
-            change_rows(spec.snapshot(consent).graph, snapshot.graph))
+        sections["Changed since you accepted"] = list(
+            change_rows(spec.snapshot(consent).graph, snapshot.graph, complete=True))
     if base:
         sections["Earlier acceptance changes — decide separately"] = list(
             change_rows(spec.snapshot(base).graph, snapshot.graph))

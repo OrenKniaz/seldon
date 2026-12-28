@@ -118,7 +118,7 @@ def test_comparison_survives_review_and_selective_demos(tmp_path):
   const first = card.getByRole("group", {name:"Demonstrate wave 1?", exact:true});
   assert.match(await first.locator("label").first().innerText(), /Show me this working · Recommended/);
   assert.equal(await first.locator("input:checked").count(), 0);
-  const list = card.getByRole("list", {name:"Changes since scope consent"});
+  const list = card.locator("ul.changes").filter({hasText:"green,blue"});
   assert.equal(await list.getByRole("listitem").count(), 1);
   const item = list.getByRole("listitem");
   assert.match(await item.innerText(), /Compare both rows/);

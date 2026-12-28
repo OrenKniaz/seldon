@@ -5003,10 +5003,12 @@ def _card_browser(tmp_path, initial, dispatch, steps, *, advertise_tools=True):
 const fs = require('node:fs'), assert = require('node:assert/strict'), file = process.argv[2];
 const lines = require('node:readline').createInterface({input:process.stdin});
 const replies = lines[Symbol.asyncIterator]();
+let lastReply;
 require(process.argv[1])('about:blank', async ({page, errors}) => {
   await page.exposeFunction('dispatch', async params => {
     console.log(JSON.stringify(params));
-    return JSON.parse((await replies.next()).value);
+    lastReply = replies.next();
+    return JSON.parse((await lastReply).value);
   });
   await page.evaluate(({html, initial, advertise}) => {
     const frame = document.createElement('iframe');
@@ -5049,7 +5051,11 @@ require(process.argv[1])('about:blank', async ({page, errors}) => {
   await page.setViewportSize({width:390,height:844});
 """ + steps + """
   assert.deepEqual(errors, []);
-}).then(() => process.exit(0), error => {console.error(error);process.exit(1);});
+}).catch(error => { console.error(error); process.exitCode = 1; }).finally(async () => {
+  // A refresh sent just before browser shutdown still owns a reply on the shared pipe.
+  await lastReply;
+  process.exit();
+});
 """
     browser = Path(frontdoor.__file__).with_name("kit") / "browser.cjs"
     with subprocess.Popen(["node", "-e", script, str(browser), str(fixture)], stdin=subprocess.PIPE,
@@ -6501,7 +6507,9 @@ def test_fresh_lead_reviews_owner_words_until_success(tmp_path, monkeypatch, leg
             assert spec.snapshot().graph == proposed
             assert run.step() == "B"
             run.step()
-            assert _align3_offer(run)["gate"] == "B" and "B" not in spec.pins()
+            plan = _align3_offer(run)
+            assert plan["gate"] == "B" and "B" not in spec.pins()
+            assert "Include downloads at launch" in str(plan["ask"]["changes"])
             graph = spec.snapshot().graph
             assert any(graph.nodes[k].get("expected") == saved for k in graph.follow(promise))
         else:

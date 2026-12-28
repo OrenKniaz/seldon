@@ -263,9 +263,10 @@ def _description(card):
         return conversation(card)
     if card["kind"] == "models":
         return model_overview(card)
-    lines = [card["gate"], *card.get("notices", []), card.get("overview", ""), card["proposal"], card["delta"]]
+    lines = [card["gate"]]
     for heading, rows in card.get("changes", {}).items():
         lines.extend([heading, *(f"- {row['title']} · {row['text']}" for row in rows)])
+    lines.extend([*card.get("notices", []), card.get("overview", ""), card["proposal"], card["delta"]])
     for group in card["groups"]:
         lines.append(group["question"])
         lines.extend(f"- {row['label']}{' · Recommended' if row['id'] == group['recommended'] else ''} — "

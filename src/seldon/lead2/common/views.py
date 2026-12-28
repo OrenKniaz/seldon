@@ -59,9 +59,14 @@ def promise_notices(changes):
         yield f"Retired · {node['result']}"
 
 
-def change_rows(prior, current):
-    for _, row in _changes(Delta(prior, current)):
+def change_rows(prior, current, *, complete=False):
+    delta = Delta(prior, current)
+    for _, row in _changes(delta, complete=complete):
         yield row
+    if complete and delta.links:
+        links = [text for _, text in delta.link_rows()]
+        yield dict(title="Links", summary=links[0] if len(links) == 1 else f"{len(links)} changes",
+                   text="\n".join(links))
 
 
 def _changes(delta, *, complete=False):
@@ -88,7 +93,7 @@ def _changes(delta, *, complete=False):
             for key in ("wave", "priority", "surface", "title", "name", "evidence"):
                 if old.get(key) != new.get(key):
                     text += f" · {key.capitalize()} {old.get(key, '—')} → {new.get(key, '—')}"
-        yield ref, dict(title=f"{verb} · {title if field else node['kind']}", summary=node.get(field),
+        yield ref, dict(title=f"{verb} · {title if field else node['kind']}", summary=node.get(field, text),
                         text=text)
 
 
@@ -103,7 +108,7 @@ def scope_review(prior, current, changes, references):
         if refs and (sentence := change["sentence"].strip()):
             notices.append(sentence)
             covered.update(refs)
-    other = 0
+    other, obligations = 0, []
     for ref, row in _changes(delta, complete=True):
         rows.append(f"- {row['title']} · {row['text']}")
         if ref not in current.nodes:
@@ -111,6 +116,8 @@ def scope_review(prior, current, changes, references):
                            "Retired · " + (row["summary"] or row["text"]))
         elif ref not in covered:
             other += 1
+            if not covered and current.nodes[ref]["kind"] in {"promise", "story"}:
+                obligations.append(f"{row['title']} · {row['summary']}")
     if delta.links:
         rows.extend(("", "### Links"))
     for link, text in delta.link_rows():
@@ -118,10 +125,10 @@ def scope_review(prior, current, changes, references):
         if link not in current.links and all(ref in current.nodes for ref in link):
             notices.append(text)
     noun = "change" if other == 1 else "changes"
-    if not notices and changes == [] and other:
-        notices.append(f"Only more detail, nothing new · {other} {noun}")
-    elif other:
-        notices.append(f"{other} other {noun} to review")
+    if other:
+        qualifier = "other " if notices else ""
+        notices.append(f"{other} {qualifier}{noun} to review")
+        notices.extend(obligations)
     return dict(proposal="\n".join(rows), details={"notices": list(dict.fromkeys(notices))})
 
 

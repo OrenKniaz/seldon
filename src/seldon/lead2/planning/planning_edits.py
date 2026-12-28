@@ -62,9 +62,12 @@ def _propose(store, spec, snapshot, answer_ref, answer, size, context, look, ali
     def apply(edits, owner_answer):
         nonlocal updated
         qualification = cursor.state == "L2-SPEC" and cursor.requestedChange
-        scope_edit = qualification and any(e["op"] == "retire" or e.get("node", {}).get("kind")
-                                           in {"promise", "design"} for e in edits)
         words = context["requests"][cursor.requestedChange] if qualification else None
+        # The owner can revise the first B draft before any scope decision exists.
+        first_revision = qualification and not spec.scope_revision() and any(
+            e.get("node", {}).get("kind") == "promise"
+            or e["op"] == "retire" and snapshot.graph.nodes.get(e["id"], {}).get("kind") == "promise"
+            for e in edits)
         if not words:
             source = align.get("replySource") if cursor.state == "ALIGN" else None
             targets = [e.get("name") or e.get("id") for e in edits
@@ -72,14 +75,9 @@ def _propose(store, spec, snapshot, answer_ref, answer, size, context, look, ali
             edits = [*edits, *(dict(op="link", source=source or context["references"]["brief"], target=ref)
                                for ref in targets)]
         batch = dict(revision=snapshot.revision, reason=answer["reason"].strip() or "Plan the product",
-                     mode="scope-proposal" if scope_edit else "substantive", edits=edits)
-        review_changes = None
-        if reviewing:
-            refs = context["references"]
-            review_changes = [frozenset(refs.get(label.strip().lstrip("$")) for label in row["refs"])
-                              for row in answer["scope_changes"]]
+                     mode="scope-proposal" if first_revision else "substantive", edits=edits)
         result = spec.apply(batch, author="reviewer" if reviewing else "planner",
-                            owner_answer=owner_answer, reply=words, review_changes=review_changes)
+                            owner_answer=owner_answer, reply=words)
         updated = spec.snapshot(result.revision)
         return updated.graph, result.names
 

@@ -500,9 +500,6 @@ div.option{border:0;border-top:1px solid var(--sd-line);border-radius:0;padding-
     const detail = [card.gate, revision != null ? "Spec revision " + revision : "",
       candidate ? "Build " + candidate.slice(0, 12) : ""].filter(Boolean).join(" · ");
     heading(card.gate === "scope" ? card.delta : titles[card.kind], detail);
-    for (const text of card.notices || []) node("p", text, body, "note");
-    if (card.overview) showText(body, card.overview);
-    if (card.delta && card.kind !== "release" && card.gate !== "scope") node("p", card.delta, body, "note");
     for (const [title, rows] of Object.entries(card.changes || {})) {
       node("h3", title, body);
       const list = node("ul", "", body, "changes");
@@ -513,6 +510,9 @@ div.option{border:0;border-top:1px solid var(--sd-line);border-radius:0;padding-
         node(row.markdown ? "pre" : "p", row.text, detail);
       }
     }
+    for (const text of card.notices || []) node("p", text, body, "note");
+    if (card.overview) showText(body, card.overview);
+    if (card.delta && card.kind !== "release" && card.gate !== "scope") node("p", card.delta, body, "note");
     if (card.prices) showPrices(card.prices);
     if (card.frames) filmstrip(card.frames);
     if (card.proposal && !card.previews) {

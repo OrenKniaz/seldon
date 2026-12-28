@@ -47,6 +47,9 @@ def test_fresh_lead_keeps_locked_scope_choices_and_review_through_qualified_b(tm
     original, replacement = "Save and restore every version", "Save only the latest version"
     condition = "Only if the recipient can read it offline"
     revised = "The recipient can read offline"
+    added = "Anyone with the link can read the archive"
+    rewritten = "I must create an account before saving"
+    change = added if saved_choices else rewritten
     warning = "Sharing now replaces the previous version instead of keeping a history."
     checks = [dict(ref=f"check{i}", action=f"Save version {i}", expected=f"Restore version {i}")
               for i in range(38)]
@@ -68,12 +71,20 @@ def test_fresh_lead_keeps_locked_scope_choices_and_review_through_qualified_b(tm
                                      dict(outcome="Share", stories=["share"], demo="Read a shared version")])
         assert kind == "REVIEW"
         if revised in proposal:
+            if change not in proposal:
+                edits = (dict(promise=[_promise("public", added)],
+                              link=[dict(source="s1", targets=["public"])]) if saved_choices else
+                         dict(story_edits=[dict(ref="s1", story=rewritten)]))
+                return dict(reason="Review access", findings=change, scope_changes=[], **edits,
+                            finding_id="offline", unresolved_issue="Does the offline copy still work?")
             if saved_choices:
                 reader = next(line[1:].split("]")[0] for line in proposal.splitlines() if "Recipient" in line)
                 return dict(reason="Check the new rule", findings="Offline reading reviewed",
-                            unlink=[dict(source="s1", targets=[reader])], scope_changes=[])
+                            unlink=[dict(source="s1", targets=[reader])],
+                            verified=["offline"], scope_changes=[])
             return dict(reason="Check the new rule", findings="Offline reading reviewed",
-                        story_edits=[dict(ref="s1", decision="Include offline reading")], scope_changes=[])
+                        story_edits=[dict(ref="s1", decision="Include offline reading")],
+                        verified=["offline"], scope_changes=[])
         choices = [("save", "a", "Local"), ("save", "b", "Remote"),
                    ("read", "a", "Private"), ("read", "b", "Shared")]
         return dict(reason="Choose access", findings="Two choices",
@@ -157,29 +168,30 @@ def test_fresh_lead_keeps_locked_scope_choices_and_review_through_qualified_b(tm
         assert warning not in str(followup["ask"]["notices"]) and "2" in followup["ask"]["notices"][0]
         assert _align3_reply(run, ("round", "approve")) == "L2-REVIEW"
         assert "B" not in spec.pins()
-        if saved_choices:
-            before = spec.snapshot()
-            run.step()
-            removal = _align3_offer(run)
-            assert removal["gate"] == "scope" and spec.snapshot() == before
-            assert any("Recipient" in row for row in removal["ask"]["notices"])
-            assert _align3_reply(run, ("round", "approve")) == "B"
-        else:
-            assert run.step() == "B"
+        before = spec.snapshot()
+        run.step()
+        pending = _align3_offer(run)
+        assert pending["gate"] == "scope" and spec.snapshot() == before
+        assert change in pending["ask"]["proposal"] and change in str(pending["ask"]["notices"])
+        assert _align3_reply(run, ("round", "approve")) == "L2-REVIEW"
+        assert change in str(spec.snapshot().graph.nodes)
+        assert run.step() == "B"
         run.step()
         offer = _align3_offer(run)
         assert offer["gate"] == "B" and "B" not in spec.pins()
         review = run.store.read(offer["subject"]["review"])
         assert review["kind"] == "REVIEW" and review["answer"]["findings"] == "Offline reading reviewed"
         assert revised in offer["ask"]["proposal"]
-        assert bool(offer["ask"]["changes"]) == (not saved_choices)
+        detail = "Recipient" if saved_choices else "Include offline reading"
+        assert detail in str(offer["ask"]["changes"])
         assert _align3_reply(run, ("round", "approve")) == "L2-READY"
         receipt = run.store.read(run.store.cursor().B)
         assert receipt["subject"] == offer["subject"]
         assert spec.pins()["B"] == offer["subject"]["lead2_revision"]
         plan = run.store.read(receipt["subject"]["plan"])
         assert [row["outcome"] for row in plan["build_order"]] == ["Save", "Share"]
-        assert {spec.snapshot().graph.nodes[ref]["result"] for ref in plan["required_proof"]} == {"Local", revised}
+        expected = {"Local", revised, added} if saved_choices else {"Local", revised}
+        assert {spec.snapshot().graph.nodes[ref]["result"] for ref in plan["required_proof"]} == expected
 
 
 @pytest.mark.fast
