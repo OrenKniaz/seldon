@@ -85,11 +85,23 @@ def _holds(graph, plan):
     return {ref: graph.nodes[ref]["result"] for ref in sorted(held)}, waiting
 
 
+def _pending(count, closed, parked):
+    return [i for i in range(1, count + 1) if i not in closed and f"delivery-{i}" not in parked]
+
+
+def covered(record):
+    """Older handoffs closed the prefix. At C the assignment itself names any skipped waves."""
+    if "covered" in record:
+        return set(record["covered"])
+    return set(_pending(record.get("through", 0), (), record.get("on_hold", {})))
+
+
 def mission(store, snapshot, change=None):
     cursor = store.cursor()
     approval = store.read(cursor.B)
     plan, order, selected = _deliveries(store, approval, cursor.leadPlan)
     previous = store.read(cursor.checkin) if cursor.checkin else {}
+    closed = covered(previous)
     point = store.read(previous["point"]) if previous else {}
     waves = plan["build_order"]
     _, waiting = _holds(snapshot.graph, plan)
@@ -102,33 +114,35 @@ def mission(store, snapshot, change=None):
         prior = store.read(walk["source"])["mission"]
         if prior["final"] and prior.get("on_hold", {}).keys() - parked.keys():
             point = walk
+            closed = covered(prior)
             released = dict(preserveRevision=walk["revision"])
     shown = set(point.get("stories", ())) - waiting
     preserve = [ref for row in waves for ref in row["stories"] if ref in shown]
-    pending = [i for i, row in enumerate(waves, 1) if set(row["stories"]) - shown - waiting]
-    if not pending and parked:
+    pending = _pending(len(waves), closed, parked)
+    if not pending:
         return dict(build=[], on_hold=parked, preserve=preserve)
-    pending = pending or [len(waves)]  # Final also covers unplaced post-B edits.
     end = next((i for i in pending if f"delivery-{i}" in selected), pending[-1])
     destination = f"delivery-{end}"
+    build = [i for i in pending if i <= end]
+    positions = closed.union(build)
     future = [i for i in pending if i > end]
     demo = waves[end - 1].get("demo") or delivery_name(waves[end - 1])
     return dict(acceptance=ACCEPTANCE, investigations=plan.get("investigations", {}),
                 choices=plan.get("choices", []), approval=cursor.B, revision=snapshot.revision,
                 plan=cursor.leadPlan,
                 base=cursor.candidate, previous=cursor.checkin, destination=destination,
-                through=end, final=not future, build=[waves[i - 1] for i in pending if i <= end],
+                through=end, final=not future, build=[waves[i - 1] for i in build],
                 preserve=preserve,
                 demo=demo if destination in selected else "", **released,
                 **(dict(on_hold=parked) if parked else {}),
-                **(dict(upcoming=future) if len(future) != len(waves) - end else {}),
+                **(dict(covered=sorted(positions)) if positions != set(range(1, end + 1)) else {}),
                 future=[delivery_name(waves[i - 1]) for i in future])
 
 
 def mission_brief(job, plan, graph):
     """Number the displayed waves without changing the saved assignment used for recovery."""
     waves = plan["build_order"]
-    future = job.get("upcoming", range(job["through"] + 1, len(waves) + 1))
+    future = _pending(len(waves), covered(job), job.get("on_hold", {}))
     return dict(job, investigations={k: v for k, v in job["investigations"].items() if k in graph.nodes},
                 **(dict(following=future[0]) if future else {}),
                 build=[dict(row, outcome=wave_label(i, row),
@@ -169,9 +183,9 @@ def agreement(snapshot, plan, job):
     """The accepted prefix keeps even promises that are temporarily on hold."""
     if not job or len(plan["build_order"]) == 1:
         return snapshot, plan
-    preserved = set(job["preserve"])
+    positions = covered(job)
     waves = [row for i, row in enumerate(plan["build_order"], 1)
-             if i <= job["through"] or preserved.intersection(row["stories"])]
+             if i <= job["through"] or i in positions]
     graph = snapshot.graph
     if not job["final"]:
         stories = {ref for row in waves for ref in row["stories"] if ref in graph.nodes}

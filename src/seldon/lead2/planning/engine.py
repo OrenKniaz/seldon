@@ -11,7 +11,7 @@ from seldon.shared.processes import reconcile_call
 from seldon.shared.schema import obj
 from seldon.shared.states import LEAD2_READY, TERMINAL, advance
 from seldon.lead2.common import beads, chat, crossings, inbox, owner_decisions
-from seldon.lead2.common.delivery_plan import delivery_name, mission, wave_number
+from seldon.lead2.common.delivery_plan import covered, delivery_name, mission, wave_number
 from seldon.lead2.common import repeated_work as loop
 from . import align_expansion, align_prompts, alignment, brownfield, correction, planning_review, prompts, release_change, revisions
 from seldon.lead2.store.graph import review_issues
@@ -135,12 +135,11 @@ def _plan(store, spec, provider, cursor):
         ]
         if cursor.B:
             job = mission(store, snapshot)
-            shown = set(job["preserve"])
+            closed = covered(store.read(cursor.checkin)) if cursor.checkin else set()
             following = next(iter(job["build"]), None)
             for number, row in enumerate(facts["Proposed build order"], 1):
                 wave = plan["build_order"][number - 1]
-                row.update(wave=wave_number(number, wave),
-                           delivered=bool(shown.intersection(wave["stories"])),
+                row.update(wave=wave_number(number, wave), delivered=number in closed,
                            next_wave=wave == following)
         facts["Proposed access needs"] = plan.get("access")
         if requested and store.read(requested).get("splitWaves"):

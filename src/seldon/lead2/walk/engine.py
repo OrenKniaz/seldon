@@ -7,7 +7,7 @@ from seldon.shared.processes import UncertainCleanup
 from seldon.shared.states import ACCEPTED_RELEASE, advance
 from seldon.lead2.build import environment, outcomes
 from seldon.lead2.common import chat, disk, preparation
-from seldon.lead2.common.delivery_plan import scope, wave_number
+from seldon.lead2.common.delivery_plan import covered, scope, wave_number
 from seldon.lead2.common import repeated_work as loop
 from seldon.lead2.common.views import promise_notices, promise_sections
 from seldon.lead2.store import SpecStore
@@ -489,6 +489,7 @@ def _reply(store, spec, provider, user, ref):
         elif item["gate"] == DEMO and picked == "continue":
             point = store.read(subject["point"])
             handoff = store.record("lead2_delivery_handoff", dict(
+                covered=sorted(covered(store.read(point["source"])["mission"])),
                 point=subject["point"], reply=raw, words=words, through=point["through"], candidate=point["candidate"],
                 walk=point["walk"], demonstration=point["reason"], guide=point["guide"]))
             advance(store, "continue", handoff, checkin=handoff)

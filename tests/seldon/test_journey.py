@@ -4030,7 +4030,7 @@ def test_fresh_lead_alignment_history_after_partial_reply(tmp_path):
 @pytest.mark.parametrize("blocked", [False, True, "foundations", "close", "keep", "wait",
                                      "unknown", "denied", "unchecked", "unproven", "corrected",
                                      "forward", "reverse", "persistent", "Print", "Preview", "Archive",
-                                     "dependent", "all"])
+                                     "dependent", "all", "setup"])
 def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
     """A final-only walk misses phantom retirements and corrections parked behind future work.
     A review override changes the graph. Here only the schedule moves a completed wave forward.
@@ -4053,7 +4053,8 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
     # a rejected proposal turning into a hold or a later wave forgetting the device.
     parked = blocked if blocked in [*stages, "dependent", "all"] else None
     collision = blocked if blocked in ("forward", "reverse", "persistent") else None
-    if collision or parked:
+    setup = blocked == "setup"
+    if collision or parked or setup:
         blocked = True
     rig = isinstance(blocked, str)
     reviews, rig_ids = [], {}
@@ -4159,7 +4160,15 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
                                deferred=False, promises=["p0"]),
                           dict(id="tray", need="Supply tray readings", supplier="Owner",
                                deferred=False, promises=["p3", "p6"])]
-            return json.dumps(dict(reason="Three separate deliveries",
+            order = [dict(outcome=f"Wave {n} — {name}", stories=[name], demo=f"Wave {n}: {name}",
+                          after=(["printer"] if blocked == "wait" else []
+                                 if rig or parked == "Print" else ["Print"]) if name == "Preview" else [],
+                          access=[a["id"] for a in access] if name == "Print" else [])
+                     for n, name in zip((1, 3, 2), stages)]
+            if setup:
+                access = [dict(id="spool", need="Prepare the spool", supplier="Owner", deferred=False)]
+                order.insert(0, dict(outcome="Setup", stories=[], access=["spool"], demo="Show the spool"))
+            return json.dumps(dict(reason="Separate deliveries",
                 story=[dict(ref=name, story=name, core_job=True, core_job_why="Requested", nice=False,
                             nice_why="") for name in stages],
                 promise=[promise(f"p{i}", text) for i, text in enumerate(results)],
@@ -4169,13 +4178,7 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
                         enumerate([*stages, "Print", "Archive"] + (["Print", "Preview"] if rig else []))]
                      + [dict(source=f"p{i}", targets=[f"c{i}"]) for i in range(len(results))],
                 story_edits=[dict(ref="Print", wave=1)] if not blocked else [],
-                access=access,
-                build_order=[dict(outcome=f"Wave {n} — {name}", stories=[name], demo=f"Wave {n}: {name}",
-                                  after=(["printer"] if blocked == "wait" else []
-                                         if rig or parked == "Print" else ["Print"])
-                                  if name == "Preview" else [],
-                                  access=[a["id"] for a in access] if name == "Print" else [])
-                             for n, name in zip((1, 3, 2), stages)]))
+                access=access, build_order=order))
         if kind == "LEAD2-SPEC":
             assert "Rejected draft addresses" not in facts, q["prompt"]
             assert note in facts["Owner notes"].values()
@@ -4206,6 +4209,11 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
                     assert label in mission["future"]
             folder = Path(q["execution"]["cwd"])
             remaining = facts["Remaining outcomes"]
+            if setup and not builds:
+                assert not remaining and "spool" in facts["Access and local substitutes"]
+                (folder / "spool.txt").write_text("Ready")
+                builds.append(values)
+                return json.dumps(dict(outcome="done", outcomes=[], launch_recipe="Read spool.txt"))
             if not blocked and len(builds) < 3:
                 # A revision changes the printed content while the same background request is open.
                 from seldon.lead2.common.work_marks import launcher
@@ -4224,7 +4232,7 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
             result.write_text("\n".join(sorted(values)))
             (folder / "TRY.md").write_text("Read labels.txt")
             reports = met(facts, "Read labels.txt")
-            if parked:
+            if parked or setup:
                 stage = facts["Mission"]["demo"]
                 pending.setdefault("assignments", []).append(stage)
                 assert set(remaining.values()) == {stage} | labels[stage]
@@ -4390,6 +4398,12 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
                 assert pending["assignments"] == [*expected, "Print"] and walks[-1] == set(results)
             return
         demo = card(run)
+        if setup:
+            assert demo["gate"] == "Walk decision" and "Demonstration · Show the spool" in demo["proposal"]
+            replies[demo["request"]] = "continue"
+            assert card(run)["gate"] == "Walk decision"
+            assert builds == [set(), labels["Print"]] and walks == [labels["Print"]]
+            return
         if blocked == "corrected":
             # A one-shot denial misses stale decisions when only the evidence changes.
             assert demo["gate"] == "Build blocker" and not walks
