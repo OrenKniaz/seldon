@@ -6059,7 +6059,8 @@ def test_fresh_lead_stock_delivery(tmp_path, monkeypatch):
                                    ("scenario", "Check the scale", "walk")):
             key, = [k for k, n in graph.nodes.items() if n.get(field) == value]
             assert original.graph.nodes[key]["kind"] == kind
-        assert _align3_reply(run, ("round", "revise"), words="Link the weight to packing.") == "L2-SPEC"
+        correction = "Link the weight to packing."
+        assert _align3_reply(run, ("round", "revise"), words=correction) == "L2-SPEC"
 
     # A corrected format can still leave an unusable edit. A successful repair never tests
     # restart while an offer is outstanding, or whether skip actually returns to the same release.
@@ -6106,7 +6107,9 @@ def test_fresh_lead_stock_delivery(tmp_path, monkeypatch):
     message = " ".join(card["notices"])
     for part in ("missing-weight", "3 attempts", "12 seconds", "750 fresh + output tokens"):
         assert part in message
-    assert any(o["label"] == "Skip this edit and continue" for o in card["groups"][0]["options"])
+    from seldon.shared.owner_card_views import compact, describe
+
+    assert correction in message and correction in describe(compact(card))
     assert drive()["request"] == card["request"] and stuck.calls == 3
 
     # Replay the old controller's auto-reopen between displaying a card and receiving the click.

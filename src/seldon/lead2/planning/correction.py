@@ -36,7 +36,10 @@ def failed(store, cycle, draft, reason, *, revision=None):
         count = loop.exhausted_counts(store, cycle, issues).get(key)
         if not count:
             return
-        request = loop.offer(store, revision, cycle, issues)
+        from .release_change import owner_words
+
+        words = owner_words(store, store.read(store.cursor().requestedChange))
+        request = loop.offer(store, revision, cycle, issues, correction="\n\n".join(words))
         rule_hits.hit(store, "planning-correction-attempts", key, count, "ask-owner", cause, request=request)
     raise Waiting()
 
