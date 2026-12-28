@@ -672,8 +672,10 @@ print(json.dumps(dict(type='turn.completed', usage=usage)))
 
 @pytest.mark.fast
 def test_fresh_lead_native_liveness_journey(tmp_path, monkeypatch):
-    """A silent writer is recovered once while an active writer can outlive the quiet window."""
-    from seldon.shared import inference, providers
+    """A stalled writer resumes once. Quiet planning can recover repeatedly without owner intervention."""
+    from contextlib import ExitStack
+    from types import SimpleNamespace
+    from seldon.shared import inference, processes, providers
     from seldon.lead2.build import build_brief
     from seldon.lead2.common import chat
 
@@ -735,6 +737,35 @@ def test_fresh_lead_native_liveness_journey(tmp_path, monkeypatch):
             "provider-silence": (first["attempt"], "resume-provider-thread"),
         }
         assert len(hits) == 2
+
+        # Replay quiet thinking against the native event monitor without sleeping.
+        now = 0
+        turns = iter([(240, _align3_understanding()), *[(1500, expansion())] * 3])
+
+        def stream(args, cwd, timeout, env, stdin, output_dir, silence_window, watch, native_events):
+            nonlocal now
+            delay, answer = next(turns)
+            control = dict(quiescenceVerified=True, payloadReleased=True)
+            with ExitStack() as files:
+                streams = [files.enter_context((output_dir / name).open("wb", buffering=0))
+                           for name in ("stdout.bin", "stderr.bin")]
+                poll = processes._quiet_watch(files, streams, timeout, silence_window, watch, native_events)
+                now += delay
+                if cause := poll():
+                    error = subprocess.TimeoutExpired(args, timeout)
+                    error.process_control = dict(control, timeoutReason=cause)
+                    raise error
+                message = dict(type="agent_message", text=json.dumps(dict(answer=answer)))
+                data = (json.dumps(dict(type="item.completed", item=message)) + '\n{"type":"turn.completed"}\n')
+                streams[0].write(data.encode())
+                return SimpleNamespace(stdout=data.encode(), stderr=b"", returncode=0, process_control=control)
+
+        monkeypatch.setattr(processes, "time", SimpleNamespace(monotonic=lambda: now))
+        monkeypatch.setattr(processes, "_run_process", stream)
+        _align3_enter_expand(run)
+        assert _align3_offer(run)["subject"]["alignStage"] == "expand"
+        calls = chat.state(run.store, run.store.cursor(), run.project, False)["calls"]
+        assert [row["frozen"] for row in calls if row["kind"] == "LEAD2-ALIGN"] == [False, True, True, False]
     finally:
         run.close()
 

@@ -3,6 +3,7 @@
 import json
 import os
 import time
+from itertools import count
 from pathlib import Path
 
 from . import answers, coaching, questions, rule_hits
@@ -93,10 +94,12 @@ def call(store, provider, question, check=lambda answer: None, retries=2, bindin
             if session:
                 store.record("call_session", {"attempt": attempt, "session": session})
             return raw
-        previous, resumed_frozen = attempt if fresh else None, False
-        for recovery in range(4 if fresh else 3):
+        previous, silences = attempt if fresh else None, 0
+        for recovery in count():
             if lead or walk or fresh or copilot:
                 current = {**current, "execution": {**current["execution"], "session": session}}
+            if planner and silences:
+                current["execution"]["plannerSilences"] = silences
             if chosen != setup.get("providers", {}).get(role, {}):
                 current = {**current, "execution": {**current["execution"], "providerChoice": chosen}}
             started_at, begin = time.time(), time.monotonic()
@@ -138,8 +141,8 @@ def call(store, provider, question, check=lambda answer: None, retries=2, bindin
                             session = error.session or session
                             if session:
                                 store.record("call_session", {"attempt": attempt, "session": session})
-                            if not resumed_frozen:
-                                resumed_frozen = True
+                            if planner or not silences:
+                                silences += 1
                                 rule = "provider-silence"
                                 action = "resume-provider-thread" if session else "retry-provider-call"
                     elif session and not same_session and fresh and isinstance(error, ResumeUnavailable):
@@ -150,12 +153,14 @@ def call(store, provider, question, check=lambda answer: None, retries=2, bindin
                         if session and recovery < 2 and isinstance(error, Deadline) and error.cleanup_verified:
                             action, rule = "resume-provider-thread", "provider-deadline"
                     elif error.transient and error.cleanup_verified and not lead and not isinstance(error, ResumeUnavailable):
-                        exhausted = recovery - resumed_frozen >= 2
+                        exhausted = recovery - silences >= 2
                         if not exhausted:
                             action = "retry-provider-call"
                             if isinstance(error, Deadline):
                                 rule = "provider-deadline"
-                    if action and recovery < (3 if fresh else 2):
+                    # Verified planner silence extends the next wait without spending transport retries.
+                    charged = recovery - silences if planner else recovery
+                    if action and charged < (3 if fresh else 2):
                         rule_hits.hit(store, rule, attempt, recovery + 1, action, failure)
                         previous = attempt
                         continue

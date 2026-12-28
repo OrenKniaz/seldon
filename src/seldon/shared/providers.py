@@ -376,8 +376,12 @@ class Provider:
         return self.timeout if self.timeout is not None else self.setup["providers"][role]["timeout"]
 
     def silence_for(self, question):
+        from .model_settings import ROLES
+
         role = role_for(question["kind"], {})
-        return self.setup.get("lead2SilenceSeconds", {}).get(role, 600 if role == "build" else 180)
+        default = 180 if role in ROLES["checker"] else 600
+        base = self.setup.get("lead2SilenceSeconds", {}).get(role, default)
+        return base * (1 + question["execution"].get("plannerSilences", 0))
 
     def prepare(self, question):
         role = role_for(question["kind"], {})
