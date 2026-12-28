@@ -114,6 +114,10 @@ Run.reopen(sys.argv[1], Worker(), None).run()
 def lean_journey(tmp_path, monkeypatch, case, capsys=None):
     monkeypatch.delenv("SELDON_ON", raising=False)
     legacy = case == "legacy-qa"
+    during = case.startswith("note-")
+    change = {"note-export": "Dated export", "note-replace": "Live count",
+              "note-retire": "Remove the count"}.get(case)
+    planning, assignments = [], []
     operator = case == "qa-operator"
     mixed = case == "qa-reach" or operator
     fault = case.startswith("walker-")
@@ -163,12 +167,16 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
 
         monkeypatch.setattr(W3StepLog, "append", staticmethod(fail_once))
 
-    def plan(facts):
-        by_title = {}
+    def handles(facts, prefix, field):
+        result = {}
         for line in facts["Current proposal"].splitlines():
-            if line.startswith("[s"):
+            if line.startswith("[" + prefix):
                 alias, _, body = line.partition("] ")
-                by_title[json.loads(body)["title"]] = alias[1:]
+                result[json.loads(body)[field]] = alias[1:]
+        return result
+
+    def plan(facts):
+        by_title = handles(facts, "s", "title")
         story = {"board": by_title["Board"], "export": by_title["Export"]}
         answer = dict(reason="Use a board and an export.",
             build_order=[dict(outcome=label, stories=[story[file]]) for label, (file, _) in counts.items()],
@@ -210,7 +218,24 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
                           dict(source="staff", targets=["board", "export"]),
                           dict(source="manager", targets=["board"])]))
             elif kind == "LEAD2-SPEC" and "Build in progress" in facts:
-                if steering:
+                if during:
+                    planning.append(facts)
+                    request, = facts["Owner notes"]
+                    ids = handles(facts, "v", "result")
+                    old = ids["Current count"]
+                    if case == "note-replace":
+                        story = handles(facts, "s", "title")["Board"]
+                        answer = dict(reason=change, retire=[old],
+                                      replaces=[dict(source=old, targets=["live"])],
+                                      promise=[dict(ref="live", action="Read board", result=change,
+                                                    not_met_if="Stale count")],
+                                      story_edits=[dict(ref=story, request=request, acceptance=["live"])])
+                    elif case == "note-retire":
+                        answer = dict(reason=change, story_edits=[dict(ref=old, request=request, remove=True)])
+                    else:
+                        answer = dict(reason=change, story_edits=[
+                            dict(ref=ids["Export readiness"], request=request, result=change)])
+                elif steering:
                     assert advice in str(facts["Owner notes"])
                     answer = dict(reason=advice, build_action="build")
                 else:
@@ -233,6 +258,21 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
                 if fault:
                     return native.invoke(question, _started)
                 walker = Walker(question)
+                if during and len(walks) == 1:
+                    import asyncio
+
+                    saved = asyncio.run(frontdoor.server().call_tool(
+                        "note", dict(run=str(product), words=change, now=case == "note-replace")))
+                    assert saved.structured_content["saved"]
+                if during and len(walks) > 1:
+                    for key, step in walker.steps.items():
+                        board = step["promise"] == required[0]
+                        if board and case == "note-export" and len(walks) == 2:
+                            continue  # A new build walked only for export cannot clear the count.
+                        path = walker.product / ("board.txt" if board else "export.txt")
+                        walker.record(key, [step["scenario"]], phase=step["phase"], observed=path.read_text(),
+                                      expected="15" if board else "ready")
+                    return json.dumps(walker.save()), None
                 if prep:
                     prep.launch(walker, execution, walker.checklist["Local runner"]["startRecipe"])
                     return json.dumps(walker.save()), None
@@ -283,6 +323,8 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
                     "console.log(require('node:fs').readFileSync('board.txt','utf8'));", encoding="utf-8")
                 walker.record("board-count", main, observed=board, expected="15", replay=script,
                               failure="The board displays 14 instead of 15.")
+                if during:
+                    walker.ledger["findings"][0].update(modules=["board.txt"], tests=["board.cjs"])
                 if case == "one-read":
                     claim = walker.ledger["positiveProofClaims"][0]
                     claim["evidenceIds"] = [key for key in claim["evidenceIds"]
@@ -296,8 +338,9 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
                     walker.record("reopened", main, phase="recovery", expected="15",
                                   observed=(walker.product / "board.txt").read_text(),
                                   modules=["board.cjs", "imaginary.cjs"], tests=["absent.cjs"])
-                if case == "repeat" and len(builds) == 4:
-                    walker.record("export", [], observed=(walker.product / "export.txt").read_text(),
+                if case == "repeat" and len(builds) >= 4:
+                    walker.record("export", list(set(walker.nodes) - set(main)),
+                                  observed=(walker.product / "export.txt").read_text(),
                                   expected="ready", replay=script, failure="The export is unavailable.")
                 answer = walker.save()
             elif kind == "WORK":
@@ -319,6 +362,11 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
                     if case != "one-read":
                         (workspace / "TRY.md").write_text(recipe)
                     (workspace / "board.cjs").write_text("console.log('15');", encoding="utf-8")
+                elif during:
+                    folder = Path(question["renderContext"]["folder"])
+                    assignments.append((json.loads((folder / "assignment.json").read_bytes()), execution))
+                    if case == "note-replace":
+                        required[0], = [key for key, label in references.items() if label == change]
                 elif execution["session"] is None:
                     assert facts["Repair records"]
                 reports = met(facts, "Read board.txt and export.txt")
@@ -428,7 +476,7 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
                         mark(question, export, workspace)
                         answer["deviations"] = ["The display still uses a local counter."]
                     return json.dumps(dict(answer, outcome="blocked")), "builder"
-                if turn > 1 and not kit:
+                if turn > 1 and not kit and not during:
                     repair = [finding for batch in facts["Repair records"].values()
                               for finding in batch["findings"].values()]
                     for finding in repair:
@@ -436,7 +484,7 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
                         assert proof["file"].startswith("findings/")
                         if "displays 14" in finding["reason"]:
                             assert proof["expected"] == "15" and finding["promises"]
-                board = "14" if case == "repeat" else "15"
+                board = "14" if case == "repeat" or during and turn == 1 else "15"
                 (workspace / "board.txt").write_text(board, encoding="utf-8")
                 (workspace / "saved.txt").write_text("15", encoding="utf-8")
                 export = "offline" if case == "repeat" and turn == 4 else "ready"
@@ -509,6 +557,16 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
         run = Run.reopen(product, provider, user)
     else:
         run = Run(product, tmp_path / "workers", words, {}, provider, user)
+    if during:
+        with closing(run):
+            while not walks:
+                run.step()
+        frontdoor.pause(product)
+        with closing(Run.reopen(product, provider, user)) as run:
+            while not run.store.cursor().decision:
+                run.step()
+            assert frontdoor.state(product)["waitingFor"]["gate"] == "scope"
+        run = Run.reopen(product, provider, user)
     if mixed:
         with closing(run):
             while not walks and not run.store.cursor().failure:
@@ -638,9 +696,47 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
             assert "The board displays 14 instead of 15." in offer["ask"]["proposal"]
             assert "Attempt 3" in offer["ask"]["proposal"]
             assert offer["subject"]["repairIds"] == ["w3:board-count"]
+            def carry(item):
+                if item["request"] != offer["request"]:
+                    raise Waiting()
+                return dict(request=item["request"], replyId="carry", selections=[
+                    dict(groupId="round", optionId="release-notes")])
+
+            with closing(Run.reopen(product, provider, carry)) as resumed:
+                assert resumed.run().state == "C"
+                notes = frontdoor.state(product)["releaseNotes"]
+                assert any(row.get("resolution") == "owner-deferred" and not row["repair"]
+                           for row in notes["items"] if row["id"] == "w3:board-count")
+                assert not notes["recommendAccept"]
             return
         assert end.state == offer["gate"] == "C"
         notes = state["releaseNotes"]
+        if during:
+            facts, execution = assignments[0]
+            key = "w3:board-count"
+            if case == "note-retire":
+                assert required[0] not in facts["Remaining outcomes"]
+                assert key not in execution["repairIds"]
+                item, = [row for row in notes["items"] if row["id"] == key]
+                assert item["resolution"] == "promise-retired" and not item["fixable"]
+            else:
+                assert change in facts["Remaining outcomes"].values()
+                assert key in execution["repairIds"] and execution["feedback"], execution["repairIds"]
+                if case == "note-export":
+                    assert len(assignments) == 2 and key in assignments[1][1]["repairIds"]
+                batch, = facts["Repair records"].values()
+                assert required[0] in batch["expected"]
+                finding = batch["findings"][key]
+                assert finding["modules"] == ["board.txt"] and finding["tests"] == ["board.cjs"]
+                proof = finding["reproduction"]
+                assert Path(proof["evidenceDir"]) / proof["file"] == (
+                    Path(walks[0]["execution"]["walk"]) / "findings/read-count.cjs")
+                assert notes["requiredPromises"][required[0]]["status"] == "passed"
+            planner = planning[0]
+            count = handles(planner, "v", "result")["Current count"]
+            assert planner["Open QA findings"][key]["promises"] == [count]
+            assert notes["recommendAccept"]
+            return
         if prep:
             assert notes["recommendAccept"]
             if case == "runtime-upgrade":

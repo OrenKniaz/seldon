@@ -9,6 +9,7 @@ from seldon.lead2.build import build_brief, environment
 from seldon.lead2.build.build_exit import owner_items
 from seldon.lead2.common import owner_decisions, preparation, repeated_work as loop
 from seldon.lead2.planning import required_proof
+from seldon.lead2.store import SpecStore
 from seldon.shared import desktop, gitwork, inference, rule_hits
 from seldon.shared.processes import UncertainCleanup, reconcile_call
 from seldon.shared.schema import REFS, choice, obj
@@ -16,6 +17,7 @@ from seldon.shared.walk_activity import WalkStalled
 
 from . import builder_proof, coverage, stalls, walk_kit
 from .check_results import evidence_scope, record_results, step_id
+from .findings import walk_findings
 from .step_log import W3StepLog
 from .walk_record import finish_walk
 
@@ -92,7 +94,7 @@ def _readonly(path, content):
     staged.replace(path)
 
 
-def _inputs(store, graph, plan, stories, runnable, dispositions, last, guide, prior, request):
+def _inputs(store, graph, plan, stories, runnable, dispositions, last, guide, prior, pending, request):
     refs = {step[k] for step in runnable.values() for k in ("story", "promise", "scenario") if step[k]}
     checklist = {
         "steps": runnable, "nodes": {key: graph.nodes[key] for key in sorted(refs)},
@@ -123,8 +125,10 @@ def _inputs(store, graph, plan, stories, runnable, dispositions, last, guide, pr
     previous = {}
     for ref in prior.get("notes", ()):
         row = store.read(ref)
-        if (key := _text(row.get("finding"))).startswith("w3:"):
+        if (key := _text(row.get("finding"))).startswith("w3:") and not row.get("wrong_or_lost_result"):
             previous[key.removeprefix("w3:")] = row["reason"]
+    previous.update({key.removeprefix("w3:"): row["reason"] for key, row in pending.items()
+                     if not row["currentPromises"] or refs.intersection(row["currentPromises"])})
     return checklist, {
         "Kickoff": store.read(cursor.kickoff)["words"],
         "Approved expanded dream": store.read(cursor.vision)["answer"] if cursor.vision else {},
@@ -200,6 +204,8 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
     graph = snapshot.graph
     active = {ref for row in stories.values() for ref in row["promises"]}
     required = required_proof.for_revision(store, snapshot, plan)
+    pending, _ = walk_findings(store, SpecStore(store, readonly=True).snapshot(revision))
+    required.update(p for row in pending.values() for p in row["currentPromises"] if p in active)
     due = sorted(ref for ref in required
                  if ref in active or last["outcome"] == "done" or request.get("qaNow"))
     scope = evidence_scope(graph, stories, active.union(due), target)
@@ -255,7 +261,8 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
         file = folder / ("guide" + Path(source).suffix)
         _readonly(file, blob)
         reference = dict(source=source, path=file.name)
-    checklist, context = _inputs(store, graph, plan, stories, runnable, dispositions, last, reference, prior, request)
+    checklist, context = _inputs(store, graph, plan, stories, runnable, dispositions, last, reference,
+                                 prior, pending, request)
     if browser:
         checklist["Local runner"]["browser"] = browser
     if retry:

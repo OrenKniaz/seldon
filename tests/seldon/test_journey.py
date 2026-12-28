@@ -157,6 +157,15 @@ def test_fresh_lead_w3_reaches_c_with_candidate_evidence(tmp_path, monkeypatch, 
 
 
 @pytest.mark.fast
+@pytest.mark.parametrize("case", ["note-export", "note-replace", "note-retire"])
+def test_fresh_lead_owner_note_during_a_failed_walk(tmp_path, monkeypatch, case):
+    """An inbox turn can run before QA gets a second step to route its finding."""
+    from shared.lean_journey import lean_journey
+
+    lean_journey(tmp_path, monkeypatch, case)
+
+
+@pytest.mark.fast
 @pytest.mark.parametrize("case", ["qa-reach", "qa-operator"])
 def test_fresh_lead_walks_ready_work_while_export_advances(tmp_path, monkeypatch, case):
     """An improving export must not starve board QA. Idle and access journeys never keep advancing."""

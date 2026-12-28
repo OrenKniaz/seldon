@@ -20,7 +20,7 @@ from . import bead_checks, build_brief, dispatcher, environment, items, outcomes
 from .build_fields import deferred_fields
 from .build_return import _capture, _recover, returned_session
 from .build_tasks import _answer, _scope_question
-from .build_walk import _walk
+from .build_walk import _walk, repair_batches
 from seldon.lead2.common import preparation
 
 WORK = obj(outcome=choice("done", "blocked"), deviations=array(build_brief.STRING),
@@ -118,7 +118,6 @@ def step(store, spec, provider, user):
     if last.get("checking"):
         bead_checks.finish(store, spec)
         return
-    fresh = {ref for ref, _, _ in store.records("lead2_walk_repair") if ref not in last.get("feedback", ())}
     targets = store.records("lead2_walk_target")
     target = targets[-1][2] if targets else {}
     interim = target.get("interim") and target["delivery"] == cursor.leadReturn
@@ -131,6 +130,15 @@ def step(store, spec, provider, user):
         return chat.request(store, "Build blocker", revision, [chat.group(chat.ROUND, title, options)],
                             proposal="\n".join(job["on_hold"].values()), summary=title,
                             source=cursor.leadReturn)
+    approved = store.read(job["plan"])
+    agreed = snapshot
+    snapshot, plan = scope(snapshot, approved, job)
+    graph = snapshot.graph
+    grants = environment.grants(store, revision)
+    held = environment.held(store, revision, granted=grants)
+    findings = repair_batches(store, agreed, graph, last, held)
+    repairs = sorted(findings)
+    fresh = findings.keys() - set(last.get("feedback", ()))
     same_scope = (last.get("revision") == revision and last.get("candidate") == cursor.candidate
                   and (not fresh or interim)
                   and last.get("mission", {}).get("destination") == job["destination"]
@@ -138,7 +146,6 @@ def step(store, spec, provider, user):
     directions = [(ref, row) for ref, _, row in store.records("lead2_build_direction")
                   if row["source"] == cursor.leadReturn and row["revision"] == revision]
     after, direction = directions[-1] if directions else (cursor.leadReturn or cursor.B, {})
-    grants = environment.grants(store, revision)
     if cursor.leadReturn and (not same_scope or direction or grants):
         last = environment.delivery(store, cursor.leadReturn)
     progress = last.get("outcomes", {}) if same_scope else {}
@@ -187,9 +194,6 @@ def step(store, spec, provider, user):
                and (progress[key]["status"] == "met" or last["waveReady"] and progress[key].get("reported"))]
         if due:
             return hand_over(due)
-    approved = store.read(job["plan"])
-    agreed = snapshot
-    snapshot, plan = scope(snapshot, approved, job)
     existing = brownfield.latest(store)
     workspace = Path(cursor.scratch) / "builder"
     if not workspace.exists():
@@ -198,26 +202,9 @@ def step(store, spec, provider, user):
     elif gitwork.git(workspace, "rev-parse", "HEAD") != cursor.candidate:
         chat.pause_run(store, f"Builder HEAD changed. Reconcile {workspace} with {cursor.candidate} before resume.")
     continuation = bool(session and same_scope and progress and not fresh)
-    repairs = sorted(fresh)
-    if not repairs and same_scope and not handoff and not interim:
-        repairs = last.get("repairs", [])
-    graph = snapshot.graph
-    held = environment.held(store, revision, granted=grants)
-    findings = {}
-    for ref in repairs:
-        repair = store.read(ref)
-        active = {}
-        for key, obs in repair["observations"].items():
-            row = store.read(obs)
-            if key not in held and (not row.get("promises") or graph.nodes.keys() & set(row["promises"])):
-                active[key] = row
-        if active:
-            findings[ref] = dict(repair, findings=active)
     repair_ids = {key: row["reason"] for repair in findings.values()
                   for key, row in repair["findings"].items()}
     held |= loop.limits(store, revision).keys() - repair_ids.keys()
-    if last.get("revision") == revision and repairs and not repair_ids and not grants and not pending and not direction:
-        return _walk(store, cursor.leadReturn, repairs, change, qa_now=True)
     nodes = {
         ref: row
         for ref, row in graph.nodes.items()

@@ -161,6 +161,12 @@ def _plan(store, spec, provider, cursor):
                 facts["Owner direction"] = direction
     look = None
     if cursor.state == LEAD2_READY or change:
+        from seldon.lead2.walk.findings import walk_findings
+
+        pending, _ = walk_findings(store, spec.snapshot())
+        facts["Open QA findings"] = {
+            key: dict(reason=row["reason"], promises=[handles.get(p, p) for p in row["currentPromises"]])
+            for key, row in pending.items()}
         if change:
             facts.update(release_change.facts(store, change, refs, requested))
             refs |= {ref: ref for ref in refs.values()}

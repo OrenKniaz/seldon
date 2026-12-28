@@ -45,9 +45,7 @@ def step(store, spec, provider, user):
     notes = release_notes(store, run)
     disk.checkpoint(store, run["ref"], notes["recommendAccept"] and not request.get("interim"))
     items = [row for row in notes["items"] if row["repair"]]
-    history, capped, answered_ids = loop.work_guard(store, run["revision"], (row["id"] for row in items))
-    assigned = {key for _, _, repair in store.records("lead2_walk_repair") for key in repair["defects"]}
-    escalated = capped & assigned
+    history, escalated, answered_ids = loop.work_guard(store, run["revision"], (row["id"] for row in items))
     automatic = history.keys() - escalated
     if automatic:
         withheld = {key: len(history[key]) for key in escalated}
@@ -169,20 +167,14 @@ def _walk(store, snapshot, provider, target, request):
 
 def _repair(store, run, targets, ids, direction="", *, threshold=None, withheld=None):
     with store.transaction():
-        prior = store.read(run["target"]).get("prior")
         at_release = store.cursor().state == "C"
-        if at_release or not prior or store.read(prior)["revision"] == run["revision"]:
-            prior = run["ref"]
         items = [row for row in targets if row["id"] in ids]
-        graph = SpecStore(store).snapshot(run["revision"]).graph
-        promises = {p for row in items for p in store.read(row["observation"]).get("promises", ())}
         ref = store.record("lead2_walk_repair", {
-            "target": run["target"], "revision": run["revision"], "prior": prior, "defects": [row["id"] for row in items],
+            "target": run["target"], "revision": run["revision"], "prior": run["ref"],
             **({"threshold": threshold} if threshold is not None else {}),
             "stories": sorted({story for row in items for story in row["stories"]}),
             "observations": {row["id"]: row["observation"] for row in items},
             "candidate": run["candidate"],
-            "expected": {p: graph.nodes[p] for p in sorted(promises & graph.nodes.keys())},
             "direction": direction or "Fix the selected items in one batch. Keep other behavior working.",
         })
         for key, count in sorted((withheld or {}).items()):
@@ -468,13 +460,13 @@ def _reply(store, spec, provider, user, ref):
                 action = {"release-notes": "carry-unverified", "field": "owner-field-check",
                           "fix-now": "keep-going"}[picked]
                 rule_hits.resolve(store, subject.get("ruleRequest", request), raw, dict.fromkeys(ids, action))
-            if picked == "release-notes":
+            if picked in {"release-notes", "field"}:
                 store.record("lead2_repair_disposition", {
                     "revision": run["revision"], "findings": ids, "ownerReply": raw,
                 })
-            elif picked == "field":
-                loop.defer(store, run["revision"], raw,
-                           {row["id"]: row["text"] for row in notes["items"] if row["id"] in ids}, field=True)
+                if picked == "field":
+                    loop.defer(store, run["revision"], raw,
+                               {row["id"]: row["text"] for row in notes["items"] if row["id"] in ids}, field=True)
             elif picked == "fix-now":
                 _repair(store, run, notes["items"], ids, text, threshold=subject.get("threshold", []))
             else:

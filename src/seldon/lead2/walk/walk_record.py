@@ -10,6 +10,7 @@ from seldon.lead2.common import repeated_work as loop
 from seldon.lead2.store import SpecStore
 from seldon.lead2.store.graph import Delta
 from .check_results import required_checks, step_id, uses_current_qa
+from .findings import walk_findings
 from .observations import observation, observations, observed_reason, read_walk
 from .owner_guide import owner_text
 from .preview import launch_recipe
@@ -112,8 +113,8 @@ def release_notes(store, run):
                                if entry[2]["walk"] == run["ref"]), (None, None, None))
     if release is None:
         return None
-    deferred = {finding for _, _, row in store.records("lead2_repair_disposition")
-                if row["revision"] == run["revision"] for finding in row["findings"]}
+    snapshot = SpecStore(store, readonly=True).snapshot(run["revision"])
+    pending, closed = walk_findings(store, snapshot, run["ref"])
     fields = access_fields(store.read(store.read(store.cursor().B)["subject"]["plan"]))
     lean = store.read(run["leanQA"]) if uses_current_qa(run) and run.get("leanQA") else None
     items = []
@@ -121,10 +122,15 @@ def release_notes(store, run):
     limits = loop.limits(store, run["revision"])
     owner_replies = {ref for ref, _, _ in store.records("user_words")} if limits else set()
     required = required_checks(store, run)
+    rows.update(pending)
     proven = {step_id(step) for check in required.values() for step in check["scenarios"].values()
               if step["status"] == "proven"}
     env_fields, verified = environment.release(store, run["revision"])
-    history = [observation(store, ref) for ref in run.get("history", ())]
+    carried = {row["ref"] for row in pending.values()}
+    retired = [ref for ref, resolution in closed.items() if resolution == "promise-retired"]
+    history = [observation(store, ref) for ref in dict.fromkeys([*run.get("history", ()), *retired])
+               if ref not in carried]
+    active = {p for story in run["stories"].values() for p in story["promises"]}
     delivery = environment.delivery(store, run["source"])
     checks = field_checks(delivery) | env_fields
     for key, row in environment.deferred(delivery).items():
@@ -142,7 +148,7 @@ def release_notes(store, run):
         candidate, revision = row.get("candidate"), row.get("revision")
         current = (candidate, revision) == (run["candidate"], run["revision"])
         deviation = current and row.get("deviation", False)
-        blocked = current and not deviation and outcome == "broken" and bool(row.get("wrong_or_lost_result"))
+        blocked = key in pending
         held = key in env_fields
         limit = limits.get(key)
         if outcome == "works" or (not blocked and (held or limit and limit["environment_bound"])):
@@ -150,15 +156,17 @@ def release_notes(store, run):
         if limit and (not blocked or key not in required or limit["source"] in owner_replies):
             continue
         untested = kind == "untested" or outcome == "can't-test-here"
-        applies = uses_current_qa(run) and (current or (revision == run["revision"] and untested and key in fields))
+        applies = blocked or uses_current_qa(run) and (current or (
+            revision == run["revision"] and untested and key in fields))
         section = "questions" if row.get("ownerQuestion") else "untested" if untested else "weaker"
         label = "Owner question" if row.get("ownerQuestion") else CATEGORIES["untested" if untested else kind]
         if deviation:
             label = "Plan deviation"
         items.append(dict(id=key, deviation=deviation, text=owner_text(observed_reason(row), store.cursor().scratch),
                           artifact=row.get("artifact"), label=label, section=section if applies else "history",
-                          candidate=candidate, revision=revision, blocked=applies and blocked,
-                          repair=applies and blocked and not held and key not in deferred,
+                          candidate=candidate, revision=revision, blocked=blocked,
+                          repair=blocked and not held and (not row["currentPromises"]
+                                 or bool(active.intersection(row["currentPromises"]))),
                           fixable=applies and not held and not untested,
                           stories=row["stories"], observation=row["ref"]))
     for key, row in limits.items():
@@ -184,6 +192,12 @@ def release_notes(store, run):
                  for row in history if row.get("outcome") != "works" and (
                      row["id"] not in current_ids
                      or row["candidate"] != run["candidate"] and row.get("outcome") == "broken"))
+    for item in items:
+        if resolution := closed.get(item["observation"]):
+            item["resolution"] = resolution
+            item["fixable"] = False
+            if resolution == "promise-retired":
+                item["label"] = "Closed · owner retired the promise"
     exclusions = owner_items(store, run["revision"], "drop")
     result = dict(ref=release, candidate=run["candidate"], revision=run["revision"],
                 ownerFieldChecks={key: dict(label=key, observable=row["check"], procedure=row["why"])
@@ -200,7 +214,7 @@ def release_notes(store, run):
             result.update(checksRun=lean["checksRun"], walkSummary=lean["walkSummary"], allHeld=lean["allHeld"])
         result.update(requiredPromises=required, builderTest=lean["builder"],
                       recommendAccept=bool(required and run.get("hasGuide"))
-                      and not (limits or checks)
+                      and not (limits or checks or pending)
                       and not any(item.get("deviation") or item["section"] in {"questions", "untested"} for item in items)
                       and not any(row.get("cannot_complete") for row in rows.values())
                       and all(row["status"] == "passed" for row in required.values())
