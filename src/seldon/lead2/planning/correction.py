@@ -1,5 +1,6 @@
 """C4/C10: apply a planner's correction to its rejected draft by record ID."""
 
+import re
 from collections import Counter, defaultdict
 from time import time
 
@@ -8,6 +9,7 @@ from seldon.lead2.store.contracts import CITED, NODE_BODIES, REF_GUIDE, TITLE, c
 from seldon.shared import rule_hits
 from seldon.shared.answers import Mismatch
 from seldon.shared.decisions import Waiting
+from seldon.shared.questions import AnswerRejected
 from seldon.shared.states import advance
 from seldon.shared.schema import array, choice, obj, validation_errors
 
@@ -23,25 +25,35 @@ def pending(store, cycle):
     return next((row for _, _, row in reversed(store.records(PENDING)) if row["scope"] == cycle), {})
 
 
-def failed(store, cycle, draft, reason, *, revision=None):
-    """Only a requested change has a saved plan to return to on Skip."""
+def _issues(reason):
+    # Removing an earlier row can move the same broken reference to a different offset.
+    return {"draft:" + re.sub(r"^(answer\.\w+)\[\d+\]", r"\1", line): line
+            for line in reason.splitlines() if line}
+
+
+def failed(store, cycle, draft, reason, previous, revision):
+    """Charge a repair only to the problems it was asked to fix."""
     with store.transaction():
         cause = store.record(PENDING, dict(scope=cycle, draft=draft, reason=reason))
-        if revision is None or not store.cursor().requestedChange:
+        if not previous:
             return
-        failure = store.read(draft)
-        key = "draft:" + failure["field"]
-        issues = {key: reason}
-        loop.record(store, cycle, failure["attempt"], issues, {}, tried="Update the plan", failed=issues)
-        count = loop.exhausted_counts(store, cycle, issues).get(key)
-        if not count:
+        issues = _issues(reason)
+        loop.record(store, cycle, store.read(draft)["attempt"], _issues(store.read(previous)["reason"]),
+                    {}, tried="Update the plan", failed=issues)
+        exhausted = loop.exhausted_counts(store, cycle, issues)
+        if not exhausted:
             return
-        from .release_change import owner_words
+        if requested := store.cursor().requestedChange:
+            from .release_change import owner_words
 
-        words = owner_words(store, store.read(store.cursor().requestedChange))
-        request = loop.offer(store, revision, cycle, issues, correction="\n\n".join(words))
-        rule_hits.hit(store, "planning-correction-attempts", key, count, "ask-owner", cause, request=request)
-    raise Waiting()
+            words = owner_words(store, store.read(requested))
+            request = loop.offer(store, revision, cycle, issues, correction="\n\n".join(words))
+            for key, count in exhausted.items():
+                rule_hits.hit(store, "planning-correction-attempts", key, count, "ask-owner", cause,
+                              request=request)
+    if requested:
+        raise Waiting()
+    raise AnswerRejected(reason.splitlines(), True)
 
 
 def accepted(store, cycle):

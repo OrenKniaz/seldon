@@ -58,9 +58,16 @@ class FreshRun(Run):
         except Exception as error:
             cause = error if isinstance(error, ProviderFailure) else error.__cause__
             with self.store.transaction():
-                fault = self.store.record("lead2_fault", {"reason": str(error)})
                 cursor = self.store.cursor()
-                self.store.cursor(replace(cursor, failure=_reason(error, cursor.state == LEAD2_READY)))
+                reason = _reason(error, cursor.state == LEAD2_READY)
+                fault = {"reason": str(error)}
+                if isinstance(error, AnswerRejected) and cursor.state in {
+                    "ALIGN", "L2-STACK", "L2-SPEC", "L2-REVIEW", "B"
+                }:
+                    reason = "Seldon couldn’t write the plan down. Resume to try again."
+                    fault = {"reason": reason, "details": "\n".join(error.errors)}
+                fault = self.store.record("lead2_fault", fault)
+                self.store.cursor(replace(cursor, failure=reason))
                 if isinstance(cause, ProviderFailure):
                     failures = self.store.records("provider_failure")
                     ref, _, failure = failures[-1] if failures else (fault, None, {"attempt": cursor.kickoff})

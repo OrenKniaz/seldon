@@ -257,11 +257,11 @@ def _plan(store, spec, provider, cursor):
         if store.cursor().failure:
             store.cursor(replace(store.cursor(), failure=""))
 
-    def repair(failure, rejected=None):
+    def repair(failure, rejected=None, previous=None):
         draft, field = failure["answer"], failure["field"]
         reason, attempt = failure["reason"], failure["attempt"]
         if rejected:
-            correction.failed(store, cycle, rejected, reason, revision=snapshot.revision)
+            correction.failed(store, cycle, rejected, reason, previous, snapshot.revision)
         elif pending.get("reason") and pending["reason"] != reason:
             reason += "\n" + pending["reason"]
         if field in {"screens", "drawings"}:

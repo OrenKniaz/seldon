@@ -64,6 +64,10 @@ function drawHeader(view, archived) {
   get("elapsed").textContent = (seconds < 60 ? seconds + " sec" : Math.floor(seconds / 60) + " min") + " elapsed"
     + (view.disk ? " · " + view.disk : "");
   get("now").textContent = archived ? view.slots[pinned] + " · Earlier card" : view.now;
+  const repair = get("repair");
+  repair.hidden = archived || !view.repairDetails;
+  if (repair.hidden) repair.open = false;
+  repair.querySelector("pre").textContent = view.repairDetails || "";
   if (!archived && view.evidenceIndex) {
     button("Wave evidence", get("now"), async () => {
       try {

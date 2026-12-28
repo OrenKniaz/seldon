@@ -96,13 +96,16 @@ def glance(store, run, item, offers, processing=""):
 
         evidence = evidence_link(store.read(store.read(walk)["source"]), walk)
     needs_owner = bool(gate or cursor.failure)
+    details = {}
     if cursor.failure and not gate:
         # Older controllers paused for a schema retry. Resume needs no owner decision.
         faults = store.records("lead2_fault")
         if faults and faults[-1][2]["reason"] == cursor.failure:
+            if detail := faults[-1][2].get("details"):
+                details["repairDetails"] = detail
             needs_owner = not any(row["ruleId"] == "provider-answer-limit" and row["cause"] == faults[-1][0]
                                   for _, _, row in store.records("rule_hit"))
-    return {"run": run, "disk": disk.line(store), "title": vision.get("product_name") or "Seldon",
+    return {**details, "run": run, "disk": disk.line(store), "title": vision.get("product_name") or "Seldon",
             **({"evidenceIndex": evidence} if evidence else {}),
             "stage": step, "slot": showing, "stages": STAGES, "slots": SLOTS, "now": now,
             "elapsedSeconds": max(0, int(end - start)), "terminal": state in DONE,

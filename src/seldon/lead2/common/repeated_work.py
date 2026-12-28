@@ -148,8 +148,6 @@ def work_options(history, reasked, keep="continue", report="report"):
 
 def notices(store, scope, issues, *, before=None):
     """Count the edits once. Include their provider retries in spend."""
-    from re import sub
-
     sources = {row["source"] for ref, _, row in store.records(ATTEMPT)
                if row["scope"] == scope and (not before or int(ref[1:]) < int(before[1:]))
                and any(row["items"].get(k, {}).get("attempted") for k in issues)}
@@ -167,12 +165,8 @@ def notices(store, scope, issues, *, before=None):
             (metrics[ref].get("usage") or {}).get("approximate") for ref in calls)
         return ("about " if estimate else "") + f"{sum(values):,.0f} {unit}"
 
-    issue = next(iter(issues.values())).splitlines()[0]
-    if scope.startswith("correction:"):
-        # Keep the guidance, without a schema path or a long quoted citation in place of a name.
-        issue = sub(r"^answer[.\w\[\]]+: ", "", issue)
-        issue = sub(r"^(\w+) '[^']+': ", r"To update this \1, ", issue)
-        issue = "The planner couldn't apply this edit. " + issue
+    issue = ("Seldon couldn’t write the plan down." if scope.startswith("correction:")
+             else next(iter(issues.values())).splitlines()[0])
     seconds = total("elapsedSeconds", "seconds")
     tokens = total("freshPlusOutputTokens", "fresh + output tokens")
     count = len(sources)
@@ -194,7 +188,7 @@ def offer(store, revision, scope, issues, question="", *, decision=None, correct
     messages = notices(store, scope, issues)
     if decision is None:
         messages.insert(0, f"Your correction isn’t in the plan yet. You asked for this change\n“{correction}”")
-        group, proposal = edit_group(), ""
+        group, proposal = edit_group(), "\n".join(issues.values())
     else:
         proceed = decision.get("continue_means") or "Keep this open and show it at release review."
         stop = decision.get("pause_means") or "Stop planning until you resume."

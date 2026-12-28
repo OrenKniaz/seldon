@@ -205,6 +205,7 @@ div.option{border:0;border-top:1px solid var(--sd-line);border-radius:0;padding-
       </div>
       <div class="rail-wrap">
         <ol class="rail" aria-label="Run stages"></ol><p class="now" id="now"></p>
+        <details id="repair" hidden><summary>Technical details</summary><pre></pre></details>
         <div id="chat-actions" class="speaker" hidden>
           <span id="chat-layout"></span><span id="chat-models">Say: change models</span>
         </div>
@@ -511,7 +512,7 @@ div.option{border:0;border-top:1px solid var(--sd-line);border-radius:0;padding-
     if (card.frames) filmstrip(card.frames);
     if (card.proposal && !card.previews) {
       const proposal = node("details", "", body, "proposal");
-      proposal.open = card.kind !== "models" && !card.prices && !card.overview;
+      proposal.open = card.gate !== "Repeated work" && card.kind !== "models" && !card.prices && !card.overview;
       node("summary", card.kind === "release" ? "Release notes" : "Proposal", proposal);
       showText(proposal, card.proposal);
     }

@@ -215,7 +215,7 @@ def call(store, provider, question, check=lambda answer: None, retries=2, bindin
         elif normalise and kind != "WORK":
             retries = 0
     schema_normaliser = normalise or (declared_fields if planner else None)
-    for _ in range(3):
+    while True:
         if retained:
             body = store.read(retained)
             attempt, answer = body.get("attempt"), body["answer"]
@@ -265,8 +265,8 @@ def call(store, provider, question, check=lambda answer: None, retries=2, bindin
             if exact:
                 correction, retained = reason, None
                 if repair:
+                    question, apply_patch = repair(store.read(failed), failed, rejected)
                     rejected = failed
-                    question, apply_patch = repair(store.read(failed), failed)
                     continue
                 schema = original["schema"]
                 flat = original["renderContext"].get("flatAnswer")
@@ -285,4 +285,3 @@ def call(store, provider, question, check=lambda answer: None, retries=2, bindin
             retained = None
             question = coaching.retry(original, answer, [reason], field=failed_field)
             question["facts"] = {**original["facts"], "Exact corrections": [correction]}
-    raise questions.AnswerRejected([correction], True)

@@ -2010,7 +2010,7 @@ def test_spec_correction_addresses_journey(tmp_path, monkeypatch, unknown):
             nonlocal absent
             kind = question["kind"]
             if "Rejected draft addresses" in question["facts"]:
-                assert len(run.store.records("consumption_failure")) <= 3
+                assert len(run.store.records("consumption_failure")) <= 4
                 assert kind == "LEAD2-SPEC" and "Exact corrections" not in question["facts"]
                 correction_facts.update(question["facts"])
                 assert "s2" in question["prompt"]
@@ -2059,7 +2059,12 @@ def test_spec_correction_addresses_journey(tmp_path, monkeypatch, unknown):
         if unknown:
             paused = run.run()
             assert paused.state == "L2-SPEC" and paused.failure
-            assert len(run.store.records("consumption_failure")) == 3
+            from seldon.shared import card_run
+
+            glance = card_run.glance(run.store, str(product), {}, [])
+            assert not glance["needsOwner"] and "s2" not in glance["now"]
+            assert "s2" in glance["repairDetails"]
+            assert len(run.store.records("consumption_failure")) == 4
             first, rejected = [row for _, _, row in run.store.records("consumption_failure")][:2]
             assert first["field"] == "retire"
             assert rejected["field"] == "story" and "s2" in rejected["reason"]
@@ -3245,9 +3250,13 @@ def test_fresh_lead_step_order_needs_no_link_repair(tmp_path, missing):
         facts = question["facts"]
         if "Draft links" in facts:
             repairs.append(question["prompt"])
-            assert missing and "missing-story" in repairs[-1], repairs[-1]
-            bad, = [key for key, row in facts["Draft links"].items() if "missing-story" in row["targets"]]
-            return json.dumps(dict(changes=[dict(field="link", id=bad, value=None)], correction_note=""))
+            # Each patch resolves its target but can expose another invalid target at the same address.
+            target = f"missing-story-{len(repairs)}"
+            assert missing and target in repairs[-1], repairs[-1]
+            bad, = [key for key, row in facts["Draft links"].items() if target in row["targets"]]
+            value = dict(source="brief", targets=[f"missing-story-{len(repairs) + 1}"])
+            change = dict(field="link", id=bad, value=value if len(repairs) < 5 else None)
+            return json.dumps(dict(changes=[change], correction_note=""))
         if "Product understanding" not in facts:
             return json.dumps(_align3_understanding(named=[
                 dict(id=key, kind="step", quote=quote, person="lead", reason="")
@@ -3256,7 +3265,7 @@ def test_fresh_lead_step_order_needs_no_link_repair(tmp_path, missing):
                  dict(source="$load", targets=["balance"]), dict(source="balance", targets=["send"]),
                  dict(source=work[0], targets=work[1:])]
         if missing:
-            links.append(dict(source="brief", targets=["missing-story"]))
+            links.append(dict(source="brief", targets=["missing-story-1"]))
         answer = _align3_understanding(build_work=work, link=links, story=[dict(ref="report", story=work[-1])],
             named=[dict(id="send", kind="step", quote=work[-1], person="lead", reason="")])
         answer["map"]["tiles"][0]["id"] = "preview"
@@ -3266,7 +3275,7 @@ def test_fresh_lead_step_order_needs_no_link_repair(tmp_path, missing):
     try:
         assert run.step() == "A"
         assert _align3_reply(run, words=work[-1]) == "ALIGN"
-        assert run.step() == "A" and len(repairs) == int(missing)
+        assert run.step() == "A" and len(repairs) == (5 if missing else 0)
         offer = _align3_offer(run)
         assert run.store.read(offer["subject"]["alignment"])["build_work"] == work
         graph = SpecStore(run.store).snapshot().graph
@@ -6105,24 +6114,24 @@ def test_fresh_lead_stock_delivery(tmp_path, monkeypatch):
     card = drive()
     assert card["gate"] == "Repeated work"
     message = " ".join(card["notices"])
-    for part in ("missing-weight", "3 attempts", "12 seconds", "750 fresh + output tokens"):
-        assert part in message
+    assert "missing-weight" not in message
+    assert "missing-weight" in call("state", full_spec=True)["card"]["proposal"]
     from seldon.shared.owner_card_views import compact, describe
 
     assert correction in message and correction in describe(compact(card))
-    assert drive()["request"] == card["request"] and stuck.calls == 3
+    assert drive()["request"] == card["request"] and stuck.calls == 4
 
     # Replay the old controller's auto-reopen between displaying a card and receiving the click.
     with frontdoor.opened(project) as store, store.transaction():
         store.record("lead2_correction_reopened", {"request": card["request"]})
         store.cursor(replace(store.cursor(), decision=None))
     renewed = drive()
-    assert renewed["request"] != card["request"] and "4 attempts" in str(renewed)
+    assert renewed["request"] != card["request"] and stuck.calls == 5
     reply = dict(request=card["request"], replyId="late-skip",
                  selections=[dict(groupId="round", optionId="skip")])
     saved = call("answer", **reply)
     assert saved["status"] == "submitted" and saved["request"] == renewed["request"]
-    assert drive()["gate"] == "C" and stuck.calls == 4
+    assert drive()["gate"] == "C" and stuck.calls == 5
     recorded = call("answer", **reply)
     assert recorded["status"] == "recorded" and recorded["id"] == saved["id"]
     stale = call("answer", request=card["request"], replyId="too-late", words="1A")
