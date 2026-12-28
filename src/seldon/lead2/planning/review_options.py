@@ -47,9 +47,9 @@ def apply(spec, revision, approval, groups, picked, words):
         return spec.snapshot(revision), []
     edits = [edit for option in selected for edit in option["edits"]]
     edits.sort(key=lambda edit: edit["op"] == "retire")
-    edits.append(dict(op="add", name=None, node=dict(kind="dream", words=words)))
     result = spec.apply(dict(revision=revision, mode="substantive", edits=edits,
-                             reason=f"Apply the owner's review choices ({approval})"), author="owner")
+                             reason=f"Apply the owner's review choices ({approval})"),
+                        author="owner", reply=words)
     changes = []
     for option in selected:
         refs = [result.names.get(edit[key], edit[key]) for edit in option["edits"]

@@ -74,7 +74,7 @@ EXPAND = dict(ghosts=array(obj(id=TEXT, idea=TEXT, role=TEXT, moment=TEXT, label
               topics=array(obj(id=TEXT, topic=TEXT, ideaIds=REFS, reason=TITLE)))
 
 STATE_BACK = """Order development and verification of in_scope in build_work initially or on change,
-else []. Link only compatible nodes (source and person to story). Size by builder effort. In impossible_sizes
+else []. Link each person to their stories. Size by builder effort. In impossible_sizes
 list estimates clearly ruled out by the work, leaving plausible alternatives. Put exclusions
 in map.outOfScope. Map each surface, including specialist tools, to an outcome. Give each human or agent
 one person ref across roles and tiles and a walk per relevant surface. Use owner_person only for a named

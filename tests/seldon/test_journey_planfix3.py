@@ -104,7 +104,7 @@ def test_fresh_lead_keeps_locked_scope_choices_and_review_through_qualified_b(tm
   assert.ok((await card.locator("#body").innerText()).includes(""" + json.dumps(warning) + """));
   assert.equal(await comparison.locator("li:visible").count(), 0);
   await comparison.locator("summary").click();
-  assert.equal(await comparison.locator("li:visible").count(), 40);
+  assert.equal(await comparison.locator("li:visible").count(), 41);
 """)
         assert spec.snapshot() == locked
         _align3_reply(run, ("round", "approve"))

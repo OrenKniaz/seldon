@@ -182,23 +182,15 @@ def edit_group():
         ("skip", "Skip my correction", "Continue with the saved plan without the change quoted above.")))
 
 
-def offer(store, revision, scope, issues, question="", *, decision=None, correction=None, **subject):
+def offer(store, revision, scope, issues, *, correction):
     from . import chat
 
     messages = notices(store, scope, issues)
-    if decision is None:
-        messages.insert(0, f"Your correction isn’t in the plan yet. You asked for this change\n“{correction}”")
-        group, proposal = edit_group(), "\n".join(issues.values())
-    else:
-        proceed = decision.get("continue_means") or "Keep this open and show it at release review."
-        stop = decision.get("pause_means") or "Stop planning until you resume."
-        group = chat.group(chat.ROUND, question, chat.options(
-            ("report", "Skip this edit and continue", proceed), ("pause", "Pause planning", stop),
-            ("retry", "Retry", "Ask the reviewer to revisit this finding.")))
-        proposal = owner_history(store, scope, issues, "")
+    messages.insert(0, f"Your correction isn’t in the plan yet. You asked for this change\n“{correction}”")
+    group, proposal = edit_group(), "\n".join(issues.values())
     return chat.request(store, GATE, revision, [group], proposal=proposal, summary=group["question"],
                         details={"notices": messages},
-                        loop_scope=scope, loop_issues=issues, **subject)
+                        loop_scope=scope, loop_issues=issues)
 
 
 def reply(store, spec, user, ref, item, apply):

@@ -210,6 +210,8 @@ def b_summary(graph, plan, groups, picked):
                       *(["", "### Development work", *(f"- {row}" for row in plan["build_work"])]
                         if plan.get("build_work") else []),
                       "", "### Demonstrations", *(demos or ["None selected."]),
+                      *(["", "### Still open", *(f"- {line}" for line in plan["open"])]
+                        if plan.get("open") else []),
                       "", "### Checks", *(checks or ["None planned."]),
                       "", "### Access needs", *(access or ["None identified."]),
                       *(["", "### Your choices", *(f"- {line}" for line in choices)] if choices else []),

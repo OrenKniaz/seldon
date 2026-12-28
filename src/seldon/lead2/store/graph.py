@@ -72,19 +72,23 @@ def review_issues(graph, *, planner=True):
     for ref, node in graph.nodes.items():
         if node["kind"] == "story":
             sources = {graph.nodes[source]["kind"] for source, target in graph.links if target == ref}
-            missing = {"owner's words": "dream", "role": "person"}
+            missing = {"role": "person"}
+            if not planner:
+                missing["owner's words"] = "dream"
             issues.extend(f"Story has no {label} linked yet: {node['story']}"
                           for label, kind in missing.items() if kind not in sources)
             if graph.follow(ref) == {ref}:
                 issues.append(f"Story has no promise linked yet: {node['story']}")
         elif planner and node["kind"] == "design":
-            if not any(graph.nodes[key]["kind"] == "dream" for key in graph.follow(ref, upstream=True)):
+            if not any(graph.nodes[key]["kind"] == "promise" for key in graph.follow(ref, upstream=True)):
                 issues.append(f"Trace this design to a promise or explain deferral: {node['decision']}")
         elif node["kind"] == "promise":
             roots = {graph.nodes[parent]["kind"] for parent in graph.follow(ref, upstream=True)}
             witnesses = {graph.nodes[child]["kind"] for child in graph.follow(ref, PROOF)}
             missing = {"design", "check", "walk"} - witnesses
-            if "dream" not in roots:
+            if planner and "story" not in roots:
+                missing.add("story")
+            if not planner and "dream" not in roots:
                 missing.add("link to the owner's words")
             issues.extend(f"Promise has no {kind} yet: {node['result']}" for kind in sorted(missing))
     return issues or (["The spec has no stories yet."] if not any(

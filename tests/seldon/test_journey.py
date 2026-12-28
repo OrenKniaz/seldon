@@ -1259,9 +1259,8 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer):
                 return json.dumps({"answer": dict(reason="Link the queue", findings="One story gap remains.",
                     unresolved_issue="The export still needs a pickup queue reference.",
                     finding_id="handover-link", same_as_previous=True,
-                    review_question="Keep building without the queue link?",
-                    continue_means="The export check stays open until we link the queue.",
-                    pause_means="Pause planning to settle the handoff first.")})
+                    cannot_complete=[dict(id="pickup-export", reason=earlier_finding, owner_need="",
+                                          environment_bound=False)])})
             walk = next(line.split("]")[0][1:] for line in proposal.splitlines() if '"kind":"walk"' in line)
             edits = [{"op": "amend", "id": walk, "node": {
                 "kind": "walk", "scenario": "Two volunteers recover a claim and return the coat",
@@ -1502,19 +1501,6 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer):
             run.close()
             run = Run.reopen(product, provider, stale_user)
             spec = SpecStore(run.store)
-            assert run.step() == "L2-REVIEW"
-            assert run.step() == "L2-REVIEW"
-            repeated_offer = reply("record review limit", ("round", "report", {}))
-            assert repeated_offer["gate"] == "Repeated work"
-            from seldon.shared.owner_card_views import compact, describe, offer
-            ref = repeated_offer["request"]
-            decision = describe(compact(offer(run.store, "desk", ref, run.store.read(ref))))
-            assert "Keep building without the queue link?" in decision
-            assert "The export check stays open until we link the queue." in decision
-            assert "Pause planning to settle the handoff first." in decision
-            assert "The export still needs a pickup queue reference." in decision
-            assert "3 attempts" in decision and "tokens unavailable" in decision
-            assert "Attempt 3" in repeated_offer["ask"]["proposal"]
             assert run.step() == "B"
         assert run.step() == "B"
         offered = frontdoor.state(product)["waitingFor"]["ask"]["proposal"]
@@ -1524,8 +1510,10 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer):
         assert "field-venue-printer: Check the label printer at the venue. — Field check after delivery" in offered
         assert "the venue printer. Local only: Print to a local PDF." in offered
         if loose_answer:
-            assert frontdoor.state(product)["waitingFor"]["ask"]["delta"] == (
-                "The export still needs a pickup queue reference.")
+            review = run.store.read(run.store.cursor().review)["answer"]
+            note, = run.store.read(run.store.cursor().leadPlan)["open"]
+            assert note and offered.count(note) == 1
+            assert review["unresolved_issue"] not in offered and review["cannot_complete"]
         assert "field-1: Desk tablet — Needed for this check · Volunteer lead" in offered
         defaults = offered.split("### Assumptions")[1].split("###")[0]
         assert "Keep the claim open" in defaults and "Wi-Fi" not in defaults
@@ -1564,7 +1552,9 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer):
             changed = [ref for ref, node in original_graph.nodes.items() if node != updated.nodes[ref]]
             assert len(changed) == 1
             assert "An export lists each outstanding claim" in updated.nodes[changed[0]]["result"]
-            assert original_graph.links == updated.links
+            assert set(original_graph.links) <= set(updated.links)
+            (source, target), = set(updated.links) - set(original_graph.links)
+            assert updated.nodes[source]["words"] == qualification and changed[0] in updated.follow(target)
         b = reply("demo", *((ref, "show", {}) for ref in demos))
         groups = {g["id"]: g for g in b["ask"]["groups"]}
         assert groups["delivery-1"]["default"] == "skip"
@@ -3261,7 +3251,7 @@ def test_fresh_lead_step_order_needs_no_link_repair(tmp_path, missing):
             return json.dumps(_align3_understanding(named=[
                 dict(id=key, kind="step", quote=quote, person="lead", reason="")
                 for key, quote in zip(("load", "balance"), work[:2], strict=True)]))
-        links = [dict(source="brief", targets=["report", "preview"]),
+        links = [dict(source="brief", targets=["preview"]),
                  dict(source="$load", targets=["balance"]), dict(source="balance", targets=["send"]),
                  dict(source=work[0], targets=work[1:])]
         if missing:
@@ -3279,7 +3269,8 @@ def test_fresh_lead_step_order_needs_no_link_repair(tmp_path, missing):
         offer = _align3_offer(run)
         assert run.store.read(offer["subject"]["alignment"])["build_work"] == work
         graph = SpecStore(run.store).snapshot().graph
-        assert [graph.kinds(edge) for edge in graph.links] == [("dream", "story")]
+        (source, target), = graph.links
+        assert graph.nodes[source]["words"] == work[-1] == graph.nodes[target]["story"]
     finally:
         run.close()
 
@@ -6452,6 +6443,8 @@ def test_fresh_lead_reviews_owner_words_until_success(tmp_path, monkeypatch, leg
         assert "Include the original spacing" in proposed.nodes[story]["story"]
         promise, = [k for k, node in proposed.nodes.items() if node.get("result") == saved]
         assert proposed.nodes[story]["priority"] == "should" and (story, promise) in proposed.links
+        origins = proposed.follow(promise, upstream=True)
+        assert correction in {proposed.nodes[key].get("words") for key in origins}
         if legacy:
             _align3_reply(run, ("round", "approve"))
             assert spec.snapshot().graph == proposed

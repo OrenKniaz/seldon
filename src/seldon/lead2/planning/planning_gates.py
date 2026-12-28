@@ -80,8 +80,8 @@ def _offer_b(store, spec, cursor, provider, *, refresh=False):
     if base:
         sections["Earlier acceptance changes — decide separately"] = list(
             change_rows(spec.snapshot(base).graph, snapshot.graph))
-    note = next((row["reason"] for _, _, row in reversed(store.records("lead2_planning_note"))
-                 if row["review"] == cursor.review), "")
+    plan["open"] = [row["reason"] for _, _, row in store.records("lead2_planning_note")
+                    if row["review"] == cursor.review]
     retained = []
     if refresh:
         retained = [row for row in store.read(cursor.decision)["ask"]["retained"]
@@ -100,7 +100,8 @@ def _offer_b(store, spec, cursor, provider, *, refresh=False):
         chat.request(
             store, "B", snapshot.revision, [*groups, chat.gate_group("B")],
             proposal=b_summary(snapshot.graph, plan, groups, {}),
-            summary=note or "Reviewed spec", plan=plan_ref, review=cursor.review,
+            summary="Plan with open checks" if plan["open"] else "Reviewed spec",
+            plan=plan_ref, review=cursor.review,
             details={"overview": overview(snapshot.graph, plan), "priorities": priorities, "notices": plan["access_warnings"],
                      "changes": {title: rows for title, rows in sections.items() if rows},
                      "retained": retained,

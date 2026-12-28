@@ -82,6 +82,7 @@ def test_resume_from_rejected_answers(tmp_path):
         for _ in range(3):
             assert not run.store.cursor().decision
             run.step()
+        assert run.step() == "B"
         assert "overwrite each other" in _align3_offer(run)["ask"]["proposal"]
         assert not run.store.cursor().B
 
@@ -118,7 +119,6 @@ def test_planner_repairs_only_the_unresolved_link(tmp_path):
 def test_unresolved_review_survives_renaming_and_reopen(tmp_path):
     """A stable-ID repeat fixture misses a blank first ID and churn during focus."""
     project = tmp_path / "product"
-    direction = "Keep the existing choice"
     blocker = "The saved choice could disappear"
     names = iter(["", "second", "third"])
 
@@ -136,9 +136,6 @@ def test_unresolved_review_survives_renaming_and_reopen(tmp_path):
         if kind == "LEAD2-REQUIRED-PROOF":
             return json.dumps(dict(required=[]))
         assert kind == "REVIEW"
-        if facts.get("Owner direction") == direction:
-            return json.dumps(dict(reason="Confirmed", findings="The choice remains",
-                                   verified=[facts["Previous finding ID"]]))
         name = next(names)
         return json.dumps(dict(reason="Check again", findings="Unresolved", finding_id=name,
                                unresolved_issue=blocker,
@@ -155,17 +152,16 @@ def test_unresolved_review_survives_renaming_and_reopen(tmp_path):
         assert _align3_reply(run, ("mockup", "navy")) == "L2-REVIEW"
         design = tmp_path / "scratch" / "design" / shown["subject"]["mock_files"]["navy"]
         assert (tmp_path / "scratch" / desktop.MOCK).read_bytes() == design.read_bytes()
-        for _ in range(3):
+        for _ in range(2):
             assert not run.store.cursor().decision
             assert run.step() == "L2-REVIEW"
-        assert run.store.cursor().decision
-        offer = _align3_offer(run)
-        assert offer["gate"] == "Repeated work" and blocker in offer["ask"]["proposal"]
+        assert run.step() == "B"
         assert not SpecStore(run.store).pins().get("B")
     with closing(Run.reopen(project, planner, None)) as run:
-        _align3_reply(run, words=direction)
         run.run()
-        assert _align3_offer(run)["gate"] == "B" and not run.store.cursor().B
+        offer = _align3_offer(run)
+        assert offer["gate"] == "B" and not run.store.cursor().B
+        assert offer["ask"]["proposal"].count(blocker) == 1
 
 
 def existing_journey(tmp_path):

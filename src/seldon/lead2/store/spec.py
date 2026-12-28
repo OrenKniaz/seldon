@@ -107,7 +107,7 @@ class SpecStore:
                         if source == node and graph.nodes[target]["kind"] == "walk")
         return snapshot.revision, graph.select(refs)
 
-    def apply(self, batch: dict, *, author: str, owner_answer=None, draft=None) -> EditResult:
+    def apply(self, batch: dict, *, author: str, owner_answer=None, draft=None, reply=None) -> EditResult:
         validate(batch, BATCH_SCHEMA, "batch")
         if not batch["reason"].strip() or not author.strip():
             raise ValueError("Supply an author and a reason for the edit.")
@@ -118,6 +118,12 @@ class SpecStore:
             if draft and (draft.parent != current.revision or draft.accepted or batch["mode"] != "scope-proposal"):
                 raise ValueError("Refine the displayed pending proposal against its accepted parent.")
             graph, names = edited(draft.graph if draft else current.graph, batch)
+            if reply:
+                # The owner's words and the stories changed by that reply share one revision.
+                targets = Delta(current.graph, graph).affected_stories() & graph.nodes.keys()
+                words = dict(op="add", name="$reply", node=dict(kind="dream", words=reply))
+                links = [dict(op="link", source="$reply", target=ref) for ref in sorted(targets)]
+                graph, _ = edited(graph, {"edits": [words, *links]})
             delta = Delta(current.graph, graph)
             mode = batch["mode"]
             if graph == current.graph:
@@ -217,9 +223,9 @@ class SpecStore:
                      for edit in options.get(picks.get(group), [])]
             if not edits:
                 return revision
-            edits.append({"op": "add", "name": None, "node": {"kind": "dream", "words": words["words"]}})
             result = self.apply(dict(revision=revision, mode="substantive", edits=edits,
-                                     reason=f"Apply the owner's review choices ({approval})"), author="owner")
+                                     reason=f"Apply the owner's review choices ({approval})"), author="owner",
+                                reply=words["words"])
             if not result.accepted:
                 self._store.db.execute("INSERT INTO lead2_spec_decision VALUES (?, ?, ?)",
                                        ("scope", result.revision, approval))

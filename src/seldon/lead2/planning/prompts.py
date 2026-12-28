@@ -59,9 +59,8 @@ Honor the owner's milestones at every size. Use one delivery when there is no me
 ACCESS = array(obj(id=TITLE, need=TEXT, supplier=TITLE, stand_in=TITLE, deferred=YES_NO, promises=REFS))
 STACK = obj(stack=SPEC_EDITS["design"], questions=QUESTIONS, revisions=align_prompts.REVISIONS)
 LINKS = "\n".join(f"{kind} → {', '.join(sorted(b for a, b in LINEAGE | CONTEXT if a == kind))}"
-                  for kind in sorted({a for a, _ in LINEAGE | CONTEXT}))
+                  for kind in sorted({a for a, _ in LINEAGE | CONTEXT} - {"dream"}))
 REVIEW = obj(**RETURN_FIELDS, findings=TEXT, build_order=DELIVERY,
-             review_question=TITLE, continue_means=TITLE, pause_means=TITLE,
              unresolved_issue=TITLE, finding_id=TITLE, same_as_previous=YES_NO,
              verified=REFS, investigations=array(obj(ref=TEXT, reason=TEXT)),
              questions=array(obj(id=TEXT, recommended_id=TEXT, alternative_id=TEXT, **QUESTION_FIELDS)),
@@ -83,11 +82,8 @@ in reason. A negative finding can finish that inquiry. Evidence of the inquiry i
 Use the existing field ID for an access issue. Reuse the finding_id or give a new blocker a short ID.
 Answer same_as_previous yes (true) if it is the same unresolved condition as the previous finding, even
 if the wording or proposed fix differs. Give unresolved_issue and finding_id "" when no blocker remains.
-For an unresolved issue, write review_question as a plain decision about continuing without the missing
-result. In continue_means name what can proceed and what stays unverified until when. In pause_means
-explain what stops and what is needed to resume. Use empty strings if resolved.
 Revise build_order if the review or owner's direction changes dependencies. Otherwise return [].
-For a repeated finding, offer a concrete material owner choice if the owner's input would resolve it.
+Use questions only for decisions that change the product. State any remaining gap plainly in unresolved_issue.
 Use the finding ID as the question ID for an owner choice about that finding.
 Attach edits to the chosen question_id and its local option_id.
 New refs belong to their option. Keep access [] unless changed.\n""" + WAVES,
@@ -98,7 +94,7 @@ def idea_sentences(words):
     return [part for part in re.split(r"(?<=[.!?])\s+|\n\s*\n", body) if part.strip()]
 
 
-EDIT_GUIDE = f"""{REF_GUIDE} Brief and replies are dream; locked choices are design:
+EDIT_GUIDE = f"""{REF_GUIDE} Locked choices are design:
 {LINKS}
 Return only changed records and links. The array name supplies the node kind shown in Current proposal.
 For each check, include action and expected. Leave evidence empty if there are no citations. Leave unchanged arrays empty.
@@ -108,8 +104,8 @@ change only to its option. General plan approval is not a choice to remove a par
 Keep a promise's ID when revising it. If reissuing under new IDs, retire the old ID once and
 declare replaces: {{"source":"v1","targets":["new-save"]}}. This carries its proof links.
 Leave old links alone. Retire without a replacement only for an explicit removal by the owner."""
-PROMISE_GUIDE = """Carry each choice into delivery or make the deferral explicit. Link the actual brief or
-reply to its story and each design to the promises it serves. The builder owns implementation, checks
+PROMISE_GUIDE = """Carry each choice into delivery or make the deferral explicit. Link each design
+to the promises it serves. The builder owns implementation, checks
 and a fresh-copy guide. Plan an independent cumulative walk across the interfaces and roles involved.
 Separate investigation from success. Give each promise the action, observable result and not_met_if.
 A missing or different result fails even when documented. Write a check that exposes the difference.

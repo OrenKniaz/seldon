@@ -64,12 +64,17 @@ def _propose(store, spec, snapshot, answer_ref, answer, size, context, look, ali
         qualification = cursor.state == "L2-SPEC" and cursor.requestedChange
         scope_edit = qualification and any(e["op"] == "retire" or e.get("node", {}).get("kind")
                                            in {"promise", "design"} for e in edits)
-        if qualification:
-            words = context["requests"][cursor.requestedChange]
-            edits = [*edits, dict(op="add", name=None, node=dict(kind="dream", words=words))]
+        words = context["requests"][cursor.requestedChange] if qualification else None
+        if not words:
+            source = align.get("replySource") if cursor.state == "ALIGN" else None
+            targets = [e.get("name") or e.get("id") for e in edits
+                       if e.get("node", {}).get("kind") == "story" and (source or e["op"] == "add")]
+            edits = [*edits, *(dict(op="link", source=source or context["references"]["brief"], target=ref)
+                               for ref in targets)]
         batch = dict(revision=snapshot.revision, reason=answer["reason"].strip() or "Plan the product",
                      mode="scope-proposal" if scope_edit else "substantive", edits=edits)
-        result = spec.apply(batch, author="reviewer" if reviewing else "planner", owner_answer=owner_answer)
+        result = spec.apply(batch, author="reviewer" if reviewing else "planner",
+                            owner_answer=owner_answer, reply=words)
         updated = spec.snapshot(result.revision)
         return updated.graph, result.names
 

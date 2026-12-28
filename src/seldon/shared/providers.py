@@ -299,7 +299,7 @@ def needs_evidence(question):
 
 
 def render_question(question, provider="codex", images=()):
-    if needs_evidence(question):
+    if needs_evidence(question) and (question["kind"] == "WORK" or question["execution"].get("walk")):
         # Keep the owner's opening and the stable brief before any appended retry facts.
         guidance = ("\nSave review evidence in SELDON_EVIDENCE_DIR. If read-only, return observations "
                     "and checks to the caller. Save read-only reviewers’ results with attribution. "
@@ -421,7 +421,7 @@ class Provider:
         for index, source in enumerate(question.get("images", [])):
             images.append(folder / f"image-{index}.png")
             shutil.copyfile(source, images[-1])
-        if question.get("renderContext", {}).get("answerCheck"):
+        if name == "copilot" and not project and question.get("renderContext", {}).get("answerCheck"):
             from seldon.lead2.planning.planner_check import local_instruction
 
             question = {**question, "renderContext": {

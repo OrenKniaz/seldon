@@ -67,6 +67,10 @@ def _finish_review(store, revision, answer_ref, groups=(), *, source=None):
                     failed=open_issues, count_withheld=True)
         loop.round_result(store, cycle, "review", answer_ref, assigned, verified - open_issues.keys())
     limits = loop.limits(store, cycle)
+    blocked = answer.get("cannot_complete", [])
+    if blocked and not deferred:
+        key = key or blocked[0]["id"]
+        limits.setdefault(key, blocked[0])
     offered = {group["id"] for group in groups}
     if key in limits:
         groups = [group for group in groups if group["id"] != key]
@@ -104,20 +108,15 @@ def _finish_review(store, revision, answer_ref, groups=(), *, source=None):
         )
         return
     if issue and not deferred and not source:
-        counts = loop.exhausted_counts(store, cycle, [key])
-        if key in counts or key in limits:
-            request = loop.offer(store, revision, cycle, {key: issue},
-                                 answer.get("review_question") or "Keep building with this check open?",
-                                 decision=answer, review=answer_ref)
-            if request:
-                count = len(loop.history(store, cycle, [key])[key])
-                rule_hits.hit(store, "review-attempts", key, count, "ask-owner", answer_ref, request=request)
-            store.cursor(review_cursor(store, answer_ref))
+        if key not in limits and key not in loop.exhausted_counts(store, cycle, [key]):
+            advance(store, "focus", answer_ref, review=answer_ref, requestedChange=None)
             return
-        advance(store, "focus", answer_ref, review=answer_ref, requestedChange=None)
-        return
+        limits.setdefault(key, dict(reason=issue, environment_bound=False))
     for key, limit in limits.items():
-        reason = " ".join(filter(None, (limit["reason"], limit["owner_need"])))
+        # Keep the technical explanation in the review record, outside the owner's open list.
+        reason = " ".join((issue or limit["reason"]).split())
+        if blocked and not limit["environment_bound"]:
+            reason = "The reviewer couldn’t finish checking the plan against your request."
         store.record("lead2_planning_note", {"id": key, "reason": reason, "review": answer_ref,
                                              "environment_bound": limit["environment_bound"], "limited": True})
     # Only the successful question's inputs count. More notes can arrive during the call.
@@ -126,9 +125,3 @@ def _finish_review(store, revision, answer_ref, groups=(), *, source=None):
         if notes := store.read(attempt["question"])["facts"].get(inbox.INPUT):
             store.record("owner_notes_reviewed", dict(review=answer_ref, notes=list(notes)))
     advance(store, "reviewed", source or answer_ref, review=answer_ref, requestedChange=None)
-
-
-def review_cursor(store, review):
-    from dataclasses import replace
-
-    return replace(store.cursor(), review=review, requestedChange=None)
