@@ -16,7 +16,8 @@ from .status_summary import last_activity as last_activity
 from .status_summary import summary as summary
 from seldon.lead2.store import SpecStore
 from .timing import time_and_cost
-from seldon.lead2.walk.walk_record import current_walk
+from seldon.lead2.walk.walk_record import current_walk, matches_offer
+from seldon.lead2.common import chat
 
 
 def _views(store, frames):
@@ -81,15 +82,19 @@ def status(store):
     answer = store.read(cursor.vision)["answer"] if cursor.vision else {}
     idea["line"] = _idea_line(words, answer)
     idea["agreed"] = bool(cursor.A)
-    current = alignment.state(store)
     waiting = (
         {"gate": decision["gate"], "title": decision["ask"]["delta"]}
-        if decision and live["activity"] == "Waiting on you"
+        if current and live["activity"] == "Waiting on you"
         else None
     )
     if not waiting and (access := next(iter(background.values()), None)):
         waiting = {"gate": access["gate"], "title": access["ask"]["proposal"]}
     proof = read_proof(store, spec, revision, run)
+    if (run and current and waiting and decision["subject"].get("walk")
+            and matches_offer(run, proof["notes"], decision["subject"])):
+        item = owner_cards.read_offer(store, cursor.decision)
+        proof["choice"] = chat.visible_request(cursor.decision, item)["ask"]["groups"][0]
+    current = alignment.state(store)
     expanded = clean(dream_map.latest(store), store) if "map" not in current else None
     # Keep the compact current walk for state.json readers. Replay always selects a bound view.
     understanding = None

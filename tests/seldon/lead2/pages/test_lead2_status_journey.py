@@ -451,9 +451,11 @@ run().catch(error => { console.error(error); process.exitCode = 1; });
         assert "recordedProposal" not in short and detailed["ask"]["proposal"] not in str(short)
         assert read_status()["releaseNotes"] == state["releaseNotes"]
         assert "field-managed-login" in state["releaseNotes"]["ownerFieldChecks"]
+        assert short["ask"]["proposal"].splitlines()[0] in read_home()
         proof = read_status()["proof"]
         assert any(m["path"] == "index.html" for row in proof["checks"].values() for m in row["modules"])
         assert "absent.js" not in str(proof["checks"])
+        assert {story["status"] for story in proof["stories"].values()} == {"passed", "unexercised"}
         assert any("missing tests" in gap for gap in proof["gaps"])
         offer = state["waitingFor"]["ask"]
         assert "Seldon recommends resolving" in offer["proposal"]
@@ -467,15 +469,27 @@ require(process.argv[1])(base + 'walk', async ({page}) => {
   const assert = require('node:assert/strict');
   page.setDefaultTimeout(5000);
   const handoff = page.locator('#walkView .story').filter({hasText: 'Take over the live count'});
+  const hero = page.locator('#walkHero');
+  const ask = JSON.parse(process.argv[4]);
+  await hero.locator('h1').waitFor();
+  const headline = await hero.locator('h1').innerText();
+  assert.equal(await page.locator('#recent .active .plan-sub').textContent(), headline);
+  const visible = await hero.innerText();
+  for (const line of ask.proposal.split('\\n')) assert.ok(visible.includes(line));
+  const choice = ask.groups[0];
+  assert.ok(visible.includes(choice.question));
+  assert.deepEqual(await hero.locator('.walk-choices span').allTextContents(),
+    choice.options.map(option => option.label));
+  assert.equal(await page.locator('#walkView .step:visible, #releaseBody:visible').count(), 0);
+  await handoff.locator('summary').first().click();
   await handoff.getByText('Re-walk passed', {exact:false}).first().waitFor();
   await handoff.getByText('Handoff changed the count', {exact:false}).first().waitFor();
   const shot = handoff.getByRole('img', {name: /Take over the live count/}).first();
   assert.equal((await page.request.get(new URL(await shot.getAttribute('src'), page.url()).href)).status(), 200);
-  await page.locator('#walkView .story').filter({hasText: 'Download the count'})
-    .getByText('Unexercised', {exact:true}).first().waitFor();
-  await page.locator('#walkHero').getByText('Qualified release offer', {exact:true}).waitFor();
-  assert.match(await page.locator('#walkHero').innerText(), /1 passed/);
-  const index = page.locator('#walkHero').getByRole('link', {name:'Wave evidence'});
+  const download = page.locator('#walkView .story').filter({hasText: 'Download the count'});
+  assert.notEqual(await handoff.locator('.badge').innerText(), await download.locator('.badge').innerText());
+  await page.locator('#release > summary').click();
+  const index = page.locator('#release').getByRole('link', {name:'Wave evidence'});
   await index.click();
   assert.match(await page.locator('body').innerText(), /Observed 15 places/);
   assert.doesNotMatch(await page.locator('body').innerText(), /Handoff changed the count/);
@@ -501,7 +515,7 @@ require(process.argv[1])(base + 'walk', async ({page}) => {
   await inspector.getByRole('link', {name: /Saved check r/}).click();
   await page.getByRole('heading', {name: 'Observed 15 places.'}).waitFor();
 }).catch(error => { console.error(error); process.exitCode = 1; });
-""", str(browser), page, first_index], check=True, timeout=90)
+""", str(browser), page, first_index, json.dumps(short["ask"])], check=True, timeout=90)
         digest = read_status()["proof"]["digest"]
         with urlopen(urljoin(page, digest), timeout=5) as response:
             assert "Walk digest" in response.read().decode()
@@ -515,6 +529,7 @@ require(process.argv[1])(base + 'walk', async ({page}) => {
             frontdoor.side(product) / "answer.json"))) as run:
         assert run.run().state == "ACCEPTED"
     assert tool("state", run=str(product))["outcome"]["acceptedByPerson"] is True
+    assert "choice" not in read_status()["proof"]
     neighbor = tool("start", dream="Keep the doors in sync.", folder=str(tmp_path / "next"))
     assert all("Door count" not in label for _, label, _ in sidebar_links(neighbor["statusPage"]))
     assert "Door count" in read_home().split('id="earlier"', 1)[1]

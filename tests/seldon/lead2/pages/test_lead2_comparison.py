@@ -120,6 +120,13 @@ def test_fresh_lead_comparison_evidence(tmp_path, status_process):
             run.step()
         with urlopen(page + "state.json", timeout=5) as response:
             proof = json.load(response)["proof"]
+        story, = proof["stories"].values()
+        assert story["status"] == "failed"
+        faults = [item for item in proof["notes"]["items"] if item.get("mustFix")]
+        assert faults and all(any(item["symptom"] in line for line in proof["card"]["lead"])
+                              for item in faults)
+        with urlopen(urljoin(page, "../"), timeout=5) as response:
+            assert proof["card"]["lead"][0] in response.read().decode()
         checks = {row["label"]: row for row in proof["checks"].values()}
         assert {key: row["status"] for key, row in checks.items()} == {
             "Counter": "passed", "Summary": "failed", "History": "failed"}

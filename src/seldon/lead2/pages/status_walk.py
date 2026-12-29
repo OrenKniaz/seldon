@@ -1,38 +1,36 @@
 """C15/C20: read walk history, observed results and their display status."""
 
 from seldon.shared.states import LEAD2_WALK
-from seldon.lead2.walk.check_results import uses_current_qa
+from seldon.lead2.walk.check_results import required_checks, uses_current_qa
 from seldon.lead2.walk.owner_guide import owner_text
 from seldon.lead2.walk.replay import script
-from .status_common import record_number
 from seldon.lead2.walk.observations import observations, observed_reason, read_walk
+from .status_checks import story_status
+from .status_common import record_number
 
 
-def judgment_rows(run, state, repair, candidate, revision):
-    if not run or not uses_current_qa(run):
-        return {"*": "under review"} if state == LEAD2_WALK else {}
-    statuses = {
-        "works": "walked",
-        "broken": "fixing" if repair else "failed",
-        "can't-test-here": "not-verifiable-here",
-    }
-    stale = (candidate and run["candidate"] != candidate) or run["revision"] != revision
-    rows = sorted(run["exercised"], key=_broken)
-    judgments = {}
-    for row in rows:
-        if row.get("outcome"):
-            outcome = "broken" if row.get("wrong_or_lost_result") else row["outcome"]
-            for promise in row.get("promises", ()):
-                judgments[promise] = "stale" if stale else statuses[outcome]
-    return judgments
+def walk_rows(store, event):
+    if not uses_current_qa(event):
+        return None
+    checks = required_checks(store, event)
+    return dict(candidate=event["candidate"], revision=event["revision"],
+                checks={key: row["status"] for key, row in checks.items()},
+                stories={key: story_status(key, story, checks) for key, story in event["stories"].items()})
+
+
+def walk_frame(run, state, repair, candidate, revision):
+    if not run:
+        return {"judgment": {"*": "under review"}} if state == LEAD2_WALK else {}
+    if run["candidate"] != candidate or run["revision"] != revision:
+        return {"judgment": {promise: "stale" for promise in run["checks"]}}
+    checks = run["checks"]
+    if repair:
+        checks = {key: "fixing" if status == "failed" else status for key, status in checks.items()}
+    return dict(judgment=checks, storyStates=run["stories"])
 
 
 def _broken(row):
     return row.get("outcome") == "broken" or row.get("wrong_or_lost_result", False)
-
-
-def walk_rows(store, ref, event):
-    return {**event, "exercised": list(observations(store, read_walk(store, ref, event)).values())}
 
 
 def walk_history(store, revision, current):

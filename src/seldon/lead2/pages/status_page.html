@@ -33,6 +33,7 @@ aside.side.collapsed{width:52px}aside.side.collapsed :is(.nav-label,.plan-name,.
 .plan:hover,.plan.active{background:var(--soft)}.plan.active{font-weight:600}
 .pdot{width:9px;height:9px;border-radius:50%;flex-shrink:0;background:var(--line)}.pdot.wait{background:var(--glow);box-shadow:0 0 6px var(--glow)}.pdot.build{background:var(--blue)}.pdot.fix{background:var(--red)}.pdot.done{background:var(--green)}
 .plan>span:last-child{min-width:0}.plan-name{font-size:12.5px;line-height:1.2;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.plan-sub{font-size:10.5px;color:var(--muted);display:block;font-weight:400;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.plan .plan-sub{white-space:normal;overflow-wrap:anywhere}
 .showmore{display:block;font-size:11.5px;color:var(--green);margin:8px 6px;text-decoration:none}
 main{flex:1;min-width:0;padding:20px 26px 48px;max-width:1440px;margin:0 auto}
 .tabs{display:flex;gap:22px;border-bottom:1px solid var(--line);margin-bottom:18px}.tabs a{padding:9px 0;text-decoration:none;color:var(--muted);font-size:13px}.tabs a[aria-current]{color:var(--green);border-bottom:2px solid var(--green);font-weight:600}
@@ -105,12 +106,12 @@ h1{font:400 34px/1.1 Georgia,serif;margin:4px 0 2px;letter-spacing:-.3px;overflo
 .radiant-title{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
 .radiant-title strong{font:400 18px/1.2 Georgia,serif}
 .radiant-title small{flex:none;font-size:12px;font-weight:650;color:var(--amber)}
-.radiant-ladder{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;margin-top:8px}
-.radiant-rung{border-top:3px solid var(--line);padding-top:3px;color:var(--muted);font-size:10px;line-height:1.2}
+.radiant-ladder{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+.radiant-rung{flex:auto;border-top:3px solid var(--line);padding-top:3px;color:var(--muted);
+ font-size:10px;line-height:1.2}
 .radiant-rung b{display:block;font-size:13px;color:var(--ink);font-variant-numeric:tabular-nums}
-.radiant-rung.active{border-color:var(--wire2)}
-.radiant-rung.active:nth-child(4){border-color:var(--blue)}
-.radiant-rung.active:last-child{border-color:var(--gold);box-shadow:0 -3px 7px -5px var(--glow)}
+.radiant-rung.red{border-color:var(--red)}.radiant-rung.blue{border-color:var(--blue)}
+.radiant-rung.gold{border-color:var(--gold);box-shadow:0 -3px 7px -5px var(--glow)}
 .radiant-detail{margin-top:10px}
 .radiant-detail h2{font:400 23px/1.2 Georgia,serif;margin:10px 0 6px;overflow-wrap:anywhere}
 .radiant-nav{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:10px 0;color:var(--muted)}
@@ -245,10 +246,23 @@ h1{font:400 34px/1.1 Georgia,serif;margin:4px 0 2px;letter-spacing:-.3px;overflo
 body:is([data-view=proof],[data-view=walk]) .panels{position:sticky;top:var(--header-offset,55px)}
 .walk-hero{margin-bottom:16px;border-color:var(--goldline);display:grid;gap:12px;
  background:radial-gradient(var(--dot) 1px,transparent 1.4px) 0 0/18px 18px,var(--card)}
-.walk-head{display:flex;justify-content:space-between;align-items:start;gap:12px;flex-wrap:wrap}
-.walk-hero h1{font:400 36px/1.1 Georgia,serif;margin:5px 0}.walk-hero p{margin:6px 0;color:var(--muted)}
-.walk-actions{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
-.walk-actions button{padding:7px 12px;border:1px solid var(--goldline);border-radius:20px;background:var(--glowbg);cursor:pointer}
+.walk-hero{overflow-wrap:anywhere;padding:clamp(16px,2vw,28px)}
+.walk-hero h1{font:400 30px/1.16 Georgia,serif;margin:5px 0}
+.walk-hero p{margin:5px 0;white-space:pre-line}
+.walk-actions{display:flex;flex-wrap:wrap;align-items:center;gap:10px 18px;font-size:13px}
+.walk-actions button{padding:10px 18px;border:0;border-radius:22px;background:var(--btn);color:white;
+ font-weight:600;cursor:pointer}
+.walk-body{display:grid;gap:16px 24px;border-top:1px solid var(--line);padding-top:16px;align-content:start}
+.walk-body:has(ol+*){grid-template-columns:1.7fr 1fr;grid-template-rows:auto 1fr}
+.walk-body ol{grid-row:span 2;padding:0;list-style:none;margin:0}
+.walk-body li{margin-bottom:10px;padding-left:18px;text-indent:-18px}
+.walk-notes{align-self:start;border-left:3px solid var(--goldline);background:var(--glowbg);
+ padding:10px 16px;border-radius:0 12px 12px 0}
+.walk-notes p+p{margin-top:14px}
+.walk-choice{padding-top:14px;border-top:1px solid var(--line)}
+.walk-choices{display:flex;flex-wrap:wrap;gap:6px 12px;font-size:13px;color:var(--green)}
+.walk-choices span+span:before{content:"·";margin-right:12px;color:var(--amber)}
+#release summary,#cost summary{cursor:pointer;color:var(--green)}
 .walk-ladder{display:flex;flex-wrap:wrap;align-items:stretch;gap:7px;margin:0;padding:0;list-style:none}
 .walk-ladder li{display:flex;flex:1 1 125px;gap:7px;align-items:center;min-width:0;padding:8px;border-radius:10px;background:var(--stagebg)}
 .walk-ladder li.done{border-color:var(--goldline);background:var(--glowbg)}.walk-ladder li.fix{border-color:var(--red);background:var(--redbg)}
@@ -271,13 +285,6 @@ body:is([data-view=proof],[data-view=walk]) .panels{position:sticky;top:var(--he
 .walk-film:not(.multi) .device{max-width:min(100%,178px)}
 .walk-film img{max-height:310px;width:auto}.walk-film.multi img{max-height:235px}
 .walk-film .device figcaption{padding:2px 4px 5px;font-size:10px;color:var(--muted)}
-.walk-offer{border-color:var(--goldline)}
-.walk-offer .rn{border:1px solid var(--line);background:var(--stagebg);border-radius:9px;padding:8px 10px;margin:8px 0}
-.walk-offer .rn summary{cursor:pointer;font-size:11px;font-weight:700;letter-spacing:1.2px;text-transform:uppercase}
-.walk-offer .rn summary:after{content:" · " attr(data-count);letter-spacing:0;color:var(--muted)}
-.walk-offer .rn.w summary{color:var(--green)}.walk-offer .rn.k summary{color:var(--amber)}.walk-offer .rn.n summary{color:var(--muted)}
-.walk-choices{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0 0}.walk-choices span{padding:4px 9px}
-.walk-chatnote{color:var(--muted);font-size:12px}
 body[data-view=walk] .panels{display:flex;flex-direction:column}
 .walk-guide pre{white-space:pre-wrap;overflow-wrap:anywhere}.walk-meta{color:var(--muted);font-size:12px}
 #walkView .story:before{content:none}
@@ -290,7 +297,9 @@ body[data-view=walk] .panels{display:flex;flex-direction:column}
  .proof-tests :is(table,tbody,tr,td){display:block}.proof-tests thead{display:none}
  .proof-tests tr{border-top:1px solid var(--line)}.proof-tests td{border:0;padding:4px 0}
  .proof-tests td:before{content:attr(data-label);display:block;color:var(--muted);font-weight:600}
- .walk-hero h1{font-size:29px}.walk-film.multi .device{max-width:calc(50% - 4px)}
+ .walk-body{display:flex;flex-direction:column;gap:14px}
+ .walk-notes{order:-1}
+ .walk-hero h1{font-size:25px}.walk-film.multi .device{max-width:calc(50% - 4px)}
  .walk-ladder{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:3px}
  .walk-ladder li{flex-direction:column;text-align:center;padding:5px 2px;font-size:12px}
  .walk-ladder small{font-size:10px;overflow-wrap:anywhere}
@@ -367,13 +376,15 @@ body[data-view=walk] .panels{display:flex;flex-direction:column}
 <div class="rcol" id="rcol">
  <div class="panels">
   <section class="panel proof-overview" id="proofOverview" hidden><h2>Inspector</h2><p>Select a record, a bridge, or a coverage ring.</p></section>
-  <section class="panel walk-offer" id="walkOffer" hidden aria-labelledby="walkReleaseTitle"></section>
-  <section class="panel"><h2>Time &amp; cost</h2>
+  <details class="panel" id="release" hidden><summary>Evidence and walk history</summary>
+   <div id="walkHistory"></div><div id="releaseBody"></div><a href="proof">Follow the proof</a>
+  </details>
+  <details class="panel" id="cost"><summary>Time &amp; cost</summary>
    <div class="tc-tot"><div><b id="tcWorking"></b>Seldon working</div><div><b id="tcOwner"></b>Your time</div><div><b id="tcTokens"></b>Tokens</div></div>
    <div id="routes" class="sub2"></div>
    <div class="bar" id="tcBar" title="Time by phase"></div><div class="rows" id="tcRows"></div>
-   <div class="toks"><div class="bar" id="tkBar" title="Token split"></div><div class="tklegend" id="tkLegend"></div></div></section>
-  <section class="panel" id="release" hidden><h2>Release notes <small>· preview</small></h2><div id="releaseBody"></div></section>
+   <div class="toks"><div class="bar" id="tkBar" title="Token split"></div>
+    <div class="tklegend" id="tkLegend"></div></div></details>
   <section class="panel" id="lookPanel" hidden><h2>The look</h2><div class="look" id="look"></div></section>
  <section class="panel proof-card" id="proofCard"><h2><a href="proof">The Proof</a></h2><p id="proofSummary">Walk evidence will appear here.</p></section>
  </div>
@@ -391,6 +402,7 @@ const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "
 const timeline = $("#t"), side = $("#side"), collapse = $("#collapse"), phone = matchMedia("(max-width:700px)");
 const proofView = location.pathname.endsWith("/proof");
 const walkView = location.pathname.endsWith("/walk");
+$("#cost").open = !walkView;
 if (proofView || walkView) {
   const view = proofView ? "proof" : "walk";
   document.body.dataset.view = view;
@@ -412,15 +424,14 @@ collapse.onclick = () => setSidebar(!side.classList.contains("collapsed"));
 /* status of a promise -> level 0-4 (planned, building, checked, proven, approved), tone, label */
 const ST = {
   planned: [0, "grey", "Planned"], built: [1, "blue", "Built"], building: [1, "blue", "Building"],
-  "partly evidenced": [2, "blue", "Partly evidenced"], unexercised: [1, "grey", "Unexercised"],
-  "under review": [2, "blue", "Under review"], passed: [3, "gold", "Proven"],
-  "proven-current": [3, "gold", "Proven"], walked: [3, "gold", "Proven"],
-  accepted: [4, "gold", "Accepted by you"], failed: [-1, "red", "Failing"], fixing: [-1, "red", "Failing · fixing"],
+  "partly evidenced": [2, "blue", "Partly checked"], unexercised: [1, "grey", "Untried"],
+  "under review": [2, "blue", "Under review"], passed: [3, "gold", "Worked"],
+  "proven-current": [3, "gold", "Worked"], accepted: [4, "gold", "Accepted by you"],
+  failed: [-1, "red", "Broken"], fixing: [-1, "red", "Broken · fixing"],
   stale: [0, "grey", "Needs a new check"], "not-verifiable-here": [2, "gold", "Can’t verify here"],
   "changed-by-person": [0, "grey", "Changed by you"]
 };
 const st = s => ST[s] || ST.planned;
-const RUNGS = ["Drafted", "Agreed", "Planned", "Built", "Proven"];
 const JOURNEY = [["Understand", ""], ["Shape", "the plan"], ["Build", "one plain builder"], ["Prove", "stories walked"]];
 const ALIGN_STEPS = [
   ["understand", "Understand", "what you want"],
@@ -451,10 +462,17 @@ function rowsAt(i) {
 
 const storiesAt = i => data.stories?.[data.frames[i].revision] || [];
 const deliveryState = status => status === "passed" ? "built" : status || "planned";
-const stateOf = s => s.bug ? ["Failing", "red"] : s.need ? ["Waiting on you", "gold"] :
-  s.bucket === 4 && s.rows.every(row => row.status === "accepted") ? ["Accepted by you", "gold"] :
-  s.bucket === 2 && s.rows.some(row => row.status === "building") ? ["Building", "blue"] :
-  [RUNGS[s.bucket], ["grey", "grey", "grey", "blue", "gold"][s.bucket]];
+function storyState(status) {
+  const [, tone, label] = st(status);
+  return [label, tone];
+}
+function stateOf(story) {
+  if (story.status) return storyState(story.status);
+  if (!story.rows.length) return [story.agreed ? "Agreed" : "Drafted", "grey"];
+  const least = story.rows.reduce((a, b) => a.lvl <= b.lvl ? a : b);
+  if (least.lvl === 0 && story.rows.some(row => row.status === "building")) return storyState("building");
+  return [least.label, least.tone];
+}
 function mapAt(i) {
   if (mapMemo[i]) return mapMemo[i];
   const frame = data.frames[i], rows = rowsAt(i), stories = new Map(), groups = new Map();
@@ -466,7 +484,8 @@ function mapAt(i) {
   const placements = new Map(saved?.ideas.map(idea => [idea.storyId, idea.surface?.trim()]));
   for (const story of storiesAt(i)) {
     const group = groups.get("a:" + (story.surface ?? placements.get(story.id))) || unplaced;
-    const node = {...story, group, rows: [], work: []};
+    const node = {...story, group, rows: [], work: [], agreed: story.agreed && frame.stage >= 2,
+      status: frame.storyStates?.[story.id]};
     stories.set(story.id, node);
     group.stories.push(node);
   }
@@ -476,19 +495,7 @@ function mapAt(i) {
     return {...item, state: [label, tone]};
   });
   for (const item of work) for (const id of item.stories) stories.get(id)?.work.push(item);
-  for (const story of stories.values()) {
-    story.bug = story.rows.some(row => row.lvl < 0);
-    story.need = story.rows.some(row => row.status === "not-verifiable-here");
-    story.bucket = story.rows.length ? story.rows.reduce((bucket, row) => Math.min(bucket,
-      row.lvl >= 3 ? 4 : row.lvl > 0 ? 3 : 2), 4)
-      : story.agreed && frame.stage >= 2 ? 1 : 0;
-  }
   if (unplaced.stories.length) groups.set(unplaced.id, unplaced);
-  for (const group of groups.values()) {
-    group.counts = RUNGS.map(() => 0);
-    for (const story of group.stories) group.counts[story.bucket]++;
-    group.pct = group.stories.length ? Math.round(100 * group.counts[4] / group.stories.length) : 0;
-  }
   return mapMemo[i] = {groups, stories, rows, work};
 }
 
@@ -500,7 +507,8 @@ function attention(frame, rows) {
     out.push({kind: "stop", tag: frame.activity, text: frame.detail || "Ask in chat to continue"});
   }
   for (const row of rows) {
-    if (row.lvl < 0) out.push({kind: "bug", tag: "Failing", text: row.feature.label, target: "p:" + row.promise});
+    if (row.lvl < 0) out.push({kind: "bug", tag: row.label, text: row.feature.label,
+      target: "p:" + row.promise});
     else if (row.status === "not-verifiable-here") out.push({kind: "wait", tag: "Waiting on you", text: row.feature.label, target: "p:" + row.promise});
   }
   return out;
@@ -541,10 +549,12 @@ function say(i, m) {
     if (r.lvl < 0 && (!old || old.lvl >= 0)) bugs.push(r); else if (r.lvl >= 3 && (!old || old.lvl < 3)) won.push(r);
   }
   if (frame.ruleHit) return frame.detail;
+  if (following && data.proof?.choice)
+    return data.proof.card.lead[0];
   let line = activityAt(frame);
   if (following && data.waiting && frame.detail) line += " · " + frame.detail;
   if (frame.chunk && frame.stage === 6) line += " · " + frame.chunk;
-  if (bugs.length) line = `Bug found: “${bugs[0].feature.label}”. It goes back to the builder.`;
+  if (bugs.length) line = `${bugs[0].label} · ${bugs[0].feature.label}`;
   else if (won.length) line = `Walker: “${won[0].feature.label}” works${won.length > 1 ? ` and ${won.length - 1} more` : ""}.`;
   else if (m.stories.size > (before?.stories.size || 0) && frame.stage <= 5) line += ` · ${m.stories.size} stories in the plan`;
   return line;
@@ -557,8 +567,16 @@ function node(id, title, state, content = "", badge = "", expand = "") {
     ${expand ? `<button type="button" class="radiant-expand" data-expand="${esc(id)}" aria-label="${esc(expand + " · " + title)}">${esc(expand)} →</button>` : ""}</li>`;
 }
 
-const ladder = group => `<span class="radiant-ladder">${RUNGS.map((label, index) =>
-  `<span class="radiant-rung ${group.counts[index] ? "active" : ""}"><b>${group.counts[index]}</b>${label}</span>`).join("")}</span>`;
+const storyCount = g => `${g.stories.length} ${g.stories.length === 1 ? "story" : "stories"}`;
+function ladder(group) {
+  const counts = new Map();
+  for (const story of group.stories) {
+    const [label, tone] = stateOf(story);
+    counts.set(label, {tone, count: (counts.get(label)?.count || 0) + 1});
+  }
+  return `<span class="radiant-ladder">${[...counts].map(([label, {count, tone}]) =>
+    `<span class="radiant-rung ${tone}"><b>${count}</b>${label}</span>`).join("")}</span>`;
+}
 const witnesses = row => [[row.checks, "c", "Check"], [row.walks, "w", "Walk"], [row.modules, "m", "Design"]]
   .flatMap(([cells, code, kind]) => cells.map((cell, index) =>
     ({id: `${code}:${row.promise}:${index}`, kind, label: cell.label})));
@@ -573,8 +591,7 @@ function renderRadiant(m, i) {
   ]), ...story.work.map(item => node("work:" + item.id, item.label, item.state,
     '<span class="radiant-kicker">Delivery</span>'))]
     : group ? group.stories.map(s => node("s:" + s.id, s.label, stateOf(s), "", "", "View checks and work"))
-    : [...m.groups.values()].map(g => node(g.id, g.title, null, ladder(g), `${g.pct}% proven`,
-      `${g.stories.length} ${g.stories.length === 1 ? "story" : "stories"}`))
+    : [...m.groups.values()].map(g => node(g.id, g.title, null, ladder(g), "", storyCount(g)))
       .concat(questionNodes(i).map(q => node("q:" + q.id, q.question, ["Waiting on you", "gold"])));
   // Paging changes only the view. The graph and Inspector retain the full trace.
   const perPage = 32;
@@ -587,7 +604,7 @@ function renderRadiant(m, i) {
   const heading = group ? `<div class="radiant-detail"><nav class="radiant-nav" aria-label="Map levels">
     <button type="button" data-back="all">← Capabilities</button>${story ? '<button type="button" data-back="stories">← Stories</button>' : ""}
     </nav><h2>${esc(story?.label || group.title)}</h2><span class="radiant-kicker">${story ? "Promises, checks and design" :
-      `${group.stories.length} ${group.stories.length === 1 ? "story" : "stories"}`}</span></div>` : "";
+      storyCount(group)}</span></div>` : "";
   const empty = story ? "Checks and work will appear as this story is planned."
     : group ? "No stories have been linked to this capability yet." : "Capabilities will appear as the plan takes shape.";
   const html = ideaCard() + heading + (entries.length
@@ -654,8 +671,7 @@ function requiredProofRows(notes) {
   return required;
 }
 function showRelease(notes) {
-  $("#release").hidden = walkView || !notes;
-  if (walkView) return showWalkRelease(notes);
+  $("#release").hidden = !notes;
   if (!notes) return;
   const rows = section => notes.items.filter(row => row.section === section);
   const item = r => {
@@ -817,7 +833,8 @@ function inspect(id) {
     hist = history(j => data.frames[j].activity);
   } else if (map.groups.has(id)) {
     const group = map.groups.get(id);
-    kind = "Capability"; title = group.title; plain = group.text; state = [group.pct + "% proven", "gold"];
+    kind = "Capability"; title = group.title; plain = group.text;
+    state = [storyCount(group), "grey"];
     up = chip("idea", "Idea", data.idea.label);
     down = group.stories.map(story => chip("s:" + story.id, "Story", story.label)).join("");
   } else if (k === "q") {
@@ -852,7 +869,8 @@ function inspect(id) {
     }
     hist = history(j => rowsAt(j).find(x => x.promise === a)?.label || "");
   }
-  const tone = t => /Bug|Failed/.test(t) ? "red" : /Proven|Approved|works/.test(t) ? "gold" : /Build|Check|review/i.test(t) ? "blue" : "";
+  const tone = t => /Broken|Failed/.test(t) ? "red" : /Worked|Approved|works/.test(t) ? "gold" :
+    /Build|Check|review/i.test(t) ? "blue" : "";
   SEL = id;
   $("#insp").innerHTML = `<div class="ihead"><div><div class="ikind">${esc(kind)}</div><h2>${esc(title)}</h2></div><button type="button" class="close" id="iclose" aria-label="Close inspector">×</button></div>
     <span class="state ${state[1]}">${esc(state[0])}</span><p class="ipl">${esc(plain)}</p>
@@ -915,12 +933,6 @@ function repairEvidence(row) {
     <span class="fixed">→ Repair → Re-walk passed</span> ${checkLink(row)}</div>`;
 }
 const exercised = row => row && ["passed", "failed", "partly evidenced"].includes(row.status);
-const cPending = proof => proof.current && data.waiting?.gate === "C";
-const cLabel = proof => proof.notes?.tier === "unchecked" ? "Unchecked build" :
-  proof.notes?.recommendAccept ? "Ready for your OK" : "Qualified release offer";
-const cRecommendation = proof => proof.notes?.recommendTry ? "Try this build before deciding." :
-  proof.notes?.recommendAccept !== true
-  ? "Seldon recommends resolving the outstanding release evidence before accepting." : "";
 function showProof() {
   const evidence = data.proof;
   $("#proofSummary").textContent = evidence
@@ -961,13 +973,14 @@ function showProof() {
   const test = row => named("o:" + row.ref, row.ref,
     evidence.stories[row.story]?.title || row.test || row.reason);
   const promise = row => named("p:" + row.promise, row.promise, row.feature.label);
-  const node = (id, kind, title, plain, down = "", up = "") => {
-    proofNodes.set(id, {kind, title, plain, down, up, state: ["Recorded", "grey"]});
+  const node = (id, kind, title, plain, down = "", up = "", state = ["Recorded", "grey"]) => {
+    proofNodes.set(id, {kind, title, plain, down, up, state});
     return chip(id, "", title);
   };
   const stories = Object.entries(evidence.stories);
   const storyNode = ([id, story]) => node("story:" + id, "Story", story.title, story.story,
-    trace.filter(row => story.promises.includes(row.promise)).map(promise).join(""));
+    trace.filter(row => story.promises.includes(row.promise)).map(promise).join(""),
+    "", storyState(story.status));
   const checkEntries = Object.entries(checks);
   const checkNodes = checkEntries.map(([id, row]) => {
     const label = resultRef(row) ? `Result ${resultRef(row)}` : "Unexercised result";
@@ -1035,7 +1048,7 @@ function showProof() {
   $("#proofBuild").textContent = `${data.idea.label} · spec revision ${evidence.revision} · walk ${evidence.walk} · build ${evidence.candidate.slice(0,8)}${evidence.current ? "" : " · earlier build"}`;
   const results = Object.values(checks);
   $("#proofBuild").textContent += ` · ${results.filter(exercised).length}/${results.length} required promises tried · ${results.filter(row => row.status === "passed").length} passed`;
-  if (cPending(evidence)) $("#proofBuild").textContent += ` · ${cLabel(evidence)}`;
+
   if (evidence.replay) $("#proofBuild").textContent += ` · Independent recheck needed · ${evidence.replay}`;
   const ratio = ({covered, total}) => `${covered}/${total}`;
   const tone = ({covered, total}) => covered < total ? "gap" : "";
@@ -1051,7 +1064,7 @@ function showProof() {
     <div><h3>${b.left}</h3>${fold(b.plan, "No planned item")}</div>
     <button type="button" class="proof-bridge ${tone(b)}" data-node="${b.id}" aria-label="${depth === 1 ? "Walked" : b.label} ${b.covered} of ${b.total}"><b>${ratio(b)}</b></button>
     <div><h3>${b.right}</h3>${fold(b.proof, "Awaiting evidence")}</div></div>`;
-  pane.innerHTML = `${cPending(evidence) && cRecommendation(evidence) ? `<p>${esc(cRecommendation(evidence))}</p>` : ""}
+  pane.innerHTML = `${paragraphs(evidence.card?.lead)}
     ${checkEntries.length ? `<section class="panel"><h2>Required check results</h2><ul>
       ${checkEntries.map(([id, row]) => `<li><b>${esc(trace.find(p => p.promise === id)?.feature.label || row.label)}</b>
         · ${checkOutcome(row)}</li>`).join("")}</ul></section>` : ""}
@@ -1088,36 +1101,32 @@ function showProof() {
 }
 const walkTime = at => at ? new Intl.DateTimeFormat(undefined, {hour: "2-digit", minute: "2-digit",
   hourCycle: "h23"}).format(new Date(at * 1000)) : "";
-function showWalkRelease(notes) {
-  const offer = $("#walkOffer"), proof = data.proof;
-  offer.hidden = !notes;
-  if (!notes) return;
-  const rows = section => notes.items.filter(row => row.section === section);
-  const section = (tone, label, rows, check = "") => `<details class="rn ${tone}"><summary data-count="${rows.length}">${label}</summary>
-    ${check && rows.length ? `<p>${esc(check)}</p>` : ""}
-    ${rows.length ? `<ul>${rows.map(row =>
-      `<li>${row.observation ? `<code>${esc(row.id)}</code> · ` : ""}${esc(row.text)}${row.citation ? ` [${esc(row.citation)}]` : ""}${releaseProvenance(row, notes)}${row.check ? " · " + checkOutcome(row.check) : ""}</li>`).join("")}</ul>`
-      : "<p>None recorded.</p>"}</details>`;
-  offer.innerHTML = `<div class="eyebrow">${proof.approval ? esc(proof.approval) : cPending(proof) ? cLabel(proof) : "Walk notes"}</div>
-    <h2 id="walkReleaseTitle">Release notes · ${esc(data.idea.label)}</h2><p class="walk-meta">Build ${esc(proof.candidate.slice(0,8))}</p>
-    ${cPending(proof) && cRecommendation(proof) ? `<p>${esc(cRecommendation(proof))}</p>` : ""}
-    ${section("w", "Required promises", requiredProofRows(notes))}
-    ${section("k", "What’s weaker", rows("weaker"))}
-    ${rows("questions").length ? section("n", "Owner questions", rows("questions")) : ""}
-    ${section("n", "Not tested here", rows("untested"))}
-    ${rows("history").length ? section("n", "Earlier evidence", rows("history")) : ""}
-    ${section("n", "Missing code or test links", notes.gaps.map(text => ({text})))}
-    <a href="proof">Follow the proof</a>
-    ${cPending(proof) ? `<span class="lbl">Your choice</span>
-      <div class="walk-choices"><span class="badge gold">${notes.recommendAccept !== true ? "Accept anyway" : "Accept"}</span>
-      <span class="badge gold">Change the app</span>${notes.items.some(row => row.fixable) ? '<span class="badge gold">Fix these</span>' : ""}
-      <span class="badge red">Stop</span></div>
-      <p class="walk-chatnote">Answer in chat. This page only shows; it never acts.</p>` : ""}`;
+const paragraphs = lines => (lines || []).map(line => `<p>${esc(line)}</p>`).join("");
+function walkCard(proof, build) {
+  const {card, choice} = proof;
+  const [title, ...more] = card ? card.lead : [data.idea.label];
+  const label = !proof.current ? "Earlier build" : proof.approval || (card ? data.idea.label : "Walk");
+  const preview = proof.launch && location.hostname === "127.0.0.1";
+  return `<div><div class="eyebrow">${esc(label)}</div>
+    <h1>${esc(title)}</h1>${paragraphs(more)}</div>
+    <div class="walk-actions">${preview ? `<form method="post" action="walk-preview/${build}">
+      <button type="submit">Open this build</button></form>` : ""}
+      <a href="walk-build/${build}">Download a clean copy</a></div>
+    ${card?.steps.length || card?.notes.length || choice ? `<div class="walk-body">
+      ${card.steps.length ? `<ol>${card.steps.map(step => `<li>${esc(step)}</li>`).join("")}</ol>` : ""}
+      ${card.notes.length ? `<div class="walk-notes">${paragraphs(card.notes)}</div>` : ""}
+      ${choice ? `<div class="walk-choice"><div class="eyebrow">Answer in chat</div>
+        <h2>${esc(choice.question)}</h2><div class="walk-choices">${choice.options.map(option =>
+          `<span title="${esc(option.means)}">${esc(option.label)}</span>`).join("")}</div></div>` : ""}
+    </div>` : ""}`;
 }
 function showWalk() {
   const proof = data.proof, hero = $("#walkHero"), pane = $("#walkView");
   if (!proof) {
     const message = data.frames.at(-1).stage >= 7 ? "The independent walk is under way." : "The independent walk has yet to start.";
+    pane.replaceChildren();
+    delete pane.dataset.walk;
+    showRelease(null);
     hero.innerHTML = `<div><h1>${esc(data.idea.label)}</h1><p>${message}</p></div>`;
     return;
   }
@@ -1127,15 +1136,7 @@ function showWalk() {
     rows: proof.rows.filter(row => row.candidate === proof.candidate && row.revision === proof.revision
       && (row.story === id || row.stories?.includes(id)))
   }));
-  const walked = stories.filter(({story}) => story.walked).length;
-  const fixed = new Set(Object.entries(proof.checks).filter(([, row]) => row.repair).map(([id]) => id));
-  for (const [id, rows] of Object.entries(proof.defects)) {
-    if (rows.length > 1 && rows.at(-1).outcome === "works" && !rows.at(-1).wrong_or_lost_result) fixed.add(id);
-  }
-  const awaiting = cPending(proof);
-  const resultLine = [`${walked}/${stories.length} stories tried · ${stories.filter(({story}) => story.status === "Walked").length} passed`,
-    `${Object.keys(proof.defects).length} findings · ${fixed.size} fixed and rechecked`,
-    awaiting ? cLabel(proof) : proof.approval || (!proof.current ? "Earlier build" : "")].filter(Boolean).join(" · ");
+  hero.innerHTML = walkCard(proof, build);
   let number = 0;
   const steps = proof.steps.map(step => ({
     label: step.kind === "fix" ? "Fix" : step.kind === "rewalk" ? "Re-walk" : `Walk ${++number}`,
@@ -1143,27 +1144,18 @@ function showWalk() {
     tone: step.kind === "fix" ? "fix" : "",
     detail: [walkTime(step.at), "Build " + step.candidate.slice(0,8)].filter(Boolean).join(" · ")
   }));
-  if (!proof.steps.some(step => step.kind === "fix")) steps.push({label: "Fix", mark: "–", detail: "No repair recorded"});
-  if (!proof.steps.some(step => step.kind === "rewalk")) steps.push({label: "Re-walk", mark: "–", detail: "No re-walk recorded"});
-  steps.push({label: awaiting ? cLabel(proof) : "Your OK", mark: proof.approval ? "✓" : "C", tone: awaiting || proof.approval ? "done" : "",
-    detail: [walkTime(proof.offer), proof.approval || (awaiting ? "Answer in chat" : "Waiting"),
-      proof.offer ? "Build " + short : ""].filter(Boolean).join(" · ")});
-  hero.innerHTML = `<div class="walk-head"><div><div class="eyebrow">Post-build QA
-    <span class="role-chip checker" title="Independent walker">The Second Foundation</span></div>
-    <h1>${esc(data.idea.label)}</h1><p>${esc(resultLine)}</p></div>
-    <div class="walk-actions">${proof.launch && location.hostname === "127.0.0.1" ? `<form method="post" action="walk-preview/${build}"><button type="submit">Open this build</button></form>` : ""}
-      ${proof.evidenceIndex ? `<a href="${esc(proof.evidenceIndex)}">Wave evidence</a>` : ""}
-      ${proof.digest ? `<a href="${esc(proof.digest)}">Walk digest</a>` : ""}
-      <a href="walk-build/${build}" title="Build ${esc(short)}">Download a clean copy</a></div></div>
+  if (proof.offer) steps.push({label: proof.approval || "Offered", mark: proof.approval ? "✓" : "·",
+    tone: "done", detail: walkTime(proof.offer) + " · Build " + short});
+  $("#walkHistory").innerHTML = `
     <ol class="walk-ladder" aria-label="Walk history">${steps.map(step => `<li class="${step.tone || ""}"><span class="jdot" aria-hidden="true">${step.mark}</span>
       <span><b>${step.label}</b><small>${esc(step.detail)}</small></span></li>`).join("")}</ol>`;
   const signature = JSON.stringify([proof.walk, stories]);
-  if (pane.dataset.walk !== signature) pane.innerHTML = stories.map(({id, story, checks, rows}, index) => {
-    const tone = story.status === "Issue found" ? "red" : story.status === "Walked" ? "gold" : "grey";
+  if (pane.dataset.walk !== signature) pane.innerHTML = stories.map(({id, story, checks, rows}) => {
+    const [label, tone] = storyState(story.status);
     const film = shots => shots.length ? `<div class="walk-film ${shots.length > 1 ? "multi" : ""}">${shots.map(shot =>
       deviceShot(shot, `${story.title} · ${shot.ref}`, `Frame ${shot.ref}`)).join("")}</div>` : "";
-    return `<details class="story" ${index === 0 || tone !== "gold" || checks.some(row => row.repair) ? "open" : ""}><summary><span class="headline">
-      <strong>${esc(story.title)}</strong><span class="badge ${tone}">${esc(story.status)}</span>
+    return `<details class="story"><summary><span class="headline">
+      <strong>${esc(story.title)}</strong><span class="badge ${tone}">${esc(label)}</span>
       <span class="walk-roles">${story.people.map(({name, role}) => {
         const label = name === role ? role : `${name} · ${role}`;
         return `<span class="role-person"><span class="role-avatar" aria-hidden="true" title="${esc(label)}">${esc(name.match(/[\p{L}\p{N}]/u)?.[0]?.toLocaleUpperCase() || "?")}</span>
@@ -1180,7 +1172,8 @@ function showWalk() {
         ${checks.some(check => check.frames.some(frame => frame.artifact === row.artifact)) ? "" : deviceShot(row)}`).join("")}
       ${!checks.length || checks.length < story.promises.length ? "<p>Some paths have no required check result on this build.</p>" : ""}
       </div></details>`;
-  }).join("") + (proof.guide ? `<details class="limits walk-guide"><summary>How to try it yourself</summary>${proof.guide}</details>` : "");
+  }).join("") + (proof.guide ? `<details class="limits walk-guide">
+    <summary>Details · Setup guide</summary>${proof.guide}</details>` : "");
   pane.dataset.walk = signature;
   showRelease(proof.notes);
 }

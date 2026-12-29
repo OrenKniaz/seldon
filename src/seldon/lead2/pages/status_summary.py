@@ -8,6 +8,8 @@ from seldon.shared.states import LEAD2_BUILT, LEAD2_READY, LEAD2_WALK, TERMINAL
 from seldon.lead2.common.delivery_plan import _deliveries, delivery_progress
 from .status_common import BUILD_STATES, HOME_STAGES, STAGE, _chunk, _idea, _name, record_number
 from seldon.lead2.store import SpecStore
+from seldon.lead2.walk.engine import first_card
+from seldon.lead2.walk.walk_record import current_walk, matches_offer, release_notes
 
 
 @dataclass(frozen=True)
@@ -31,7 +33,8 @@ def summary(store, when):
     if kickoff.get("mode") != "lead2":
         raise ValueError("Expected a Fresh Lead run")
     current, background, processing = owner_cards.visible(store, cursor)
-    gate, state = store.read(current)["gate"] if current else "", cursor.state
+    decision = store.read(current) if current else {}
+    gate, state = decision.get("gate"), cursor.state
     phase = store.records("transition")[-1][2]["input"] if state == "STOPPED" else state
     stage = 2 if gate == "Stack" else STAGE.get(phase, 0)
     label = HOME_STAGES[stage]
@@ -74,8 +77,14 @@ def summary(store, when):
         chip = owner_cards.PROCESSING
     else:
         chip = "Walking" if phase == LEAD2_WALK else "Building" if phase in BUILD_STATES else "Planning"
-    words = kickoff["words"].strip()
     spec = SpecStore(store, readonly=True)
+    subject = decision.get("subject", {})
+    if chip == "Walking" or subject.get("walk"):
+        run = current_walk(store, spec.snapshot().revision)
+        notes = release_notes(store, run) if run else None
+        if notes and (not current or matches_offer(run, notes, subject)):
+            label = first_card(store, run, notes)["lead"][0]
+    words = kickoff["words"].strip()
     idea = _idea(store, words, spec.snapshot(None if spec.revisions() else 0).graph)
     body = words.partition("\n")[2].strip() if words.startswith("# ") else words
     return HomeSummary(

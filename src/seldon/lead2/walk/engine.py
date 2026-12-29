@@ -179,7 +179,9 @@ def _repair(store, run, targets, ids, direction="", *, threshold=None, withheld=
         advance(store, "repair", ref)
 
 
-def _first_card(run, notes, delivery):
+def first_card(store, run, notes):
+    delivery = environment.delivery(store, run["source"])
+    lead, follow = [], []
     guide = notes.get("tryIt", {})
     job = delivery.get("mission") or {}
     items = [row for row in notes["items"] if row["section"] != "history"]
@@ -187,68 +189,75 @@ def _first_card(run, notes, delivery):
     checks = notes.get("requiredPromises", {}).values()
     if notes.get("mainStoryProven") is False:
         reason = guide.get("obstacle") if guide.get("mainStory") == "unproven" else ""
-        yield "Main task still unproven · " + (reason or "The walk did not confirm every step.")
+        lead.append("Main task still unproven · " + (reason or "The walk did not confirm every step."))
     for row in items:
         if row.get("deviation"):
-            yield "Plan deviation — " + row["text"]
+            lead.append("Plan deviation — " + row["text"])
         elif row.get("mustFix"):
-            yield "Needs fixing · " + (row["symptom"] or row["text"])
+            lead.append("Needs fixing · " + (row["symptom"] or row["text"]))
     if notes.get("tier") == "unchecked":
-        yield "Checks unverified — " + (gaps[0]["text"] if gaps else "No independent walk was recorded.")
+        gap = gaps[0]["text"] if gaps else "No independent walk was recorded."
+        lead.append("Checks unverified — " + gap)
     elif notes.get("checksRun") == 0:
-        yield notes["walkSummary"]
+        lead.append(notes["walkSummary"])
     elif not guide:
         if notes["recommendAccept"]:
-            yield "Checks passed."
+            lead.append("Checks passed.")
         elif not checks or any(row["status"] != "passed" for row in checks):
-            yield "The check of the main task is incomplete."
+            lead.append("The check of the main task is incomplete.")
     if notes.get("builderTest", {}).get("status") == "failed":
-        yield "The builder’s own checks failed. See details before accepting."
+        lead.append("The builder’s own checks failed. See details before accepting.")
     if notes.get("checksRun"):
         for row in delivery.get("outcomes", {}).values():
             if row["status"] == "blocked":
-                yield "Still blocked · " + row["label"]
+                lead.append("Still blocked · " + row["label"])
     if notes.get("mainStoryProven"):
-        yield "The main task worked from start to finish."
+        lead.append("The main task worked from start to finish.")
     elif not guide and job.get("build"):
-        yield job["build"][-1]["outcome"]
+        lead.append(job["build"][-1]["outcome"])
     if run.get("launch"):
-        yield "Choose Open this build on the Walk page. It uses temporary data."
+        start = "Choose Open this build on the Walk page. It uses temporary data."
     elif run.get("command"):
-        yield "In a clean download, run in PowerShell · " + run["command"]
+        start = "In a clean download, run in PowerShell · " + run["command"]
     elif run.get("guide_text"):
-        yield "No verified quick start. See the setup guide in Details."
+        start = "No verified quick start. See the setup guide in Details."
     else:
-        yield "No opening instructions were verified."
-    for number, step in enumerate(guide.get("steps", ()), 1):
-        yield f"{number}. {step['action']}"
+        start = "No opening instructions were verified."
+    steps = [f"{number}. {step['action']}" for number, step in enumerate(guide.get("steps", ()), 1)]
     if guide.get("owner"):
-        yield "Only you can check · " + guide["owner"]
+        follow.append("Only you can check · " + guide["owner"])
     else:
         deferred = environment.deferred(delivery)
         inputs = {ref for row in deferred.values() for ref in row["inputs"]}
         for key, check in notes["ownerFieldChecks"].items():
             if key in deferred or key not in inputs:
                 task = " · ".join(filter(None, (check["observable"], check["procedure"])))
-                yield "For you to check · " + task
+                follow.append("For you to check · " + task)
     labels = {"verified": "Fix verified", "open": "Still present", "unverified": "Fix not verified"}
     for result in notes["repairs"].values():
-        yield labels[result["status"]] + " · " + result["text"]
+        follow.append(labels[result["status"]] + " · " + result["text"])
     for row in items:
         if row["section"] == "questions":
-            yield row["text"]
+            follow.append(row["text"])
     incomplete = any(row["status"] in ("unexercised", "partly evidenced") for row in checks)
     if gaps or guide.get("untested") or incomplete:
         count = f" ({len(gaps)})" if gaps else ""
-        yield f"Still untested{count} · " + (guide.get("untested") or "See the full list in Details.")
+        untested = guide.get("untested") or "See the full list in Details."
+        follow.append(f"Still untested{count} · " + untested)
     for row in items:
         if notes["repairs"].get(row["id"], {}).get("status") == "open":
             continue
         if row["section"] == "weaker" and not row.get("mustFix") and not row.get("deviation"):
-            yield ("To fix · " if row["fixable"] else "Known issue · ") + (row.get("symptom") or row["text"])
-    yield from promise_notices(notes["changes"])
+            label = "To fix" if row["fixable"] else "Known issue"
+            follow.append(label + " · " + (row.get("symptom") or row["text"]))
+    follow.extend(promise_notices(notes["changes"]))
     if job.get("on_hold"):
-        yield "Still on hold · " + " · ".join(job["on_hold"].values())
+        follow.append("Still on hold · " + " · ".join(job["on_hold"].values()))
+    pages = next((row for _, _, row in reversed(store.records("lead2_project_pages"))
+                  if row["revision"] <= run["revision"]), None)
+    if pages and pages["notice"]:
+        follow.append(pages["notice"])
+    return dict(lead=[*lead, start], steps=steps, notes=follow)
 
 
 def _offer(store, run, notes, gate="C", options=None, question="How should we continue?",
@@ -332,17 +341,13 @@ def release_summary(store, run, notes, *, detail=False):
     from seldon.lead2.pages.status_page import registered_links
     from seldon.lead2.pages.timing import walk_calls
 
-    delivery = environment.delivery(store, run["source"])
-    notices = list(_first_card(run, notes, delivery))
-    pages = next((row for _, _, row in reversed(store.records("lead2_project_pages"))
-                  if row["revision"] <= run["revision"]), None)
-    if pages and pages["notice"]:
-        notices.append(pages["notice"])
+    notices = [line for part in first_card(store, run, notes).values() for line in part]
     summary = {"notices": notices}
     if run.get("launch"):
         summary["preview"] = "walk"
     if not detail:
         return dict(summary, proposal="\n".join(notices))
+    delivery = environment.delivery(store, run["source"])
     lines = [f"Build `{notes['candidate']}` · spec revision {notes['revision']}"]
     lines.extend(f"Checker · {call}" for call in walk_calls(store, run["target"]))
     job = delivery.get("mission")

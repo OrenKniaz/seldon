@@ -9,7 +9,7 @@ from seldon.shared.states import LEAD2_BUILT, LEAD2_READY, LEAD2_WALK
 from seldon.lead2.common.delivery_plan import _deliveries, delivery_progress, demonstrations
 from seldon.lead2.store.evidence import promise_status
 from .status_common import BUILD_STATES, HOME_STAGES, STAGE, _cell, _chunk, record_number
-from .status_walk import judgment_rows, walk_rows
+from .status_walk import walk_frame, walk_rows
 
 ACTIVITY = [
     "Your idea",
@@ -139,7 +139,7 @@ def _timeline(store, spec, revisions):
             if not gate:
                 projected["activity"] = _build_activity(state, detail, repair, started, last)
         if walking or state == LEAD2_WALK:
-            projected["judgment"] = judgment_rows(walking, state, repair, last.get("candidate"), revision)
+            projected.update(walk_frame(walking, state, repair, last.get("candidate"), revision))
         return projected
 
     hits = {row["id"]: row for row in rule_hits.rows(store)}
@@ -208,7 +208,7 @@ def _timeline(store, spec, revisions):
         elif kind == "lead2_return":
             last = event
         elif kind == "lead2_walk" and "results" in event:
-            walking = walk_rows(store, f"r{number}", event)
+            walking = walk_rows(store, event)
         elif kind == "lead2_walk_repair":
             repair = True
         projected = frame(detail)

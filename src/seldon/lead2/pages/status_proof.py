@@ -1,6 +1,7 @@
 """C15/C20: read candidate proof, acceptance and defect history for the status page."""
 
 from seldon.lead2.walk.check_results import uses_current_qa
+from seldon.lead2.walk.engine import first_card
 from seldon.lead2.walk.owner_guide import owner_steps, owner_text
 from .status_common import _cell, record_number
 from . import status_checks
@@ -39,10 +40,8 @@ def read_proof(store, spec, revision, run):
     }
     rows = [observed_row(store, row) for row in rows.values()] if uses_current_qa(shown) else []
     for ref, story in stories.items():
-        story["status"], story["walked"] = status_checks.story_status(ref, story, checks, [
-            row for row in rows if row["candidate"] == shown["candidate"] and row["revision"] == revision
-            and (row["story"] == ref or ref in (row["stories"] or ()))
-        ])
+        story["status"] = status_checks.story_status(ref, story, checks)
+        story["walked"] = story["status"] != "unexercised"
     design = {}
     for ref, node in graph.nodes.items():
         if node["kind"] != "design":
@@ -70,6 +69,7 @@ def read_proof(store, spec, revision, run):
         guide=owner_steps(shown["guide_text"], store.cursor().scratch),
         stories=stories,
         notes=notes,
+        card=first_card(store, run, notes) if run and notes else None,
         checks=checks,
         design=design,
         steps=steps,

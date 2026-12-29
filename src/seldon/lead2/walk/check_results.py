@@ -35,6 +35,14 @@ def step_id(step):
     return step["story"], step["promise"], step["scenario"], step["phase"]
 
 
+def coverage_status(steps):
+    if any(step["status"] == "failing witness" for step in steps):
+        return "failed"
+    if not any(step["receipt"] for step in steps):
+        return "unexercised"
+    return "proven" if all(step["status"] == "proven" for step in steps) else "partly evidenced"
+
+
 def record_results(graph, required, scope, receipts, dispositions, open_ids):
     """Keep one witness per scoped step. A failure wins even over a disputed positive."""
     # A small fault has its own replay. It neither proves nor disproves the behaviour.
@@ -68,9 +76,7 @@ def record_results(graph, required, scope, receipts, dispositions, open_ids):
         seen = [item for item in coverage.values() if item["receipt"]]
         failure = next((item for item in seen if item["status"] == "failing witness"), None)
         best = failure or (seen[0] if seen else {})
-        status = ("failed" if failure else "unexercised" if not seen else
-                  "proven" if all(item["status"] == "proven" for item in coverage.values())
-                  else "partly evidenced")
+        status = coverage_status(coverage.values())
         results[promise] = dict(label=graph.nodes[promise]["result"], status=status, scenarios=coverage,
                                 receipt=best.get("receipt"), severity=best.get("severity"), diagnostic="",
                                 reason=best.get("reason") or dispositions.get(promise)

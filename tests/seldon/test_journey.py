@@ -250,6 +250,8 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None, fix=Non
     from seldon.shared import frontdoor
     from seldon.shared.decisions import Waiting
     from seldon.shared.providers import ResumeUnavailable
+    from seldon.lead2.pages.status_read import status
+    from seldon.shared.store import Store
 
     faults = {"label": ("Count", "The number has no label."),
               "date": ("Today", "The date is missing.")}
@@ -585,6 +587,9 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None, fix=Non
             assert rebuilt["releaseNotes"]["mainStoryProven"]
             check, = rebuilt["releaseNotes"]["requiredPromises"].values()
             assert check["status"] == "partly evidenced"
+            with closing(Store(product, readonly=True)) as store:
+                story, = status(store)["proof"]["stories"].values()
+            assert story["status"] == check["status"]
             # The owner can see the change on first use. Reopening still has independent proof.
             path = rebuilt["releaseNotes"]["tryIt"]["steps"]
             scenarios = check["scenarios"]
@@ -598,6 +603,13 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None, fix=Non
         assert frontdoor.state(product)["outcome"]["acceptedByPerson"] == (origin == "ACCEPTED")
         return
     if not pages and not with_access:
+        with closing(Store(product, readonly=True)) as store:
+            proof = status(store)["proof"]
+        short = frontdoor.state(product)["waitingFor"]["ask"]
+        assert proof["choice"] == short["groups"][0]
+        assert "\n".join(line for part in proof["card"].values() for line in part) == short["proposal"]
+        story, = proof["stories"].values()
+        assert story["status"] == "passed"
         assert state["releaseNotes"]["mainStoryProven"] and not state["releaseNotes"]["recommendAccept"]
         assert first["ask"]["groups"][0]["default"] is None and state["outcome"] is None
         assert any(row["id"] == "w3:label" and row["fixable"] and not row["repair"]
@@ -2921,19 +2933,22 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
   const boxes = await groups.locator('li').evaluateAll(items => items.map(item => item.getBoundingClientRect().x));
   assert.equal(new Set(boxes).size, 1);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375);
-  assert.equal(await groups.getByText('0Proven', {exact:true}).count(), 6);
   await page.setViewportSize({width: 1280, height: 800});
   const found = [];
   for (const [label, titles, planned, drafted = 0] of expected) {
     const expand = page.getByRole('button', {name: new RegExp('(?:story|stories) · ' + label + '$', 'i')});
     const card = groups.locator('li').filter({has: expand});
-    await card.getByRole('button', {name: /0% proven/}).waitFor();
-    await card.getByText((titles.length - planned - drafted) + 'Agreed', {exact:true}).waitFor();
-    await card.getByText(planned + 'Planned', {exact:true}).waitFor();
-    await card.getByText(drafted + 'Drafted', {exact:true}).waitFor();
+    const counts = await card.locator('.radiant-rung').evaluateAll(rows => Object.fromEntries(
+      rows.map(row => [row.lastChild.textContent, Number(row.querySelector('b').textContent)])));
+    assert.deepEqual(Object.values(counts).sort(), [titles.length - planned - drafted, planned, drafted]
+      .filter(Boolean).sort());
     await expand.click();
     const stories = map.getByRole('list', {name: 'Stories', exact:true});
     assert.equal(await stories.locator('[data-node]').count(), titles.length);
+    const states = await stories.locator('.radiant-status').allTextContents();
+    for (const [state, count] of Object.entries(counts)) {
+      assert.equal(states.filter(value => value === state).length, count);
+    }
     for (const title of titles) {
       const story = stories.getByRole('button', {name: new RegExp('^' + title + ' (Drafted|Agreed|Planned)$')});
       found.push(await story.getAttribute('data-node'));

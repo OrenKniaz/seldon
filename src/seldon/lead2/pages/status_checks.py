@@ -5,7 +5,7 @@ from subprocess import SubprocessError
 from urllib.parse import quote, unquote
 
 from seldon.shared import gitwork
-from seldon.lead2.walk.check_results import required_checks, same_walk
+from seldon.lead2.walk.check_results import coverage_status, required_checks, same_walk
 from seldon.lead2.walk.checker_execution import EXECUTION, assertion_result, output_receipt
 from seldon.lead2.walk.observations import evidence_rows
 from seldon.lead2.walk.owner_guide import owner_text
@@ -80,20 +80,14 @@ def project(store, run, history, notes, delivery):
     return result
 
 
-def story_status(ref, story, checks, rows):
+def story_status(ref, story, checks):
     steps = [step for promise in story["promises"]
              for step in checks.get(promise, {}).get("scenarios", {}).values() if step.get("story") == ref]
-    walked = any(step["receipt"] for step in steps) or any(
-        row.get("story") and row.get("outcome") in ("works", "broken") for row in rows)
-    if any(step["status"] == "failing witness" for step in steps) or any(
-            row.get("wrong_or_lost_result") or row.get("outcome") == "broken" for row in rows):
-        return "Issue found", walked
-    if not walked:
-        return "Unexercised", False
-    if any(step["status"] != "proven" for step in steps) or (
-            steps and set(story["promises"]) != {step["promise"] for step in steps}):
-        return "Partially walked", True
-    return "Walked", True
+    status = coverage_status(steps)
+    if status == "proven":
+        covered = {step["promise"] for step in steps}
+        return "passed" if covered == set(story["promises"]) else "partly evidenced"
+    return status
 
 
 def candidate_paths(store, candidate):

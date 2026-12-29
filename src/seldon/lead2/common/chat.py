@@ -85,7 +85,7 @@ def state(store, cursor, run, active, full_spec=False):
     from . import disk
 
     current, background, processing = owner_cards.visible(store, cursor)
-    pending = [_visible_request(ref, item) for ref, item in background.items()]
+    pending = [visible_request(ref, item) for ref, item in background.items()]
     result = {"mode": MODE, "reason": cursor.failure.partition(";")[0].split("\n", 1)[0],
               "run": str(Path(run).resolve()), "status": "RUNNING" if active else "PAUSED",
               "state": cursor.state, "controller": "running" if active else "idle",
@@ -132,7 +132,7 @@ def state(store, cursor, run, active, full_spec=False):
         cursor.state in {WALK, "C"} and superseded_qa_offer(store, cursor.decision)
     ):
         item = owner_cards.read_offer(store, cursor.decision)
-        result["waitingFor"] = _visible_request(cursor.decision, item)
+        result["waitingFor"] = visible_request(cursor.decision, item)
         ask, subject = item["ask"], result["waitingFor"]["subject"]
         if "alignment" in subject:
             from seldon.lead2.planning import align_turn
@@ -187,7 +187,7 @@ def state(store, cursor, run, active, full_spec=False):
     return result
 
 
-def _visible_request(ref, item):
+def visible_request(ref, item):
     ask = item["ask"]
     groups = visible_groups(ask["groups"])
     for group in groups:
