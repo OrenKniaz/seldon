@@ -1,8 +1,10 @@
 """The builder owns meaning. Seldon carries the assigned IDs through successive returns."""
 
-from seldon.shared.schema import array, choice, obj
+from seldon.shared import desktop, inference
+from seldon.shared.schema import TEXT, array, choice, obj
+from seldon.lead2.common import context_files
 from seldon.lead2.common.field_access import access_fields
-from .build_brief import STRING
+from .build_brief import STRING, question
 from .items import catalog
 
 REPORT = array(obj(id=STRING, status=choice("met", "not_yet", "blocked", "needs_env"), evidence=STRING,
@@ -13,7 +15,8 @@ GUIDE = """Remaining outcomes define done, including approved changes. Report ea
 Owner-approved scope overrides generic house rules. Keep generated files out of Git unless explicitly
 approved for tracking. Stage any such ignored files by exact path for Seldon to commit. Never include
 secrets or exceed granted access. If a real conflict remains, finish independent work and report
-the rule and what it requires in conflicting_rule on the affected outcome. Otherwise leave it empty.
+the project rule and what it requires in conflicting_rule on the affected outcome. Otherwise leave it empty.
+Test tools limit verification only. Finish the local checks and leave owner_try for the demonstration.
 Use met with evidence (tests or commands you ran and what happened), not_yet for unfinished
 work, blocked only for a specific input only the owner can provide. Put that request in
 owner_need with action, limits and duration. Leave unused fields empty. Set advanced
@@ -33,6 +36,78 @@ from a listed access ID to affected promises or its revised need in access_chang
 several inputs. Leave unplanned needs unlinked.
 Leave Git commits to Seldon. Start summary with a short commit subject describing the actual
 changes, including partial work or repairs. Put any details on subsequent lines."""
+
+
+def unfinished(row):
+    return row.get("status", "not_yet") == "not_yet" and not row.get("toQA")
+
+
+def review_rules(store, provider, source, last, graph):
+    """Ask about meaning before turning a reported constraint into an owner decision."""
+    pending = {k: row for k, row in last["outcomes"].items() if unfinished(row)}
+    conflicts = {k: row for k, row in pending.items() if row.get("conflicting_rule")}
+    if not conflicts:
+        return {}
+    settled, known = {}, {}
+    for ref, _, direction in store.records("lead2_build_direction"):
+        if direction["revision"] != last["revision"] or not direction.get("blockers"):
+            continue
+        if direction["source"] == source:
+            return {}
+        if direction["option"] in ("scope", "rule"):
+            report = store.read(direction["source"])["outcomes"]
+            for key in direction["blockers"]:
+                if rule := report[key].get("conflicting_rule"):
+                    known[rule] = ref
+                    settled[ref] = direction["words"]
+    if last.get("ruleReview"):
+        return conflicts
+    related = {ref for key in conflicts for ref in graph.follow(key)}
+    facts = store.read(store.read(last["attempt"])["question"])["facts"]
+    checks = {k: v for k, v in facts.get(context_files.TESTS, {}).items() if k in related}
+    # An unfinished parent can inherit the same constraint without naming it again.
+    for key in conflicts.copy():
+        for parent in graph.follow(key, upstream=True) & pending.keys():
+            if pending[parent].get("reported"):
+                conflicts[parent] = pending[parent]
+    decisions = {}
+    for key, row in conflicts.items():
+        rule = row.get("conflicting_rule")
+        options = [known[rule]] if rule in known else ["new" if rule else "work", *settled]
+        decisions[key] = obj(decision=choice("tool", *options), check=choice("", *checks), owner_try=STRING)
+    draft = question("REVIEW", obj(reason=TEXT, decisions=obj(**decisions)),
+        "Which reported conflicts need an owner decision? Use tool for a limitation of Test tools alone. "
+        "Identify the affected check and write just the untested step in one plain line in owner_try. "
+        "Use the settled decision ID for the same rule even if rephrased or affecting more outcomes. "
+        "Use new for a genuine unresolved rule, including a different rule on a familiar outcome. "
+        "Use work if a parent has independent work left. Leave unused fields empty. No answer grants access.",
+        Conflicts=conflicts, Checks=checks, **{"Test tools": desktop.CHECK_TOOLS, "Settled rules": settled})
+
+    def save(ref, answer):
+        store.record("lead2_rule_review", dict(source=source, answer=ref))
+
+    _, answer = inference.call(store, provider, draft, consume=save)
+    apply_review(store, source, last)
+    return {k: conflicts[k] for k, row in answer["decisions"].items() if row["decision"] == "new"}
+
+
+def apply_review(store, source, last):
+    for _, _, review in reversed(store.records("lead2_rule_review")):
+        if review["source"] != source:
+            continue
+        last["ruleReview"] = review["answer"]
+        for key, choice in store.read(review["answer"])["answer"]["decisions"].items():
+            if choice["decision"] in ("new", "work"):
+                continue
+            row = last["outcomes"][key]
+            row["toQA"] = True
+            if choice["decision"] == "tool":
+                row["check"] = choice["check"] or key
+                row["owner_try"] = " ".join(choice["owner_try"].split()) or row["label"]
+        break
+    for row in last.get("outcomes", {}).values():
+        if step := row.get("owner_try"):
+            last.setdefault("ownerTry", {}).setdefault(row["check"], step)
 
 
 def assigned(store, spec, graph, job):
@@ -84,7 +159,7 @@ def attach(facts, due, previous, grants, held):
                 if key not in held and grants.keys() & set(row.get("inputs", ()))}
     facts["Remaining outcomes"] = reopened | {
         key: label for key, label in due.items()
-        if previous.get(key, {}).get("status", "not_yet") == "not_yet"
+        if unfinished(previous.get(key, {}))
     }
 
 

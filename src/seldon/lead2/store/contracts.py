@@ -38,6 +38,8 @@ REF_GUIDE = ("ref = an existing ID to revise or a short local label for a new no
 for kind in CITED:
     fields = SPEC_EDITS[kind]["items"]["properties"]
     fields.update(ref={**TITLE, "description": REF_GUIDE}, evidence=TITLE)
+    if kind == "check":
+        fields["owner_try"] = TITLE
     SPEC_EDITS[kind] = array(obj(**fields))
 
 SPEC_EDITS["story"] = array(obj(**SPEC_EDITS["story"]["items"]["properties"], surface=TITLE))
@@ -61,6 +63,8 @@ for kind, contract in zip(NODE_BODIES, NODE["anyOf"], strict=True):
         contract["properties"].update(priority=PRIORITY, wave=WAVE, planner_priority=PRIORITY, priority_reason=TITLE, surface=TITLE)
     if kind == "promise":
         contract["properties"]["timing"] = choice("hold", "later")
+    if kind == "check":
+        contract["properties"]["owner_try"] = TITLE
     if kind == "design":
         contract["properties"]["owner_choice"] = YES_NO
 
@@ -220,11 +224,10 @@ def typed_reply(body, schema):
                 if isinstance(row, dict) else row
                 for row in answer["build_order"]
             ]
-        for key in ("story", "option_story"):
-            if (isinstance(answer.get(key), list)
-                    and "surface" in fields.get(key, {}).get("items", {}).get("properties", {})):
-                answer[key] = [{"surface": "", **row} if isinstance(row, dict) else row for row in answer[key]]
-        for kind, key in (TITLED | {f"option_{k}": v for k, v in TITLED.items()} | {"stack": "title"}).items():
+        optional = {"story": "surface", "option_story": "surface", "check": "owner_try",
+                    "option_check": "owner_try", "stack": "title"}
+        titles = TITLED | {f"option_{k}": v for k, v in TITLED.items()}
+        for kind, key in [*titles.items(), *optional.items()]:
             if (isinstance(answer.get(kind), list)
                     and key in fields.get(kind, {}).get("items", {}).get("properties", {})):
                 answer[kind] = [
@@ -326,6 +329,8 @@ def normalise_edits(graph, answer, references, *, prefix="", steps=(), inherited
                 errors.append(f"answer.{kind}[{number - 1}]: {kind} {row['ref']!r} is locked. Propose a separate change.")
                 continue
             node = {"kind": kind, **{key: row[key] for key in fields["properties"]}}
+            if kind == "check" and (step := " ".join(row.get("owner_try", "").split())):
+                node["owner_try"] = step
             if kind in CITED and (citation := row.get("evidence") or graph.nodes.get(ref, {}).get("evidence")):
                 node["evidence"] = citation
             if kind == "promise" and ref in graph.nodes and graph.nodes[ref].get("timing"):

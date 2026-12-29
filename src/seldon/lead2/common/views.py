@@ -290,8 +290,10 @@ def _stories(graph):
             yield story["story"], [" · ".join(roles)] if roles else [], (graph.follow(ref) - {ref}) | direct
 
 
-def _details(node):
+def _details(node, *, local=False):
     fields = NODE_BODIES[node["kind"]]["properties"]
     details = " · ".join(f"{field.replace('_', ' ').capitalize()} — {value}"
                          for field in fields if (value := node[field]).strip())
+    if not local and (step := node.get("owner_try")):
+        details += f" · Try at the demonstration — {step}"
     return f"{node['kind'].capitalize()} · {details}"

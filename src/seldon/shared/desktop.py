@@ -22,6 +22,11 @@ def environment(extra=None):
             "BROWSER": "cmd /c exit 0 %s" if os.name == "nt" else "true %s"}
 
 
+CHECK_TOOLS = """Web checks use headless Playwright. Only the product's own desktop window may open.
+Exercise every observable part, including print content, PDF output and unchanged saved data when
+printing. Native browser and system dialogs cannot be inspected or operated. Leave only the human
+step for the demonstration. A scope decision cannot extend these tools or grant access."""
+
 WRITE_RULE = ("The person is using this computer, so never open files or pages in desktop apps "
               "(start, Invoke-Item, explorer, notepad, or a desktop browser); check pages with the "
               "headless kit at {helper} and save screenshots as evidence.")

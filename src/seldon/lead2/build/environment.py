@@ -11,6 +11,7 @@ from seldon.shared.schema import REFS, TEXT, choice, obj
 from seldon.shared.states import LEAD2_WALK, advance
 from seldon.shared.store import encode
 from .build_brief import normalise, question
+from . import outcomes
 
 
 def review(store, provider, last, proposals, other):
@@ -51,6 +52,7 @@ def review(store, provider, last, proposals, other):
 def delivery(store, source):
     """Keep the builder's original report and project the independent decision on its return."""
     last = store.read(source)
+    outcomes.apply_review(store, source, last)
     for _, _, review in reversed(store.records("lead2_environment_review")):
         if review["source"] == source:
             for key in review["ids"]:
@@ -61,12 +63,6 @@ def delivery(store, source):
 
 def deferred(delivery):
     return {key: row for key, row in delivery.get("outcomes", {}).items() if row["status"] == "deferred"}
-
-
-def awaiting_access(store, revision, delivery):
-    """A deferred check stays answerable in the background through C."""
-    held = {key for row in deferred(delivery).values() for key in row["inputs"]}
-    return any(not result and key not in held for key, (_, _, result) in access(store, revision).items())
 
 
 def pending(store, revision):
@@ -124,7 +120,10 @@ def requests(store, provider, revision, delivery, plan):
     current = access(store, revision)
     batch = []
     changes = delivery["access_changes"]
+    manual = delivery.get("ownerTry", {})
     for key, row in (needs | delivery["marks"]).items():
+        if key not in fields and key not in needs and row.get("id") in manual:
+            continue
         field = fields.get(key, {})
         if field.get("deferred"):
             continue

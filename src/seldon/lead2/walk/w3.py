@@ -99,6 +99,8 @@ def _inputs(store, graph, plan, stories, runnable, dispositions, last, guide, pr
     checklist = {
         "steps": runnable, "nodes": {key: graph.nodes[key] for key in sorted(refs)},
         "Local runner": {
+            "Test tools": desktop.CHECK_TOOLS,
+            "Owner only, untested here": last.get("ownerTry", {}),
             "startRecipe": last.get("launch_recipe", ""),
             "freshCopyGuide": guide, "demoUsers": last.get("demo_users", ""),
             "restart": "Run a script from SELDON_EVIDENCE_DIR with SELDON_PRODUCT_DIR as the app’s cwd. "
@@ -214,6 +216,9 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
     builder = dict(label=builder_proof.LABEL, status="unexercised", reason="No builder suite was exercised.")
 
     def complete(notes, frames, receipts, open_ids, *, ledger):
+        manual = last.get("ownerTry", {})
+        open_ids.update(key for key, step in scope.items()
+                        if step["scenario"] in manual or step["promise"] in manual)
         count = len({key for _, row in receipts for key in row["evidenceIds"]})
         summary = f"{count} checks run"
         if not count:

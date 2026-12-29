@@ -3,6 +3,7 @@
 import os
 import re
 
+from seldon.shared import desktop
 from seldon.shared.questions import labelled
 from seldon.shared.schema import REFS, TEXT, array, choice, obj
 from seldon.lead2.common.repeated_work import RETURN_FIELDS
@@ -226,6 +227,11 @@ split only independently checkable work, group inseparable edits. Seldon adds st
             for key in titled:
                 fields[key] = array(obj(**fields[key]["items"]["properties"], title=TITLE))
             prompt += "\nGive each new design and check a short plain title. Keep existing titles on edits."
+    if "check" in fields:
+        facts["Test tools"] = desktop.CHECK_TOOLS
+        prompt += ("\nKeep check action and expected executable with Test tools. Put any human-only "
+                   "remainder in owner_try as one plain demonstration step, otherwise leave it empty. "
+                   "Keep the full promise. Only request access for inputs the owner can supply.")
     fields = bind_edit_references(fields, nodes, references)
     return {"kind": kind, "execution": {}, "schema": obj(answer=obj(reason=TEXT, **fields)),
             "renderContext": {"lead2": True},

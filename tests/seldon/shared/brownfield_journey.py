@@ -385,6 +385,11 @@ def approved_output(tmp_path, monkeypatch, choice):
             return expansion() if expanding(q) else understanding(dict(
                 reason="Agents use the board", product_name="Board", size="small", size_reason="One view"))
         if kind == "REVIEW":
+            if "Conflicts" in facts:
+                prior = facts["Settled rules"]
+                decision = next(iter(prior)) if prior else "new"
+                return dict(reason=rule, decisions={key: dict(decision=decision, check="", owner_try="")
+                                                   for key in facts["Conflicts"]})
             return dict(reason="Review board", findings="Ready")
         if kind == "LEAD2-SPEC":
             if "Owner notes" not in facts:
@@ -413,6 +418,11 @@ def approved_output(tmp_path, monkeypatch, choice):
         assert approved in facts["Owner's direction"] and rule in facts["Owner's direction"]
         assert q["execution"]["session"] == "board-session"
         assert "approved scope overrides" in work[-1][0] and approved in work[-1][0]
+        if choice == "growing":
+            # The same policy is now reported against the parent story too.
+            return dict(outcome="blocked", outcomes=[
+                dict(id=key, status="blocked", conflicting_rule="Only source may ship")
+                for key in facts["Previous progress"]])
         folder = Path(q["execution"]["cwd"])
         (folder / ".gitignore").write_text("public/\n")
         file = folder / "public/board.js"
@@ -437,6 +447,8 @@ def approved_output(tmp_path, monkeypatch, choice):
         _align3_reply(run, approve)
         run.step()
     with closing(Run.reopen(project, provider, None)) as run:
+        if not run.store.cursor().decision:
+            run.step()
         ref = run.store.cursor().decision
         assert ref and len(work) == 1
         group, = frontdoor.state(project)["waitingFor"]["ask"]["groups"]
@@ -450,9 +462,13 @@ def approved_output(tmp_path, monkeypatch, choice):
         assert "approved scope overrides" in prompt and "conflicting_rule" in prompt
         assert "Keep generated files out of Git." not in instructions
         before = SpecStore(run.store).snapshot()
-        _align3_reply(run, ("round", choice))
+        _align3_reply(run, ("round", "scope" if choice == "growing" else choice))
     with closing(Run.reopen(project, provider, None)) as run:
         run.step()
+        if choice == "growing":
+            assert run.step() == "L2-WALK"
+            assert len(work) == 2 and not run.store.cursor().decision
+            return
         if choice == "rule":
             offer = _align3_offer(run)
             assert offer["gate"] == "scope" and "Build from source" in offer["ask"]["proposal"]

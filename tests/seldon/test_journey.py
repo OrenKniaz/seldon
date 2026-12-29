@@ -138,7 +138,7 @@ def test_fresh_lead_cited_revision_reaches_the_requested_wave(tmp_path, monkeypa
 
 
 @pytest.mark.fast
-@pytest.mark.parametrize("choice", ["scope", "rule"])
+@pytest.mark.parametrize("choice", ["scope", "rule", "growing"])
 def test_fresh_lead_approved_output_conflict(tmp_path, monkeypatch, choice):
     """Ordinary stalls miss a reported rule conflict and can silently omit an approved file."""
     from shared.brownfield_journey import approved_output
@@ -147,7 +147,8 @@ def test_fresh_lead_approved_output_conflict(tmp_path, monkeypatch, choice):
 
 
 @pytest.mark.fast
-@pytest.mark.parametrize("case", ["one-read", "repeat", "environment-across-ids", "environment-ready",
+@pytest.mark.parametrize("case", ["one-read", "repeat", "tool-limit", "planned-limit",
+                                  "environment-across-ids", "environment-ready",
                                   "environment-partial"])
 def test_fresh_lead_w3_reaches_c_with_candidate_evidence(tmp_path, monkeypatch, case):
     """A local walk alone misses duplicated access asks and debts cleared by consent without a real check."""
@@ -481,7 +482,7 @@ print(json.dumps(state(sys.argv[1])))
     send(offer["request"], "approve-change", option="approve")
     if with_access is True:
         with closing(Run.reopen(product, provider, queued)) as run:
-            assert run.run().state == "L2-WALK" and not run.store.records("lead2_fault")
+            assert run.run().state == "C" and not run.store.records("lead2_fault")
         changed, = frontdoor.state(product)["pendingRequests"]
         assert replacement in changed["ask"]["proposal"] and len(builds) == 3
         send(changed["request"], "skip-replacement", option="field")
@@ -2662,7 +2663,8 @@ def test_fresh_lead_big_plan_radiant_journey(tmp_path, caplog):
         assert run.step() == "L2-REVIEW"
         assert not run.store.records("provider_reply")[-1][2]["errors"]
         assert run.store.records("answer")[-1][2]["answer"]["check"] == [
-            dict(ref="read", action="Open the printed guide", expected="The steps are readable", evidence="")]
+            dict(ref="read", action="Open the printed guide", expected="The steps are readable",
+                 evidence="", owner_try="")]
         assert run.step() == run.step() == "B"
         payload = status(run.store)
     finally:
@@ -4560,11 +4562,11 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
                 run.close()
             elif blocked in ("keep", "wait"):
                 replies[demo["request"]] = "wait" if blocked == "wait" else "build"
-                end = run.run()
-                assert not end.decision and "Waiting for" in end.failure and "printer" in end.failure
+                waiting = card(run)
+                assert waiting["request"] != demo["request"] and waiting["groups"][0]["options"]
                 run.close()
                 with closing(Run.reopen(product, provider, owner)) as paused:
-                    assert paused.run().failure == end.failure
+                    assert card(paused)["request"] == waiting["request"]
                 assert len(builds) == len(walks) == len(reviews) == 1
                 if blocked == "wait":
                     return

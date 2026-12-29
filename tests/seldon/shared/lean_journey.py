@@ -144,6 +144,10 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
     environment_need = "Read the shared count to check the display."
     probe = 'Get-Command board-reader; winget list board-reader; Test-Path "$env:ProgramFiles\\Board Reader"'
     environment_case = case.startswith("environment-")
+    printing = case in ("planned-limit", "tool-limit")
+    manual = "Open Print and cancel the native dialog."
+    minor = "The count appears twice."
+    print_ids = []
     partial = case == "environment-partial"
     ready = case == "environment-ready" or partial
     shared_count = tmp_path / "shared-count.txt"
@@ -198,6 +202,12 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
             answer["build_order"][0]["access"] = [item["id"] for item in answer["access"]]
         if case == "one-read":
             answer["link"].append(dict(source="export", targets=["walk-board"]))
+        if printing:
+            check = dict(ref="paper", action="Print the count", expected="PDF shows the saved count")
+            if case == "planned-limit":
+                check.update(owner_try=manual)
+            answer["check"] = [check]
+            answer["link"].append(dict(source="board", targets=["paper"]))
         if plan_blocker_case:
             answer["design"] = [dict(ref="bounded-stop", decision="Bound the display stop.",
                                      reason="Release the display promptly.", words="Stop promptly.")]
@@ -250,6 +260,10 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
             elif kind == "LEAD2-SPEC":
                 answer = plan(facts)
             elif kind == "REVIEW":
+                if "Conflicts" in facts:
+                    return json.dumps(dict(reason="Only the browser dialog needs a person.", decisions={
+                        key: dict(decision="tool", check=print_ids[0], owner_try=manual)
+                        for key in facts["Conflicts"]})), None
                 answer = dict(reason="Review the two features.", findings="Two features are covered.")
             elif kind == "LEAD2-W3":
                 from shared.w3_fixture import Walker
@@ -298,6 +312,27 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
                 scenarios = walker.scenarios(promise)
                 main = [ref for ref in scenarios if walker.nodes[ref]["kind"] == "walk"]
                 board = (walker.product / "board.txt").read_text(encoding="utf-8")
+                if printing:
+                    assert print_ids[0] in scenarios
+                    script = """require(process.argv[1])(process.argv[2], async ({page}) => {
+                        await page.evaluate(() => localStorage.count = '15');
+                        await page.reload();
+                        await page.emulateMedia({media: 'print'});
+                        const count = await page.locator('output').innerText();
+                        const pdf = await page.pdf();
+                        await page.reload();
+                        const saved = await page.evaluate(() => localStorage.count);
+                        console.log(count, pdf.subarray(0,4).toString(), saved);
+                    })"""
+                    env = desktop.environment(execution["runtimeEnvironment"])
+                    kit_path = str(Path(env["SELDON_WALK_KIT"]) / "browser.cjs")
+                    url = (walker.product / "board.html").as_uri()
+                    result = subprocess.check_output([desktop.NODE, "-e", script, kit_path, url],
+                                                     text=True, env=env).strip()
+                    walker.record("print", print_ids, observed=result, expected="15 %PDF 15")
+                    walker.record("duplicate", main, observed=board.count("15"), expected=1, failure=minor)
+                    walker.ledger["findings"][-1].update(severity="Minor", mustFix=False)
+                    return json.dumps(walker.save()), None
                 if mixed:
                     exported = (walker.product / "export.txt").read_text().splitlines()
                     assert exported == list("1234567"[:len(builds)])
@@ -371,6 +406,22 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
                     assert facts["Repair records"]
                 reports = met(facts, "Read board.txt and export.txt")
                 answer = dict(outcome="done", launch_recipe=recipe, outcomes=reports)
+                if printing:
+                    assert turn == 1
+                    print_ids.extend(k for k in references if references[k] == "PDF shows the saved count")
+                    (workspace / "board.html").write_text(
+                        "<output></output><script>document.querySelector('output').value="
+                        "localStorage.count</script>")
+                    (workspace / "board.txt").write_text("15 15")
+                    if case == "tool-limit":
+                        answer["outcome"] = "blocked"
+                        for row in reports:
+                            if row["id"] == count_id:
+                                row.update(status="blocked", conflicting_rule="Preview needs a window")
+                            elif facts["Remaining outcomes"][row["id"]] == "Read the count":
+                                row.update(status="not_yet", progress="Only the same preview remains.")
+                        mark(question, print_ids[0], workspace)
+                    return json.dumps(answer), "builder"
                 if mixed:
                     assert turn <= (4 if operator else 3) or walks, "Ready board never reached independent QA"
                     assert turn <= 7 and "Export readiness" in facts["Remaining outcomes"].values()
@@ -505,6 +556,9 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
 
         # Exercise the real worker command against the active run from the worker's checkout.
         script = launcher(tmp_path, question["execution"]["markTool"])
+        if printing:
+            subprocess.run([*script, key, "env", "--missing", manual], cwd=workspace, check=True)
+            return
         subprocess.run([*script, key, "env", "--missing", "Venue access is unavailable.",
                         "--enable", "Connect the venue display." + (" Also reconfirm wave one." if early else ""), "--check", shlex.join(["node", "board.cjs"]),
                         "--observable", env_step], cwd=workspace, check=True, capture_output=True, text=True)
@@ -557,6 +611,12 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
         run = Run.reopen(product, provider, user)
     else:
         run = Run(product, tmp_path / "workers", words, {}, provider, user)
+    if printing:
+        with closing(run):
+            while not run.store.records("lead2_walk"):
+                run.step()
+        frontdoor.pause(product)
+        run = Run.reopen(product, provider, user)
     if during:
         with closing(run):
             while not walks:
@@ -631,11 +691,12 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
 
         monkeypatch.setattr(frontdoor, "spawn", frontdoor.state)
         with closing(run):
-            run.run()
+            while not run.store.records("lead2_walk"):
+                run.step()
             state = frontdoor.state(product)
             assert state["waitingFor"] is None, state["reason"]
             if environment_case:
-                assert not walks and "0 checks run: all on hold" in state["reason"]
+                assert not walks and state["releaseNotes"]["allHeld"]
             else:
                 assert len(walks) == 1
             (access,) = state["pendingRequests"]
@@ -655,6 +716,9 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
                 assert state["releaseNotes"]["requiredPromises"][required[0]]["status"] == "unexercised"
             else:
                 assert "node board.cjs" in view["card"]["proposal"]
+            if environment_case:
+                assert run.run().state == "C"
+                assert frontdoor.state(product)["waitingFor"]["ask"]["groups"][0]["options"]
         if ready:
             shared_count.write_text("15")
         needs = access["subject"].get("needs") or {"round": access["subject"]}
@@ -711,6 +775,22 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
             return
         assert end.state == offer["gate"] == "C"
         notes = state["releaseNotes"]
+        if printing:
+            assert not state["pendingRequests"] and not notes["recommendAccept"]
+            assert notes["ownerFieldChecks"][print_ids[0]]["observable"] == manual
+            checks = notes["requiredPromises"][required[0]]["scenarios"].values()
+            printed, = [row for row in checks if row["scenario"] == print_ids[0]]
+            assert printed["status"] == "open" and printed["receipt"]
+            assert any(row["id"] == "w3:duplicate" and row["fixable"] and not row["repair"]
+                       for row in notes["items"])
+            assert manual in offer["ask"]["proposal"] and minor in offer["ask"]["proposal"]
+            notices = "\n".join(offer["ask"]["notices"])
+            assert notices.count(manual) == 1 and minor in notices
+            assert {"approve", "revise"} <= {o["id"] for o in offer["ask"]["groups"][0]["options"]}
+            with closing(Run.reopen(product, provider, user)) as resumed:
+                assert resumed.run().decision == offer["request"]
+            assert len(builds) == len(walks) == 1
+            return
         if during:
             facts, execution = assignments[0]
             key = "w3:board-count"

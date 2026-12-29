@@ -106,12 +106,16 @@ def step(store, spec, provider, user):
         return
     snapshot = spec.snapshot()
     revision = snapshot.revision
-    last = store.read(cursor.leadReturn) if cursor.leadReturn else {}
+    last = environment.delivery(store, cursor.leadReturn) if cursor.leadReturn else {}
     if not gitwork.has_commit(store.project, cursor.candidate):
         chat.pause_run(store, f"Build {cursor.candidate} is unavailable. Restore its Git objects and resume.")
     session, recovered = _recover(store, spec, last, _returned, _normalise)
     if recovered:
         return
+    if last.get("revision") == revision and not last.get("checking"):
+        conflicts = outcomes.review_rules(store, provider, cursor.leadReturn, last, snapshot.graph)
+        if conflicts:
+            return _blocker(store, revision, cursor.leadReturn, conflicts, last, conflict=True)
     notes = inbox.unread(store)
     if notes:
         return planning.step(store, provider, user)
@@ -146,11 +150,10 @@ def step(store, spec, provider, user):
     directions = [(ref, row) for ref, _, row in store.records("lead2_build_direction")
                   if row["source"] == cursor.leadReturn and row["revision"] == revision]
     after, direction = directions[-1] if directions else (cursor.leadReturn or cursor.B, {})
-    if cursor.leadReturn and (not same_scope or direction or grants):
-        last = environment.delivery(store, cursor.leadReturn)
     progress = last.get("outcomes", {}) if same_scope else {}
-    pending = {key: row for key, row in progress.items() if row["status"] == "not_yet"}
-    handoff = direction["option"] == "qa" if direction else last.get("ready", not pending)
+    pending = {key: row for key, row in progress.items() if outcomes.unfinished(row)}
+    handoff = direction["option"] == "qa" if direction else last.get("ready", not pending) or (
+        not pending and "ruleReview" in last)
     idle = last.get("idle", 0) if same_scope and not direction else 0
     # An interrupted WORK has no return or call metric. Count it once on this assignment only.
     attempts = [(ref, row) for ref, _, row in store.records("attempt")
@@ -213,6 +216,7 @@ def step(store, spec, provider, user):
     facts = {"Approved spec": {"outcomes": nodes, "links": [
         (left, right) for left, right in graph.links if left in nodes and right in nodes]}}
     facts["Headless helper"] = str(Path(desktop.__file__).with_name("kit") / "browser.cjs")
+    facts["Test tools"] = desktop.CHECK_TOOLS
     facts["Mission"] = mission_brief(job, approved, graph)
     facts["Runtime"] = preparation.brief(store, cursor)
     due = outcomes.assigned(store, spec, graph, job)
@@ -249,7 +253,7 @@ def step(store, spec, provider, user):
         facts["Repair records"] = findings
         if earlier := loop.context(store, revision, repair_ids, work=True):
             facts["Earlier attempts"] = earlier
-    tests = {ref: _details(node) for ref, node in graph.nodes.items()
+    tests = {ref: _details(node, local=True) for ref, node in graph.nodes.items()
              if node["kind"] in ("check", "walk") and ref not in held}
     if tests:
         facts["Test these yourself before you return done"] = tests
@@ -403,6 +407,8 @@ def _returned(store, spec, source, answer, session=None, *, combined=None, tree=
                                      and last.get("repair_changed"))
     plan = store.read(store.read(cursor.B)["subject"]["plan"])
     fields = deferred_fields(plan) if job["final"] else {}
+    manual = {key: step for key in question["facts"].get(context_files.TESTS, {})
+              if (step := snapshot.graph.nodes[key].get("owner_try"))}
     progress, marks, dependencies, changes = _access(store, attempt, question, answer, last)
     previous = question["facts"].get("Previous progress", {})
     checks = list(environment.check_results(question, answer, candidate))
@@ -411,7 +417,7 @@ def _returned(store, spec, source, answer, session=None, *, combined=None, tree=
         if (old["status"] == "deferred" and progress[key]["status"] == "met"
                 and unverified.intersection(old["inputs"])):
             progress[key] = dict(old, unverified=True)
-    pending = [row for row in progress.values() if row["status"] == "not_yet"]
+    pending = [row for row in progress.values() if outcomes.unfinished(row)]
     advanced = any(row.get("advanced") or row["status"] == "met" and previous.get(key, {}).get("status") != "met"
                    for key, row in progress.items())
     # An omitted ID or evidence-free claim is still owed. Done can hand off explicit gaps to QA.
@@ -473,17 +479,13 @@ def _returned(store, spec, source, answer, session=None, *, combined=None, tree=
         demo_users=answer.get("demo_users") or last.get("demo_users", ""),
         browser_checks=answer.get("browser_checks", False), runtime=runtime,
         dependencies=dependencies, access_changes=changes,
-        field_checks=[dict(id=key, **row) for key, row in fields.items()],
+        field_checks=[dict(id=key, **row) for key, row in fields.items()], ownerTry=manual,
         repairs=repairs, feedback=sorted(set(last.get("feedback", ())) | set(repairs)),
         repair_ids=execution["repairIds"], repair_changed=repair_changed,
         code_map=last.get("code_map", []), fixes=last.get("fixes", {})))
     store.cursor(replace(cursor, leadReturn=ref, candidate=candidate, failure=""))
     for check in checks:
         store.record(owner_decisions.RESULT, dict(check, delivery=ref))
-    # Bind the decision to this return before a queued note can change the assignment.
-    conflicts = {key: row for key, row in progress.items() if row.get("conflicting_rule")}
-    if conflicts and sorted(conflicts) != asked:
-        _blocker(store, revision, ref, conflicts, last, conflict=True)
     if repairs and not pending and not blocked:
         _record_repair(store, source, revision, execution["repairIds"], repair_changed)
 

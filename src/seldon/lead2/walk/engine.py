@@ -65,9 +65,6 @@ def step(store, spec, provider, user):
             return _offer(store, run, notes, gate="Build blocker", question=obstacle, options=chat.options(
                 ("rewalk", "Check again", "Repeat the independent walk after the obstacle changes."),
                 (chat.CHANGE, "Revise the plan", "Describe the change for review.")))
-        directions = store.records("lead2_build_direction")
-        if directions and directions[-1][2].get("waitFor") == _waiting_on(delivery):
-            chat.pause_run(store, directions[-1][2]["words"])
     if cursor.state == "C":
         return _offer(store, run, notes)
     if not run["final"]:
@@ -84,9 +81,6 @@ def step(store, spec, provider, user):
             ("rewalk", "Walk again", "Repeat independent verification on this candidate."),
             (chat.CHANGE, "Change the app", "Describe the change for review."),
             ("stop", "Stop here", "Keep the current candidate and end the run.")))
-    if environment.awaiting_access(store, run["revision"], delivery):
-        summary = notes.get("walkSummary", "Independent walk finished")
-        chat.pause_run(store, summary + ". Make access available or skip for now.")
     advance(store, "proved", target, failure="")
 
 
@@ -108,15 +102,16 @@ def _obstacle(notes, delivery, debts):
         return _check_line(notes, [])
 
 
-def _waiting_on(delivery):
-    return [delivery["revision"], delivery["mission"]["destination"], sorted(environment.deferred(delivery))]
-
-
-def _advance_offer(store, delivery, debts):
+def _advance_offer(store, delivery, debts, waiting):
     job = delivery["mission"]
     names = ", ".join(sorted({row["need"] for row in debts.values()}))
     count = "1 outcome waits" if len(debts) == 1 else f"{len(debts)} outcomes wait"
     question = f"{count} for {names}. "
+    if waiting:
+        return question + "Use the access request when ready, or choose another action.", chat.options(
+            ("rewalk", "Check again", "Repeat the independent walk within the existing access limits."),
+            (chat.CHANGE, "Change the plan", "Describe the change for review."),
+            ("stop", "Stop here", "Keep the current build and end the run."))
     if job["final"]:
         question += "Accept this build with the listed checks still open?"
         close = (chat.APPROVE, "Accept with deferrals", "Keep the unverified checks in release notes.")
@@ -213,7 +208,7 @@ def _check_line(notes, deviations):
 
 
 def _offer(store, run, notes, gate="C", options=None, question="How should we continue?",
-           repair_ids=None, threshold=None, counts=None, rule_request=None):
+           repair_ids=None, threshold=None, counts=None, rule_request=None, waiting=False):
     choices = options or chat.options(
         (chat.APPROVE, "Accept this build", "Accept the walked build with these release notes."),
         (chat.CHANGE, "Change the app", "Describe what should change."),
@@ -231,7 +226,7 @@ def _offer(store, run, notes, gate="C", options=None, question="How should we co
         delivery = environment.delivery(store, run["source"])
         deferred = environment.deferred(delivery)
         if deferred:
-            question, choices = _advance_offer(store, delivery, deferred)
+            question, choices = _advance_offer(store, delivery, deferred, waiting)
         if any(item.get("deviation") for item in notes["items"]):
             question = "Keep the changes to the plan or rebuild?"
             keep = "Keep and continue" if gate == DEMO else "Keep and accept anyway"
@@ -244,7 +239,8 @@ def _offer(store, run, notes, gate="C", options=None, question="How should we co
     if frames:
         details["frames"] = frames
     groups = [chat.group(chat.ROUND, question, choices), *filmstrip.groups(frames)]
-    if gate == DEMO and not deferred and notes.get("allHeld") and groups[0]["default"] == "continue":
+    if waiting or (gate == DEMO and not deferred and notes.get("allHeld")
+                   and groups[0]["default"] == "continue"):
         groups[0]["default"] = None
     bound_findings = {"repairIds": repair_ids, "threshold": threshold or []} if repair_ids else {}
     if deferred:
@@ -268,8 +264,7 @@ def _offer(store, run, notes, gate="C", options=None, question="How should we co
                 reason=f'{job["demo"]} · {result} on walk {run["ref"]}'))
         summary = release_summary(store, run, notes)
         proposal = summary["proposal"]
-        if gate in (DEMO, "C"):
-            details["notices"] = summary["notices"]
+        details["notices"] = summary["notices"]
         if repair_ids:
             proposal = loop.owner_history(store, run["revision"], repair_ids, proposal, work=True)
         ref = chat.request(store, gate, run["revision"], groups,
@@ -297,8 +292,15 @@ def release_summary(store, run, notes):
     deferred = environment.deferred(delivery)
     # A deferred check already names the inputs that reopen it.
     inputs = {ref for row in deferred.values() for ref in row["inputs"]}
-    notices.extend(f"{check['observable']} · {check['procedure']}"
+    notices.extend(f"{check['observable']} · {check['procedure']}" if check["procedure"]
+                   else f"{check['label']} — {check['observable']}"
                    for key, check in notes["ownerFieldChecks"].items() if key in deferred or key not in inputs)
+    for item in notes["items"]:
+        if item["section"] == "untested":
+            # W3 prefixes a gap with the full scenario labels. Keep those in the detailed proposal.
+            notices.append("Not tested · " + item["text"].rsplit(" — ", 1)[-1])
+        elif item["section"] == "weaker" and not item.get("deviation"):
+            notices.append(f"{item['id']} · {item['text']}")
     if notes.get("checksRun") != 0 and notes.get("tier") != "unchecked":
         notices.extend("Unmet outcome — " + row["label"]
                        for row in delivery.get("outcomes", {}).values() if row["status"] == "blocked")
@@ -342,7 +344,8 @@ def release_summary(store, run, notes):
         lines += ["", f"**{builder['label']}** · {builder['status']} {builder.get('reason', '')}".rstrip()]
     if fields := notes.get("ownerFieldChecks"):
         lines += ["", "### Owner field checks · unverified locally"]
-        lines.extend(f"- {row['label']} — {row['observable']} {row['procedure']}" for row in fields.values())
+        lines.extend(f"- {row['label']} — {row['observable']} {row['procedure']}".rstrip()
+                     for row in fields.values())
     if exclusions := notes.get("deliveryExclusions"):
         lines += ["", "### Dropped from this delivery by the owner"]
         lines.extend(f"- {key} — {check}" for key, check in exclusions.items())
@@ -432,12 +435,12 @@ def _reply(store, spec, provider, user, ref):
             return
         if bound and picked == chat.REVISE:
             ids = set(text.replace(",", " ").split())
-            targets = list(notes["items"])
+            targets = [row for row in notes["items"] if row["fixable"]]
             for row in frames:
                 ids.add(row["id"])
                 targets.append(dict(id=row["id"], observation=row["observation"],
                                     stories=[row["story"]], fixable=True))
-            valid = {row["id"] for row in targets if row["fixable"]}
+            valid = {row["id"] for row in targets}
             if not ids or not ids <= valid:
                 reason = "Choose current item IDs marked Fix these."
                 store.record("user_words", {**reply, "words": words, "origin": item["origin"],
@@ -474,10 +477,7 @@ def _reply(store, spec, provider, user, ref):
                        options=item["ask"]["groups"][0]["options"],
                        rule_request=subject.get("ruleRequest", request), question="How should Seldon handle these findings?")
         elif picked in ("build", "wait") and "holds" in subject:
-            needs = sorted({row["need"] for row in environment.deferred(delivery).values()})
-            reason = "Waiting for " + ", ".join(needs) + ". Say which input is available or send a new task."
-            store.record("lead2_build_direction", dict(source=run["source"], revision=run["revision"],
-                         option="wait", waitFor=_waiting_on(delivery), reply=raw, words=reason))
+            _offer(store, run, notes, gate=item["gate"], waiting=True)
         elif item["gate"] == DEMO and picked == "continue":
             point = store.read(subject["point"])
             handoff = store.record("lead2_delivery_handoff", dict(

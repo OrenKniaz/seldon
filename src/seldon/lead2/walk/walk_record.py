@@ -133,6 +133,8 @@ def release_notes(store, run):
     active = {p for story in run["stories"].values() for p in story["promises"]}
     delivery = environment.delivery(store, run["source"])
     checks = field_checks(delivery) | env_fields
+    for key, step in delivery.get("ownerTry", {}).items():
+        checks[key] = dict(check=step, why="", label="Not tested · Try at the demonstration")
     for key, row in environment.deferred(delivery).items():
         needs = [env_fields[ref]["check"] for ref in row["inputs"] if ref in env_fields]
         checks[key] = dict(check=f"Needs {row['need']}: {row['label']} — {row['progress']}",
@@ -185,7 +187,8 @@ def release_notes(store, run):
     current_ids = {row["id"] for row in items}
     items.extend(dict(id=row["id"], text=row["reason"], artifact=row.get("artifact"), label="Earlier observation",
                       section="history", candidate=row["candidate"], revision=row["revision"], blocked=False,
-                      repair=False, fixable="scenarioIds" in row and row.get("outcome") == "broken" and row["id"] not in checks
+                      repair=False, fixable=row["id"] not in current_ids and row["id"] not in checks
+                      and "scenarioIds" in row and row.get("outcome") == "broken"
                       and bool(set(row["stories"]) & run["stories"].keys())
                       and not (row.get("steps") and all(tuple(step) in proven for step in row["steps"])),
                       stories=row["stories"], observation=row["ref"])
@@ -200,7 +203,8 @@ def release_notes(store, run):
                 item["label"] = "Closed · owner retired the promise"
     exclusions = owner_items(store, run["revision"], "drop")
     result = dict(ref=release, candidate=run["candidate"], revision=run["revision"],
-                ownerFieldChecks={key: dict(label=key, observable=row["check"], procedure=row["why"])
+                ownerFieldChecks={key: dict(label=row.get("label", key), observable=row["check"],
+                                            procedure=row["why"])
                                   for key, row in checks.items()},
                 deliveryExclusions={key: row["check"] for key, row in exclusions.items()},
                 works=[], items=items, changes=run.get("changes", {}), recommendAccept=False,

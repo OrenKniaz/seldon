@@ -9,7 +9,7 @@ from textwrap import shorten
 TESTS = "Test these yourself before you return done"
 FILES = {"Approved spec": "spec.json", TESTS: "tests.json", "Plan references": "references.json",
          "Owner decisions": "decisions.json", "Approved changes": "changes.json"}
-INLINE = {"On hold. Do not build or test",
+INLINE = {"On hold. Do not build or test", "Test tools",
           "Runtime", "Approved look", "Access and local substitutes", "Granted checks",
           "Owner's change", "Owner's direction", "Owner notes", "Planner direction", "Bead feedback",
           "Replay argv", "Integration repair", "Crossing checks", "Exact corrections"}
@@ -47,6 +47,8 @@ def _decisions(store, rows):
                 title = f"Approved revision {row['revision']} · {_title(row['approved'])}"
             elif "proposal_revision" in row:
                 title = f"Proposal {row['proposal_revision']} (not approved)"
+            elif "question" in row:
+                title = row["question"]
             else:
                 title = row.get("check", "Approved waves")
         lines.append(f"{key} {title} · {answer} · {dates.get(ref, 'undated')}")

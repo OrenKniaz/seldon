@@ -77,7 +77,10 @@ def answers(store, revision):
             continue
         item = store.read(ref)
         subject = item.get("subject", {})
-        if ref not in result and (item.get("gate") == "scope" or "blockers" in subject or "threshold" in subject):
+        if "blockers" in subject:
+            result[ref] = dict(answer=row["words"], question=item["ask"]["proposal"],
+                               details=item["ask"].get("notices", []))
+        elif ref not in result and (item.get("gate") == "scope" or "threshold" in subject):
             result[ref] = dict(answer=row["words"], approved=False, proposal_revision=subject["lead2_revision"])
     for key, (ref, need, reply) in access(store, revision).items():
         if reply.get("reply"):
