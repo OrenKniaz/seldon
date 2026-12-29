@@ -112,8 +112,6 @@ def _finish_review(store, revision, answer_ref, groups=(), *, source=None):
         limits.setdefault(key, dict(reason=issue, environment_bound=False))
     for finding, limit in limits.items():
         reason = issue if finding == key and issue else limit["reason"]
-        if finding in blocked and not limit["environment_bound"]:
-            reason = "The reviewer couldn’t finish checking the plan against your request."
         store.record("lead2_planning_note", {
             "id": finding, "reason": " ".join(reason.split()), "review": answer_ref,
             "environment_bound": limit["environment_bound"], "limited": True,

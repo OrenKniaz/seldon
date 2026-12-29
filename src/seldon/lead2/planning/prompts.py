@@ -61,8 +61,12 @@ ACCESS = array(obj(id=TITLE, need=TEXT, supplier=TITLE, stand_in=TITLE, deferred
 STACK = obj(stack=SPEC_EDITS["design"], questions=QUESTIONS, revisions=align_prompts.REVISIONS)
 LINKS = "\n".join(f"{kind} → {', '.join(sorted(b for a, b in LINEAGE | CONTEXT if a == kind))}"
                   for kind in sorted({a for a, _ in LINEAGE | CONTEXT} - {"dream"}))
-REVIEW = obj(**RETURN_FIELDS, findings=TEXT, build_order=DELIVERY,
-             unresolved_issue=TITLE, finding_id=TITLE, same_as_previous=YES_NO,
+REVIEW = obj(retry=RETURN_FIELDS["retry"], findings=TEXT, build_order=DELIVERY,
+             cannot_complete=dict(RETURN_FIELDS["cannot_complete"], description=(
+                 "Only parts of the plan review you could not perform. Explain each limit to the owner. "
+                 "Running the planned checks belongs to delivery.")),
+             unresolved_issue=dict(TITLE, description="Remaining gap in the plan itself, or empty."),
+             finding_id=TITLE, same_as_previous=YES_NO,
              verified=REFS, investigations=array(obj(ref=TEXT, reason=TEXT)),
              questions=array(obj(id=TEXT, recommended_id=TEXT, alternative_id=TEXT, **QUESTION_FIELDS)),
              **OPTION_FIELDS)

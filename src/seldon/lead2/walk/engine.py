@@ -13,7 +13,6 @@ from seldon.lead2.common.views import promise_notices, promise_sections
 from seldon.lead2.store import SpecStore
 from . import coverage, filmstrip, w3
 from .observations import historical_hunt
-from .owner_guide import owner_text
 from .walk_record import (
     RELEASE_SECTIONS, candidate_walk, current_walk, matches_offer, release_notes, superseded_qa_offer,
 )
@@ -180,38 +179,32 @@ def _repair(store, run, targets, ids, direction="", *, threshold=None, withheld=
         advance(store, "repair", ref)
 
 
-def _partial(store, run, notes, guide, checks, gaps):
-    steps = [step for row in checks for step in row["scenarios"].values()]
-    if not notes.get("mainStoryProven"):
-        observed = []
-        for row in checks:
-            if row["status"] == "passed":
-                observed.append(row["label"])
-            else:
-                observed.extend(step["reason"] for step in row["scenarios"].values()
-                                if step["status"] == "proven")
-        scratch = store.cursor().scratch
-        for text in dict.fromkeys(observed):
-            yield "Seen working · " + owner_text(text, scratch)
-    missing = guide.get("untested")
-    if not missing:
-        graph = SpecStore(store, readonly=True).snapshot(run["revision"]).graph
-        labels = {}
-        for row in checks:
-            if row["status"] == "unexercised":
-                labels[row["label"]] = None
-                continue
-            for step in row["scenarios"].values():
-                if step["status"] != "unexercised":
-                    continue
-                title = graph.nodes.get(step.get("scenario"), {}).get("title")
-                if title and step.get("phase") == "recovery":
-                    title = "Recovery · " + title
-                labels[title or step["label"]] = None
-        missing = " · ".join(labels) or " · ".join(dict.fromkeys(row["text"] for row in gaps))
-    if missing:
-        yield "Still untested · " + missing
-    elif any(step["status"] == "open" for step in steps):
+def _partial(store, run, notes, guide, job):
+    snapshot = SpecStore(store, readonly=True).snapshot(run["revision"])
+    if job:
+        snapshot, _ = scope(snapshot, store.read(job["plan"]), job)
+    seen, missing = {}, {}
+    unconfirmed = False
+    for ref, row in notes["requiredPromises"].items():
+        if ref not in snapshot.graph.nodes:
+            continue
+        title = snapshot.graph.nodes[ref].get("title") or row["label"]
+        states = {step["status"] for step in row["scenarios"].values()}
+        unconfirmed |= "open" in states
+        if row["status"] == "passed" or "proven" in states:
+            seen[title] = row["status"] == "passed"
+        if row["status"] == "unexercised" or "unexercised" in states:
+            missing[title] = None
+    if seen and not notes.get("mainStoryProven"):
+        if working := guide.get("working"):
+            yield "Seen working · " + working
+        else:
+            label = "Seen working" if all(seen.values()) else "Seen working in part"
+            yield label + " · " + " · ".join(seen)
+            missing = [title for title in missing if title not in seen]
+    if untested := guide.get("untested") or " · ".join(missing):
+        yield "Still untested · " + untested
+    elif unconfirmed:
         yield "Some steps remain unconfirmed. See Details."
 
 
@@ -228,7 +221,7 @@ def first_card(store, run, notes):
     if notes.get("mainStoryProven"):
         proof.append("The main task worked from start to finish.")
     if notes.get("checksRun") and (incomplete or gaps or guide.get("untested")):
-        proof.extend(_partial(store, run, notes, guide, checks, gaps))
+        proof.extend(_partial(store, run, notes, guide, job))
     if notes.get("mainStoryProven") is False:
         reason = guide.get("obstacle") if guide.get("mainStory") == "unproven" else ""
         lead.append("Main task still unproven · " + (reason or "The walk did not confirm every step."))
@@ -415,6 +408,7 @@ def release_summary(store, run, notes, *, detail=False):
         if run["final"]:
             lines += ["", f"**{recommendation}**"]
         lines += ["", "### Required promises"]
+        shown = {row["receipt"] for row in notes["requiredPromises"].values()}
         for row in notes["requiredPromises"].values():
             status = "passed:" if row["status"] == "passed" else f"**{row['status']}** ·"
             result_ref = row.get("resultReceipt", row["receipt"])
@@ -423,6 +417,9 @@ def release_summary(store, run, notes, *, detail=False):
             for key, scenario in row.get("scenarios", {}).items():
                 witness = f" [{scenario['receipt']}]" if scenario["receipt"] else ""
                 lines.append(f"  - {scenario['label']} [{key}] · {scenario['status']}{witness}")
+                if scenario["receipt"] not in shown and scenario.get("reason"):
+                    lines.append("    " + scenario["reason"])
+                    shown.add(scenario["receipt"])
             if (checker := row.get("check")) and checker["receipt"]:
                 lines.append(f"  - Independent check · {checker['status']} · "
                              f"{checker['reason']} [{checker['receipt']}]")

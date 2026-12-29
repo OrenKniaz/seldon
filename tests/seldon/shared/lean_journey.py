@@ -147,6 +147,7 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
     printing = case in ("planned-limit", "tool-limit")
     manual = "Open Print and cancel the native dialog."
     minor = "The count appears twice."
+    seen = "You can read the current count on the board."
     limits_summary = "Saving files away from the venue still needs a try."
     reopen_action = "Close the board, reopen it and compare the count."
     interrupted = "A second reading could not be confirmed."
@@ -388,7 +389,7 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
                 if case == "one-read":
                     answer["tryIt"] = dict(mainStory="unproven",
                         steps=[dict(action=reopen_action, evidenceIds=walker.evidence(main))],
-                        obstacle=interrupted, untested=limits_summary)
+                        obstacle=interrupted, working=seen, untested=limits_summary)
             elif kind == "WORK":
                 workspace = Path(execution["cwd"])
                 from seldon.shared.providers import render_question
@@ -409,6 +410,12 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
                         (workspace / "TRY.md").write_text(recipe)
                     (workspace / "board.cjs").write_text("console.log('15');", encoding="utf-8")
                 elif during:
+                    if case == "note-export" and turn == 3:
+                        notes = frontdoor.state(product)["releaseNotes"]
+                        assert notes["repairs"]["w3:board-count"]["status"] == "unverified"
+                        earlier, = [item for item in notes["items"] if item["id"] == "w3:board-count"]
+                        assert earlier["section"] == "history" and not earlier.get("mustFix")
+                        assert not notes["recommendAccept"]
                     folder = Path(question["renderContext"]["folder"])
                     assignments.append((json.loads((folder / "assignment.json").read_bytes()), execution))
                     if case == "note-replace":
@@ -868,7 +875,8 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
             short = frontdoor.state(product)["waitingFor"]["ask"]["proposal"]
             proven = next(step for check in notes["requiredPromises"].values()
                           for step in check["scenarios"].values() if step["status"] == "proven")
-            assert short.index(proven["reason"]) < short.index(limits_summary)
+            assert short.index(seen) < short.index(limits_summary)
+            assert proven["reason"] not in short and proven["reason"] in offer["ask"]["proposal"]
             assert short.index(interrupted) < short.index(reopen_action)
             assert "Restarted and read 15." not in short
             for gap in ("Offline export", "USB export"):

@@ -285,6 +285,8 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
     steps["description"] = "The shortest way for a first-time owner to get one useful result in ordinary use."
     guide_for_owner = obj(mainStory=choice("worked", "unproven", "pending"),
                           obstacle=text, steps=steps, change=text, argv=REFS, owner=text,
+                          working=dict(text, description="In one everyday sentence, what did you see "
+                                       "the owner could do on this build? Use only witnessed results."),
                           untested=dict(text, description="Which everyday uses remain uncertain?"))
     question = build_brief.question(KIND, obj(tryIt=guide_for_owner),
         "Walk checklist.json in your starting directory. Save a receipt per check in findings/findings.json. "

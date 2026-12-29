@@ -141,11 +141,11 @@ def release_notes(store, run):
     fields = access_fields(store.read(store.read(store.cursor().B)["subject"]["plan"]))
     lean = store.read(run["leanQA"]) if uses_current_qa(run) and run.get("leanQA") else None
     items = []
-    rows = observations(store, run)
+    # Pending repairs still need proof. Only this build can establish a current fault.
+    rows = pending | observations(store, run)
     limits = loop.limits(store, run["revision"])
     owner_replies = {ref for ref, _, _ in store.records("user_words")} if limits else set()
     required = required_checks(store, run)
-    rows.update(pending)
     env_fields, verified = environment.release(store, run["revision"])
     carried = {row["ref"] for row in pending.values()}
     retired = [ref for ref, result in closed.items() if result["resolution"] == "promise-retired"]
@@ -171,7 +171,7 @@ def release_notes(store, run):
         candidate, revision = row.get("candidate"), row.get("revision")
         current = (candidate, revision) == (run["candidate"], run["revision"])
         deviation = current and row.get("deviation", False)
-        blocked = key in pending
+        blocked = (current or key in repairs) and row["ref"] == pending.get(key, {}).get("ref")
         held = key in env_fields
         limit = limits.get(key)
         if outcome == "works" or (not blocked and (held or limit and limit["environment_bound"])):
@@ -179,7 +179,7 @@ def release_notes(store, run):
         if limit and (not blocked or key not in required or limit["source"] in owner_replies):
             continue
         untested = kind == "untested" or outcome == "can't-test-here"
-        applies = blocked or uses_current_qa(run) and (current or (
+        applies = uses_current_qa(run) and (current or (
             revision == run["revision"] and untested and key in fields))
         section = "questions" if row.get("ownerQuestion") else "untested" if untested else "weaker"
         label = "Owner question" if row.get("ownerQuestion") else CATEGORIES["untested" if untested else kind]
@@ -189,11 +189,12 @@ def release_notes(store, run):
         scratch = store.cursor().scratch
         items.append(dict(id=key, deviation=deviation, text=owner_text(observed_reason(row), scratch),
                           symptom=owner_text(replay.get("observed", ""), scratch),
-                          mustFix=bool(blocked or row.get("mustFix") or row.get("wrong_or_lost_result")),
+                          mustFix=current and outcome == "broken" and bool(
+                              row.get("mustFix") or row.get("wrong_or_lost_result")),
                           artifact=row.get("artifact"), label=label, section=section if applies else "history",
                           candidate=candidate, revision=revision, blocked=blocked,
-                          repair=blocked and not held and (not row["currentPromises"]
-                                 or bool(active.intersection(row["currentPromises"]))),
+                          repair=blocked and not held and (not pending[key]["currentPromises"]
+                                 or bool(active.intersection(pending[key]["currentPromises"]))),
                           fixable=applies and not held and section == "weaker" and not deviation,
                           stories=row["stories"], observation=row["ref"]))
     for key, row in limits.items():

@@ -1785,8 +1785,8 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer):
         if loose_answer:
             review = run.store.read(run.store.cursor().review)["answer"]
             note, = run.store.read(run.store.cursor().leadPlan)["open"]
-            assert note and offered.count(note) == 1
-            assert review["unresolved_issue"] not in offered and review["cannot_complete"]
+            assert note == review["unresolved_issue"] and offered.count(note) == 1
+            assert note in decision["ask"]["proposal"]
         assert "field-1: Desk tablet — Needed for this check · Volunteer lead" in offered
         defaults = offered.split("### Assumptions")[1].split("###")[0]
         assert "Keep the claim open" in defaults and "Wi-Fi" not in defaults
@@ -1819,7 +1819,8 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer):
             gap = review["answer"]["unresolved_issue"]
             limit, = review["answer"]["cannot_complete"]
             assert gap in checks and summary.count(gap) == 1
-            assert note in checks and limit["reason"] not in summary
+            assert limit["reason"] in checks and note not in summary
+            assert all(point in revised["ask"]["proposal"] for point in checks)
             assert not revised["ask"]["changes"]
             assert any(node.get("words") == qualification for node in spec.snapshot().graph.nodes.values())
             assert "The CSV omits any correction reason" in summary

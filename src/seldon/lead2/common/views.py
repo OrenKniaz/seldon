@@ -9,6 +9,7 @@ from seldon.lead2.store.graph import Delta, review_issues
 from seldon.lead2.store import SpecStore
 
 SPEC_COMPARISON = "Changed since you accepted"
+_OLD_REVIEW_LIMIT = "The reviewer couldn’t finish checking the plan against your request."
 
 
 def render_person(spec: SpecStore, *, revision: int | None = None, commit: str | None = None,
@@ -183,6 +184,16 @@ def decision_view(store, item):
     graph = snapshot.graph
     if item["gate"] == "B":
         plan = store.read(subject["plan"])
+        if _OLD_REVIEW_LIMIT in plan.get("open", ()) and (review := subject.get("review")):
+            # Older offers replaced every local limit with the same review failure.
+            answer = store.read(review)["answer"]
+            reasons = {row["id"]: row["reason"] for row in answer.get("cannot_complete", ())}
+            if issue := answer.get("unresolved_issue"):
+                reasons[answer.get("finding_id")] = issue
+            points = (reasons.get(row["id"], row["reason"]) if row["reason"] == _OLD_REVIEW_LIMIT
+                      else row["reason"] for _, _, row in store.records("lead2_planning_note")
+                      if row["review"] == review)
+            plan = dict(plan, open=list(dict.fromkeys(points)) or plan["open"])
         picked = {row["group"]: row for row in ask["retained"]}
         return b_summary(graph, plan, ask["groups"], picked, brief=True)
     before = spec.snapshot(snapshot.parent).graph

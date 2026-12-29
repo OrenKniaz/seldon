@@ -125,11 +125,13 @@ def plan(q):
     tasks = dict(count="Read current stock", receive="Add inbound units", withdraw="Remove shipped units",
                  double="Double an inbound batch", cartons="Allow room for a partial carton",
                  value="Price stock in cents")
+    titles = dict(receive="Incoming stock", double="Double batches", cartons="Carton space")
     return dict(reason="Three stock workflows",
                 story=[dict(ref=k, story=text, title=k.title(), core_job=k != "value",
                             core_job_why="Stock control", nice=k == "value", nice_why="Optional report")
                        for k, text in tasks.items()],
-                promise=[dict(ref="p-" + k, action=k, result=text, not_met_if="Wrong quantity or price")
+                promise=[dict(ref="p-" + k, action=k, title=titles.get(k, ""), result=text,
+                              not_met_if="Wrong quantity or price")
                          for k, text in tasks.items()],
                 walk=[dict(ref="w-" + k, scenario=k, interruption="Reopen the command") for k in tasks],
                 link=[dict(source="brief", targets=list(tasks))] +
@@ -722,7 +724,9 @@ def journey(tmp_path, monkeypatch):
     missed = next(c for c in checks if c["label"] == "Double an inbound batch")
     summary = "\n".join(second["notices"])
     assert seen["status"] == "passed" and missed["status"] == "unexercised"
-    assert summary.index(seen["label"]) < summary.index(missed["label"])
+    assert summary.count("Incoming stock") == summary.count("Double batches") == 1
+    assert summary.index("Incoming stock") < summary.index("Double batches")
+    assert "Carton space" not in summary and seen["reason"] not in summary
     from seldon.lead2.pages import walk_page
 
     # Follow the host's live link. Direct store reads miss a stale status listener after update.
