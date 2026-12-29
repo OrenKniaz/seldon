@@ -57,6 +57,28 @@ def facts(store, change, refs, requested):
     return result
 
 
+def _direct(store, revision, source, answer, *, change=None, approval=None, rows=None):
+    action = answer.get("build_action", "build")
+    if change:
+        subject = store.read(change)["subject"]
+        if action == "answer" and not approval:
+            return advance(store, "keep-" + subject["originState"], source,
+                           requestedChange=None, decision=None, failure="")
+        walk = store.read(subject["walk"])
+        advance(store, "build-change", approval or source, decision=None, requestedChange=None,
+                leadReturn=walk["source"], candidate=walk["candidate"], failure="")
+        action = "build"
+    if action == "stop":
+        return decisions.stop(store, answer["reason"])
+    advice = dict(source=store.cursor().leadReturn, revision=revision, option=action,
+                  words=answer["reason"], planner=source)
+    if change:
+        advice["change"] = change
+    if rows is not None:
+        advice["beads"] = rows
+    store.record("lead2_build_direction", advice)
+
+
 def propose(store, spec, before, source, answer, context):
     if candidates := answer.get("which_promise"):
         options = []
@@ -111,29 +133,17 @@ def propose(store, spec, before, source, answer, context):
     refs, _, _, errors = validate(answer, context, apply)
     inference.correct(store, source, answer, errors)
     inbox.record(store, source, context, answer, refs, proposed.revision)
-    if change and proposed is before:
-        origin = store.read(change)["subject"]["originState"]
-        return advance(store, "keep-" + origin, source, requestedChange=None, decision=None, failure="")
-    rows = beads.resolve(answer.get("beads", []), refs)
+    rows = beads.resolve(answer["beads"], refs) if "beads" in answer else None
+    if proposed.accepted:
+        return _direct(store, proposed.revision, source, answer, change=change, rows=rows)
     pending = next((store.read(note["request"])["subject"].get("proposed_plan")
                     for _, _, note in store.records("owner_note")
                     if draft and note.get("refine") == draft.revision), None) if draft else None
     plan = proposal_plan(store, before.graph, proposed.graph, source, rows, pending)
     if not change:
-        if proposed.accepted:
-            action = answer.get("build_action", "build")
-            if action == "stop":
-                return decisions.stop(store, answer["reason"])
-            advice = dict(source=store.cursor().leadReturn, revision=before.revision,
-                          option=action, words=answer["reason"], planner=source)
-            if "beads" in answer:
-                advice["beads"] = beads.resolve(answer["beads"], refs)
-            store.record("lead2_build_direction", advice)
-        else:
-            from seldon.lead2.build.build_tasks import _scope_question
+        from seldon.lead2.build.build_tasks import _scope_question
 
-            _scope_question(store, spec, proposed, plan, answer["scope_changes"], refs)
-        return
+        return _scope_question(store, spec, proposed, plan, answer["scope_changes"], refs)
     review = scope_review(before.graph, proposed.graph, answer["scope_changes"], refs)
     promises = Delta(before.graph, proposed.graph).promises()
     lines = [review["proposal"], *promise_sections({"kept": promises["kept"]}, kept=True)]
@@ -167,10 +177,9 @@ def reply(store, spec, cursor, item, envelope, words, picks, provider):
             spec.bind_decision("scope", revision, event)
             if text:
                 store.record("owner_note", dict(words=text, now=True))
-            base = store.read(change["subject"]["walk"])
-            delivery = store.read(base["target"])["delivery"]
-            advance(store, "build-change", event, decision=None, requestedChange=None,
-                    leadReturn=delivery, candidate=base["candidate"], failure="")
+            source = subject["plan_answer"]
+            _direct(store, revision, source, store.read(source)["answer"],
+                    change=subject["change"], approval=event)
         elif picked == "keep":
             store.record("lead2_scope_declined", {"proposal": revision, "reply": raw})
             advance(store, "keep-" + change["subject"]["originState"], event,

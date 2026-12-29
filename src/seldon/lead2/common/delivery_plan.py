@@ -205,21 +205,26 @@ def agreement(snapshot, plan, job):
                           required_proof=[ref for ref in plan.get("required_proof", ()) if ref in graph.nodes])
 
 
-def delivery_progress(order, last, shown, state, started):
+def delivery_progress(order, last, shown, state, started, handoff):
     reached = max((i for i, ref in enumerate(order, 1) if ref in shown), default=0)
     job = last.get("mission", {})
     through = job.get("through", 0)
+    # Showing a demo doesn't close it. Only Continue hands work to the following wave.
+    building = None
+    if state == LEAD2_READY and (started or last):
+        pending = _pending(len(order), covered(handoff), job.get("on_hold", {}))
+        building = next(iter(pending), None)
     progress = {}
     for index, ref in enumerate(order, 1):
         if ref in job.get("on_hold", {}):
             progress[ref] = "on hold"
+        elif index == building:
+            progress[ref] = "building"
         elif index <= reached:
             current = through == reached or job.get("final")
             progress[ref] = "built" if current and state != LEAD2_READY else "stale"
         elif index <= through and state != LEAD2_READY:
             progress[ref] = "under review" if state == LEAD2_WALK else "built"
-        elif index == reached + 1 and started and state == LEAD2_READY:
-            progress[ref] = "building"
         else:
             progress[ref] = "planned"
     return progress

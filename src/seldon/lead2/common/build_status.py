@@ -17,7 +17,8 @@ def build_status(spec, store) -> dict:
     features = {
         order[ref]: state
         for ref, state in delivery_progress(
-            order, last, {row.get("delivery") for row in points}, cursor.state, workspace.is_dir()
+            order, last, {row.get("delivery") for row in points}, cursor.state, workspace.is_dir(),
+            store.read(cursor.checkin) if cursor.checkin else {}
         ).items()
     }
     # A dispatched brief and a returned candidate can be on different revisions.

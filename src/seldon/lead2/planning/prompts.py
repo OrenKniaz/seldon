@@ -139,7 +139,13 @@ even if a later story also uses them.\n"""
             fields["build_action"] = choice("build", "qa", "stop")
             prompt += ("\nUse build_action build unless the owner explicitly asks in the new notes to end "
                        "the run (stop) or independently check this build now (qa). For those leave edits empty.")
-        elif "Release change" not in facts:
+        elif "Release change" in facts:
+            fields["build_action"] = choice("build", "answer")
+            prompt += ("\nUse build_action build for a requested change. For a mixed request, include "
+                       "the in-scope direction in reason and edit only the changed agreement. "
+                       "Use answer only when there is nothing to build. Leave edits empty and give "
+                       "the owner the answer or explanation in reason.")
+        else:
             fields["access"] = ACCESS
             prompt += "\nChange only affected access IDs and name prerequisites for requested setup."
     else:

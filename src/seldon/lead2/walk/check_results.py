@@ -37,6 +37,8 @@ def step_id(step):
 
 def record_results(graph, required, scope, receipts, dispositions, open_ids):
     """Keep one witness per scoped step. A failure wins even over a disputed positive."""
+    # A small fault has its own replay. It neither proves nor disproves the behaviour.
+    receipts = [(ref, row) for ref, row in receipts if row.get("mustFix") is not False]
     observed = {}
     ordinary = {}
     for _, row in receipts:

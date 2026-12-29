@@ -29,6 +29,7 @@ EVENTS = (
     "decision_request",
     "user_words",
     "lead2_demo_point",
+    "lead2_delivery_handoff",
     "lead2_return",
     "lead2_walk",
     "lead2_walk_repair",
@@ -112,6 +113,7 @@ def _timeline(store, spec, revisions):
         if kind == "attempt_end" and "finishedAt" in body
     }
     order, last, stems, shown = {}, {}, {}, set()
+    handoff = {}
     started, walking, repair = False, None, False
 
     def frame(detail=""):
@@ -123,7 +125,7 @@ def _timeline(store, spec, revisions):
         if plan_ref:
             projected.update(plan=plan_ref, demos=demos)
         if state in BUILD_STATES:
-            progress = delivery_progress(order, last, shown, state, started)
+            progress = delivery_progress(order, last, shown, state, started, handoff)
             complete = state == LEAD2_BUILT
             projected.update(
                 chunk=_chunk(order, progress),
@@ -201,6 +203,8 @@ def _timeline(store, spec, revisions):
             started = True
         elif kind == "lead2_demo_point":
             shown.add(event.get("delivery"))
+        elif kind == "lead2_delivery_handoff":
+            handoff = event
         elif kind == "lead2_return":
             last = event
         elif kind == "lead2_walk" and "results" in event:

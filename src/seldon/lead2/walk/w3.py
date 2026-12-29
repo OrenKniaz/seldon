@@ -376,6 +376,8 @@ def _publish(store, stamp, folder, ledger, scope, paths):
             linked = sorted({scope[key]["story"] for key in keys if scope[key]["story"]})
             file = artifact(folder, raw.get(field))
             severity = SEVERITIES.get(_text(raw.get("severity")).casefold())
+            must_fix = str(raw.get("mustFix")).strip().lower()
+            small = failed and must_fix == "false"
             receipt = None
             if file:
                 try:
@@ -387,16 +389,20 @@ def _publish(store, stamp, folder, ledger, scope, paths):
                            steps=identities,
                            reason=reason, severity=severity, modules=tracked(raw, "modules"),
                            tests=tracked(raw, "tests"))
+                if failed and must_fix in {"true", "false"}:
+                    row["mustFix"] = must_fix == "true"
                 receipt = store.record("lead2_w3_witness", row)
                 receipts.append((receipt, dict(row, identity=identity)))
             if failed:
                 expected = _text(raw.get("expected"))
                 detail = f"{reason} Expected: {expected}" if expected else reason
+                if small:
+                    detail = "Small fault · " + detail
                 notes.append(store.record("lead2_release_item", dict(
                     stamp, finding=f"w3:{key}", kind="rough", stories=linked, promises=promised, scenarioIds=ids,
                     steps=identities, deviation=str(raw.get("deviation")).strip().lower() == "true",
                     reason=detail, outcome="broken" if receipt else "can't-test-here",
-                    wrong_or_lost_result=bool(receipt and str(raw.get("mustFix")).strip().lower() == "true"),
+                    wrong_or_lost_result=bool(receipt and must_fix == "true"),
                     reproduction=dict(receipt=receipt, file=file, expected=expected, observed=reason,
                                       candidate=stamp["candidate"], severity=severity, evidenceDir=str(folder),
                                       actions=[f"See the retained replay at {folder / file}."] if file else []),

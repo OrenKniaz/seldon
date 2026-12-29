@@ -1,6 +1,7 @@
 """C8/C10. Bind each request to saved fields. Only the displayed revision can show its effect."""
 
 from seldon.lead2.store.contracts import TIMING, story_fields
+from seldon.shared.states import ACCEPTED_RELEASE, LEAD2_READY
 from .delivery_plan import placements
 
 HINT = "Add a note any time: say 'note: ...'"
@@ -48,10 +49,30 @@ def record(store, source, context, answer, refs, revision):
                      before=context["revision"], after=revision, plan=store.cursor().leadPlan))
 
 
+def change_status(store, cursor):
+    if cursor.state == LEAD2_READY:
+        if any(row.get("change") and row["source"] == cursor.leadReturn
+               for _, _, row in store.records("lead2_build_direction")):
+            return "Building your requested change. We'll walk the updated app again."
+    elif cursor.state in ACCEPTED_RELEASE:
+        transition = store.records("transition")[-1][2]
+        if transition["event"] == "keep-" + cursor.state:
+            answer = store.read(transition["cause"]).get("answer", {})
+            if answer.get("build_action") == "answer":
+                return answer["reason"]
+
+
 def _effect(store, spec, row, revision, plan):
     if not row["edits"]:
-        if store.read(row["source"]).get("answer", {}).get("build_action") == "qa":
+        answer = store.read(row["source"]).get("answer", {})
+        action = answer.get("build_action")
+        if action == "qa":
             return "Requested independent QA of the current build."
+        if action == "answer":
+            return answer["reason"]
+        if any(d.get("change") and d["planner"] == row["source"]
+               for _, _, d in store.records("lead2_build_direction")):
+            return "Sent to the builder under the current agreement. " + answer["reason"]
         return "Note recorded. No scope change shown"
     before, after = spec.snapshot(row["before"]), spec.snapshot(revision)
     prior = store.read(row["plan"]) if row["plan"] else {}

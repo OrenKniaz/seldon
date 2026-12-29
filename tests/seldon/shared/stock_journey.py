@@ -26,6 +26,7 @@ CHANGE = "Also show the weight of each carton."
 HELD = "Walk again, only the scale comparison."
 LOCAL = "Only the scale is on hold. Walk again, only withdrawals."
 EMPTY = "Change the carton display."
+CLARIFY = "Which carton detail should look different?"
 SUBJECT = "Reject negative receipts and report stock after withdrawals"
 
 # Frozen CLI examples, including a second invocation with different inputs. The first four
@@ -98,7 +99,7 @@ def plan(q):
     assert any("Integer cents" in item for item in facts["Owner-settled choices"])
     if "Release change" in facts:
         if facts["Release change"] == EMPTY:
-            return dict(reason="No change identified.")
+            return dict(reason=CLARIFY, build_action="answer")
         assert facts["Release change"] == CHANGE
         assert "Discard negative intake" in str(facts["Owner decisions"])
         packing = facts["Proposed build order"][-1]["stories"][0]
@@ -785,6 +786,7 @@ def journey(tmp_path, monkeypatch):
     # An echoed request alone cannot be approved. A real edit still needs review.
     answer(release, "change", text=EMPTY)
     same, _ = show("C")
+    assert CLARIFY in str(same["changes"])
     assert same["subject"]["walk"] == release["subject"]["walk"] and snapshot().revision == current.revision
     answer(same, "other", text=CHANGE)
 

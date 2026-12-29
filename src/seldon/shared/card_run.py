@@ -5,7 +5,7 @@ import time
 from contextlib import closing
 
 from seldon.lead2.pages.status_page import registry_path
-from seldon.lead2.common import disk
+from seldon.lead2.common import disk, inbox
 from seldon.lead2.store import SpecStore
 
 STAGES = ("Understand", "Shape", "Build", "Prove")
@@ -77,7 +77,8 @@ def glance(store, run, item, offers, processing=""):
                "L2-BUILT": "Build ready",
     }
     current = waiting.get(gate, gate + " · Waiting for your answer") if gate else activity.get(state, state)
-    now = processing or cursor.failure.split("\n", 1)[0] or current
+    change = inbox.change_status(store, cursor) if not gate else None
+    now = processing or cursor.failure.split("\n", 1)[0] or change or current
     pauses = store.records("lead2_pause")
     if pauses and not pauses[-1][2]["paused"]:
         replies = store.records("owner_card_submission")

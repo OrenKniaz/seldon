@@ -35,7 +35,7 @@ def repair_batches(store, agreed, graph, last, held):
     return batches
 
 
-def _walk(store, delivery, repair_refs=(), change=None, *, qa_now=False, interim=()):
+def _walk(store, delivery, repair_refs=(), *, qa_now=False, interim=()):
     job = store.read(delivery).get("mission")
     request = {"delivery": delivery}
     if interim:
@@ -46,9 +46,8 @@ def _walk(store, delivery, repair_refs=(), change=None, *, qa_now=False, interim
         attempt = store.read(store.read(delivery)["attempt"])
         repairs = store.read(attempt["question"])["facts"]["Repair records"]
         request["items"] = {key: obs for row in repairs.values() for key, obs in row["observations"].items()}
-    if change and not repair_refs:
-        request["prior"] = store.read(change)["subject"]["walk"]
-    elif prior := next((ref for ref, _, row in reversed(store.records("lead2_walk")) if "results" in row), None):
+    walks = reversed(store.records("lead2_walk"))
+    if prior := next((ref for ref, _, row in walks if "results" in row), None):
         request["prior"] = prior
     with store.transaction():
         target = store.record("lead2_walk_target", request)

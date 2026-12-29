@@ -125,8 +125,7 @@ def step(store, spec, provider, user):
     targets = store.records("lead2_walk_target")
     target = targets[-1][2] if targets else {}
     interim = target.get("interim") and target["delivery"] == cursor.leadReturn
-    change = approved_change(store, spec, snapshot)
-    job = mission(store, snapshot, change)
+    job = mission(store, snapshot, approved_change(store, spec, snapshot))
     if not job["build"]:
         title = "All remaining work is on hold."
         options = chat.options(("release", "Propose resuming held work", "Review before building."),
@@ -186,7 +185,7 @@ def step(store, spec, provider, user):
             incomplete = last["outcome"] in {"blocked", "not_yet"}
             if incomplete and last["repairs"]:
                 _record_repair(store, cursor.leadReturn, revision, last["repair_ids"], last["repair_changed"])
-            return _walk(store, cursor.leadReturn, last["repairs"], change, qa_now=incomplete and not check,
+            return _walk(store, cursor.leadReturn, last["repairs"], qa_now=incomplete and not check,
                          interim=check)
 
     if same_scope and handoff and not grants:
@@ -271,9 +270,11 @@ def step(store, spec, provider, user):
         facts["On hold. Do not build or test"] = plan["excluded"]
     if grants:
         facts["Granted checks"] = grants
-    if change:
+    # A later note can supplement the release request before either reaches WORK.
+    if change := next((row["change"] for _, row in directions if row.get("change")), None):
         facts["Owner's change"] = owner_words(store, store.read(change))[-1]
-    if direction.get("words"):
+        facts["Planner direction"] = "\n".join(row["words"] for _, row in directions if row.get("planner"))
+    elif direction.get("words"):
         facts["Planner direction" if direction.get("planner") else "Owner's direction"] = direction["words"]
     assignment = " → ".join(row["outcome"] for row in facts["Mission"]["build"])
     limit = beads.capacity()
@@ -399,7 +400,9 @@ def _returned(store, spec, source, answer, session=None, *, combined=None, tree=
     last = store.read(cursor.leadReturn) if cursor.leadReturn else {}
     if tree:
         gitwork.git(workspace, "read-tree", "-m", "-u", job["base"], tree)
-    candidate, branch = _capture(workspace, job, last, answer.get("summary"))
+    accepted = chat.last_acceptance(store)
+    preserve = accepted and store.read(accepted)["subject"]["candidate"] == last.get("candidate")
+    candidate, branch = _capture(workspace, job, {} if preserve else last, answer.get("summary"))
     changed = (candidate != cursor.candidate and gitwork.git(workspace, "rev-parse", f"{candidate}^{{tree}}")
                != gitwork.git(workspace, "rev-parse", f"{cursor.candidate}^{{tree}}"))
     repairs = execution["feedback"]

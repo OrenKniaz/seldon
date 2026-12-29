@@ -119,6 +119,7 @@ def state(store, cursor, run, active, full_spec=False):
         result.update(status="BUILT", next="The builder returned the candidate and its code map.")
     elif cursor.state in ("ACCEPTED", "SCRIPTED_C"):
         address = accepted_release(store)
+        result["reason"] = inbox.change_status(store, cursor) or result["reason"]
         result.update(status=cursor.state, next=f"Acceptance recorded. To change this release, use answer with request {address}.",
                       releaseApproval=address,
                       outcome={"acceptedByPerson": cursor.state == "ACCEPTED"})
@@ -197,8 +198,11 @@ def background_requests(store):
 
 
 def accepted_release(store):
-    if store.cursor().state not in ACCEPTED_RELEASE:
-        return None
+    if store.cursor().state in ACCEPTED_RELEASE:
+        return last_acceptance(store)
+
+
+def last_acceptance(store):
     return next((row["cause"] for _, _, row in reversed(store.records("transition"))
                  if row["input"] == "C" and row["event"] in {"approve", "scripted"}), None)
 
@@ -232,7 +236,7 @@ def _show_attempt(store, cursor, result, attempts):
         round_number = 1 + len(expansions)
         result["reason"] = f"The planner is working on round {round_number}."
     else:
-        result["reason"] = f"The {actor} is working."
+        result["reason"] = inbox.change_status(store, cursor) or f"The {actor} is working."
     ended = {row["attempt"] for kind in ("attempt_end", "lead2_call_metric", "provider_failure")
              for _, _, row in store.records(kind)}
     latest = latest_attempts(current_activity_attempts(store, attempts))

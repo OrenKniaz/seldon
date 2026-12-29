@@ -225,6 +225,16 @@ def test_fresh_lead_reopens_legacy_q_journey(tmp_path, monkeypatch):
     (False, False), (True, False), ("shared", False), (False, True), (False, "identity")])
 def test_fresh_lead_day_two_keeps_prior_behavior_on_the_changed_build(tmp_path, monkeypatch, with_access, pages):
     """Reopen after an edit. Same-revision checks miss repeated asks and stale access grants."""
+    _count_board(tmp_path, monkeypatch, with_access, pages)
+
+
+@pytest.mark.fast
+@pytest.mark.parametrize("origin", ["ACCEPTED", "SCRIPTED_C"])
+def test_fresh_lead_revises_the_walked_board_without_replacing_acceptance(tmp_path, monkeypatch, origin):
+    _count_board(tmp_path, monkeypatch, False, False, origin)
+
+
+def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None):
     import asyncio
     import os
     import subprocess
@@ -235,7 +245,11 @@ def test_fresh_lead_day_two_keeps_prior_behavior_on_the_changed_build(tmp_path, 
     from seldon.shared.decisions import Waiting
     from seldon.shared.providers import ResumeUnavailable
 
-    change = "Show an export button beside the current count."
+    change = "Center the count and show an export button beside it."
+    mixed = "Center the heading and add export beside the existing count."
+    polish = {"Make the count larger": "h1 { font-size: 48px }", "Center it too": "h1 { text-align: center }"}
+    clarification = "The count already appears on the board."
+    walked = []
     retained_result = "Always shows a count of 15"
     changed_result = "An export button is visible"
     failure = "Missing export button" if with_access else "The board shows 14 in place of 15."
@@ -274,8 +288,13 @@ def test_fresh_lead_day_two_keeps_prior_behavior_on_the_changed_build(tmp_path, 
                         link=[dict(source=ref, targets=["board"]) for ref in ("brief", "staff", "manager")]))
         if kind == "LEAD2-SPEC":
             if "Release change" in facts:
+                request = facts["Release change"]
+                if request in polish:
+                    return dict(reason=polish[request], build_action="build")
+                if request == "Is the count visible?":
+                    return dict(reason=clarification, build_action="answer")
                 assert facts["Release change"] == change
-                return dict(reason="Add export beside the existing count",
+                return dict(reason=mixed, build_action="build",
                             promise=[dict(ref="export", action="Open the board", result=changed_result,
                                           not_met_if="There is no Export button")],
                             walk=[dict(ref="view-export", scenario="Open the board to export",
@@ -306,6 +325,7 @@ def test_fresh_lead_day_two_keeps_prior_behavior_on_the_changed_build(tmp_path, 
 
             walker = Walker(question)
             board = (walker.product / "board.html").read_text(encoding="utf-8")
+            walked.append(board)
             for ref, row in walker.checklist["nodes"].items():
                 if row["kind"] != "promise":
                     continue
@@ -316,10 +336,19 @@ def test_fresh_lead_day_two_keeps_prior_behavior_on_the_changed_build(tmp_path, 
                     reopened = (walker.product / "board.html").read_text(encoding="utf-8")
                     walker.record(ref + "-again", walker.scenarios(ref), phase="recovery",
                                   observed=expected if expected in reopened else reopened, expected=expected)
+                if not origin and not pages and not with_access and len(builds) == 1:
+                    walker.record("label", walker.scenarios(ref), observed="Count" in board, expected=True)
+                    walker.ledger["findings"][-1].update(severity="Minor", mustFix=False)
             return walker.save()
         if kind == "WORK":
             workspace = Path(execution["cwd"])
             builds.append(gitwork.git(workspace, "rev-parse", "HEAD"))
+            if origin and len(builds) > 1:
+                request = facts["Owner's change"]
+                assert facts["Planner direction"] == polish[request]
+                path = workspace / "board.html"
+                path.write_text(path.read_text() + f"<style>{polish[request]}</style>")
+                return dict(outcome="done", outcomes=met(facts, "Read board.html"))
             if with_access:
                 from seldon.lead2.common.work_marks import launcher
 
@@ -337,6 +366,7 @@ def test_fresh_lead_day_two_keeps_prior_behavior_on_the_changed_build(tmp_path, 
             if len(builds) == 2:
                 assert (workspace / "board.html").read_text() == "<h1>15</h1>"
                 assert facts["Owner's change"] == change
+                assert facts["Planner direction"] == mixed
                 from seldon.shared.providers import render_question
 
                 assert execution["session"] is None and retained_result in render_question(question)[0]
@@ -347,6 +377,8 @@ def test_fresh_lead_day_two_keeps_prior_behavior_on_the_changed_build(tmp_path, 
                 assert finding["candidate"] == builds[-1] and finding["promises"]
             (workspace / "TRY.md").write_text("Open board.html and check the count.")
             board = "<h1>14</h1>" if len(builds) == 2 and not with_access else "<h1>15</h1>"
+            if len(builds) > 1:
+                board += "<style>h1 { text-align: center }</style>"
             if len(builds) == 3 or (len(builds) == 2 and not with_access):
                 board += "<button>Export</button>"
             (workspace / "board.html").write_text(board, encoding="utf-8")
@@ -398,7 +430,7 @@ def test_fresh_lead_day_two_keeps_prior_behavior_on_the_changed_build(tmp_path, 
             assert not row.failure, run.store.records("lead2_fault")
             return row
 
-    setup = {"ownerCards": True}
+    setup = {"ownerCards": True, "scriptedUser": origin == "SCRIPTED_C"}
     with closing(Run(product, tmp_path / "workers", "Keep a count visible.", setup, provider, initial)) as run:
         if pages:
             monkeypatch.setenv("SELDON_SPEC_DOCS", "1")
@@ -434,6 +466,32 @@ def test_fresh_lead_day_two_keeps_prior_behavior_on_the_changed_build(tmp_path, 
     initial_status = "unexercised" if with_access else "passed"
     assert [row["status"] for row in state["releaseNotes"]["requiredPromises"].values()] == [initial_status]
     address = first["request"]
+    if origin:
+        send(address, "accept", option="approve")
+        assert drive().state == origin
+        address = frontdoor.state(product)["releaseApproval"]
+        send(address, "question", words="Is the count visible?")
+        assert drive().state == origin
+        assert clarification in frontdoor.state(product)["reason"]
+        previous = first["subject"]
+        for index, request in enumerate(polish):
+            send(address, f"edit-{index}", option="change" if index else None, words=request)
+            assert drive().state == "C"
+            current = frontdoor.state(product)["waitingFor"]
+            assert current["gate"] == "C" and current["subject"]["walk"] != previous["walk"]
+            assert builds[-1] == previous["candidate"] != current["subject"]["candidate"]
+            assert current["subject"]["lead2_revision"] == previous["lead2_revision"]
+            assert gitwork.git(product, "rev-parse", "seldon/wave-1") == first["subject"]["candidate"]
+            assert walked[-1] == walked[-2] + f"<style>{polish[request]}</style>"
+            address, previous = current["request"], current["subject"]
+        assert len(builds) == len(walked) == 3
+        send(address, "accept-revision", option="approve")
+        assert drive().state == origin
+        assert frontdoor.state(product)["outcome"]["acceptedByPerson"] == (origin == "ACCEPTED")
+        return
+    if not pages and not with_access:
+        assert any(row["id"] == "w3:label" and row["fixable"] and not row["repair"]
+                   for row in state["releaseNotes"]["items"])
     if not with_access:
         public("answer", request=address, replyId="change-note", selections=[
             dict(groupId="round", optionId="change", text=change)])
@@ -4175,6 +4233,10 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
     parked = blocked if blocked in [*stages, "dependent", "all"] else None
     collision = blocked if blocked in ("forward", "reverse", "persistent") else None
     setup = blocked == "setup"
+    layout = "Put the date first."
+    urgent = "Keep the short date format."
+    advice = "Print Short date above Page count."
+    spacing = "Leave a gap between lines."
     if collision or parked or setup:
         blocked = True
     rig = isinstance(blocked, str)
@@ -4263,6 +4325,13 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
             return json.dumps(dict(reason="All stages covered", findings="Ready."))
         if kind == "LEAD2-ACCESS-CHANGE":
             return json.dumps(dict(decision="new", remaining="", reason="Original still required."))
+        if setup and kind == "LEAD2-SPEC" and "Release change" in facts:
+            assert facts["Release change"] == layout
+            assert urgent in facts["Owner notes"].values()
+            return json.dumps(dict(reason=advice))
+        if setup and kind == "LEAD2-SPEC" and "Owner notes" in facts:
+            assert spacing in facts["Owner notes"].values()
+            return json.dumps(dict(reason=spacing, build_action="build"))
         if parked and kind == "LEAD2-SPEC" and "Proposed build order" in facts:
             request = facts.get("Owner answer ID") or next(iter(facts["Owner notes"]))
             held = results if parked == "all" else labels["Print" if parked == "dependent" else parked]
@@ -4341,7 +4410,17 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
                 subprocess.run([*launcher(tmp_path, q["execution"]["markTool"]), "printer", "env",
                                 "--missing", "Enable the printer"], cwd=folder, check=True)
             result = folder / "labels.txt"
-            if not rig and not parked and "Preview available" in values and "Archive retained" not in values:
+            if setup and len(builds) == 2:
+                assert facts["Owner's change"] == layout
+                assert all(text in facts["Planner direction"] for text in (advice, spacing))
+                assert gitwork.git(folder, "rev-parse", "HEAD") == demo["subject"]["candidate"]
+                builds.append(values)
+                result.write_text("Short date\n\nPage count")
+                return json.dumps(dict(outcome="done", outcomes=met(facts, "Read labels.txt")))
+            if setup and len(builds) == 3:
+                assert "Planner direction" not in facts and "Owner's change" not in facts
+            if (not (rig or parked or setup) and "Preview available" in values
+                    and "Archive retained" not in values):
                 if "Preview available" not in builds[-1]:
                     assert "Full date" in remaining.values() and "Searchable index" not in remaining.values()
                     values.remove("Full date")
@@ -4432,6 +4511,9 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
         assert kind == "LEAD2-W3"
         walker = Walker(q)
         actual = (walker.product / "labels.txt").read_text().splitlines()
+        if setup and len(builds) == 3:
+            assert actual == ["Short date", "", "Page count"]
+            actual = sorted(filter(None, actual))
         walks.append({n["result"] for n in walker.context["Approved plan"]["nodes"].values() if n["kind"] == "promise"})
         if rig and blocked != "foundations":
             assert len(reviews) == (2 if blocked == "corrected" else 1)
@@ -4462,7 +4544,7 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
                 for g in item["ask"]["groups"] if item["gate"] != "A" or g["id"] == "round"])
         if option := replies.get(item["request"]):
             return dict(request=item["request"], replyId=item["request"],
-                        **({"words": "Resume Print"} if option == "change" else {}),
+                        **({"words": layout if setup else "Resume Print"} if option == "change" else {}),
                         selections=[dict(groupId="round", optionId=option)])
         raise Waiting()
 
@@ -4522,8 +4604,29 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
         if setup:
             assert demo["gate"] == "Walk decision" and "Demonstration · Show the spool" in demo["proposal"]
             replies[demo["request"]] = "continue"
-            assert card(run)["gate"] == "Walk decision"
+            demo = card(run)
+            assert demo["gate"] == "Walk decision"
             assert builds == [set(), labels["Print"]] and walks == [labels["Print"]]
+            replies[demo["request"]] = "change"
+            assert run.step() == "L2-SPEC"
+            saved = asyncio.run(frontdoor.server().call_tool("note", dict(run=str(product), words=urgent,
+                                                                          now=True)))
+            assert saved.structured_content["saved"]
+            assert run.step() == "L2-READY"
+            progress = frontdoor.state(product)["build"]["features"]
+            assert [i for i, state in enumerate(progress.values(), 1) if state == "building"] == [2]
+            run.close()
+            saved = asyncio.run(frontdoor.server().call_tool("note", dict(run=str(product), words=spacing)))
+            assert saved.structured_content["saved"]
+            with closing(Run.reopen(product, provider, owner)) as resumed:
+                updated = card(resumed)
+                assert updated["gate"] == demo["gate"]
+                assert updated["subject"]["walk"] != demo["subject"]["walk"]
+                assert updated["subject"]["lead2_revision"] == demo["subject"]["lead2_revision"]
+                replies[updated["request"]] = "continue"
+                assert card(resumed)["gate"] == "Walk decision"
+                assert walks == builds[1:] == [labels["Print"], labels["Print"],
+                                              labels["Print"] | labels["Preview"]]
             return
         if blocked == "corrected":
             # A one-shot denial misses stale decisions when only the evidence changes.

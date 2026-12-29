@@ -39,7 +39,8 @@ def summary(store, when):
         last = store.read(cursor.leadReturn) if cursor.leadReturn else {}
         _, order, _ = _deliveries(store, store.read(cursor.B))
         shown = {row.get("delivery") for _, _, row in store.records("lead2_demo_point")}
-        if chunk := _chunk(order, delivery_progress(order, last, shown, phase, True)):
+        handoff = store.read(cursor.checkin) if cursor.checkin else {}
+        if chunk := _chunk(order, delivery_progress(order, last, shown, phase, True, handoff)):
             label += f" · {chunk}"
     if state == "L2-REVIEW":
         change = max(
