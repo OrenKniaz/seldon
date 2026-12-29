@@ -288,7 +288,8 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
                             continue  # A new build walked only for export cannot clear the count.
                         path = walker.product / ("board.txt" if board else "export.txt")
                         walker.record(key, [step["scenario"]], phase=step["phase"], observed=path.read_text(),
-                                      expected="15" if board else "ready")
+                                      expected="15" if board else "ready",
+                                      rechecked=["w3:board-count"] if board else [])
                     return json.dumps(walker.save()), None
                 if prep:
                     prep.launch(walker, execution, walker.checklist["Local runner"]["startRecipe"])

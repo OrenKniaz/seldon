@@ -235,7 +235,7 @@ def test_fresh_lead_revises_the_walked_board_without_replacing_acceptance(tmp_pa
 
 
 @pytest.mark.fast
-@pytest.mark.parametrize("fix", ["button", "words", "checkbox"])
+@pytest.mark.parametrize("fix", ["button", "words", "checkbox", "rounds"])
 def test_fresh_lead_repairs_only_the_chosen_board_faults_and_rechecks_them(tmp_path, monkeypatch, fix):
     _count_board(tmp_path, monkeypatch, False, False, fix=fix)
 
@@ -366,14 +366,19 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None, fix=Non
                                   observed=expected if expected in reopened else reopened, expected=expected)
                 if fix:
                     for key, (value, symptom) in faults.items():
+                        wrong_phase = fix == "rounds" and key == "date" and len(builds) == 4
                         walker.record(key, walker.scenarios(ref), observed=value in board,
-                                      expected=True, failure=symptom)
+                                      expected=True, failure=symptom,
+                                      phase="recovery" if wrong_phase else "ordinary",
+                                      rechecked=[] if fix == "button" and key == "date" else ["w3:" + key])
                         if value in board:
                             assert "w3:" + key in walker.checklist["Repairs"]
-                            if fix != "button" or key != "date":
-                                walker.ledger["positiveProofClaims"][-1]["rechecked"] = ["w3:" + key]
-                        else:
+                        elif fix != "rounds" or len(builds) == 1:
                             walker.ledger["findings"][-1].update(severity="Minor", mustFix=False)
+                    if fix == "rounds" and len(builds) >= 3:
+                        walker.ledger["notTried"].append(dict(
+                            evidenceIds=walker.evidence(walker.scenarios(ref)),
+                            reason="Check the board from the back row."))
                 elif not origin and not pages and not with_access and len(builds) == 1:
                     walker.record("label", walker.scenarios(ref), observed="Count" in board, expected=True)
                     walker.ledger["findings"][-1].update(severity="Minor", mustFix=False)
@@ -398,11 +403,20 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None, fix=Non
             builds.append(gitwork.git(workspace, "rev-parse", "HEAD"))
             if fix and len(builds) > 1:
                 batch, = facts["Repair records"].values()
+                if fix == "rounds" and len(builds) > 2:
+                    # Fixing the count drops the previously verified label. Only that regression reopens.
+                    count, = [k for k, v in facts["Plan references"].items() if v == retained_result]
+                    expected = {3: "w3:" + count, 4: "w3:label"}
+                    assert list(batch["findings"]) == [expected[len(builds)]]
+                    label = "Count " if len(builds) == 4 else ""
+                    (workspace / "board.html").write_text(label + "Today <h1>15</h1>")
+                    return dict(outcome="done", outcomes=met(facts, "Read board.html"))
                 assert set(batch["findings"]) == {"w3:" + key for key in selected}
                 if fix == "words":
                     assert batch["direction"] == direction
                 path = workspace / "board.html"
-                path.write_text(" ".join(faults[key][0] for key in sorted(selected)) + path.read_text())
+                board = "<h1>14</h1>" if fix == "rounds" else path.read_text()
+                path.write_text(" ".join(faults[key][0] for key in sorted(selected)) + board)
                 return dict(outcome="done", outcomes=met(facts, "Read board.html"))
             if origin and len(builds) > 1:
                 request = facts["Owner's change"]
@@ -552,6 +566,17 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None, fix=Non
         assert updated["waitingFor"]["subject"]["candidate"] != first["subject"]["candidate"]
         results = updated["releaseNotes"]["repairs"]
         expected = {"w3:" + key: "verified" for key in selected}
+        if fix == "rounds":
+            count, = updated["releaseNotes"]["requiredPromises"]
+            expected["w3:" + count] = "verified"
+            expected["w3:date"] = "unverified"
+            assert results["w3:date"]["earlierCandidate"] != updated["waitingFor"]["subject"]["candidate"]
+            assert not results["w3:date"]["receipt"] and not updated["releaseNotes"]["recommendAccept"]
+            with closing(Store(product, readonly=True)) as store:
+                proof = status(store)["proof"]
+                assert proof["notes"]["repairs"] == results
+                for result in results.values():
+                    assert sum(result["text"] in line for line in proof["card"]["notes"]) == 1
         if fix == "button":
             # A witness for the same board step alone does not prove this particular repair.
             expected["w3:date"] = "unverified"
@@ -560,7 +585,8 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None, fix=Non
         card = public("state")["card"]
         assert all(symptom in " ".join(card["notices"]) for _, symptom in faults.values())
         assert set(card.get("fixable", [])) == {"w3:" + key for key in faults.keys() - selected}
-        assert any(o["id"] == "revise" for o in card["groups"][0]["options"]) == (fix != "button")
+        can_revise = any(o["id"] == "revise" for o in card["groups"][0]["options"])
+        assert can_revise == (fix in {"words", "checkbox"})
         return
     if origin:
         send(address, "accept", option="approve")
@@ -4100,7 +4126,9 @@ def _notes_delivery(tmp_path, monkeypatch, frame_fix):
         assert stack in str(walker.context)
         if (walker.product / "notes.sh").exists():
             walker.record("runtime", [], observed="shell", expected=stack, failure="Only a shell entry point")
-            walker.ledger["findings"][0]["deviation"] = True
+            runtime, = [key for key, row in walker.context["Commitments"]["due"].items()
+                        if row.get("decision") == stack]
+            walker.ledger["findings"][0].update(deviation=True, commitment=runtime)
             return walker.save()
         if not unchecked:
             unchecked.append(facts["Candidate"])
@@ -4127,6 +4155,12 @@ def _notes_delivery(tmp_path, monkeypatch, frame_fix):
                           screenshots=shots)
             walker.record(action + "-restart", [key], phase="recovery", observed=launch(walker.product, action),
                           expected="hello", failure="Note lost after restart", replay=replay)
+        if len(builds) == 1:
+            # Even a genuine failure attached to a current check cannot pull sharing forward.
+            later, = walker.context["Commitments"]["later"]
+            walker.record("share", list(walker.nodes), observed=launch(walker.product, "share"),
+                          expected="hello", failure=failures[1])
+            walker.ledger["findings"][-1].update(deviation=True, commitment=later)
         guide = [dict(action=walkthrough[0], evidenceIds=walker.evidence(list(walker.nodes)))]
         for key, row in walker.nodes.items():
             guide.append(dict(action=walkthrough[1 + demos.index(row["scenario"])],

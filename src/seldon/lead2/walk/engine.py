@@ -234,8 +234,14 @@ def first_card(store, run, notes):
                 task = " · ".join(filter(None, (check["observable"], check["procedure"])))
                 follow.append("For you to check · " + task)
     labels = {"verified": "Fix verified", "open": "Still present", "unverified": "Fix not verified"}
-    for result in notes["repairs"].values():
-        follow.append(labels[result["status"]] + " · " + result["text"])
+    prominent = {row["id"] for row in items if row.get("mustFix") or row.get("deviation")}
+    for key, result in notes["repairs"].items():
+        if key in prominent:
+            continue
+        label = labels[result["status"]]
+        if earlier := result.get("earlierCandidate"):
+            label += f" here (passed on {earlier[:8]})"
+        follow.append(label + " · " + result["text"])
     for row in items:
         if row["section"] == "questions":
             follow.append(row["text"])
@@ -245,7 +251,7 @@ def first_card(store, run, notes):
         untested = guide.get("untested") or "See the full list in Details."
         follow.append(f"Still untested{count} · " + untested)
     for row in items:
-        if notes["repairs"].get(row["id"], {}).get("status") == "open":
+        if row["id"] in notes["repairs"]:
             continue
         if row["section"] == "weaker" and not row.get("mustFix") and not row.get("deviation"):
             label = "To fix" if row["fixable"] else "Known issue"

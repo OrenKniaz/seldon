@@ -21,7 +21,7 @@ def read_proof(store, spec, revision, run):
     delivery = store.read(target["delivery"])
     steps, defects = walk_sequence(store, history, shown, rows)
     notes = release_notes(store, shown)
-    checks = status_checks.project(store, shown, history, notes, delivery)
+    checks = status_checks.project(store, shown, notes, delivery)
     approval, offer = _acceptance(store, shown["ref"])
     recheck = _later_replay(store, revision, shown["ref"])
     graph = spec.snapshot(revision).graph

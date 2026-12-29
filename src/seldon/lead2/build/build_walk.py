@@ -8,7 +8,7 @@ def repair_batches(store, agreed, graph, last, held):
     """The walk supplies outstanding work. A repair order can also select optional items."""
     from seldon.lead2.walk.findings import walk_findings, successors
 
-    pending, closed = walk_findings(store, agreed)
+    pending, closed, _ = walk_findings(store, agreed)
     routes = {}
     for ref, _, order in store.records("lead2_walk_repair"):
         continuing = ref in last.get("repairs", ()) and not last["ready"]

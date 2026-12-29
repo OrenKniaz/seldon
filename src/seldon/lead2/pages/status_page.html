@@ -817,7 +817,10 @@ function inspect(id) {
     if (!records?.length) return;
     const first = records[0], latest = records.at(-1), fix = proof.fixes[key];
     kind = k === "d" ? "Finding · " + key : "Observation · " + first.ref;
-    title = first.reason; state = [latest.outcome || "Recorded", latest.outcome === "broken" ? "red" : "gold"];
+    title = first.reason;
+    const result = k === "d" && proof.notes?.repairs[key];
+    state = result ? [result.status, result.receipt ? "green" : "gold"]
+      : [latest.outcome || "Recorded", latest.outcome === "broken" ? "red" : "gold"];
     up = (first.promises || []).map(p => chip("p:" + p, "Promise", findRow(p)?.feature.label || p)).join("");
     down = records.map(row => `<p><code>${esc(row.ref)}</code> · ${esc(row.candidate?.slice(0,8))} · ${esc(row.outcome || "recorded")}<br>${esc(row.reason)}
       ${row.test ? `<br><code>checks/walk/${esc(row.test)}</code>` : ""}
@@ -930,7 +933,8 @@ function repairEvidence(row) {
   const attempts = [...new Set([...earlier.attempts, earlier.check])].filter(Boolean);
   return `<div class="proof-chain"><b>Failed on build ${esc(earlier.candidate.slice(0,8))}</b>
     ${attempts.map(ref => checkLink(row, ref)).join(" · ")}<pre>${esc(earlier.reason)}</pre>
-    <span class="fixed">→ Repair → Re-walk passed</span> ${checkLink(row)}</div>`;
+    <span class="fixed">→ Repair → Re-walk passed on ${esc(earlier.verifiedCandidate.slice(0,8))}</span>
+    ${checkLink(row, earlier.verified)}</div>`;
 }
 const exercised = row => row && ["passed", "failed", "partly evidenced"].includes(row.status);
 function showProof() {
@@ -1090,10 +1094,13 @@ function showProof() {
       }).join("")}</tbody></table></details>
     <section class="panel proof-history"><h2>Defect history</h2>
       ${Object.entries(defects).map(([key, records]) => {
-        const fix = evidence.fixes[key], last = records.at(-1), verified = last.outcome === "works";
+        const fix = evidence.fixes[key], result = evidence.notes?.repairs[key];
+        const label = {verified:"Rechecked · works", open:"Still present", unverified:"Fix not verified"};
         return `<div class="proof-chain"><span class="finding">Found</span> ${named("d:" + key, key, records[0].reason)}
           ${fix?.cause ? `<span>→ Repair</span> ${esc(fix.cause)}` : ""}
-          ${records.length > 1 ? `<span class="${verified ? "fixed" : "finding"}">→ ${verified ? "Rechecked · works" : "Rechecked · issue remains"}</span> ${tag(last.candidate)}` : ""}</div>`;
+          ${result ? `<span class="${result.receipt ? "fixed" : "finding"}">
+            → ${esc(label[result.status])}</span>
+            ${tag(evidence.candidate)} ${checkLink({file:true}, result.receipt)}` : ""}</div>`;
       }).join("") || "<p>No findings recorded.</p>"}
       ${changed.length ? `<details><summary>Files changed by the repair</summary><p>${changed.map(esc).join("<br>")}</p></details>` : ""}
     </section>`;

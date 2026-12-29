@@ -131,47 +131,24 @@ def _main_story(store, run, guide, required, manual):
     return True
 
 
-def _repair_results(store, run, rows):
-    requested = store.read(run["target"]).get("items", {})
-    if not requested:
-        return {}
-    witnesses = {key: (ref, row) for ref, _, row in store.records("lead2_w3_witness")
-                 if same_walk(row, run) and not row["failed"] for key in row.get("rechecked", ())}
-    results = {}
-    for key, ref in requested.items():
-        old = store.read(ref)
-        text = old.get("reproduction", {}).get("observed") or old["reason"]
-        receipt, witness = witnesses.get(key, (None, {}))
-        steps = old.get("steps", [])
-        verified = receipt and (not steps or any(step in steps for step in witness["steps"]))
-        if key in rows:
-            status = "open" if rows[key].get("outcome") == "broken" else "unverified"
-        else:
-            status = "verified" if verified else "unverified"
-        results[key] = dict(text=owner_text(text, store.cursor().scratch), status=status,
-                            receipt=receipt if status == "verified" else None)
-    return results
-
-
 def release_notes(store, run):
     release, _, _ = next((entry for entry in reversed(store.records("lead2_release_notes"))
                                if entry[2]["walk"] == run["ref"]), (None, None, None))
     if release is None:
         return None
     snapshot = SpecStore(store, readonly=True).snapshot(run["revision"])
-    pending, closed = walk_findings(store, snapshot, run["ref"])
+    pending, closed, repairs = walk_findings(store, snapshot, run["ref"])
     fields = access_fields(store.read(store.read(store.cursor().B)["subject"]["plan"]))
     lean = store.read(run["leanQA"]) if uses_current_qa(run) and run.get("leanQA") else None
     items = []
     rows = observations(store, run)
-    repairs = _repair_results(store, run, rows)
     limits = loop.limits(store, run["revision"])
     owner_replies = {ref for ref, _, _ in store.records("user_words")} if limits else set()
     required = required_checks(store, run)
     rows.update(pending)
     env_fields, verified = environment.release(store, run["revision"])
     carried = {row["ref"] for row in pending.values()}
-    retired = [ref for ref, resolution in closed.items() if resolution == "promise-retired"]
+    retired = [ref for ref, result in closed.items() if result["resolution"] == "promise-retired"]
     history = [observation(store, ref) for ref in dict.fromkeys([*run.get("history", ()), *retired])
                if ref not in carried]
     active = {p for story in run["stories"].values() for p in story["promises"]}
@@ -241,10 +218,9 @@ def release_notes(store, run):
                      row["id"] not in current_ids
                      or row["candidate"] != run["candidate"] and row.get("outcome") == "broken"))
     for item in items:
-        if resolution := closed.get(item["observation"]):
-            item["resolution"] = resolution
-            item["fixable"] = False
-            if resolution == "promise-retired":
+        if result := closed.get(item["observation"]):
+            item.update(result, fixable=False)
+            if result["resolution"] == "promise-retired":
                 item["label"] = "Closed · owner retired the promise"
     exclusions = owner_items(store, run["revision"], "drop")
     result = dict(ref=release, candidate=run["candidate"], revision=run["revision"],

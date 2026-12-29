@@ -86,7 +86,8 @@ class Rounds:
         env = desktop.environment(execution["runtimeEnvironment"])
         value = subprocess.check_output(recipe.split(), cwd=walker.product, env=env, text=True).strip()
         assert value == f"15:{turn}"
-        walker.record(f"round-{turn}", list(walker.nodes), observed=value, expected=f"15:{self.total}")
+        walker.record(f"round-{turn}", list(walker.nodes), observed=value, expected=f"15:{self.total}",
+                      rechecked=[f"w3:round-{n}" for n in range(1, turn)])
         if turn == self.total:
             again = subprocess.check_output(recipe.split(), cwd=walker.product, env=env, text=True).strip()
             walker.record("restart", list(walker.nodes), observed=again, expected=f"15:{turn}", phase="recovery")

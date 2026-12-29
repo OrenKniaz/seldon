@@ -24,14 +24,16 @@ class Walker:
                 if step["scenario"] in scenarios and step["phase"] == phase]
 
     def record(self, key, scenarios, *, observed, expected, replay=None, failure=None, screenshots=(),
-               phase="ordinary", modules=(), tests=()):
+               phase="ordinary", modules=(), tests=(), rechecked=None):
         ids = self.evidence(scenarios, phase)
         artifact = f"findings/{key}.txt"
         (self.target / artifact).write_text(str(observed), encoding="utf-8")
         if observed == expected:
             self.ledger["positiveProofClaims"].append(dict(
                 scenarioIds=scenarios, evidenceIds=ids, modules=list(modules), tests=list(tests),
-                claim=f"Observed {observed}.", witness=artifact, screenshots=list(screenshots)))
+                claim=f"Observed {observed}.", witness=artifact, screenshots=list(screenshots),
+                rechecked=[k for k in (rechecked if rechecked is not None else ["w3:" + key])
+                           if k in self.checklist.get("Repairs", {})]))
         else:
             self.ledger["findings"].append(dict(
                 id=key, scenarioIds=scenarios, evidenceIds=ids, symptom=failure or f"Observed {observed}.",

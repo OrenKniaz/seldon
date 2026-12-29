@@ -18,7 +18,7 @@ from seldon.shared.walk_activity import WalkStalled
 
 from . import builder_proof, coverage, preview, stalls, walk_kit
 from .check_results import evidence_scope, record_results, step_id
-from .findings import walk_findings
+from .findings import repair_rounds, walk_findings
 from .step_log import W3StepLog
 from .walk_record import finish_walk
 
@@ -120,8 +120,6 @@ def _inputs(store, graph, plan, stories, runnable, dispositions, last, guide, pr
         checklist["On hold. Do not exercise, even in shared scenarios"] = plan["excluded"]
     if request.get("words"):
         checklist["Owner walk instruction"] = request["words"]
-    if request.get("items"):
-        checklist["Repairs"] = {key: store.read(ref)["reason"] for key, ref in request["items"].items()}
     if request.get("instruction", {}).get("only"):
         # Keep design context without pulling in sibling promises or the full delivery order.
         for promise in {step["promise"] for step in runnable.values()}:
@@ -212,7 +210,8 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
     graph = snapshot.graph
     active = {ref for row in stories.values() for ref in row["promises"]}
     required = required_proof.for_revision(store, snapshot, plan)
-    pending, _ = walk_findings(store, SpecStore(store, readonly=True).snapshot(revision))
+    agreed = SpecStore(store, readonly=True).snapshot(revision)
+    pending, _, _ = walk_findings(store, agreed)
     required.update(p for row in pending.values() for p in row["currentPromises"] if p in active)
     due = sorted(ref for ref in required
                  if ref in active or last["outcome"] == "done" or request.get("qaNow"))
@@ -276,6 +275,12 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
         reference = dict(source=source, path=file.name)
     checklist, context = _inputs(store, graph, plan, stories, runnable, dispositions, last, reference,
                                  prior, pending, request)
+    mission = last.get("mission")
+    approved = store.read(mission["plan"]) if mission else plan
+    commitments = coverage.commitments(agreed.graph, approved, graph, runnable)
+    context["Commitments"] = commitments
+    if items := repair_rounds(store)[target]:
+        checklist["Repairs"] = {key: store.read(ref)["reason"] for key, ref in items.items()}
     if change := inbox.build_change(store, last):
         context["Requested change"] = store.read(store.read(change)["userWords"])["words"]
     if browser:
@@ -323,7 +328,8 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
                         notes, [], guide, lean=None, tier="unchecked")
             events.event(log, "result", ledgerPresent=False, reason=reason)
             return
-        notes, frames, receipts, open_ids = _publish(store, stamp, folder, ledger, runnable, paths)
+        notes, frames, receipts, open_ids = _publish(
+            store, stamp, folder, ledger, runnable, paths, commitments)
         if browser:
             notes.append(store.record("lead2_release_item", dict(stamp, kind="untested", stories=[], reason=browser)))
         if not due:
@@ -368,7 +374,7 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
     stalls.dispose(store, workspace, target)
 
 
-def _publish(store, stamp, folder, ledger, scope, paths):
+def _publish(store, stamp, folder, ledger, scope, paths, commitments):
     notes, frames, receipts, open_ids = [], [], [], set()
 
     def steps(raw):
@@ -387,6 +393,14 @@ def _publish(store, stamp, folder, ledger, scope, paths):
                 continue
             keys = steps(raw)
             if raw.get("evidenceIds") and not keys:
+                continue
+            deviation = str(raw.get("deviation")).strip().lower() == "true"
+            commitment = _text(raw.get("commitment"))
+            if failed and (deviation or commitment) and commitment not in commitments["due"]:
+                if commitment not in commitments["later"]:
+                    notes.append(store.record("lead2_release_item", dict(
+                        stamp, kind="untested", stories=[],
+                        reason=f"No current commitment identified for the reported departure — {reason}")))
                 continue
             identities = [step_id(scope[k]) for k in keys]
             ids = sorted({scope[key]["scenario"] for key in keys})
@@ -420,7 +434,7 @@ def _publish(store, stamp, folder, ledger, scope, paths):
                     detail = "Small fault · " + detail
                 notes.append(store.record("lead2_release_item", dict(
                     stamp, finding=f"w3:{key}", kind="rough", stories=linked, promises=promised, scenarioIds=ids,
-                    steps=identities, deviation=str(raw.get("deviation")).strip().lower() == "true",
+                    steps=identities, deviation=deviation, commitment=commitment,
                     reason=detail, outcome="broken" if receipt else "can't-test-here",
                     mustFix=must_fix == "true",
                     wrong_or_lost_result=bool(receipt and must_fix == "true"),

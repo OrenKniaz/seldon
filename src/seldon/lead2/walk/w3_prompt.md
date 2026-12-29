@@ -48,7 +48,12 @@ one short sentence about what gets in the person’s way, `expected`, `severity`
 `evidenceIds`, `replayPath`, and `screenshots`. Give a runnable replay and record the state needed to
 observe it. Record paths relative to your starting directory, e.g. `findings/result.png`.
 
-Compare this delivery with its approved commitments, including the stack in the plan's design decisions. Check the actual launch path, runtime and shipped dependencies where relevant, even when the screens look right. Record each departure in findings with deviation=true, the approved choice in expected and what shipped in symptom. Leave the decision to the owner. Report anything you cannot verify in notTried. Future work is outside this delivery.
+Use Commitments in context.json for the delivery boundary. Only due results and design decisions
+apply now. Later waves are context only, even when the dream, a shared scenario or the guide
+describes them. Check the launch path, runtime and shipped dependencies against the agreed stack.
+For a departure from the plan set deviation=true and commitment to the exact due result ID,
+or the decision ID for a stack deviation. The evidenceIds say where you saw it. Give the approved choice in
+expected and what shipped in symptom. Leave the decision to the owner. Put uncertainty in notTried.
 
 Judge harm to the job. Critical means a promised capability is missing or fails completely.
 Major means normal use breaks down, risks a wrong decision or loses a result. Set mustFix=true
