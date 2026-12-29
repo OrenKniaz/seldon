@@ -380,18 +380,15 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None, fix=Non
             if origin or (not pages and not with_access and len(builds) == 1):
                 action = dict(action="Open the board and check the count.",
                               evidenceIds=walker.evidence(list(walker.nodes)))
-                steps = [action]
                 change_seen = differences[len(builds) - 2] if len(builds) > 1 else ""
                 if change_seen:
                     assert walker.context["Requested change"] == list(polish)[len(builds) - 2]
                     # The count was witnessed even though the same scenario still owes a field check.
+                    action["action"] += " " + change_seen
                     action["witness"] = walker.ledger["positiveProofClaims"][0]["witness"]
-                    recovery = walker.ledger["positiveProofClaims"][1]
-                    steps.append(dict(action="Reopen the board. " + change_seen,
-                                      evidenceIds=recovery["evidenceIds"], witness=recovery["witness"]))
                     walker.ledger["notTried"].append(dict(evidenceIds=action["evidenceIds"],
                                                           reason="Viewing distance at the desk"))
-                return walker.save() | dict(tryIt=dict(mainStory="worked", steps=steps,
+                return walker.save() | dict(tryIt=dict(mainStory="worked", steps=[action],
                     change=change_seen, obstacle="The label is small.", owner="Check the size at your desk."))
             return walker.save()
         if kind == "WORK":
@@ -588,9 +585,12 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None, fix=Non
             assert rebuilt["releaseNotes"]["mainStoryProven"]
             check, = rebuilt["releaseNotes"]["requiredPromises"].values()
             assert check["status"] == "partly evidenced"
+            # The owner can see the change on first use. Reopening still has independent proof.
             path = rebuilt["releaseNotes"]["tryIt"]["steps"]
-            assert [check["scenarios"][key]["phase"] for step in path
-                    for key in step["evidenceIds"]] == ["ordinary", "recovery"]
+            scenarios = check["scenarios"]
+            assert [scenarios[key]["phase"] for step in path for key in step["evidenceIds"]] == ["ordinary"]
+            recovery, = [step for step in scenarios.values() if step["phase"] == "recovery"]
+            assert recovery["status"] == "proven" and recovery["receipt"]
             address, previous = current["request"], current["subject"]
         assert len(builds) == len(walked) == 3
         send(address, "accept-revision", option="approve")

@@ -289,16 +289,17 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
     _readonly(folder / "checklist.json", json.dumps(stamp | checklist, ensure_ascii=False, indent=2))
     text = build_brief.STRING
     steps = array(obj(action=text, evidenceIds=REFS, witness=text))
-    steps["description"] = "From a fresh start to the main outcome, including the change where it fits."
+    steps["description"] = "The shortest way for a first-time owner to get one useful result in ordinary use."
     guide_for_owner = obj(mainStory=choice("worked", "unproven", "pending"),
                           obstacle=text, steps=steps, change=text, argv=REFS, owner=text,
                           untested=dict(text, description="Which everyday uses remain uncertain?"))
     question = build_brief.question(KIND, obj(tryIt=guide_for_owner),
-        "Walk checklist.json in your starting directory. Save a receipt per step in findings/findings.json. "
+        "Walk checklist.json in your starting directory. Save a receipt per check in findings/findings.json. "
         "Read walk.md first for the verification rules and receipt format. "
         "After context loss reopen checklist.json (SELDON_WALK_CHECKLIST) and resume from the ledger. "
-        "Record unavailable inputs in notTried. For tryIt, read Kickoff and Approved expanded dream "
-        "in context.json. How can a newcomer do that whole job on this build?",
+        "Record unavailable inputs in notTried. For tryIt, use Kickoff and Approved expanded dream "
+        "in context.json. The owner has a few minutes to try the product for the first time. "
+        "What can they do to see whether it does their main job and what's missing?",
         Candidate=candidate, startRecipe=last.get("launch_recipe", ""))
     question["execution"] = dict(walkTarget=target, walk=str(folder), product=str(workspace), candidate=candidate,
                                  runtimeEnvironment=settings)

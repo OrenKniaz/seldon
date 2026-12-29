@@ -60,15 +60,21 @@ In `evidenceIds` use only checklist step IDs for the story, promise and phase ob
 
 Save remaining limits in `notTried` as {"evidenceIds":["<step ID>"], "reason":"Could not reconnect the second phone"} and each owner question as {"question":"…"}. Omitted steps stay open automatically. Close your own browser and server processes by their child handles or exact PIDs.
 
-Write tryIt for someone opening this build for the first time, even on a rewalk.
-In steps replay the whole main job from the kickoff and approved dream. Give a concrete example
-they can follow from an empty start to a useful result. Weave the requested change into that path.
-For example, after adding search to a notebook: create a note called “Train” and save it, reopen
-the notebook, then search for “Train” and check the saved text. Give each action and visible result
-with its checklist evidenceIds and positive witness. Include unfinished steps with empty IDs.
-Set mainStory to worked only if the whole path worked. Otherwise choose unproven and name the
-obstacle. Use change for the observed difference alone. In owner say what only the person can check.
-In untested name the remaining uncertainty in one everyday sentence, such as “We haven't tried
-searching a large notebook offline.” Keep paths, counts and evidence references in the ledger.
+Write tryIt.steps for the owner's first few minutes, even on a rewalk. Take one everyday example
+from a fresh start to the main result in as few steps as it takes. Say what to do and what to
+look for. Use dates relative to the day they open the card. Show the latest change where it fits
+naturally. Keep edge cases, stress data, recovery and relaunch in the proof ledger.
+
+Here's a first try in an expense tracker that just added daily totals.
+
+1. Save a $12 lunch for today under Food. You should see Lunch in today's list.
+2. Add a $3 coffee to the same list. Today's total should now be $15.
+
+Link each action to the positive claim supporting that behavior using its evidenceIds and witness.
+The example values can differ from the test data. Leave the links empty for an unverified action.
+Set mainStory to worked only if the main job worked from start to finish. Otherwise choose unproven
+and name the obstacle. In change describe only the difference you observed for the requested change.
+In owner say what only the person can check. In untested summarize remaining uncertainty in one
+everyday sentence. Keep file paths, check counts and evidence references out of the visible text.
 Without a web preview give argv for one tested command from a clean copy using disposable data,
-like ["python","notes.py","demo","{data}/notes.db"]. Leave inapplicable fields empty.
+like ["python","expenses.py","demo","{data}/expenses.db"]. Leave inapplicable fields empty.
