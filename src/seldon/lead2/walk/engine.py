@@ -268,7 +268,8 @@ def first_card(store, run, notes):
             if key in deferred or key not in inputs:
                 task = " · ".join(filter(None, (check["observable"], check["procedure"])))
                 follow.append("For you to check · " + task)
-    labels = {"verified": "Fix verified", "open": "Still present", "unverified": "Fix not verified"}
+    labels = {"verified": "Fix verified", "open": "Still present",
+              "unverified": "Reported earlier, not checked again"}
     prominent = {row["id"] for row in items if row.get("mustFix") or row.get("deviation")}
     for key, result in notes["repairs"].items():
         if key in prominent:

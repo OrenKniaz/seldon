@@ -27,6 +27,11 @@ def repair_rounds(store):
     return rounds
 
 
+def rechecks(orders, pending):
+    """A repair order assigns work. Every open serious finding needs another look."""
+    return orders | {key: row["ref"] for key, row in pending.items()}
+
+
 def _matches(graph, old, witness):
     # The walker identifies the case. Code binds it to an affected step, including its phase.
     return any([story, target, scenario, phase] in witness["steps"]
@@ -34,12 +39,15 @@ def _matches(graph, old, witness):
                for target in successors(graph, promise))
 
 
-def _results(store, requested, rows, closed, run):
+def _results(store, requested, orders, rows, closed, run):
     results = {}
     for key, ref in requested.items():
+        if ref in closed and (key not in orders or "verification" not in closed[ref]):
+            continue
         old = store.read(ref)
         text = old.get("reproduction", {}).get("observed") or old["reason"]
-        result = dict(text=owner_text(text, store.cursor().scratch), status="unverified", receipt=None)
+        result = dict(text=owner_text(text, store.cursor().scratch), status="unverified", receipt=None,
+                      ordered=key in orders)
         if rows.get(key, {}).get("outcome") == "broken":
             result.update(status="open")
         elif receipt := closed.get(ref, {}).get("verification"):
@@ -59,11 +67,12 @@ def walk_findings(store, snapshot, through=None):
     rounds = repair_rounds(store)
     witnesses = {}
     for ref, _, row in store.records("lead2_w3_witness"):
-        if row.get("rechecked") and not row["failed"]:
+        if not row["failed"]:
             witnesses.setdefault(row["target"], []).append((ref, row))
     for walk, _, run in store.records("lead2_walk"):
         rows = {}
-        requested = rounds.get(run["target"], {})
+        orders = rounds.get(run["target"], {})
+        requested = rechecks(orders, pending)
         if uses_current_qa(run):
             for ref in run["notes"]:
                 row = observation(store, ref)
@@ -72,21 +81,24 @@ def walk_findings(store, snapshot, through=None):
                 if row.get("wrong_or_lost_result") and not row.get("deviation"):
                     opened = pending.get(key, {}).get("opened", walk)
                     pending[key] = dict(row, walk=walk, opened=opened)
-        if (uses_current_qa(run) and (checks := witnesses.get(run["target"]))
-                and run.get("leanQA") and same_walk(store.read(run["leanQA"]), run)):
+        if (requested and uses_current_qa(run) and (checks := witnesses.get(run["target"]))
+                and run.get("leanQA") and same_walk(proof := store.read(run["leanQA"]), run)):
             graph = spec.snapshot(run["revision"]).graph
-            for receipt, witness in checks:
-                if not same_walk(witness, run):
-                    continue
-                for key in set(witness["rechecked"]) - rows.keys():
-                    ref = requested.get(key)
-                    if not ref or key in pending and pending[key]["ref"] != ref:
-                        continue
-                    if _matches(graph, store.read(ref), witness):
-                        closed[ref] = dict(resolution="verified", verification=receipt)
-                        pending.pop(key, None)
+            for key in requested.keys() - rows.keys():
+                ref = requested[key]
+                old = store.read(ref)
+                # Pre-guide walks identified only the step. Preserve the group of
+                # receipts without crediting any one of them as a case-specific fix.
+                legacy = "tryIt" not in proof and "mustFix" not in old
+                matches = [receipt for receipt, witness in checks if same_walk(witness, run)
+                           and (legacy or key in witness.get("rechecked", ()))
+                           and _matches(graph, old, witness)]
+                if matches:
+                    closed[ref] = (dict(resolution="legacy-step-evidence", receipts=matches) if legacy else
+                                   dict(resolution="verified", verification=matches[0]))
+                    pending.pop(key, None)
         if walk == through:
-            repairs = _results(store, requested, rows, closed, run)
+            repairs = _results(store, requested, orders, rows, closed, run)
             break
     decisions = {key: int(ref[1:]) for ref, _, decision in store.records("lead2_repair_disposition")
                  for key in decision["findings"]}
@@ -95,8 +107,10 @@ def walk_findings(store, snapshot, through=None):
         row["currentPromises"] = current
         if row["promises"] and not current:
             closed[row["ref"]] = dict(resolution="promise-retired")
-            del pending[key]
         elif decisions.get(key, 0) > int(row["opened"][1:]):
             closed[row["ref"]] = dict(resolution="owner-deferred")
-            del pending[key]
+        else:
+            continue
+        repairs.pop(key, None)
+        del pending[key]
     return pending, closed, repairs

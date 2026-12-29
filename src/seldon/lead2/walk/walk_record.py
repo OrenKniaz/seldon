@@ -171,7 +171,7 @@ def release_notes(store, run):
         candidate, revision = row.get("candidate"), row.get("revision")
         current = (candidate, revision) == (run["candidate"], run["revision"])
         deviation = current and row.get("deviation", False)
-        blocked = (current or key in repairs) and row["ref"] == pending.get(key, {}).get("ref")
+        blocked = row["ref"] == pending.get(key, {}).get("ref")
         held = key in env_fields
         limit = limits.get(key)
         if outcome == "works" or (not blocked and (held or limit and limit["environment_bound"])):
@@ -193,8 +193,9 @@ def release_notes(store, run):
                               row.get("mustFix") or row.get("wrong_or_lost_result")),
                           artifact=row.get("artifact"), label=label, section=section if applies else "history",
                           candidate=candidate, revision=revision, blocked=blocked,
-                          repair=blocked and not held and (not pending[key]["currentPromises"]
-                                 or bool(active.intersection(pending[key]["currentPromises"]))),
+                          repair=blocked and not held and (current or repairs[key]["ordered"]) and (
+                              not pending[key]["currentPromises"]
+                              or bool(active.intersection(pending[key]["currentPromises"]))),
                           fixable=applies and not held and section == "weaker" and not deviation,
                           stories=row["stories"], observation=row["ref"]))
     for key, row in limits.items():
@@ -254,7 +255,7 @@ def release_notes(store, run):
                       and not any(row.get("outcome") == "broken" and row["candidate"] == run["candidate"]
                                   for row in rows.values()))
     result["recommendTry"] = bool(
-        result.get("mainStoryProven") and not result["recommendAccept"]
+        result.get("mainStoryProven") and not result["recommendAccept"] and not pending
         and result["builderTest"]["status"] != "failed"
         and not any(row["status"] == "failed" for row in required.values())
         and not any(row["status"] == "blocked" for row in delivery.get("outcomes", {}).values())

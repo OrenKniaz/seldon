@@ -18,7 +18,7 @@ from seldon.shared.walk_activity import WalkStalled, artifact
 
 from . import builder_proof, coverage, preview, stalls, walk_kit
 from .check_results import evidence_scope, record_results, step_id
-from .findings import repair_rounds, walk_findings
+from .findings import rechecks, repair_rounds, walk_findings
 from .step_log import W3StepLog
 from .walk_record import finish_walk
 
@@ -265,7 +265,7 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
     approved = store.read(mission["plan"]) if mission else plan
     commitments = coverage.commitments(agreed.graph, approved, graph, runnable)
     context["Commitments"] = commitments
-    if items := repair_rounds(store)[target]:
+    if items := rechecks(repair_rounds(store)[target], pending):
         checklist["Repairs"] = {key: store.read(ref)["reason"] for key, ref in items.items()}
     if change := inbox.build_change(store, last):
         context["Requested change"] = store.read(store.read(change)["userWords"])["words"]

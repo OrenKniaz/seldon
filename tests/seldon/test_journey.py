@@ -236,7 +236,7 @@ def test_fresh_lead_revises_the_walked_board_without_replacing_acceptance(tmp_pa
 
 
 @pytest.mark.fast
-@pytest.mark.parametrize("fix", ["button", "words", "checkbox", "rounds"])
+@pytest.mark.parametrize("fix", ["button", "words", "checkbox", "rounds", "carry"])
 def test_fresh_lead_repairs_only_the_chosen_board_faults_and_rechecks_them(tmp_path, monkeypatch, fix):
     _count_board(tmp_path, monkeypatch, False, False, fix=fix)
 
@@ -256,6 +256,7 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None, fix=Non
 
     faults = {"label": ("Count", "The number has no label."),
               "date": ("Today", "The date is missing.")}
+    carry = fix == "carry"
     direction = "Just explain the number. Put Count above it and leave the date alone."
     selected = {"words": {"label"}, "checkbox": {"date"}}.get(fix, set(faults))
     change = "Center the count and show an export button beside it."
@@ -308,6 +309,8 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None, fix=Non
         if kind == "LEAD2-SPEC":
             if "Release change" in facts:
                 request = facts["Release change"]
+                if request == direction:
+                    return dict(reason=direction, build_action="build")
                 if request in polish:
                     return dict(reason=polish[request], build_action="build")
                 if request == "Is the count visible?":
@@ -365,6 +368,17 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None, fix=Non
                     reopened = (walker.product / "board.html").read_text(encoding="utf-8")
                     walker.record(ref + "-again", walker.scenarios(ref), phase="recovery",
                                   observed=expected if expected in reopened else reopened, expected=expected)
+                if carry:
+                    # A larger font proves nothing about the missing label.
+                    if "font-size" in board:
+                        assert "w3:label" in walker.checklist["Repairs"]
+                        if "Count" not in board:
+                            continue
+                    # The last automatic attempt has a report but no surviving replay.
+                    walker.record("label", walker.scenarios(ref), observed="Count" in board,
+                                  expected=True, failure=faults["label"][1],
+                                  replay="findings/missing.txt" if len(builds) == 4 else None)
+                    continue
                 if fix:
                     for key, (value, symptom) in faults.items():
                         wrong_phase = fix == "rounds" and key == "date" and len(builds) == 4
@@ -383,6 +397,9 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None, fix=Non
                 elif not origin and not pages and not with_access and len(builds) == 1:
                     walker.record("label", walker.scenarios(ref), observed="Count" in board, expected=True)
                     walker.ledger["findings"][-1].update(severity="Minor", mustFix=False)
+            if carry:
+                action = dict(action="Read the number.", evidenceIds=walker.evidence(list(walker.nodes)))
+                return walker.save() | dict(tryIt=dict(mainStory="worked", steps=[action]))
             if fix:
                 return walker.save()
             if origin or (not pages and not with_access and len(builds) == 1):
@@ -402,6 +419,17 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None, fix=Non
         if kind == "WORK":
             workspace = Path(execution["cwd"])
             builds.append(gitwork.git(workspace, "rev-parse", "HEAD"))
+            if carry and len(builds) > 1:
+                path = workspace / "board.html"
+                if not (request := facts.get("Owner's change")):
+                    assert "w3:label" in execution["repairIds"]
+                    path.write_text(f"<h1>15</h1><!-- layout {len(builds)} -->")
+                elif request == direction:
+                    path.write_text("Count " + path.read_text())
+                else:
+                    assert "Repair records" not in facts
+                    path.write_text(path.read_text() + f"<style>{polish[request]}</style>")
+                return dict(outcome="done")
             if fix and len(builds) > 1:
                 batch, = facts["Repair records"].values()
                 if fix == "rounds" and len(builds) > 2:
@@ -495,6 +523,8 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None, fix=Non
         ])
 
     def queued(item):
+        if fix:
+            return frontdoor.delivery(product, item)
         answer = frontdoor.read_answer(side / "answer.json")
         if answer and answer["request"] == item["request"]:
             return answer
@@ -542,6 +572,29 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None, fix=Non
     initial_status = "unexercised" if with_access else "passed"
     assert [row["status"] for row in state["releaseNotes"]["requiredPromises"].values()] == [initial_status]
     address = first["request"]
+    if carry:
+        key = "w3:label"
+        symptom = state["releaseNotes"]["repairs"][key]["text"]
+        assert any(symptom in line for line in first["ask"]["notices"])
+
+        def revise(ref, words):
+            send(ref, "edit-" + ref, option="change", words=words)
+            assert drive().state == "C"
+            return frontdoor.state(product)
+
+        updated = revise(address, next(iter(polish)))
+        notes = updated["releaseNotes"]
+        assert notes["candidate"] != first["subject"]["candidate"] and notes["mainStoryProven"]
+        assert not notes["recommendAccept"]
+        card = public("state")["card"]
+        assert any(symptom in line for line in card["notices"]), (card["notices"], notes["recommendTry"])
+        assert not notes["recommendTry"] and notes["repairs"][key]["status"] == "unverified"
+        assert not any(row.get("mustFix") for row in notes["items"] if row["id"] == key)
+        confirmed = revise(updated["waitingFor"]["request"], direction)
+        assert confirmed["releaseNotes"]["recommendAccept"]
+        assert key not in confirmed["releaseNotes"]["repairs"]
+        assert all(symptom not in line for line in public("state")["card"]["notices"])
+        return
     if fix:
         initial_card = public("state", full_spec=True)
         card = initial_card["card"]
@@ -560,9 +613,8 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None, fix=Non
                 dict(groupId="round", optionId=option["id"], text=direction)])
         else:
             public("answer", request=address, replyId="all", words=option["code"])
-        with closing(Run.reopen(product, provider, lambda item: frontdoor.delivery(product, item))) as run:
-            end = run.run()
-            assert end.state == "C" and end.decision != address, run.store.records("lead2_fault")
+        end = drive()
+        assert end.state == "C" and end.decision != address
         updated = frontdoor.state(product)
         assert updated["waitingFor"]["subject"]["candidate"] != first["subject"]["candidate"]
         results = updated["releaseNotes"]["repairs"]
