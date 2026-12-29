@@ -722,7 +722,7 @@ def journey(tmp_path, monkeypatch):
     missed = next(c for c in checks if c["label"] == "Double an inbound batch")
     summary = "\n".join(second["notices"])
     assert seen["status"] == "passed" and missed["status"] == "unexercised"
-    assert summary.index(seen["reason"]) < summary.index(missed["label"])
+    assert summary.index(seen["label"]) < summary.index(missed["label"])
     from seldon.lead2.pages import walk_page
 
     # Follow the host's live link. Direct store reads miss a stale status listener after update.

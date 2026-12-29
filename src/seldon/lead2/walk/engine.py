@@ -183,9 +183,15 @@ def _repair(store, run, targets, ids, direction="", *, threshold=None, withheld=
 def _partial(store, run, notes, guide, checks, gaps):
     steps = [step for row in checks for step in row["scenarios"].values()]
     if not notes.get("mainStoryProven"):
-        observed = dict.fromkeys(step["reason"] for step in steps if step["status"] == "proven")
+        observed = []
+        for row in checks:
+            if row["status"] == "passed":
+                observed.append(row["label"])
+            else:
+                observed.extend(step["reason"] for step in row["scenarios"].values()
+                                if step["status"] == "proven")
         scratch = store.cursor().scratch
-        for text in observed:
+        for text in dict.fromkeys(observed):
             yield "Seen working · " + owner_text(text, scratch)
     missing = guide.get("untested")
     if not missing:

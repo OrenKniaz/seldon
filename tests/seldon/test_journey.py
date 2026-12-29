@@ -4926,8 +4926,12 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
             updated = card(run)
             assert len(builds) == 3 and updated["request"] != demo["request"]
             assert not frontdoor.state(product)["pendingRequests"]
-            assert any("Page count" in text for text in updated["notices"])
-            assert not any("Short date" in text for text in updated["notices"])
+            notes = frontdoor.state(product)["releaseNotes"]
+            assert {c["label"]: c["status"] for c in notes["requiredPromises"].values()} == {
+                "Short date": "passed", "Page count": "unexercised"}
+            assert "Short date" in updated["notices"][0] and "Page count" not in updated["notices"][0]
+            assert any("Page count" in text for text in updated["notices"][1:])
+            assert not any("Short date" in text for text in updated["notices"][1:])
             if collision:
                 assert corrections == ["outcomes", "real_checks"]
                 for _, _, saved in run.store.records("answer"):
