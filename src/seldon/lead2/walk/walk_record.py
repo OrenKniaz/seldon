@@ -9,7 +9,7 @@ from seldon.lead2.common.field_access import access_fields
 from seldon.lead2.common import repeated_work as loop
 from seldon.lead2.store import SpecStore
 from seldon.lead2.store.graph import Delta
-from .check_results import required_checks, same_walk, step_id, uses_current_qa
+from .check_results import required_checks, same_walk, uses_current_qa
 from .findings import walk_findings
 from .observations import observation, observations, observed_reason, read_walk
 from .owner_guide import owner_text, try_command
@@ -131,6 +131,28 @@ def _main_story(store, run, guide, required, manual):
     return True
 
 
+def _repair_results(store, run, rows):
+    requested = store.read(run["target"]).get("items", {})
+    if not requested:
+        return {}
+    witnesses = {key: (ref, row) for ref, _, row in store.records("lead2_w3_witness")
+                 if same_walk(row, run) and not row["failed"] for key in row.get("rechecked", ())}
+    results = {}
+    for key, ref in requested.items():
+        old = store.read(ref)
+        text = old.get("reproduction", {}).get("observed") or old["reason"]
+        receipt, witness = witnesses.get(key, (None, {}))
+        steps = old.get("steps", [])
+        verified = receipt and (not steps or any(step in steps for step in witness["steps"]))
+        if key in rows:
+            status = "open" if rows[key].get("outcome") == "broken" else "unverified"
+        else:
+            status = "verified" if verified else "unverified"
+        results[key] = dict(text=owner_text(text, store.cursor().scratch), status=status,
+                            receipt=receipt if status == "verified" else None)
+    return results
+
+
 def release_notes(store, run):
     release, _, _ = next((entry for entry in reversed(store.records("lead2_release_notes"))
                                if entry[2]["walk"] == run["ref"]), (None, None, None))
@@ -142,12 +164,11 @@ def release_notes(store, run):
     lean = store.read(run["leanQA"]) if uses_current_qa(run) and run.get("leanQA") else None
     items = []
     rows = observations(store, run)
+    repairs = _repair_results(store, run, rows)
     limits = loop.limits(store, run["revision"])
     owner_replies = {ref for ref, _, _ in store.records("user_words")} if limits else set()
     required = required_checks(store, run)
     rows.update(pending)
-    proven = {step_id(step) for check in required.values() for step in check["scenarios"].values()
-              if step["status"] == "proven"}
     env_fields, verified = environment.release(store, run["revision"])
     carried = {row["ref"] for row in pending.values()}
     retired = [ref for ref, resolution in closed.items() if resolution == "promise-retired"]
@@ -196,7 +217,7 @@ def release_notes(store, run):
                           candidate=candidate, revision=revision, blocked=blocked,
                           repair=blocked and not held and (not row["currentPromises"]
                                  or bool(active.intersection(row["currentPromises"]))),
-                          fixable=applies and not held and not untested,
+                          fixable=applies and not held and section == "weaker" and not deviation,
                           stories=row["stories"], observation=row["ref"]))
     for key, row in limits.items():
         text = " ".join(filter(None, (row["reason"], row["owner_need"])))
@@ -214,10 +235,7 @@ def release_notes(store, run):
     current_ids = {row["id"] for row in items}
     items.extend(dict(id=row["id"], text=row["reason"], artifact=row.get("artifact"), label="Earlier observation",
                       section="history", candidate=row["candidate"], revision=row["revision"], blocked=False,
-                      repair=False, fixable=row["id"] not in current_ids and row["id"] not in checks
-                      and "scenarioIds" in row and row.get("outcome") == "broken"
-                      and bool(set(row["stories"]) & run["stories"].keys())
-                      and not (row.get("steps") and all(tuple(step) in proven for step in row["steps"])),
+                      repair=False, fixable=False,
                       stories=row["stories"], observation=row["ref"])
                  for row in history if row.get("outcome") != "works" and (
                      row["id"] not in current_ids
@@ -234,7 +252,7 @@ def release_notes(store, run):
                                             procedure=row["why"])
                                   for key, row in checks.items()},
                 deliveryExclusions={key: row["check"] for key, row in exclusions.items()},
-                works=[], items=items, changes=run.get("changes", {}), recommendAccept=False,
+                works=[], items=items, repairs=repairs, changes=run.get("changes", {}), recommendAccept=False,
                 gaps=list(trace_gaps(delivery, run, required)))
     if verified:
         result["environmentChecks"] = verified

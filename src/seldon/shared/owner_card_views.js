@@ -295,8 +295,6 @@ function chatTiles(offer) {
   }
   showChanges(thread, offer);
   node("p", "Reply in chat · Add + your note to any pick.", thread, "speaker");
-  if (!release && offer.fixable?.length)
-    node("p", "For bulk fixes add + and the item IDs from " + offer.fixable.join(", "), thread, "note");
   offer.groups.forEach((g, i) => {
     if (g.id.startsWith("frame:")) return;
     const tile = decisionTile(thread, g, i === 0);

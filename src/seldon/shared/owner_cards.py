@@ -6,8 +6,7 @@ import time
 from pathlib import Path
 from uuid import uuid4
 
-from seldon.lead2.common import chat
-from seldon.lead2.common.priorities import chat_changes, overrides
+from seldon.lead2.common import chat, priorities
 from seldon.lead2.store import SpecStore
 
 from . import decisions, desktop, rule_hits
@@ -89,6 +88,11 @@ def read_offer(store, ref):
     from seldon.lead2.common import repeated_work as loop
 
     item = store.read(ref)
+    if item["gate"] == "C":
+        for option in item["ask"]["groups"][0]["options"]:
+            if option["id"] == chat.REVISE:
+                option.update(chat.FIX)
+                option.pop("note", None)
     if item["gate"] == loop.GATE and "loop_scope" in item["subject"] and "notices" not in item["ask"]:
         subject, ask = item["subject"], item["ask"]
         scope = subject["loop_scope"]
@@ -171,8 +175,6 @@ def chat_pick(ask, words, gate):
                 if note is not None:
                     if gate not in {"A", "Stack"} and option["id"] != "other" and not option.get("note"):
                         return {"selections": [pick], "words": note}
-                    if gate == "B" and group["id"] == "priorities" and option["id"] == "change":
-                        note = chat_changes(ask, note)
                     pick["text"] = note
                 return {"selections": [pick]}
     raise ValueError("Check the current card and say the choice code again, or use your own words.")
@@ -188,14 +190,7 @@ def normalise(store, item, payload):
             payload = {"selections": selections}
     picked = decisions.picked_options(decisions.offered(ask), selections, gate=gate)
     if gate == "B":
-        overrides(ask, picked)
-    words = payload.get("words")
-    if gate in {"C", "Walk decision"} and picked.get(chat.ROUND, {}).get("optionId") == chat.REVISE:
-        ids = (words or picked[chat.ROUND]["text"]).replace(",", " ").split()
-        frames = any(row["id"] in picked for row in ask.get("frames", ()))
-        valid = {row["id"] for row in release(store, item["subject"])["items"] if row["fixable"]}
-        if not (ids or frames) or not set(ids) <= valid:
-            raise ValueError("Choose current item IDs marked Fix these.")
+        priorities.normalise(ask, picked)
     if gate == "Mockups":
         files = item["subject"].get("mock_files", {})
         if any(pick["optionId"] in files and not mock(store, item, pick["optionId"])

@@ -51,7 +51,9 @@ def offer(store, run, request, item, *, detail=True):
         summary = release_summary(store, store.read(subject["walk"]), notes, detail=detail)
         value.update(clean(summary, store))
         if any(o["id"] == chat.REVISE for g in groups if g["id"] == chat.ROUND for o in g["options"]):
-            value["fixable"] = [row["id"] for row in notes["items"] if row["fixable"]]
+            labels = {row["id"]: row["symptom"] or row["text"] for row in notes["items"] if row["fixable"]}
+            value["fixable"] = list(labels)
+            value["fixLabels"] = clean(labels, store)
         citations = {row["id"]: row["citation"] for row in notes["works"]}
     if frames := ask.get("frames"):
         value["frames"] = [{**clean(row, store),
@@ -103,6 +105,8 @@ def offer(store, run, request, item, *, detail=True):
             ]
     if kind == "models":
         value["modelSetup"] = ask["modelSetup"]
+        # Custom choices already have a picker and a chat tool. A generic note cannot configure roles.
+        groups[0]["options"] = [o for o in groups[0]["options"] if o["id"] != "other"]
     if gate in {"A", "Stack", "scope", "B", "Review choices"}:
         value = titled(value, store, subject.get("lead2_revision"))
         if pages := ask.get("projectPages"):
@@ -202,7 +206,7 @@ def model_overview(card):
     if message := card["modelSetup"].get("signIn"):
         return message
     return "\n".join([card["delta"], *model_settings.summary(card["modelSetup"]),
-                      "Use these models or change them?"])
+                      "For other choices, say “change models” in chat."])
 
 
 def compact(card):
@@ -252,8 +256,6 @@ def short_description(card):
     if card["kind"] == "release":
         lines.append("Ask for the guide, all checks and fixes in Details (full_spec=true).")
         return "\n".join(lines)
-    if card.get("fixable"):
-        lines.append("For bulk fixes add + and the item IDs from " + ", ".join(card["fixable"]))
     lines.append("Relay the exact code and any + note as words for this request. Use full_spec=true for detail.")
     return "\n".join(lines)
 

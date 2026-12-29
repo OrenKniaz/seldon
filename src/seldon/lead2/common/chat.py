@@ -16,8 +16,7 @@ from seldon.shared.states import LEAD2_MODE as MODE
 from seldon.shared.states import LEAD2_READY as READY
 from seldon.shared.states import LEAD2_WALK as WALK
 from seldon.lead2.store import SpecStore, project_pages
-from . import inbox
-from .priorities import overrides
+from . import inbox, priorities
 from .views import render_person
 
 QUESTION_GROUP_LIMIT = 4
@@ -26,6 +25,8 @@ SIZE = "size"
 APPROVE = "approve"
 REVISE = "revise"
 CHANGE = "change"
+FIX = dict(id=REVISE, label="Fix these findings",
+           means="Fix all listed faults, or say which ones and how to fix them.")
 RELAY = ("Show the proposal and options. Relay exact choices and words with a fresh replyId reused on retry. "
          "Relay approval as Approve, with the exact condition if qualified.")
 
@@ -155,7 +156,7 @@ def state(store, cursor, run, active, full_spec=False):
                     view["delta"] = "Guide and checks · Use full_spec=true or seldon status."
         more = (" Use state with full_spec=true for the full spec." if item["gate"] in {"scope", "B"} else "")
         if ask.get("priorities"):
-            more += " Show the story priority table with its IDs, picks and reasons."
+            more += " Show the story priority table with its codes, picks and reasons."
         if not active and not manually_paused(store):
             result["status"] = "WAITING"
         from seldon.lead2.planning.alignment import legacy_offer
@@ -191,6 +192,16 @@ def _visible_request(ref, item):
     groups = visible_groups(ask["groups"])
     for group in groups:
         group["options"] = decisions.options_for(group)
+    if ask.get("priorities"):
+        ask = dict(ask, priorities=[dict(row, codes=" / ".join(codes))
+                                    for row, codes in priorities.story_codes(ask["priorities"])])
+    if setup := ask.get("modelSetup"):
+        other = groups[0]["options"][-1]
+        if setup["signIn"]:
+            groups[0]["options"].pop()
+        else:
+            other.update(label="Change models", means="Use the models tool to choose settings for each role.")
+            other.pop("note")
     hidden = {"review_groups", "verification", "loop_issues", "loop_scope"}
     subject = {k: v for k, v in item["subject"].items() if k not in hidden}
     return {"request": ref, "gate": item["gate"], "subject": subject, "ask": {**ask, "groups": groups}}
@@ -332,9 +343,9 @@ def request(store, gate, revision, groups, *, proposal, summary, details=None, b
             subject["pageBase"] = cursor.candidate
             details = dict(details or {}, projectPages=pages)
             details["notices"] = [*details.get("notices", ()), *notices]
-    if gate in ("C", "Walk decision"):
+    if gate in ("C", "Walk decision", "Build blocker"):
         for option in groups[0]["options"]:
-            if option["id"] in {REVISE, CHANGE}:
+            if option["id"] == CHANGE:
                 option["note"] = True
     plan = subject.get("proposed_plan") or subject.get("plan") or store.cursor().leadPlan
     if rows := inbox.since_card(store, revision, plan, built or {}, summarized):
@@ -380,7 +391,7 @@ def read_reply(store, user, ref, item):
         if reply.get("selections"):
             picked = decisions.picked_options(groups.values(), reply["selections"], gate=item["gate"])
             if item["gate"] == "B":
-                overrides(ask, picked)
+                priorities.normalise(ask, picked)
         elif words:
             picked = {ROUND: {"optionId": "other", "text": words}}
         else:

@@ -16,17 +16,27 @@ def story_codes(rows):
         yield row, {f"{number}{value[0].upper()}": value for value in PRIORITY["enum"]}
 
 
-def chat_changes(ask, note):
-    """Expand short codes into the same ID map as the widget, keeping earlier partial picks."""
+def normalise(ask, picked):
+    """Expand displayed story codes on either transport, keeping earlier partial picks."""
+    pick = picked.get("priorities", {})
+    if pick.get("optionId") != "change":
+        return
+    note = pick["text"]
+    if note.lstrip().startswith("{"):
+        overrides(ask, picked)
+        return
     codes = {code: (row["id"], value) for row, options in story_codes(ask["priorities"])
              for code, value in options.items()}
     changes = overrides(ask, {row["group"]: row for row in ask["retained"]})
-    for token in note.upper().replace(",", " ").split():
+    tokens = note.upper().replace(",", " ").split()
+    if not tokens:
+        raise ValueError("Choose a story priority or use the story codes on this card.")
+    for token in tokens:
         if token not in codes:
             raise ValueError("Use the story codes on this card after +.")
         ref, value = codes[token]
         changes[ref] = value
-    return json.dumps(changes)
+    pick["text"] = json.dumps(changes)
 
 
 def overrides(ask, picked):
@@ -45,5 +55,5 @@ def overrides(ask, picked):
         values = None
     if not isinstance(values, dict) or not values or any(
             ref not in current or value not in PRIORITY["enum"] for ref, value in values.items()):
-        raise ValueError("Use a JSON object of displayed story IDs and Must, Should or Nice values in lowercase.")
+        raise ValueError("Choose a story priority or use the story codes on this card.")
     return {ref: value for ref, value in (retained | values).items() if current[ref] != value}

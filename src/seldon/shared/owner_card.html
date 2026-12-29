@@ -360,11 +360,32 @@ div.option{border:0;border-top:1px solid var(--sd-line);border-radius:0;padding-
 
   function actions(group, parent, extras = () => []) {
     if (!group) return;
+    const release = card.kind === "release";
+    let sendFix;
+    if (release && card.fixable?.length) {
+      const panel = node("details", "", parent, "proposal");
+      node("summary", "Choose specific fixes or add instructions", panel);
+      const boxes = card.fixable.map(id => {
+        const field = node("label", "", panel, "choice");
+        const box = node("input", "", field);
+        box.type = "checkbox";
+        box.value = id;
+        field.append(" " + card.fixLabels[id]);
+        return box;
+      });
+      const input = node("textarea", "", node("label", "Which faults or how to fix them?", panel));
+      sendFix = option => {
+        const ids = boxes.filter(box => box.checked).map(box => box.value);
+        const frames = [...marked].map(([groupId, text]) => ({groupId, optionId:"other", text}));
+        const pick = explicit(group, option);
+        if (ids.length) pick.text = ids.join(" ");
+        submit([pick, ...frames], input.value.trim() ? input.value : undefined);
+      };
+    }
     const row = node("div", "", parent, "actions");
     const editor = node("div", "", parent);
-    const release = card.kind === "release";
     for (const option of group.options) {
-      if (release && option.id === "revise" && !card.fixable?.length && !card.frames?.length) continue;
+      if (release && option.id === "revise" && !sendFix) continue;
       const label = { approve: release ? option.label : "Approve", revise: release ? "Fix these" : "Change",
         change: "Change the app", stop: "Stop", other: "Other" }[option.id] || option.label;
       const action = button(label, row, () => {
@@ -372,26 +393,7 @@ div.option{border:0;border-top:1px solid var(--sd-line);border-radius:0;padding-
         const send = words => submit([...extras(), explicit(group, option, words)],
           option.id === "other" ? undefined : words);
         if (release && option.id === "revise") {
-          editor.className = "editor";
-          const boxes = (card.fixable || []).map(id => {
-            const field = node("label", "", editor);
-            const box = node("input", "", field);
-            box.type = "checkbox";
-            box.value = id;
-            field.append(" " + id);
-            return box;
-          });
-          if (marked.size) node("p", marked.size + (marked.size === 1 ? " frame marked" : " frames marked"), editor);
-          const fix = button("Send selected fixes", editor, () => {
-            const ids = boxes.filter(box => box.checked).map(box => box.value);
-            const frames = [...marked].map(([groupId, text]) => ({groupId, optionId:"other", text}));
-            submit([explicit(group, option), ...frames], ids.length ? ids.join(" ") : undefined);
-          }, true);
-          fix.disabled = !marked.size;
-          for (const box of boxes) box.addEventListener("change", () => {
-            fix.disabled = !marked.size && !boxes.some(b => b.checked);
-          });
-          (boxes[0] || fix).focus();
+          sendFix(option);
         } else if (option.note || ["revise", "change", "other"].includes(option.id)) {
           editorFor(editor, option.means || "Describe what should change.", send);
         } else send();

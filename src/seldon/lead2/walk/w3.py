@@ -120,6 +120,8 @@ def _inputs(store, graph, plan, stories, runnable, dispositions, last, guide, pr
         checklist["On hold. Do not exercise, even in shared scenarios"] = plan["excluded"]
     if request.get("words"):
         checklist["Owner walk instruction"] = request["words"]
+    if request.get("items"):
+        checklist["Repairs"] = {key: store.read(ref)["reason"] for key, ref in request["items"].items()}
     if request.get("instruction", {}).get("only"):
         # Keep design context without pulling in sibling promises or the full delivery order.
         for promise in {step["promise"] for step in runnable.values()}:
@@ -406,6 +408,8 @@ def _publish(store, stamp, folder, ledger, scope, paths):
                            tests=tracked(raw, "tests"))
                 if failed and must_fix in {"true", "false"}:
                     row["mustFix"] = must_fix == "true"
+                if not failed and keys and raw.get("rechecked"):
+                    row["rechecked"] = _ids(raw["rechecked"])
                 receipt = store.record("lead2_w3_witness", row)
                 receipts.append((receipt, dict(row, identity=identity)))
             if failed:

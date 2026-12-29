@@ -234,7 +234,13 @@ def test_fresh_lead_revises_the_walked_board_without_replacing_acceptance(tmp_pa
     _count_board(tmp_path, monkeypatch, False, False, origin)
 
 
-def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None):
+@pytest.mark.fast
+@pytest.mark.parametrize("fix", ["button", "words", "checkbox"])
+def test_fresh_lead_repairs_only_the_chosen_board_faults_and_rechecks_them(tmp_path, monkeypatch, fix):
+    _count_board(tmp_path, monkeypatch, False, False, fix=fix)
+
+
+def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None, fix=None):
     import asyncio
     import os
     import subprocess
@@ -245,6 +251,10 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None):
     from seldon.shared.decisions import Waiting
     from seldon.shared.providers import ResumeUnavailable
 
+    faults = {"label": ("Count", "The number has no label."),
+              "date": ("Today", "The date is missing.")}
+    direction = "Just explain the number. Put Count above it and leave the date alone."
+    selected = {"words": {"label"}, "checkbox": {"date"}}.get(fix, set(faults))
     change = "Center the count and show an export button beside it."
     amend = "Put Export next to the count and center them."
     mixed = "Center the heading and add export beside the existing count."
@@ -264,7 +274,10 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None):
     product = tmp_path / "product"
     side = frontdoor.side(product)
     side.mkdir()
-    monkeypatch.delenv("SELDON_ON", raising=False)
+    if fix:
+        monkeypatch.setenv("SELDON_ON", "cards,card-buttons")
+    else:
+        monkeypatch.delenv("SELDON_ON", raising=False)
     monkeypatch.setattr(frontdoor, "spawn", frontdoor.state)
     server = frontdoor.server()
     builds = []
@@ -329,6 +342,10 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None):
             return dict(decision="new" if changed else "previous", remaining="", reason="New hardware" if changed else "Same reader")
         if kind == "REVIEW":
             return dict(reason="Count board review", findings="One visible board.")
+        if kind == "LEAD2-REPAIR-DIRECTION":
+            assert facts["Owner's words"] == direction
+            assert set(facts["Findings"].values()) == {symptom for _, symptom in faults.values()}
+            return dict(option="revise", work_ids=["w3:label"], reason="Only the heading was requested.")
         if kind == "LEAD2-W3":
             from shared.w3_fixture import Walker
 
@@ -345,9 +362,21 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None):
                     reopened = (walker.product / "board.html").read_text(encoding="utf-8")
                     walker.record(ref + "-again", walker.scenarios(ref), phase="recovery",
                                   observed=expected if expected in reopened else reopened, expected=expected)
-                if not origin and not pages and not with_access and len(builds) == 1:
+                if fix:
+                    for key, (value, symptom) in faults.items():
+                        walker.record(key, walker.scenarios(ref), observed=value in board,
+                                      expected=True, failure=symptom)
+                        if value in board:
+                            assert "w3:" + key in walker.checklist["Repairs"]
+                            if fix != "button" or key != "date":
+                                walker.ledger["positiveProofClaims"][-1]["rechecked"] = ["w3:" + key]
+                        else:
+                            walker.ledger["findings"][-1].update(severity="Minor", mustFix=False)
+                elif not origin and not pages and not with_access and len(builds) == 1:
                     walker.record("label", walker.scenarios(ref), observed="Count" in board, expected=True)
                     walker.ledger["findings"][-1].update(severity="Minor", mustFix=False)
+            if fix:
+                return walker.save()
             if origin or (not pages and not with_access and len(builds) == 1):
                 action = dict(action="Open the board and check the count.",
                               evidenceIds=walker.evidence(list(walker.nodes)))
@@ -368,6 +397,14 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None):
         if kind == "WORK":
             workspace = Path(execution["cwd"])
             builds.append(gitwork.git(workspace, "rev-parse", "HEAD"))
+            if fix and len(builds) > 1:
+                batch, = facts["Repair records"].values()
+                assert set(batch["findings"]) == {"w3:" + key for key in selected}
+                if fix == "words":
+                    assert batch["direction"] == direction
+                path = workspace / "board.html"
+                path.write_text(" ".join(faults[key][0] for key in sorted(selected)) + path.read_text())
+                return dict(outcome="done", outcomes=met(facts, "Read board.html"))
             if origin and len(builds) > 1:
                 request = facts["Owner's change"]
                 assert facts["Planner direction"] == polish[request]
@@ -491,6 +528,41 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None):
     initial_status = "unexercised" if with_access else "passed"
     assert [row["status"] for row in state["releaseNotes"]["requiredPromises"].values()] == [initial_status]
     address = first["request"]
+    if fix:
+        initial_card = public("state", full_spec=True)
+        card = initial_card["card"]
+        assert all(symptom in " ".join(card["notices"]) for _, symptom in faults.values())
+        option = next(o for o in card["groups"][0]["options"] if o["id"] == "revise")
+        if fix == "checkbox":
+            _card_browser(tmp_path, initial_card, public, """
+  await card.locator("details:has(input[type=checkbox]) > summary").click();
+  await card.getByRole("checkbox", {name:"The date is missing."}).check();
+  const fix = card.getByRole("button", {name:/^Fix/});
+  await fix.click();
+  await fix.waitFor({state:"hidden"});
+""")
+        elif fix == "words":
+            public("answer", request=address, replyId="note", selections=[
+                dict(groupId="round", optionId=option["id"], text=direction)])
+        else:
+            public("answer", request=address, replyId="all", words=option["code"])
+        with closing(Run.reopen(product, provider, lambda item: frontdoor.delivery(product, item))) as run:
+            end = run.run()
+            assert end.state == "C" and end.decision != address, run.store.records("lead2_fault")
+        updated = frontdoor.state(product)
+        assert updated["waitingFor"]["subject"]["candidate"] != first["subject"]["candidate"]
+        results = updated["releaseNotes"]["repairs"]
+        expected = {"w3:" + key: "verified" for key in selected}
+        if fix == "button":
+            # A witness for the same board step alone does not prove this particular repair.
+            expected["w3:date"] = "unverified"
+        assert {key: row["status"] for key, row in results.items()} == expected
+        assert all(faults[key][0] in walked[-1] for key in selected)
+        card = public("state")["card"]
+        assert all(symptom in " ".join(card["notices"]) for _, symptom in faults.values())
+        assert set(card.get("fixable", [])) == {"w3:" + key for key in faults.keys() - selected}
+        assert any(o["id"] == "revise" for o in card["groups"][0]["options"]) == (fix != "button")
+        return
     if origin:
         send(address, "accept", option="approve")
         assert drive().state == origin
@@ -1157,6 +1229,7 @@ else:
         request = paused["request"]
         card = offer(run.store, str(project), request, run.store.read(request))
         assert card["modelSetup"]["routes"] == routes
+        assert all(o["id"] != "other" for o in compact(card)["groups"][0]["options"])
         assert routes["planner"] in compact(card)["overview"]
         assert "planner reached its usage limit" in paused["ask"]["delta"]
         assert [row["id"] for row in paused["ask"]["groups"][0]["options"]] == [
@@ -1933,7 +2006,8 @@ def test_fresh_lead_b23_wave_and_priority_journey(tmp_path):
         assert [next(o["means"] for o in g["options"] if o["id"] == "show") for g in controls] == demos
         before = {row["id"]: row["priority"] for row in picks}
         changed = next(row["id"] for row in picks if row["story"] == "Submission task 1")
-        reply("approve", dict(groupId="priorities", optionId="change", text=json.dumps({changed: "should"})),
+        codes = next(row["codes"] for row in waiting["ask"]["priorities"] if row["id"] == changed)
+        reply("approve", dict(groupId="priorities", optionId="change", text=re.search(r"\d+S", codes)[0]),
               *(dict(groupId=g["id"], optionId="show") for g in controls))
         assert run.step() == "L2-READY"
         spec = SpecStore(run.store)

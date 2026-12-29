@@ -231,6 +231,9 @@ def _first_card(run, notes, delivery):
             if key in deferred or key not in inputs:
                 task = " · ".join(filter(None, (check["observable"], check["procedure"])))
                 yield "For you to check · " + task
+    labels = {"verified": "Fix verified", "open": "Still present", "unverified": "Fix not verified"}
+    for result in notes["repairs"].values():
+        yield labels[result["status"]] + " · " + result["text"]
     for row in items:
         if row["section"] == "questions":
             yield row["text"]
@@ -239,8 +242,10 @@ def _first_card(run, notes, delivery):
         count = f" ({len(gaps)})" if gaps else ""
         yield f"Still untested{count} · " + (guide.get("untested") or "See the full list in Details.")
     for row in items:
+        if notes["repairs"].get(row["id"], {}).get("status") == "open":
+            continue
         if row["section"] == "weaker" and not row.get("mustFix") and not row.get("deviation"):
-            yield "Known issue · " + (row.get("symptom") or row["text"])
+            yield ("To fix · " if row["fixable"] else "Known issue · ") + (row.get("symptom") or row["text"])
     yield from promise_notices(notes["changes"])
     if job.get("on_hold"):
         yield "Still on hold · " + " · ".join(job["on_hold"].values())
@@ -251,10 +256,9 @@ def _offer(store, run, notes, gate="C", options=None, question="How should we co
     choices = options or chat.options(
         (chat.APPROVE, "Accept this build", "Accept the walked build with these release notes."),
         (chat.CHANGE, "Change the app", "Describe what should change."),
-        (chat.REVISE, "Fix these findings", "Enter the item IDs you want fixed, separated by spaces."),
         ("stop", "Stop here", "End with the current build."))
-    if gate == "C" and not any(item["fixable"] for item in notes["items"]):
-        choices = [option for option in choices if option["id"] != chat.REVISE]
+    if gate == "C" and any(item["fixable"] for item in notes["items"]):
+        choices.insert(-1, chat.FIX.copy())
     qualified = gate == "C" and notes.get("recommendAccept") is False
     if qualified:
         choices = [option for option in choices if option["id"] != chat.APPROVE] + [
@@ -419,6 +423,36 @@ def _holds(store, delivery):
             for row in environment.deferred(delivery).values() for key in row["inputs"]}
 
 
+def _selected_repairs(store, provider, notes, frames, action, reply):
+    targets = [row for row in notes["items"] if row["fixable"]]
+    names = {row["id"]: row["symptom"] or row["text"] for row in targets}
+    ids = set(names) if not frames else set()
+    directions = []
+    # The widget sends exact handles. Only the model interprets prose.
+    pick, words = "", ""
+    if action.get("optionId") == chat.REVISE:
+        pick, words = action["text"], reply.get("words", "")
+    handles = set((pick or words).replace(",", " ").split())
+    if handles and handles <= names.keys():
+        ids = handles
+        if pick and words:
+            directions.append(words)
+    elif names and (pick or words):
+        text = "\n".join(dict.fromkeys(filter(None, (pick, words))))
+        answer = loop.owner_direction(store, provider, "LEAD2-REPAIR-DIRECTION",
+                                      [chat.FIX], text, work_ids=names)
+        if answer["option"] != chat.REVISE or not answer["work_ids"]:
+            return None
+        ids = set(answer["work_ids"])
+        directions.append(text)
+    for row in frames:
+        ids.add(row["id"])
+        targets.append(dict(id=row["id"], observation=row["observation"], stories=[row["story"]]))
+        directions.append(f"{row['id']} · {row['text']}")
+    if ids:
+        return targets, ids, "\n".join(directions)
+
+
 def _reply(store, spec, provider, user, ref):
     accepted = chat.accepted_release(store) == ref
     request = store.read(ref)["request"] if accepted else ref
@@ -439,11 +473,14 @@ def _reply(store, spec, provider, user, ref):
     text = chat.reply_text(reply, choices)
     if reply.get("words") and action.get("text") and picked != chat.REVISE:
         words = text = "\n".join(dict.fromkeys((action["text"], reply["words"])))
-    # A frame is its own repair target. Only an explicit bulk choice carries item IDs.
+    # A frame is its own repair target, never an implicit request for every listed fix.
     selected = {c["group"]: c["text"] for c in choices if c["optionId"] == "other"}
-    frames = [row for row in item["ask"].get("frames", ()) if row["id"] in selected]
+    frames = [dict(row, text=selected[row["id"]]) for row in item["ask"].get("frames", ())
+              if row["id"] in selected]
     if frames and picked != chat.REVISE:
         picked, text = chat.REVISE, ""
+    if bound and picked == chat.REVISE:
+        repairs = _selected_repairs(store, provider, notes, frames, action, reply)
     instruction = {}
     if bound and not accepted and item["gate"] in (DEMO, "C") and text and picked in ("other", "rewalk"):
         # A plain chat answer can also name a displayed demo action such as Continue.
@@ -460,27 +497,17 @@ def _reply(store, spec, provider, user, ref):
             return
         if accepted and (not bound or not text):
             return
-        if bound and item["gate"] == DEMO and (picked == "clarify" or picked == chat.CHANGE and not text):
+        reason = ""
+        if bound and picked == chat.REVISE and not repairs:
+            reason = "Which listed faults should I fix? Describe them or choose Fix without a note for all."
+        elif bound and item["gate"] == DEMO and (picked == "clarify" or picked == chat.CHANGE and not text):
             reason = ("Choose an option or describe what should change." if "holds" in subject
                       else "Choose Continue or describe what should change.")
+        if reason:
             store.record("user_words", {**reply, "words": words, "origin": item["origin"],
                                         "rejected": True, "reason": reason})
             store.cursor(replace(store.cursor(), failure=reason))
             return
-        if bound and picked == chat.REVISE:
-            ids = set(text.replace(",", " ").split())
-            targets = [row for row in notes["items"] if row["fixable"]]
-            for row in frames:
-                ids.add(row["id"])
-                targets.append(dict(id=row["id"], observation=row["observation"],
-                                    stories=[row["story"]], fixable=True))
-            valid = {row["id"] for row in targets}
-            if not ids or not ids <= valid:
-                reason = "Choose current item IDs marked Fix these."
-                store.record("user_words", {**reply, "words": words, "origin": item["origin"],
-                                            "rejected": True, "reason": reason})
-                store.cursor(replace(store.cursor(), failure=reason))
-                return
         raw = store.record("user_words", {**reply, "words": words, "origin": item["origin"]})
         store.cursor(replace(store.cursor(), decision=None, failure=""))
         if not bound:
@@ -530,8 +557,8 @@ def _reply(store, spec, provider, user, ref):
                 "userWords": raw, "effect": "approve", "scripted": scripted})
             advance(store, "scripted" if scripted else "approve", approval)
         elif picked == chat.REVISE:
-            direction = "\n".join(f"{row['id']} · {selected[row['id']]}" for row in frames)
-            _repair(store, run, targets, ids, direction)
+            targets, ids, direction = repairs
+            _repair(store, run, targets, ids, direction, threshold=sorted(ids))
         elif text and (accepted or picked == chat.CHANGE or item["gate"] in ("C", DEMO)):
             _change(store, request, subject, raw)
         elif picked == chat.CHANGE and item["gate"] == "C":

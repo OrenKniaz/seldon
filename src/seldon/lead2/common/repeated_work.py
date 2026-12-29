@@ -233,14 +233,16 @@ def defer(store, scope, source, issues, *, field=False):
 def owner_direction(store, provider, kind, choices, words, *, work_ids=(), **facts):
     from seldon.lead2.build.build_brief import question
     from seldon.shared import inference
-    from seldon.shared.schema import REFS, TEXT, choice, obj
+    from seldon.shared.schema import TEXT, array, choice, obj
 
     prompt = ("Read the owner's words and choose the option they asked for. "
               "If their intention is unclear, choose clarify.")
     fields = dict(option=choice(*(row["id"] for row in choices), "clarify"), reason=TEXT)
     if work_ids:
-        fields["work_ids"] = REFS
-        prompt += " Select only the listed work IDs the owner referred to."
+        fields["work_ids"] = array(choice(*work_ids))
+        facts["Findings"] = work_ids
+        prompt += (" The owner chose Fix. Select the findings they mean, respecting exclusions. "
+                   "Use all for instructions that apply to the whole list. If unclear, return no IDs.")
     draft = question(
         kind, obj(**fields), prompt, **{"Owner's words": words, "Displayed options": choices, **facts},
     )

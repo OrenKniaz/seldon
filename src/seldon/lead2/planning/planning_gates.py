@@ -63,7 +63,7 @@ def _offer_b(store, spec, cursor, provider, *, refresh=False):
     if priorities:
         accept, change = chat.options(
             ("accept", "Use the planner's priorities", "Clear any priority changes you selected."),
-            ("change", "Change priorities", "Choose a priority beside each story you want to change."),
+            ("change", "Change priorities", "Pick or give story codes (M Must, S Should, N Nice)."),
         )
         groups.append(chat.group("priorities", "Story priorities", [accept, {**change, "note": True}]))
     offers = reversed(store.records("decision_request"))

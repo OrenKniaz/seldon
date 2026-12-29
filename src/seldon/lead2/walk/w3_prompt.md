@@ -4,6 +4,9 @@ Save the ledger and all replay files in SELDON_EVIDENCE_DIR, the persistent find
 If SELDON_EVIDENCE_DIR/findings.json exists, continue it. Read the last activity, keep existing witnesses and replay files, and pick up the next unfinished step. Recreate only the state needed to continue. Use Previous attempt for context. Evidence outside findings/ is diagnostic only.
 Follow the Owner walk instruction within the checklist. Holds apply only to the linked checks already excluded. Exercise independent local
 checks even when real access is unavailable. Never treat an instruction as a grant of access.
+For each entry in Repairs, try the original failing case within the allowed steps. If it works,
+include its exact repair key in the positive claim's `rechecked` array with a witness of that fix.
+If still broken, reuse the earlier local finding ID. Leave untested repairs out of `rechecked`.
 If context.json lists external checks still owed, challenge those claims with the strongest permitted local checks. Reproduce local defects as findings. Do not use unavailable inputs.
 Open the product now using Local runner's startRecipe and demo users. Run from SELDON_PRODUCT_DIR. Use SELDON_RUNTIME_DIR and SELDON_PREPARED_DIR/manifest.json (readOnlyData) read-only in place. When needed, read freshCopyGuide.path in your starting directory. It copies the candidate file named by freshCopyGuide.source. Use the section named in startRecipe, including after a restart. Do not install or build anything. Go straight to the first story through the documented interface. Read source only to diagnose an observed failure. Follow the browser disposition and leave skipped UI checks in notTried.
 
