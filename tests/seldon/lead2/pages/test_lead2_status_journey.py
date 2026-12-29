@@ -17,7 +17,7 @@ import pytest
 
 from shared.align_fixture import met
 
-from seldon.shared import frontdoor
+from seldon.shared import desktop, frontdoor
 from seldon.lead2.store import SpecStore
 from seldon.shared.run import Run
 from seldon.shared.store import Store
@@ -398,8 +398,8 @@ async function run() {
       process.stdout.write(JSON.stringify([count, await incoming.getByRole('heading').textContent()]));
     });
   } finally {
+    server.close();
     server.closeAllConnections();
-    await new Promise(resolve => server.close(resolve));
   }
 }
 run().catch(error => { console.error(error); process.exitCode = 1; });
@@ -407,7 +407,9 @@ run().catch(error => { console.error(error); process.exitCode = 1; });
         shot = "findings/handoff.png"
         seen, incoming = json.loads(subprocess.check_output(
             ["node", str(file), str(browser), str(walker.product), str(walker.target / shot)],
-            text=True, timeout=90))
+            env=desktop.environment(execution["runtimeEnvironment"]), text=True, timeout=90))
+        visits, = file.parent.glob("browser-visits-*.json")
+        assert json.loads(visits.read_bytes())[0]["url"].endswith("/index.html")
         for ref, promise in walker.checklist["nodes"].items():
             if promise.get("result") == "See the same count":
                 walker.record("handoff", walker.scenarios(ref), observed=seen, expected="15 places",

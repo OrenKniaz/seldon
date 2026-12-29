@@ -572,6 +572,9 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None, fix=Non
             expected["w3:date"] = "unverified"
             assert results["w3:date"]["earlierCandidate"] != updated["waitingFor"]["subject"]["candidate"]
             assert not results["w3:date"]["receipt"] and not updated["releaseNotes"]["recommendAccept"]
+            notices = " ".join(public("state")["card"]["notices"])
+            assert "passed an earlier check" in notices and "unconfirmed in this version" in notices
+            assert results["w3:date"]["earlierCandidate"][:8] not in notices
             with closing(Store(product, readonly=True)) as store:
                 proof = status(store)["proof"]
                 assert proof["notes"]["repairs"] == results

@@ -4,6 +4,7 @@ const fs = require('node:fs');
 // The host runner and the candidate's kit can be loaded from different directories.
 const shared = Symbol.for('seldon.walk.activity');
 const state = process[shared] ??= {check: null};
+const deadlines = state.deadlines ??= new Set();
 
 function emit(kind, fields = {}) {
   const file = process.env.SELDON_WALK_ACTIVITY;
@@ -19,6 +20,7 @@ function expect(story, expected) {
 function step(id, expected) {
   if (typeof id !== 'string' || !id.trim()) return;
   emit('step', {id, expected});
+  for (const timer of deadlines) timer.refresh();
 }
 
 function diagnostic(event, fields) {
@@ -36,4 +38,5 @@ async function run(check, expected, callback) {
   }
 }
 
-module.exports = {expect, step, diagnostic, run, active: () => Boolean(process.env.SELDON_WALK_ACTIVITY && state.check)};
+module.exports = {expect, step, diagnostic, run, deadlines,
+  active: () => Boolean(process.env.SELDON_WALK_ACTIVITY && state.check)};

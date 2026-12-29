@@ -2,6 +2,7 @@
 const fs = require('node:fs'), path = require('node:path'), os = require('node:os');
 const {randomUUID} = require('node:crypto');
 const activity = require('./activity.cjs');
+const {bounded, stopTree} = require('./cleanup.cjs');
 
 async function observe(page, attached) {
   const visits = [];
@@ -62,13 +63,11 @@ function driver() {
   return require(root);
 }
 
-async function launch(timeout, cdpEndpoint) {
-  const {chromium} = driver();
-  if (cdpEndpoint) return chromium.connectOverCDP(cdpEndpoint, {timeout, noDefaults: true});
+async function launch(chromium, timeout) {
   const errors = [];
   for (const channel of ['msedge', 'chrome']) {
     try {
-      return await chromium.launch({channel, headless: true, timeout});
+      return await chromium.launchServer({channel, headless: true, host: '127.0.0.1', timeout});
     } catch (error) {
       errors.push(error);
     }
@@ -77,16 +76,33 @@ async function launch(timeout, cdpEndpoint) {
   throw Object.assign(new AggregateError(errors, message), {code: 'BROWSER_UNAVAILABLE'});
 }
 
+async function close(instance, server) {
+  try {
+    await bounded(instance?.close(), 'Browser close');
+    if (server) await bounded(server.close(), 'Browser close');
+  } catch (error) {
+    console.error('Browser cleanup:', error.message);
+    // A desktop CDP connection borrows the product window and never owns a process.
+    if (server) await stopTree(server.process(), true);
+  }
+}
+
 module.exports = async function browser(url, check, {viewports = [{width: 1280, height: 800}],
                                                        deadline = 30000, cdpEndpoint} = {}) {
   const supervised = activity.active();
-  let instance, timer, failed = false;
+  let instance, server, timer, failed = false;
   let operation = 'starting the browser', page;
   let visits = [];
   const errors = [], tracked = new WeakSet();
   const step = activity.step;
   try {
-    instance = await launch(supervised ? 0 : deadline, cdpEndpoint);
+    const {chromium} = driver();
+    if (cdpEndpoint) {
+      instance = await chromium.connectOverCDP(cdpEndpoint, {timeout: deadline, noDefaults: true});
+    } else {
+      server = await launch(chromium, deadline);
+      instance = await chromium.connect(server.wsEndpoint(), {timeout: deadline});
+    }
     step('@browser-ready');
     const track = view => {
       if (tracked.has(view)) return;
@@ -144,7 +160,6 @@ module.exports = async function browser(url, check, {viewports = [{width: 1280, 
       }
       if (original) await view.setViewportSize(original);
     };
-    if (supervised) return await proof();
     const deadlineReached = new Promise((_, reject) => {
       timer = setTimeout(() => {
         const pageError = visits.at(-1)?.console.findLast(entry => entry.level === 'pageerror');
@@ -152,24 +167,27 @@ module.exports = async function browser(url, check, {viewports = [{width: 1280, 
         const state = `page: ${page?.url() || url}${detail}`;
         reject(new Error(`Browser deadline after ${deadline} ms while ${operation}; ${state}`));
       }, deadline);
+      // A supervised walk can keep making progress for longer than one deadline.
+      if (supervised) activity.deadlines.add(timer);
     });
     return await Promise.race([proof(), deadlineReached]);
   } catch (error) {
     failed = true;
     throw error;
   } finally {
+    activity.deadlines.delete(timer);
     clearTimeout(timer);
     try {
-      await (instance?.close() || Promise.resolve()).finally(() => {
-        const folder = process.env.SELDON_EVIDENCE_DIR;
-        if (folder && visits.length) {
-          fs.mkdirSync(folder, {recursive: true});
-          fs.writeFileSync(path.join(folder, `browser-visits-${randomUUID()}.json`), JSON.stringify(visits));
-        }
-      });
+      const folder = process.env.SELDON_EVIDENCE_DIR;
+      if (folder && visits.length) {
+        fs.mkdirSync(folder, {recursive: true});
+        fs.writeFileSync(path.join(folder, `browser-visits-${randomUUID()}.json`), JSON.stringify(visits));
+      }
     } catch (error) {
       if (!failed) throw error;
-      console.error('Browser cleanup or evidence write failed:', error);
+      console.error('Browser evidence write failed:', error);
+    } finally {
+      await close(instance, server);
     }
   }
 };

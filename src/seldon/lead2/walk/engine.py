@@ -239,8 +239,8 @@ def first_card(store, run, notes):
         if key in prominent:
             continue
         label = labels[result["status"]]
-        if earlier := result.get("earlierCandidate"):
-            label += f" here (passed on {earlier[:8]})"
+        if result.get("earlierCandidate"):
+            label = "Fix passed an earlier check but is unconfirmed in this version"
         follow.append(label + " · " + result["text"])
     for row in items:
         if row["section"] == "questions":

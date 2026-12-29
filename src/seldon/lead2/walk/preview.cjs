@@ -32,7 +32,7 @@ const [launch, status] = process.argv.slice(2);
 const {argv, ready} = JSON.parse(launch);
 const closed = once(process.stdin, 'end');
 process.stdin.resume();
-serve(argv, async ({url, pid, port, headers}) => {
+serve(argv, async ({url, pid, port, headers, exited}) => {
   const sockets = listeners(pid);
   for (const socket of sockets) {
     const host = socket.slice(0, socket.lastIndexOf(':'));
@@ -45,9 +45,8 @@ serve(argv, async ({url, pid, port, headers}) => {
     fs.writeFileSync(path.join(path.dirname(status), 'standalone'), '');
   }
   fs.writeFileSync(status, url);
-  await closed;
+  await Promise.race([closed, exited]);
 }, {ready}).catch(error => {
   console.error(error.message);
-  process.stdin.destroy();
   process.exitCode = 1;
-});
+}).finally(() => process.stdin.destroy());
