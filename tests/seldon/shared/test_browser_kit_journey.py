@@ -14,6 +14,7 @@ const http = require('node:http');
 const {once} = require('node:events');
 const browser = require('./src/seldon/shared/kit/browser.cjs');
 const activity = require('./src/seldon/shared/kit/activity.cjs');
+const serve = require('./src/seldon/shared/kit/serve.cjs');
 
 async function journey() {
   const server = http.createServer((request, response) => {
@@ -67,6 +68,20 @@ async function journey() {
     }, {deadline: 10_000}), error => error.message.includes('Browser deadline') && error.message.includes(broken)
       && error.message.includes('check callback') && error.message.includes('Editor failed to initialize'));
     assert.equal(instance.isConnected(), false);
+
+    // Both startup and the calculation take longer than the standalone deadline.
+    const app = `
+      const server = require('node:http').createServer((req, res) => {
+        res.setHeader('Content-Type', 'text/html');
+        res.end('<body>Calculating<script>setTimeout(() => document.body.innerHTML=' +
+                '"<output>42</output>", 200)</script>');
+      });
+      setTimeout(() => server.listen(process.env.PORT, '127.0.0.1'), 200);`;
+    const options = {deadline: 50};
+    const answer = await activity.run('calculate', 'Show the answer', () =>
+      serve([process.execPath, '-e', app], ({url}) =>
+        browser(url, ({page}) => page.locator('output').innerText(), options), options));
+    assert.equal(answer, '42');
 
   } finally {
     server.close();

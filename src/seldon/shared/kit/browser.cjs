@@ -91,27 +91,27 @@ async function close(instance, server) {
 
 module.exports = async function browser(url, check, {viewports = [{width: 1280, height: 800}],
                                                        deadline = 30000, cdpEndpoint} = {}) {
-  const supervised = activity.active();
+  const supervised = activity.supervised();
+  const timeout = supervised ? 0 : deadline;
   let instance, server, timer, failed = false;
   let operation = 'starting the browser', page;
   let visits = [];
   const errors = [], tracked = new WeakSet();
-  const step = activity.step;
   try {
     const {chromium} = driver();
     if (cdpEndpoint) {
-      instance = await chromium.connectOverCDP(cdpEndpoint, {timeout: deadline, noDefaults: true});
+      instance = await chromium.connectOverCDP(cdpEndpoint, {timeout, noDefaults: true});
     } else {
-      server = await launch(chromium, deadline);
-      instance = await chromium.connect(server.wsEndpoint(), {timeout: deadline});
+      server = await launch(chromium, timeout);
+      instance = await chromium.connect(server.wsEndpoint(), {timeout});
     }
-    step('@browser-ready');
+    activity.step('@browser-ready');
     const track = view => {
       if (tracked.has(view)) return;
       tracked.add(view);
-      view.setDefaultTimeout(supervised ? 0 : deadline);
-      view.setDefaultNavigationTimeout(supervised ? 0 : deadline);
-      if (supervised) view.on('request', request => {
+      view.setDefaultTimeout(timeout);
+      view.setDefaultNavigationTimeout(timeout);
+      if (activity.active()) view.on('request', request => {
         const {protocol, pathname} = new URL(request.url());
         if (protocol === 'http:' || protocol === 'https:') {
           activity.diagnostic('request', {method: request.method(), path: pathname});
@@ -144,9 +144,9 @@ module.exports = async function browser(url, check, {viewports = [{width: 1280, 
         operation = `navigating to ${url}`;
         await page.goto(url);
       }
-      step('@initial-page-loaded');
+      activity.step('@initial-page-loaded');
       operation = 'running the check callback';
-      return check({page, shot, errors, step});
+      return check({page, shot, errors, step: activity.step});
     };
     const shot = async (name, view = page) => {
       const folder = process.env.SELDON_EVIDENCE_DIR;
@@ -156,12 +156,13 @@ module.exports = async function browser(url, check, {viewports = [{width: 1280, 
         return view.screenshot({path: path.join(folder, `${name}-${width}.png`)});
       }
       const original = view.viewportSize();
-      for (const viewport of supervised && original ? [original] : viewports) {
+      for (const viewport of activity.active() && original ? [original] : viewports) {
         await view.setViewportSize(viewport);
         await view.screenshot({path: path.join(folder, `${name}-${viewport.width}.png`)});
       }
       if (original) await view.setViewportSize(original);
     };
+    if (supervised) return await proof();
     const deadlineReached = new Promise((_, reject) => {
       timer = setTimeout(() => {
         const pageError = visits.at(-1)?.console.findLast(entry => entry.level === 'pageerror');
@@ -169,15 +170,12 @@ module.exports = async function browser(url, check, {viewports = [{width: 1280, 
         const state = `page: ${page?.url() || url}${detail}`;
         reject(new Error(`Browser deadline after ${deadline} ms while ${operation}; ${state}`));
       }, deadline);
-      // A supervised walk can keep making progress for longer than one deadline.
-      if (supervised) activity.deadlines.add(timer);
     });
     return await Promise.race([proof(), deadlineReached]);
   } catch (error) {
     failed = true;
     throw error;
   } finally {
-    activity.deadlines.delete(timer);
     clearTimeout(timer);
     try {
       const folder = process.env.SELDON_EVIDENCE_DIR;

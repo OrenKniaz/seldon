@@ -327,7 +327,7 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
                         await page.reload();
                         const saved = await page.evaluate(() => localStorage.count);
                         console.log(count, pdf.subarray(0,4).toString(), saved);
-                    })"""
+                    }, {deadline: 1})"""  # W3 supervises this script directly, outside walk.cjs.
                     env = desktop.environment(execution["runtimeEnvironment"])
                     kit_path = str(Path(env["SELDON_WALK_KIT"]) / "browser.cjs")
                     url = (walker.product / "board.html").as_uri()

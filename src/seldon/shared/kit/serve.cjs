@@ -7,7 +7,7 @@ const {once} = require('node:events'), {setTimeout: sleep} = require('node:timer
 const activity = require('./activity.cjs');
 const {stopTree} = require('./cleanup.cjs');
 async function serve(argv, check, {ready = '/', deadline = 30000, preview = false, dataDir: retained} = {}) {
-  const supervised = activity.active();
+  const active = activity.active();
   const evidence = process.env.SELDON_EVIDENCE_DIR;
   const socket = net.createServer();
   socket.listen(0, '127.0.0.1'); await once(socket, 'listening');
@@ -15,15 +15,15 @@ async function serve(argv, check, {ready = '/', deadline = 30000, preview = fals
   socket.close();
   const dataDir = retained || fs.mkdtempSync(path.join(os.tmpdir(), 'seldon-serve-'));
   const args = argv.map(arg => arg.replaceAll('{port}', String(port)).replaceAll('{data}', dataDir));
-  const detached = process.platform !== 'win32' && !supervised;
+  const detached = process.platform !== 'win32' && !active;
   const child = spawn(args[0], args.slice(1), {detached,
-    windowsHide: true, stdio: supervised ? ['ignore', 'pipe', 'pipe'] : ['ignore', 'inherit', 'inherit'],
+    windowsHide: true, stdio: active ? ['ignore', 'pipe', 'pipe'] : ['ignore', 'inherit', 'inherit'],
     env: {...process.env, HOST: '127.0.0.1', PORT: String(port), SELDON_DATA_DIR: dataDir}});
   const exited = new Promise(resolve => child.once('exit', resolve)), url = `http://127.0.0.1:${port}`;
   let failure; child.on('error', error => { failure = error; });
   try {
-    const until = Date.now() + deadline;
-    if (supervised) for (const stream of [child.stdout, child.stderr]) stream.pipe(process.stderr, {end: false});
+    const until = activity.supervised() ? Infinity : Date.now() + deadline;
+    if (active) for (const stream of [child.stdout, child.stderr]) stream.pipe(process.stderr, {end: false});
     let response;
     for (;;) {
       if (failure) throw failure;
