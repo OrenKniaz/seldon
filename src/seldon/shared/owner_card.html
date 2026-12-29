@@ -578,7 +578,7 @@ div.option{border:0;border-top:1px solid var(--sd-line);border-radius:0;padding-
     if (value.receipt?.status === "recorded") lastReceipt = value.receipt;
     living = view;
     if (!archived) pinnedView = view;
-    drawHeader(archived ? pinnedView : view, archived);
+    drawHeader(archived ? pinnedView : view, archived, value.card?.preview);
     recovery.replaceChildren();
     hostReady = false;
     if (archived) {

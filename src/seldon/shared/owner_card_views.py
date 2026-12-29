@@ -207,7 +207,8 @@ def model_overview(card):
 
 def compact(card):
     """Only the current choices. The widget requests the map and history after connecting."""
-    result = {k: card[k] for k in ("run", "request", "gate", "kind", "fixable", "notices", "priorityGuide") if k in card}
+    fields = ("run", "request", "gate", "kind", "fixable", "notices", "priorityGuide", "preview")
+    result = {k: card[k] for k in fields if k in card}
     result["compact"] = True
     if card.get("changes"):
         result["changes"] = {title: [dict(title=r["title"], summary=r["summary"]) for r in rows]

@@ -542,6 +542,9 @@ def server(setup=None, *, paths=None):
                     page = current_links(path) if name == "state" else registered_links(path)
                     if name == "state" or page.get("statusMoved"):
                         data.update(page)
+                        ask = (data.get("waitingFor") or {}).get("ask", {})
+                        if ask.get("preview") == "walk" and "statusPage" in page:
+                            ask["preview"] = page["statusPage"] + "walk"
                         if isinstance(value, CallToolResult):
                             value.content[0].text = link_text(data, value.content[0].text)
                 if isinstance(value, dict):

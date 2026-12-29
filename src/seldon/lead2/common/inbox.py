@@ -62,7 +62,16 @@ def change_status(store, cursor):
                 return answer["reason"]
 
 
-def _effect(store, spec, row, revision, plan):
+def build_change(store, delivery):
+    base = (delivery.get("mission") or {}).get("base")
+    if base and delivery["candidate"] != base and delivery["outcome"] in ("done", "demo"):
+        for _, _, direction in reversed(store.records("lead2_build_direction")):
+            if (direction.get("change") and direction["revision"] == delivery["revision"]
+                    and store.read(direction["source"])["candidate"] == base):
+                return direction["change"]
+
+
+def _effect(store, spec, row, revision, plan, built):
     if not row["edits"]:
         answer = store.read(row["source"]).get("answer", {})
         action = answer.get("build_action")
@@ -70,9 +79,11 @@ def _effect(store, spec, row, revision, plan):
             return "Requested independent QA of the current build."
         if action == "answer":
             return answer["reason"]
+        if row["note"] in built:
+            return "Built. " + built[row["note"]]
         if any(d.get("change") and d["planner"] == row["source"]
                for _, _, d in store.records("lead2_build_direction")):
-            return "Sent to the builder under the current agreement. " + answer["reason"]
+            return "Sent to the builder."
         return "Note recorded. No scope change shown"
     before, after = spec.snapshot(row["before"]), spec.snapshot(revision)
     prior = store.read(row["plan"]) if row["plan"] else {}
@@ -173,7 +184,7 @@ def pending_rows(store, request):
             for ref, row in unread(store).items() if int(ref[1:]) > int(request[1:])]
 
 
-def since_card(store, revision, plan_ref):
+def since_card(store, revision, plan_ref, built):
     from seldon.lead2.store import SpecStore
 
     cards = store.records("decision_request")
@@ -186,7 +197,7 @@ def since_card(store, revision, plan_ref):
     plan = store.read(plan_ref) if effects and plan_ref else {}
     rows = []
     for key, text in words.items():
-        effect = (_effect(store, spec, effects[key], revision, plan) if key in effects
+        effect = (_effect(store, spec, effects[key], revision, plan, built) if key in effects
                   else timing(store.cursor()))
         rows.append(dict(title=text, summary=effect, text=effect))
     return rows

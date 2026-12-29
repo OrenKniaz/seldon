@@ -56,7 +56,7 @@ function modelChoices(setup, defaults, parent) {
   return () => Object.fromEntries(Object.entries(values).map(([role, get]) => [role, get()]));
 }
 
-function drawHeader(view, archived) {
+function drawHeader(view, archived, preview) {
   get("title").textContent = view.title;
   get("badge").textContent = archived ? "Read-only" : view.terminal ? "Recorded state" :
     view.needsOwner ? "Needs you" : view.stages[view.stage];
@@ -68,15 +68,16 @@ function drawHeader(view, archived) {
   repair.hidden = archived || !view.repairDetails;
   if (repair.hidden) repair.open = false;
   repair.querySelector("pre").textContent = view.repairDetails || "";
-  if (!archived && view.evidenceIndex) {
-    button("Wave evidence", get("now"), async () => {
+  for (const [label, path] of [["Try this build", preview], ["Wave evidence", view.evidenceIndex]]) {
+    if (archived || !path) continue;
+    button(label, get("now"), async () => {
       try {
         const {statusPage} = await tool("state", {run: view.run});
-        const url = new URL(view.evidenceIndex, statusPage).href;
+        const url = new URL(path, statusPage).href;
         const result = await call("ui/open-link", {url});
         if (!result?.isError) return;
       } catch { /* The host may disable widget calls. */ }
-      status.textContent = "Open Wave evidence on the Walk tab of the status page.";
+      status.textContent = "Open the Walk tab of the status page.";
     });
   }
   const rail = document.querySelector(".rail");

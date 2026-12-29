@@ -336,7 +336,7 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
                     walker.record("duplicate", main, observed=board.count("15"), expected=1, failure=minor)
                     walker.ledger["findings"][-1].update(severity="Minor", mustFix=False)
                     printing_step = dict(action="Print the count.", evidenceIds=walker.evidence(print_ids))
-                    guide = dict(now="A printable count", open="Open board.html",
+                    guide = dict(mainStory="worked",
                                  owner=manual, steps=[printing_step])
                     return json.dumps(walker.save() | dict(tryIt=guide)), None
                 if mixed:
@@ -385,8 +385,8 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
                                   expected="ready", replay=script, failure="The export is unavailable.")
                 answer = walker.save()
                 if case == "one-read":
-                    answer["tryIt"] = dict(now="A local count board", open="Open board.txt",
-                        steps=[dict(action=reopen_action, evidenceIds=walker.evidence(main, "recovery"))],
+                    answer["tryIt"] = dict(mainStory="unproven",
+                        steps=[dict(action=reopen_action, evidenceIds=walker.evidence(main))],
                         obstacle=interrupted, untested=limits_summary)
             elif kind == "WORK":
                 workspace = Path(execution["cwd"])
@@ -795,6 +795,7 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
             printed, = [row for row in checks if row["scenario"] == print_ids[0]]
             assert printed["status"] == "open" and printed["receipt"]
             assert not notes["mainStoryProven"]
+            assert offer["ask"]["groups"][0]["default"] == "change"
             assert any(row["id"] == "w3:duplicate" and row["fixable"] and not row["repair"]
                        for row in notes["items"])
             assert manual in offer["ask"]["proposal"] and minor in offer["ask"]["proposal"]
@@ -862,6 +863,7 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
         if case == "one-read":
             assert notes["recommendAccept"] is False
             assert not notes["mainStoryProven"]
+            assert offer["ask"]["groups"][0]["default"] == "change"
             short = frontdoor.state(product)["waitingFor"]["ask"]["proposal"]
             assert short.index(interrupted) < short.index(reopen_action) < short.index(limits_summary)
             for gap in ("Offline export", "USB export"):

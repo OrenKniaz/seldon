@@ -316,7 +316,8 @@ def gate_group(gate, *, recommend=True):
     return group(ROUND, "How should we continue?", choices if recommend else choices[::-1])
 
 
-def request(store, gate, revision, groups, *, proposal, summary, details=None, background=False, **subject):
+def request(store, gate, revision, groups, *, proposal, summary, details=None, background=False,
+            built=None, **subject):
     if gate == "A" and store.records("provider_setup") and not any(
             row["gate"] == "A" for _, _, row in store.records("decision_request")):
         from seldon.shared.model_settings import announcement
@@ -336,7 +337,7 @@ def request(store, gate, revision, groups, *, proposal, summary, details=None, b
             if option["id"] in {REVISE, CHANGE}:
                 option["note"] = True
     plan = subject.get("proposed_plan") or subject.get("plan") or store.cursor().leadPlan
-    if rows := inbox.since_card(store, revision, plan):
+    if rows := inbox.since_card(store, revision, plan, built or {}):
         details = {**(details or {})}
         details["changes"] = {**details.get("changes", {}), inbox.HEADING: rows}
     return decisions.request(store, gate, {"lead2_revision": revision, **subject}, background=background,

@@ -12,7 +12,7 @@ from seldon.lead2.store.graph import Delta
 from .check_results import required_checks, same_walk, step_id, uses_current_qa
 from .findings import walk_findings
 from .observations import observation, observations, observed_reason, read_walk
-from .owner_guide import owner_text
+from .owner_guide import owner_text, try_command
 from .preview import launch_recipe
 
 CATEGORIES = {"quality": "Not high quality", "documentation": "Not documented properly",
@@ -68,7 +68,7 @@ def _step_images(store, folder, frames):
 
 
 def finish_walk(store, target, snapshot, last, stories, prior, request, evidence, stamp,
-                notes, evidence_refs, guide_text, *, lean, tier):
+                notes, evidence_refs, guide_text, *, lean, tier, workspace=None):
     fields = field_checks(last)
     files = gitwork.paths(store.project, last["candidate"])
     guide_text = guide_text.strip()
@@ -94,18 +94,41 @@ def finish_walk(store, target, snapshot, last, stories, prior, request, evidence
         current = spec.snapshot(snapshot.revision).graph
         changed = {key: nodes for key, nodes in Delta(before, current).promises().items()
                    if key != "kept" and nodes}
+    launch = launch_recipe(evidence, files, workspace) or prior.get("launch")
+    guide = (store.read(lean).get("tryIt") or {}) if lean and not launch else {}
     walk = store.record("lead2_walk", {**stamp, "target": target,
         "final": last["outcome"] == "done" or bool(request.get("fieldOnly") or request.get("qaNow")),
         "stories": stories, "results": {}, "notes": notes, "evidence": evidence_refs,
         "history": list(dict.fromkeys(history)), "replays": [], "changes": changed,
         "guide_text": guide_text or last.get("launch_recipe", ""), "hasGuide": bool(guide_text),
-        "launch": launch_recipe(evidence, files) or prior.get("launch"),
+        "launch": launch, "command": try_command(guide.get("argv", []), files),
         "stepImages": _step_images(store, evidence, evidence_refs),
         "leanQA": lean, "tier": tier})
     store.record("lead2_release_notes", {"walk": walk, "source": stamp["source"]})
     from . import walk_digest
 
     walk_digest.write(store, walk)
+
+
+def _main_story(store, run, guide, required, manual):
+    if guide.get("mainStory") != "worked" or not guide["steps"]:
+        return False
+    steps = {key: step for check in required.values() for key, step in check["scenarios"].items()}
+    # A checklist scenario can cover other branches. Only a specific positive witness
+    # can support the narrower action while the wider scenario remains open.
+    observed = {(key, row["file"]) for _, _, row in store.records("lead2_w3_witness")
+                if same_walk(row, run) and not row["failed"] for key in row["evidenceIds"]}
+    for action in guide["steps"]:
+        if not action["action"] or not action["evidenceIds"]:
+            return False
+        for key in action["evidenceIds"]:
+            step = steps.get(key, {})
+            if step.get("status") == "proven":
+                continue
+            if (step.get("status") != "open" or step["scenario"] in manual or step["promise"] in manual
+                    or (key, action["witness"]) not in observed):
+                return False
+    return True
 
 
 def release_notes(store, run):
@@ -219,13 +242,9 @@ def release_notes(store, run):
         result["tier"] = tier
     if lean and same_walk(lean, run):
         guide = lean.get("tryIt") or {}
-        if any(guide.values()):
+        if any(value for key, value in guide.items() if key != "mainStory" or value != "pending"):
             result["tryIt"] = guide
-            witnessed = {key for check in required.values() for key, step in check["scenarios"].items()
-                         if step["status"] == "proven"}
-            result["mainStoryProven"] = bool(guide["steps"] and not guide["obstacle"] and all(
-                step["action"] and step["evidenceIds"] and set(step["evidenceIds"]) <= witnessed
-                for step in guide["steps"]))
+            result["mainStoryProven"] = _main_story(store, run, guide, required, delivery.get("ownerTry", {}))
         if "checksRun" in lean:
             result.update(checksRun=lean["checksRun"], walkSummary=lean["walkSummary"], allHeld=lean["allHeld"])
         result.update(requiredPromises=required, builderTest=lean["builder"],
@@ -239,6 +258,13 @@ def release_notes(store, run):
                       and lean["builder"]["status"] != "failed"
                       and not any(row.get("outcome") == "broken" and row["candidate"] == run["candidate"]
                                   for row in rows.values()))
+    result["recommendTry"] = bool(
+        result.get("mainStoryProven") and not result["recommendAccept"]
+        and result["builderTest"]["status"] != "failed"
+        and not any(row["status"] == "failed" for row in required.values())
+        and not any(row["status"] == "blocked" for row in delivery.get("outcomes", {}).values())
+        and not any(row["section"] != "history" and (row.get("mustFix") or row.get("deviation"))
+                    for row in items))
     return result
 
 

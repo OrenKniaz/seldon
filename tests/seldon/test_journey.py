@@ -248,6 +248,7 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None):
     change = "Center the count and show an export button beside it."
     mixed = "Center the heading and add export beside the existing count."
     polish = {"Make the count larger": "h1 { font-size: 48px }", "Center it too": "h1 { text-align: center }"}
+    differences = ["The number is larger.", "The larger number is centered."]
     clarification = "The count already appears on the board."
     walked = []
     retained_result = "Always shows a count of 15"
@@ -339,6 +340,18 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None):
                 if not origin and not pages and not with_access and len(builds) == 1:
                     walker.record("label", walker.scenarios(ref), observed="Count" in board, expected=True)
                     walker.ledger["findings"][-1].update(severity="Minor", mustFix=False)
+            if origin or (not pages and not with_access and len(builds) == 1):
+                action = dict(action="Open the board and check the count.",
+                              evidenceIds=walker.evidence(list(walker.nodes)))
+                change_seen = differences[len(builds) - 2] if len(builds) > 1 else ""
+                if change_seen:
+                    assert walker.context["Requested change"] == list(polish)[len(builds) - 2]
+                    # The count was witnessed even though the same scenario still owes a field check.
+                    action["witness"] = walker.ledger["positiveProofClaims"][0]["witness"]
+                    walker.ledger["notTried"].append(dict(evidenceIds=action["evidenceIds"],
+                                                          reason="Viewing distance at the desk"))
+                return walker.save() | dict(tryIt=dict(mainStory="worked", steps=[action],
+                    change=change_seen, obstacle="The label is small.", owner="Check the size at your desk."))
             return walker.save()
         if kind == "WORK":
             workspace = Path(execution["cwd"])
@@ -477,12 +490,20 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None):
         for index, request in enumerate(polish):
             send(address, f"edit-{index}", option="change" if index else None, words=request)
             assert drive().state == "C"
-            current = frontdoor.state(product)["waitingFor"]
+            rebuilt = frontdoor.state(product)
+            current = rebuilt["waitingFor"]
             assert current["gate"] == "C" and current["subject"]["walk"] != previous["walk"]
             assert builds[-1] == previous["candidate"] != current["subject"]["candidate"]
             assert current["subject"]["lead2_revision"] == previous["lead2_revision"]
             assert gitwork.git(product, "rev-parse", "seldon/wave-1") == first["subject"]["candidate"]
             assert walked[-1] == walked[-2] + f"<style>{polish[request]}</style>"
+            notes = current["ask"]["changes"]["Your notes since the last card"]
+            note, = [row for row in notes if row["title"] == request]
+            assert differences[index] in note["summary"]
+            assert polish[request] not in str(note)
+            assert rebuilt["releaseNotes"]["mainStoryProven"]
+            check, = rebuilt["releaseNotes"]["requiredPromises"].values()
+            assert check["status"] == "partly evidenced"
             address, previous = current["request"], current["subject"]
         assert len(builds) == len(walked) == 3
         send(address, "accept-revision", option="approve")
@@ -490,6 +511,8 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None):
         assert frontdoor.state(product)["outcome"]["acceptedByPerson"] == (origin == "ACCEPTED")
         return
     if not pages and not with_access:
+        assert state["releaseNotes"]["mainStoryProven"] and not state["releaseNotes"]["recommendAccept"]
+        assert first["ask"]["groups"][0]["default"] is None and state["outcome"] is None
         assert any(row["id"] == "w3:label" and row["fixable"] and not row["repair"]
                    for row in state["releaseNotes"]["items"])
     if not with_access:
@@ -3844,7 +3867,7 @@ def _notes_delivery(tmp_path, monkeypatch, frame_fix):
     side.mkdir()
     monkeypatch.setattr(frontdoor, "spawn", frontdoor.state)
     demos = ["Save and reopen a note", "Share a saved note"]
-    opening = "Start a terminal in the Notes folder."
+    opening = ["python", "notes.py", "--data", "{data}/sample.txt", "save", "hello", "read"]
     walkthrough = ["Run python notes.py save hello", "Run python notes.py read and look for hello",
                    "Run python notes.py share and check the receiver"]
     failures = ["Restart loses the note", "Recipient gets an empty note"]
@@ -3930,6 +3953,7 @@ def _notes_delivery(tmp_path, monkeypatch, frame_fix):
             builds.append(base)
             app = ("from pathlib import Path\nimport sys\np = Path('note')\n"
                    "args = sys.argv[1:]\n"
+                   "if args[0]=='--data': p, args = Path(args[1]), args[2:]\n"
                    "if args[0]=='save':\n"
                    "    p.write_text(args[1])\n"
                    "    args = args[2:]\n"
@@ -3996,7 +4020,7 @@ def _notes_delivery(tmp_path, monkeypatch, frame_fix):
         for key, row in walker.nodes.items():
             guide.append(dict(action=walkthrough[1 + demos.index(row["scenario"])],
                               evidenceIds=walker.evidence([key], "recovery")))
-        return walker.save() | dict(tryIt=dict(now=demos[len(walker.nodes) - 1], open=opening, steps=guide))
+        return walker.save() | dict(tryIt=dict(mainStory="worked", argv=opening, steps=guide))
 
     class Provider:
         def invoke(self, question, started):
@@ -4050,7 +4074,7 @@ def _notes_delivery(tmp_path, monkeypatch, frame_fix):
         state = frontdoor.state(product, full_spec=True)
         assert state["releaseNotes"]["mainStoryProven"]
         first_card = owner_card_views.short_description(compact(run))
-        assert first_card.index(opening) < first_card.index(walkthrough[0]) < first_card.index(walkthrough[1])
+        assert first_card.index(walkthrough[0]) < first_card.index(walkthrough[1])
         assert walkthrough[2] not in first_card
         offer = state["waitingFor"]
         assert offer["gate"] == "Walk decision" and state["approvedSpec"]["demonstrations"] == [
@@ -4126,6 +4150,12 @@ def _notes_delivery(tmp_path, monkeypatch, frame_fix):
         subprocess.run(command.split(), cwd=product, check=True)
         saved = product / command.split()[-2]
         launch(saved, "save", "available")
+        if os.name == "nt":
+            demo = run.store.read(card["subject"]["walk"])["command"]
+            assert demo and demo in first_card
+            output = subprocess.check_output(["powershell.exe", "-NoProfile", "-Command", demo],
+                                             cwd=saved, text=True)
+            assert output.strip() == "hello"
         assert launch(saved, "read") == "available"
         run.step()
         assert run.store.cursor().state == "L2-READY"

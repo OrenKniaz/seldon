@@ -21,7 +21,7 @@ def _dispose(project, workspace, folder):
             log.write(b'\n{"cleanupVerified": false}\n')
 
 
-def launch_recipe(evidence, files):
+def launch_recipe(evidence, files, workspace=None):
     try:
         path = evidence / "preview-launch.json"
         if path.resolve().parent != evidence.resolve():
@@ -32,13 +32,38 @@ def launch_recipe(evidence, files):
                 and isinstance(ready, str) and ready.startswith("/") and not ready.startswith("//")):
             return None
         runtime = Path(argv[0]).stem.casefold()
+        if runtime == "powershell" and os.name == "nt":
+            # Rebuild the invocation. Never carry shell options or a walk checkout into the preview.
+            index = argv.index("-File") + 1
+            script = Path(argv[index])
+            if script.is_absolute():
+                if not workspace:
+                    return None
+                script = script.relative_to(workspace)
+            args = argv[index + 1:]
+            if (script.suffix.lower() != ".ps1" or script.as_posix() not in files
+                    or len(args) % 2 or "{port}" not in args
+                    or not any(arg.startswith("{data}/") for arg in args)):
+                return None
+            for name, arg in zip(args[::2], args[1::2], strict=True):
+                if not name.startswith("-") or not name[1:].isidentifier():
+                    return None
+                if arg in ("{port}", "127.0.0.1"):
+                    continue
+                if not arg.startswith("{data}/"):
+                    return None
+                gitwork.safe_path(arg.removeprefix("{data}/"))
+            return dict(argv=[runtime, "-NoProfile", "-File", "./" + script.as_posix(), *args], ready=ready)
         args = [arg for arg in argv[1:] if arg not in ("-B", "-u")]
-        if runtime not in ("py", "python", "python3", "node") or not args or args[0] not in files:
+        if (runtime not in ("py", "python", "python3", "node") or not args
+                or args[0].startswith("-") or args[0] not in files):
             return None
         if "127.0.0.1" not in argv or not any("{port}" in arg for arg in argv):
             return None
+        for arg in args[1:]:
+            gitwork.safe_path(arg.partition("=")[2] if "=" in arg else arg)
         return {"argv": [runtime, *argv[1:]], "ready": ready}
-    except (OSError, ValueError, TypeError, KeyError):
+    except (OSError, ValueError, TypeError, KeyError, IndexError):
         return None
 
 
@@ -71,10 +96,15 @@ def start(project, scratch, candidate, launch, delivery):
         python = Path(sys._base_executable)
         python = python.with_name("python.exe") if python.name.casefold() == "pythonw.exe" else python
         node = shutil.which("node") or desktop.NODE
-        portable = {**launch, "argv": [node if runtime == "node" else str(python), *args]}
+        executable = node if runtime == "node" else str(python)
+        if runtime == "powershell":
+            shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+            executable = str(shell)
+        portable = {**launch, "argv": [executable, *args]}
         kit = Path(gitwork.__file__).with_name("kit") / "serve.cjs"
         env = desktop.environment({key: str(folder) for key in ("TMP", "TEMP", "TMPDIR")})
         env.update(preparation.environment(delivery), SELDON_PRODUCT_DIR=str(workspace))
+        env.update(LOCALAPPDATA=str(folder), APPDATA=str(folder))
         for key in ("SELDON_WALK_ACTIVITY", "SELDON_EVIDENCE_DIR", "SELDON_PREVIEW_RECIPE"):
             env.pop(key, None)
         with (folder / "startup.log").open("ab") as log:

@@ -57,10 +57,12 @@ In `evidenceIds` use only checklist step IDs for the story, promise and phase ob
 
 Save remaining limits in `notTried` as {"evidenceIds":["<step ID>"], "reason":"Could not reconnect the second phone"} and each owner question as {"question":"…"}. Omitted steps stay open automatically. Close your own browser and server processes by their child handles or exact PIDs.
 
-Return tryIt for the person about to use this build. Use short everyday sentences and the actual
-control names. In now say what they have today. In open give the shortest safe way in from a fresh
-copy, without private paths. Give a few steps for that one job, each with an action and visible
-result ("Choose Save, then reopen the note. Your words should still be there.") and its checklist
-evidenceIds. Include unfinished steps with empty IDs. In obstacle explain where the continuous walk
-stopped or what remains unproven. In owner name what only the person can check. In untested group
-the other limits by what they affect in one sentence. Leave inapplicable fields empty.
+Return tryIt for the person using this build. Set mainStory to worked only if the main job worked
+from start to finish. Otherwise choose unproven and explain where it stopped in obstacle. For each step give
+the action and visible result ("Choose Save, then reopen the note. Your words should still be there."),
+its checklist evidenceIds and the positive claim's witness for that action. Include unfinished
+steps with empty IDs. In change describe the visible result of the Requested change only if you
+observed it ("You can keep typing after choosing a name."). In owner say what only the person can
+check. In untested group other limits in one sentence. Keep technical evidence in the ledger.
+Without a web preview give argv for one tested command from a clean copy using disposable data,
+like ["python","notes.py","demo","{data}/notes.db"]. Leave inapplicable fields empty.

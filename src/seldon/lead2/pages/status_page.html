@@ -918,7 +918,8 @@ const exercised = row => row && ["passed", "failed", "partly evidenced"].include
 const cPending = proof => proof.current && data.waiting?.gate === "C";
 const cLabel = proof => proof.notes?.tier === "unchecked" ? "Unchecked build" :
   proof.notes?.recommendAccept ? "Ready for your OK" : "Qualified release offer";
-const cRecommendation = proof => proof.notes?.recommendAccept !== true
+const cRecommendation = proof => proof.notes?.recommendTry ? "Try this build before deciding." :
+  proof.notes?.recommendAccept !== true
   ? "Seldon recommends resolving the outstanding release evidence before accepting." : "";
 function showProof() {
   const evidence = data.proof;

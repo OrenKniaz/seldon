@@ -1,6 +1,7 @@
 """Exercise setup from WORK through independent launches on successive Git revisions."""
 
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -131,6 +132,11 @@ class LegacyBoard:
                     .listen(Number(process.argv[3]), process.argv[2]);
             } else console.log(count);
         """)
+        if os.name == "nt":
+            (workspace / "serve.ps1").write_text(
+                'param($Port, $Data)\n'
+                'Set-Content -LiteralPath $Data -Value "sample"\n'
+                'node board.cjs 127.0.0.1 $Port\n')
         answer.update(launch_recipe="node board.cjs")
 
     def checkpoint(self, store):
@@ -156,8 +162,11 @@ class LegacyBoard:
         value = subprocess.check_output(recipe.split(), cwd=walker.product, env=env, text=True).strip()
         if self.walks == 1:
             assert value == "14"
-            Path(env["SELDON_PREVIEW_RECIPE"]).write_text(json.dumps(
-                dict(argv=["node", "board.cjs", "127.0.0.1", "{port}"], ready="/")))
+            argv = ["node", "board.cjs", "127.0.0.1", "{port}"]
+            if os.name == "nt":
+                argv = ["powershell.exe", "-NoProfile", "-File", str(walker.product / "serve.ps1"),
+                        "-Port", "{port}", "-Data", "{data}/count.txt"]
+            Path(env["SELDON_PREVIEW_RECIPE"]).write_text(json.dumps(dict(argv=argv, ready="/")))
         for phase in ("ordinary", "recovery"):
             walker.record(phase, list(walker.nodes), phase=phase, observed=value, expected="15",
                           failure="Check the stale external count again.")
@@ -175,6 +184,11 @@ class LegacyBoard:
         old, current = (store.read(row["source"]) for row in (first, second))
         scratch = Path(store.cursor().scratch)
         assert not (scratch / "builder").exists()
+        view = Views(MCPServer("Preview"), frontdoor.opened, frontdoor.Refusal)
+        card = view.state(str(store.project), None, None, detail=False)["card"]
+        page = frontdoor.display(store.project)["statusPage"]
+        with urlopen(page + card["preview"]) as response:
+            assert response.status == 200
         with closing(preview.start(store.project, scratch, first["candidate"], first["launch"], old)) as app:
             env = desktop.environment(preparation.environment(current))
             command = current["launch_recipe"].split()
@@ -185,3 +199,7 @@ class LegacyBoard:
             assert app.url(), (app.folder / "startup.log").read_text()
             with urlopen(app.url(), timeout=3) as response:
                 assert response.read() == b"15"
+            if os.name == "nt":
+                sample, = app.folder.glob("seldon-serve-*/count.txt")
+                assert sample.read_text().strip() == "sample"
+        assert store.cursor().decision == card["request"]

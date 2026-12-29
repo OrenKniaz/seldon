@@ -4,6 +4,34 @@ import re
 from html import escape
 from itertools import groupby
 
+from seldon.shared import gitwork
+
+
+def try_command(argv, files):
+    """Quote literal arguments for PowerShell in a clean download. Only Seldon fills the data path."""
+    if (len(argv) < 2 or argv[0] not in ("python", "py", "python3", "node")
+            or argv[1] not in files or argv[1].startswith("-")):
+        return ""
+    args = []
+    for value in argv:
+        relative = value.removeprefix("{data}/")
+        if value == "{data}":
+            args.append("$demo")
+            continue
+        try:
+            gitwork.safe_path(relative)
+        except ValueError:
+            return ""
+        if any(c in relative for c in "<>{}\r\n") or relative.startswith(".env"):
+            return ""
+        literal = "'" + relative.replace("'", "''") + "'"
+        args.append(literal if relative == value else f"(Join-Path $demo {literal})")
+    command = "& " + " ".join(args)
+    if any(arg.startswith("{data}") for arg in argv):
+        return ("& { $demo = (New-Item -ItemType Directory -Path "
+                "(Join-Path $env:TEMP ([guid]::NewGuid())) -ErrorAction Stop).FullName; " + command + " }")
+    return command
+
 
 def owner_text(text, scratch):
     if not scratch:

@@ -6,7 +6,7 @@ from seldon.shared import gitwork, owner_cards, rule_hits
 from seldon.shared.processes import UncertainCleanup
 from seldon.shared.states import ACCEPTED_RELEASE, advance
 from seldon.lead2.build import environment, outcomes
-from seldon.lead2.common import chat, disk, preparation
+from seldon.lead2.common import chat, disk, inbox, preparation
 from seldon.lead2.common.delivery_plan import covered, scope, wave_number
 from seldon.lead2.common import repeated_work as loop
 from seldon.lead2.common.views import promise_notices, promise_sections
@@ -185,6 +185,9 @@ def _first_card(run, notes, delivery):
     items = [row for row in notes["items"] if row["section"] != "history"]
     gaps = [row for row in items if row["section"] == "untested"]
     checks = notes.get("requiredPromises", {}).values()
+    if notes.get("mainStoryProven") is False:
+        reason = guide.get("obstacle") if guide.get("mainStory") == "unproven" else ""
+        yield "Main task still unproven · " + (reason or "The walk did not confirm every step.")
     for row in items:
         if row.get("deviation"):
             yield "Plan deviation — " + row["text"]
@@ -192,8 +195,6 @@ def _first_card(run, notes, delivery):
             yield "Needs fixing · " + (row["symptom"] or row["text"])
     if notes.get("tier") == "unchecked":
         yield "Checks unverified — " + (gaps[0]["text"] if gaps else "No independent walk was recorded.")
-    elif notes.get("mainStoryProven") is False:
-        yield "Main task still unproven · " + (guide["obstacle"] or "The walk did not confirm every step.")
     elif notes.get("checksRun") == 0:
         yield notes["walkSummary"]
     elif not guide:
@@ -207,17 +208,16 @@ def _first_card(run, notes, delivery):
         for row in delivery.get("outcomes", {}).values():
             if row["status"] == "blocked":
                 yield "Still blocked · " + row["label"]
-    if guide.get("now"):
-        yield guide["now"]
-    elif job.get("build"):
+    if notes.get("mainStoryProven"):
+        yield "The main task worked from start to finish."
+    elif not guide and job.get("build"):
         yield job["build"][-1]["outcome"]
-    if guide.get("open"):
-        yield "Open · " + guide["open"]
-    elif run.get("launch"):
-        yield "Open the preview on the Walk page."
+    if run.get("launch"):
+        yield "Choose Open this build on the Walk page. It uses temporary data."
+    elif run.get("command"):
+        yield "In a clean download, run in PowerShell · " + run["command"]
     elif run.get("guide_text"):
-        yield "Open the setup guide in Details" + (
-            " or follow " + delivery["fresh_copy_guide"] if delivery.get("fresh_copy_guide") else ".")
+        yield "No verified quick start. See the setup guide in Details."
     else:
         yield "No opening instructions were verified."
     for number, step in enumerate(guide.get("steps", ()), 1):
@@ -260,9 +260,13 @@ def _offer(store, run, notes, gate="C", options=None, question="How should we co
         choices = [option for option in choices if option["id"] != chat.APPROVE] + [
             dict(option, label="Accept anyway") for option in choices if option["id"] == chat.APPROVE
         ]
-    details, deferred = {}, {}
+    details, deferred, built = {}, {}, {}
+    try_first = qualified and notes["recommendTry"]
     if gate in (DEMO, "C"):
         delivery = environment.delivery(store, run["source"])
+        difference = notes.get("tryIt", {}).get("change")
+        if difference and notes.get("checksRun") and (change := inbox.build_change(store, delivery)):
+            built[change] = difference
         deferred = environment.deferred(delivery)
         if deferred:
             question, choices = _advance_offer(store, delivery, deferred, waiting)
@@ -274,11 +278,16 @@ def _offer(store, run, notes, gate="C", options=None, question="How should we co
             choices[:0] = chat.options(("rebuild", "Rebuild to plan", "Return these deviations to the builder."))
         elif gate == DEMO and not deferred and not notes["recommendAccept"] and not notes.get("allHeld"):
             choices.sort(key=lambda option: option["id"] != "rewalk")
+        elif try_first and not deferred:
+            question = "Try it before deciding. What would you like to do next?"
+        elif qualified and not deferred and any(row.get("mustFix") and row["fixable"]
+                                               and row["section"] != "history" for row in notes["items"]):
+            choices.sort(key=lambda option: option["id"] != chat.REVISE)
     frames = filmstrip.frames(store, run) if gate in ("C", DEMO) and owner_cards.enabled_for(store) else []
     if frames:
         details["frames"] = frames
     groups = [chat.group(chat.ROUND, question, choices), *filmstrip.groups(frames)]
-    if waiting or (gate == DEMO and not deferred and notes.get("allHeld")
+    if waiting or try_first or (gate == DEMO and not deferred and notes.get("allHeld")
                    and groups[0]["default"] == "continue"):
         groups[0]["default"] = None
     bound_findings = {"repairIds": repair_ids, "threshold": threshold or []} if repair_ids else {}
@@ -309,7 +318,7 @@ def _offer(store, run, notes, gate="C", options=None, question="How should we co
         ref = chat.request(store, gate, run["revision"], groups,
                            proposal=proposal, summary="Try this build" if gate == DEMO else "Release notes",
                            candidate=run["candidate"], walk=run["ref"], release=notes["ref"],
-                           details=details, **bound_findings)
+                           details=details, built=built, **bound_findings)
         if ref:
             for key, count in sorted((counts or {}).items()):
                 rule_hits.hit(store, "repair-attempts", key, count, "ask-owner", run["ref"], request=ref)
@@ -325,8 +334,11 @@ def release_summary(store, run, notes, *, detail=False):
                   if row["revision"] <= run["revision"]), None)
     if pages and pages["notice"]:
         notices.append(pages["notice"])
+    summary = {"notices": notices}
+    if run.get("launch"):
+        summary["preview"] = "walk"
     if not detail:
-        return dict(proposal="\n".join(notices), notices=notices)
+        return dict(summary, proposal="\n".join(notices))
     lines = [f"Build `{notes['candidate']}` · spec revision {notes['revision']}"]
     lines.extend(f"Checker · {call}" for call in walk_calls(store, run["target"]))
     job = delivery.get("mission")
@@ -345,7 +357,8 @@ def release_summary(store, run, notes, *, detail=False):
     if notes.get("tier") == "unchecked":
         lines += ["", "**Post-build QA · unchecked**"]
     if "requiredPromises" in notes:
-        recommendation = ("Seldon recommends accepting this build." if notes["recommendAccept"] else
+        recommendation = ("Try this build before deciding." if notes["recommendTry"] else
+                          "Seldon recommends accepting this build." if notes["recommendAccept"] else
                           "Seldon recommends resolving the outstanding release evidence before accepting.")
         if run["final"]:
             lines += ["", f"**{recommendation}**"]
@@ -397,7 +410,7 @@ def release_summary(store, run, notes, *, detail=False):
             lines.append(f"- {address}{label}{row['text']}{provenance}")
     if notes["gaps"]:
         lines += ["", "### Missing links in the builder map", *(f"- {gap}" for gap in notes["gaps"])]
-    return dict(proposal="\n".join(lines + rule_hits.section(store)), notices=notices)
+    return dict(summary, proposal="\n".join(lines + rule_hits.section(store)))
 
 
 def _holds(store, delivery):

@@ -7,7 +7,7 @@ from uuid import uuid4
 
 from seldon.lead2.build import build_brief, environment
 from seldon.lead2.build.build_exit import owner_items
-from seldon.lead2.common import owner_decisions, preparation, repeated_work as loop
+from seldon.lead2.common import inbox, owner_decisions, preparation, repeated_work as loop
 from seldon.lead2.planning import required_proof
 from seldon.lead2.store import SpecStore
 from seldon.shared import desktop, gitwork, inference, rule_hits
@@ -108,8 +108,9 @@ def _inputs(store, graph, plan, stories, runnable, dispositions, last, guide, pr
                        "Use the supplied run-local temporary directory for disposable state.",
             "browser": "Use SELDON_WALK_KIT/browser.cjs headlessly for web pages. "
                        + desktop.DESKTOP_CHECK + " If web launch is verified, save a preview recipe to "
-                       "SELDON_PREVIEW_RECIPE with argv bound to 127.0.0.1 and a {port} placeholder, "
-                       "and ready set to its localhost readiness path.",
+                       'SELDON_PREVIEW_RECIPE like {"argv":["node","app.js","127.0.0.1","{port}",'
+                       '"{data}/demo.db"],"ready":"/"}. Use a tracked relative script, loopback only, '
+                       "and {data} for disposable storage.",
         },
     }
     if plan.get("excluded"):
@@ -231,8 +232,9 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
             checksRun=count, walkSummary=summary, allHeld=bool(not runnable and held),
             ledgerPresent=ledger, tryIt=try_it))
         finish_walk(store, target, snapshot, last, stories, prior, request, folder, stamp,
-                    notes, frames, guide, lean=proof, tier="w3")
+                    notes, frames, guide, lean=proof, tier="w3", workspace=workspace)
 
+    workspace = None
     if not runnable:
         with store.transaction():
             complete([], [], [], set())
@@ -269,6 +271,8 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
         reference = dict(source=source, path=file.name)
     checklist, context = _inputs(store, graph, plan, stories, runnable, dispositions, last, reference,
                                  prior, pending, request)
+    if change := inbox.build_change(store, last):
+        context["Requested change"] = store.read(store.read(change)["userWords"])["words"]
     if browser:
         checklist["Local runner"]["browser"] = browser
     if retry:
@@ -279,8 +283,10 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
     _readonly(folder / "walk.md", PROMPT.read_text(encoding="utf-8"))
     _readonly(folder / "checklist.json", json.dumps(stamp | checklist, ensure_ascii=False, indent=2))
     text = build_brief.STRING
-    guide_for_owner = obj(now=text, open=text, steps=array(obj(action=text, evidenceIds=REFS)),
-                          obstacle=text, owner=text, untested=text)
+    guide_for_owner = obj(mainStory=choice("worked", "unproven", "pending"),
+                          obstacle=text, change=text, argv=REFS,
+                          steps=array(obj(action=text, evidenceIds=REFS, witness=text)),
+                          owner=text, untested=text)
     question = build_brief.question(KIND, obj(tryIt=guide_for_owner),
         "Walk checklist.json in your starting directory. Save a receipt per step in findings/findings.json. "
         "Read walk.md first for the verification rules and receipt format. "
