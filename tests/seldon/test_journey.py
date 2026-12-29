@@ -203,7 +203,8 @@ def test_fresh_lead_builder_resumes_around_a_blocked_design(tmp_path, monkeypatc
 
 
 @pytest.mark.fast
-@pytest.mark.parametrize("case", ["walker-stream", "walker-ledger", "walker-resume", "walker-edited",
+@pytest.mark.parametrize("case", ["walker-stream", "walker-ledger", "walker-progress",
+                                  "walker-resume", "walker-edited",
                                   "walker-silent", "walker-ceiling", "kit-skip", "kit-install", "kit-ready"])
 def test_fresh_lead_foreground_stall_journey(tmp_path, monkeypatch, case):
     """Ordinary QA misses a live stream killed as idle, lost retries and stale or bypassed access asks."""
@@ -682,6 +683,9 @@ print(json.dumps(state(sys.argv[1])))
     send(address, "same-owner-reply", words=change)
     assert drive().state == "L2-SPEC"
     offer = frontdoor.state(str(product))["waitingFor"]
+    full_offer = frontdoor.state(product, full_spec=True)["waitingFor"]
+    assert offer["request"] == full_offer["request"] and offer["subject"] == full_offer["subject"]
+    assert "projectPages" not in offer["ask"]
     assert send(address, "same-owner-reply", words=change)["replyReceipt"]
     assert send(discarded, "stale-choice", option="approve")["waitingFor"] == offer
     assert drive().state == "L2-SPEC"
@@ -710,7 +714,7 @@ print(json.dumps(state(sys.argv[1])))
     if pages:
         assert gitwork.git(product, "rev-parse", f"{builds[1]}^") == previous
         paths = gitwork.git(product, "diff", "--name-only", previous, builds[1]).splitlines()
-        assert set(paths) == offer["ask"]["projectPages"].keys()
+        assert set(paths) == full_offer["ask"]["projectPages"].keys()
         if pages == "identity":
             paths.remove("docs/design/README.md")
             assert not any("Git user name" in n for n in final["waitingFor"]["ask"]["notices"])
@@ -718,7 +722,7 @@ print(json.dumps(state(sys.argv[1])))
         assert path.startswith("docs/design/features/")
         text = gitwork.git(product, "show", f"{builds[1]}:{path}", binary=True).decode()
         assert retained_result in text and changed_result in text
-        assert offer["ask"]["projectPages"][path] == text
+        assert full_offer["ask"]["projectPages"][path] == text
         if pages != "identity":
             assert changed_result not in gitwork.git(product, "show", f"{previous}:{path}")
     else:
@@ -1768,7 +1772,11 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer):
             spec = SpecStore(run.store)
             assert run.step() == "B"
         assert run.step() == "B"
-        offered = frontdoor.state(product)["waitingFor"]["ask"]["proposal"]
+        decision = frontdoor.state(product)["waitingFor"]
+        details = frontdoor.state(product, full_spec=True)["waitingFor"]
+        assert decision["subject"] == details["subject"] and decision["request"] == details["request"]
+        assert "Claim restart test" not in str(decision) and delivery in decision["ask"]["overview"]
+        offered = details["ask"]["proposal"]
         assert f"Wave 1 · {delivery}" in offered and "Wave 1 · 1." not in offered
         assert "### Demonstrations\nNone selected." in offered
         assert "Desk tablet — Needed for this check · Volunteer lead" in offered
@@ -1806,7 +1814,7 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer):
             review = run.store.read(revised["subject"]["review"])
             assert review["kind"] == "REVIEW" and review["answer"]["findings"] == amended_review
             assert "B" not in spec.pins()
-            summary = revised["ask"]["proposal"]
+            summary = frontdoor.state(product, full_spec=True)["waitingFor"]["ask"]["proposal"]
             checks = run.store.read(revised["subject"]["plan"])["open"]
             gap = review["answer"]["unresolved_issue"]
             limit, = review["answer"]["cannot_complete"]
@@ -1830,20 +1838,22 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer):
         assert groups["delivery-1"]["default"] == "skip"
         assert "1. Check in" not in groups["delivery-1"]["question"]
         assert "Restart the tablet before the second shift scans the receipt" not in b["ask"]["proposal"]
-        assert "### Checks" in b["ask"]["proposal"] and "Claim restart test" in b["ask"]["proposal"]
+        assert "Claim restart test" in offered and "Claim restart test" not in b["ask"]["proposal"]
         full = frontdoor.state(product, full_spec=True)
         assert "Restart the tablet before the second shift scans the receipt" in full["spec"]
         assert "Claim storage module" in full["spec"] and "Claim restart test" in full["spec"]
         assert [row["outcome"] for row in full["buildOrder"]] == build_order
         expected_result = "omits any correction reason" if loose_answer else "The receipt still finds it"
-        assert expected_result in b["ask"]["proposal"]
-        assert delivery in b["ask"]["proposal"]
+        assert expected_result in full["waitingFor"]["ask"]["proposal"]
+        assert delivery in b["ask"]["overview"]
         assert run.step() == "B"
         assert "B" not in spec.pins()
         priority = b["ask"]["priorities"][0]
         story = priority["id"]
         override = json.dumps({story: "should"})
         assert priority["priority"] == "must" and groups["priorities"]["default"] == "accept"
+        plan_offer = frontdoor.state(product, full_spec=True)["waitingFor"]
+        assert expected_result in plan_offer["ask"]["proposal"]
         if card_case:
             from seldon.shared import owner_cards
 
@@ -1872,7 +1882,8 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer):
 """)
             shown = state["card"]
             assert shown["request"] == waiting["request"] and shown["subject"]["plan"] == waiting["subject"]["plan"]
-            assert shown["proposal"] == waiting["ask"]["proposal"]
+            assert shown["proposal"] == plan_offer["ask"]["proposal"]
+            assert waiting["ask"]["proposal"] in shown["overview"]
             assert shown["prices"][0]["estimated"] and shown["prices"][0]["text"] == "One local restart check"
             assert [[o["id"] for o in g["options"]] for g in shown["groups"]] == [
                 [o["id"] for o in g["options"]] for g in waiting["ask"]["groups"]]
@@ -1891,7 +1902,7 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer):
             run.user = lambda request: owner_cards.deliver(run.store, request)
         else:
             waiting = reply("spec lock", ("round", "approve", {}), ("priorities", "change", {"text": override}))
-        assert expected_result in waiting["ask"]["proposal"]
+        assert waiting["request"] == plan_offer["request"]
         assert waiting["ask"]["retained"][0]["label"] == "Show me this working"
         assert "### Demonstrations\n- Wave 1" in waiting["ask"]["proposal"]
         assert run.step() == "L2-READY"
@@ -2214,7 +2225,8 @@ def test_fresh_lead_b23_review_placement_and_resume(tmp_path, monkeypatch):
         amendment, = waiting["ask"]["changes"]["Earlier acceptance changes — decide separately"]
         assert "The entry disappears" in amendment["text"]
         assert "The final stage loses the entry" in amendment["text"]
-        assert "The final stage loses the entry" in waiting["ask"]["proposal"]
+        assert "The final stage loses the entry" in frontdoor.state(product, full_spec=True)[
+            "waitingFor"]["ask"]["proposal"]
         assert [g["id"] for g in waiting["ask"]["groups"]] == [
             "acceptance", "delivery-1", "delivery-2", "delivery-3", "delivery-4", "priorities", "round"]
         assert "Missing assignment" in waiting["ask"]["proposal"]

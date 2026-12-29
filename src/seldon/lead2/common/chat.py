@@ -17,7 +17,7 @@ from seldon.shared.states import LEAD2_READY as READY
 from seldon.shared.states import LEAD2_WALK as WALK
 from seldon.lead2.store import SpecStore, project_pages
 from . import inbox, priorities
-from .views import render_person
+from .views import SPEC_COMPARISON, decision_view, render_person
 
 QUESTION_GROUP_LIMIT = 4
 ROUND = "round"
@@ -134,6 +134,13 @@ def state(store, cursor, run, active, full_spec=False):
         item = owner_cards.read_offer(store, cursor.decision)
         result["waitingFor"] = visible_request(cursor.decision, item)
         ask, subject = item["ask"], result["waitingFor"]["subject"]
+        if not full_spec and (item["gate"] == "scope" or item["gate"] == "B" and not legacy_b(item)):
+            view = result["waitingFor"]["ask"]
+            view["proposal"] = decision_view(store, item)
+            if subject.get("mock_screens"):
+                subject.pop("mock_screens")
+            view.pop("projectPages", None)
+            view.get("changes", {}).pop(SPEC_COMPARISON, None)
         if "alignment" in subject:
             from seldon.lead2.planning import align_turn
 

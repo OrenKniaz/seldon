@@ -12,6 +12,8 @@ class WalkStalled(RuntimeError):
 
 
 class WalkActivity:
+    advanced = False  # Replay activity can reset silence only.
+
     def __init__(self, activity):
         self.path = Path(str(activity) + ".jsonl")
         self.offset = self.path.stat().st_size if self.path.is_file() else 0
@@ -63,17 +65,75 @@ class WalkActivity:
         return self.stalled is not None
 
 
-class LedgerActivity:
-    """Use the existing foreground silence window for incremental walker evidence."""
+def artifact(folder, value):
+    name = value.strip().replace("\\", "/") if isinstance(value, str) else ""
+    path = folder / name
+    root = folder / "findings"
+    try:
+        if (path.is_relative_to(root) and path.resolve() == path
+                and not any(part.lower().startswith(".env") for part in path.relative_to(root).parts)
+                and path.is_file()):
+            return path.relative_to(folder).as_posix()
+    except (OSError, ValueError, RuntimeError):
+        pass
+    return None
 
-    def __init__(self, ledger):
-        self.ledger = ledger
+
+def step_ids(row):
+    keys = row.get("evidenceIds")
+    return {k for k in keys if isinstance(k, str)} if isinstance(keys, list) else set()
+
+
+def phase_witnesses(scope, receipts):
+    """A recovery needs a different witness from the ordinary action."""
+    files = {}
+    for _, row in receipts:
+        for key in row["evidenceIds"]:
+            files.setdefault(key, set()).add(row["identity"])
+    for ref, row in receipts:
+        for key in row["evidenceIds"]:
+            if key in scope:
+                after = scope[key].get("after")
+                if row["failed"] or not after or after in files and row["identity"] not in files[after]:
+                    yield key, ref, row
+
+
+def witnessed(folder, ledger, scope):
+    """Progress only. Release still checks the candidate, holds and open questions."""
+    receipts = []
+    for group, field in (("findings", "replayPath"), ("positiveProofClaims", "witness")):
+        rows = ledger.get(group)
+        for row in rows if isinstance(rows, list) else ():
+            if not isinstance(row, dict):
+                continue
+            failed = group == "findings"
+            claim = row.get("id") and row.get("symptom") if failed else row.get("claim")
+            if not isinstance(claim, str) or not claim.strip():
+                continue
+            if file := artifact(folder, row.get(field)):
+                try:
+                    identity = (folder / file).stat().st_ino
+                except OSError:
+                    continue
+                receipts.append((None, dict(evidenceIds=step_ids(row), identity=identity, failed=failed)))
+    return {key for key, _, _ in phase_witnesses(scope, receipts)}
+
+
+class LedgerActivity:
+    """Output keeps the silence watch alive. Each assigned step can renew the work window once."""
+
+    def __init__(self, folder):
+        self.folder = folder
+        self.ledger = folder / "findings/findings.json"
+        self.steps = json.loads((folder / "checklist.json").read_bytes())["steps"]
+        self.remaining = set(self.steps)
         self.version = None
         self.high_water = self.bytes_seen = 0
         self.stalled = None
-        self._progressed()
+        self.poll(0, 0)
 
-    def _progressed(self):
+    def poll(self, now, silence):
+        self.advanced = False
         try:
             if self.ledger.resolve() != self.ledger:
                 return False
@@ -93,15 +153,15 @@ class LedgerActivity:
             return grew
         if not isinstance(body, dict):
             return grew
+        if self.remaining and (fresh := self.remaining & witnessed(self.folder, body, self.steps)):
+            self.remaining -= fresh
+            self.advanced = True
         count = sum(len(rows) for name in ("findings", "positiveProofClaims", "ownerQuestions", "notTried")
                     if isinstance((rows := body.get(name)), list))
         if count <= self.high_water:
-            return grew
+            return grew or self.advanced
         self.high_water = count
         return True
-
-    def poll(self, now, silence):
-        return self._progressed()
 
     def quiet(self, now):
         self.stalled = {"check": "w3", "ledgerRows": self.high_water}

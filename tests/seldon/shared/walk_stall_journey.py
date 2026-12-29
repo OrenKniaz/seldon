@@ -17,7 +17,7 @@ prompt = sys.stdin.read()
 print(json.dumps({"type":"model.call_start","data":{"model":"observed-checker"}}), flush=True)
 ledger = Path(os.environ["SELDON_EVIDENCE_DIR"]) / "findings.json"
 steps = list(json.loads(Path(os.environ["SELDON_WALK_CHECKLIST"]).read_bytes())["steps"])
-if mode in {"walker-ledger", "walker-resume", "walker-edited"}:
+if mode in {"walker-ledger", "walker-resume", "walker-edited", "walker-progress"}:
     product = Path(os.environ["SELDON_PRODUCT_DIR"])
     if mode == "walker-ledger":
         # No provider output during the browser wait. Only the same observation grows.
@@ -25,6 +25,16 @@ if mode in {"walker-ledger", "walker-resume", "walker-edited"}:
             ledger.write_text(json.dumps({"activity": "Opening" + "." * i}))
             time.sleep(.43)
         ledger.write_text(json.dumps({"notTried": ["Remaining export"]}))
+    elif mode == "walker-progress":
+        body = {"positiveProofClaims":[]}
+        for step in steps:
+            time.sleep(1)
+            witness = ledger.parent / (step + ".txt")
+            value = " ".join((product / name).read_text() for name in ("board.txt","export.txt"))
+            witness.write_text(value)
+            body["positiveProofClaims"].append(dict(claim=value, witness="findings/"+witness.name,
+                                                     evidenceIds=[step]))
+            ledger.write_text(json.dumps(body))
     else:
         counter = Path("runtime/attempt")
         attempt = int(counter.read_text()) + 1 if counter.exists() else 1
@@ -41,15 +51,30 @@ if mode in {"walker-ledger", "walker-resume", "walker-edited"}:
         witness = Path(f"findings/{key}.txt")
         observed = " ".join((product / name).read_text() for name in ("board.txt","export.txt"))
         witness.write_text(observed)
-        step = steps[attempt - 1]
+        step = steps[0]
         body["positiveProofClaims"].append({"claim":observed, "witness":str(witness), "evidenceIds":[step]})
+        if mode == "walker-resume" and attempt == 1:
+            # One read cannot establish the result after reopening.
+            body["positiveProofClaims"][0]["evidenceIds"].append(steps[1])
+            body["notTried"] = [dict(evidenceIds=steps[2:], reason="Not yet reached")]
+        if mode == "walker-resume" and attempt == 3:
+            body.pop("notTried")
+        if mode == "walker-edited":
+            body["notTried"] = [dict(evidenceIds=steps[1:], reason="No local access")]
         ledger.write_text(json.dumps(body))
-        if attempt < (4 if mode == "walker-resume" else 2):
+        # One retry exits normally after a single new witness, leaving two steps undone.
+        if attempt == 1 or mode == "walker-resume" and attempt == 3:
             time.sleep(12)
     print(json.dumps({"type":"assistant.message","data":{"content":json.dumps({"note":"Read the board."})}}))
     sys.exit()
 if mode != "walker-silent":
+    if mode == "walker-ceiling" and ledger.exists():
+        steps = json.loads(ledger.read_bytes())["positiveProofClaims"][0]["evidenceIds"]
     for _ in range(32 if mode == "walker-stream" else 100):
+        if mode == "walker-ceiling":
+            Path("findings/read.js").write_text("console.log(15)")
+            row = dict(claim="partial count", witness="findings/read.js", evidenceIds=[steps[0]])
+            ledger.write_text(json.dumps({"positiveProofClaims": [row] * (_+1)}))
         print(json.dumps({"type":"assistant.tool_call_delta","data":{"toolName":"shell"}}), flush=True)
         time.sleep(.08)
 if mode == "walker-stream":
@@ -57,6 +82,8 @@ if mode == "walker-stream":
     print(json.dumps({"type":"assistant.message","data":{"content":json.dumps({"note":"Read the board."})}}))
 else:
     Path("findings/read.js").write_text("console.log(15)")
+    if ledger.exists():
+        steps = json.loads(ledger.read_bytes())["positiveProofClaims"][0]["evidenceIds"]
     Path("findings/findings.json").write_text(json.dumps({
         "launchRecipe":"node board.cjs --local", "currentStep":steps[0], "activity":"Reading the counter",
         "positiveProofClaims":[{"claim":"partial count", "witness":"findings/read.js","evidenceIds":[steps[0]]}]}))
@@ -69,7 +96,7 @@ def walker_fault(tmp_path, case):
     source.write_text(f"mode = {case!r}\n" + NATIVE, encoding="utf-8")
     roles = providers.roles("copilot")
     roles["judge"].update(provider="copilot", model="fusion:balance")
-    roles["build"]["timeout"] = 3.5 if case == "walker-ceiling" else 8
+    roles["build"]["timeout"] = 3.5 if case in {"walker-ceiling", "walker-progress"} else 8
     setup = {"providers": roles, "copilotCommand": [sys.executable, str(source)],
              "lead2SilenceSeconds": {"judge": 1.5}}
     return providers.Provider(tmp_path / "calls", setup)
@@ -127,11 +154,17 @@ def assert_walker_fault(store, notes, offer, walks, case):
     assert len(hits) == len(stalls)
     for hit in hits:
         assert hit["ruleId"] in offer["ask"]["proposal"]
+    if case == "walker-progress":
+        assert not hits and len(walks) == 1
+        assert all(check["status"] == "passed" for check in notes["requiredPromises"].values())
+        return
     if case in {"walker-resume", "walker-edited"}:
         # A retry must finish using only new work. Repeating the whole walk hides lost evidence.
         expected = ["e1", "e2", "e3", "e4"] if case == "walker-resume" else ["e2"]
         assert len(stalls) == (3 if case == "walker-resume" else 1) and notes["tier"] == "w3"
-        assert all("1.5 s without output" in label for label in calls[:-1])
+        if case == "walker-resume":
+            assert all(check["status"] == "passed" for check in notes["requiredPromises"].values())
+            assert any(hit["ruleId"] == "walk-incomplete" for hit in hits)
         files = [row["file"] for _, _, row in store.records("lead2_w3_witness")]
         assert files == [f"findings/{key}.txt" for key in expected]
         # Compare the submitted bytes up to the end of the stable brief, before provider framing.
@@ -151,8 +184,8 @@ def assert_walker_fault(store, notes, offer, walks, case):
     assert not store.records("lead2_w3_witness")
     assert len(stalls) == len(walks) == 2
     assert all(row["cleanupVerified"] for _, _, row in stalls)
-    limit = "3.5 s overall" if case == "walker-ceiling" else "1.5 s without output"
-    assert all(limit in label for label in calls)
+    limit = "walk-ceiling" if case == "walker-ceiling" else "walk-silence"
+    assert all(hit["ruleId"] == limit for hit in hits)
     if case == "walker-silent":
         prompt, _ = providers.render_question(walks[1])
         context = (Path(walks[1]["execution"]["walk"]) / "context.json").read_text(encoding="utf-8")

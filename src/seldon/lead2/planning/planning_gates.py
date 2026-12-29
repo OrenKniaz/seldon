@@ -7,7 +7,7 @@ from .waves import delivery_plan
 from seldon.lead2.common import chat
 from seldon.lead2.common.delivery_plan import wave_number
 from seldon.lead2.common.priorities import priority_rows
-from seldon.lead2.common.views import b_changes, b_summary, change_rows
+from seldon.lead2.common.views import SPEC_COMPARISON, b_changes, b_summary, change_rows
 
 
 def _recover(store, spec, cursor, plan):
@@ -75,7 +75,7 @@ def _offer_b(store, spec, cursor, provider, *, refresh=False):
         sections["Changes since the last offer"] = list(
             b_changes(before, snapshot.graph, store.read(prior["plan"]), plan))
     elif consent:
-        sections["Changed since you accepted"] = list(
+        sections[SPEC_COMPARISON] = list(
             change_rows(spec.snapshot(consent).graph, snapshot.graph, complete=True))
     if base:
         sections["Earlier acceptance changes — decide separately"] = list(

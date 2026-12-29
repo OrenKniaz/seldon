@@ -13,6 +13,7 @@ from seldon.lead2.common.views import promise_notices, promise_sections
 from seldon.lead2.store import SpecStore
 from . import coverage, filmstrip, w3
 from .observations import historical_hunt
+from .owner_guide import owner_text
 from .walk_record import (
     RELEASE_SECTIONS, candidate_walk, current_walk, matches_offer, release_notes, superseded_qa_offer,
 )
@@ -179,6 +180,35 @@ def _repair(store, run, targets, ids, direction="", *, threshold=None, withheld=
         advance(store, "repair", ref)
 
 
+def _partial(store, run, notes, guide, checks, gaps):
+    steps = [step for row in checks for step in row["scenarios"].values()]
+    if not notes.get("mainStoryProven"):
+        observed = dict.fromkeys(step["reason"] for step in steps if step["status"] == "proven")
+        scratch = store.cursor().scratch
+        for text in observed:
+            yield "Seen working · " + owner_text(text, scratch)
+    missing = guide.get("untested")
+    if not missing:
+        graph = SpecStore(store, readonly=True).snapshot(run["revision"]).graph
+        labels = {}
+        for row in checks:
+            if row["status"] == "unexercised":
+                labels[row["label"]] = None
+                continue
+            for step in row["scenarios"].values():
+                if step["status"] != "unexercised":
+                    continue
+                title = graph.nodes.get(step.get("scenario"), {}).get("title")
+                if title and step.get("phase") == "recovery":
+                    title = "Recovery · " + title
+                labels[title or step["label"]] = None
+        missing = " · ".join(labels) or " · ".join(dict.fromkeys(row["text"] for row in gaps))
+    if missing:
+        yield "Still untested · " + missing
+    elif any(step["status"] == "open" for step in steps):
+        yield "Some steps remain unconfirmed. See Details."
+
+
 def first_card(store, run, notes):
     delivery = environment.delivery(store, run["source"])
     lead, follow = [], []
@@ -187,6 +217,12 @@ def first_card(store, run, notes):
     items = [row for row in notes["items"] if row["section"] != "history"]
     gaps = [row for row in items if row["section"] == "untested"]
     checks = notes.get("requiredPromises", {}).values()
+    incomplete = any(row["status"] != "passed" for row in checks)
+    proof = []
+    if notes.get("mainStoryProven"):
+        proof.append("The main task worked from start to finish.")
+    if notes.get("checksRun") and (incomplete or gaps or guide.get("untested")):
+        proof.extend(_partial(store, run, notes, guide, checks, gaps))
     if notes.get("mainStoryProven") is False:
         reason = guide.get("obstacle") if guide.get("mainStory") == "unproven" else ""
         lead.append("Main task still unproven · " + (reason or "The walk did not confirm every step."))
@@ -195,6 +231,10 @@ def first_card(store, run, notes):
             lead.append("Plan deviation — " + row["text"])
         elif row.get("mustFix"):
             lead.append("Needs fixing · " + (row["symptom"] or row["text"]))
+    if any(row["status"] == "failed" for row in checks):
+        lead.extend(proof)
+    else:
+        lead[:0] = proof
     if notes.get("tier") == "unchecked":
         gap = gaps[0]["text"] if gaps else "No independent walk was recorded."
         lead.append("Checks unverified — " + gap)
@@ -203,7 +243,7 @@ def first_card(store, run, notes):
     elif not guide:
         if notes["recommendAccept"]:
             lead.append("Checks passed.")
-        elif not checks or any(row["status"] != "passed" for row in checks):
+        elif not checks or incomplete:
             lead.append("The check of the main task is incomplete.")
     if notes.get("builderTest", {}).get("status") == "failed":
         lead.append("The builder’s own checks failed. See details before accepting.")
@@ -211,10 +251,6 @@ def first_card(store, run, notes):
         for row in delivery.get("outcomes", {}).values():
             if row["status"] == "blocked":
                 lead.append("Still blocked · " + row["label"])
-    if notes.get("mainStoryProven"):
-        lead.append("The main task worked from start to finish.")
-    elif not guide and job.get("build"):
-        lead.append(job["build"][-1]["outcome"])
     if run.get("launch"):
         start = "Choose Open this build on the Walk page. It uses temporary data."
     elif run.get("command"):
@@ -245,11 +281,6 @@ def first_card(store, run, notes):
     for row in items:
         if row["section"] == "questions":
             follow.append(row["text"])
-    incomplete = any(row["status"] in ("unexercised", "partly evidenced") for row in checks)
-    if gaps or guide.get("untested") or incomplete:
-        count = f" ({len(gaps)})" if gaps else ""
-        untested = guide.get("untested") or "See the full list in Details."
-        follow.append(f"Still untested{count} · " + untested)
     for row in items:
         if row["id"] in notes["repairs"]:
             continue

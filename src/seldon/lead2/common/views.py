@@ -8,6 +8,8 @@ from .field_access import access_fields
 from seldon.lead2.store.graph import Delta, review_issues
 from seldon.lead2.store import SpecStore
 
+SPEC_COMPARISON = "Changed since you accepted"
+
 
 def render_person(spec: SpecStore, *, revision: int | None = None, commit: str | None = None,
                   since: int | None = None, detailed=False) -> str:
@@ -173,17 +175,57 @@ def scope_text(vision):
                      for key, title in sections)
 
 
-def b_summary(graph, plan, groups, picked):
+def decision_view(store, item):
+    """Read the requested revision, never the live head. Keep the complete offer for Details."""
+    subject, ask = item["subject"], item["ask"]
+    spec = SpecStore(store, readonly=True)
+    snapshot = spec.snapshot(subject["lead2_revision"])
+    graph = snapshot.graph
+    if item["gate"] == "B":
+        plan = store.read(subject["plan"])
+        picked = {row["group"]: row for row in ask["retained"]}
+        return b_summary(graph, plan, ask["groups"], picked, brief=True)
+    before = spec.snapshot(snapshot.parent).graph
+    delta = Delta(before, graph)
+    lines = []
+    for ref, row in _changes(delta, complete=True):
+        old, node = before.nodes.get(ref), graph.nodes.get(ref)
+        if not node:
+            continue  # Retirements and replacements are always in notices.
+        if node["kind"] == "promise":
+            lines.append(f"- {row['title']} · " + row["text" if old else "summary"])
+        elif node["kind"] == "story":
+            changes = [f"{key.capitalize()} {old.get(key, '—')} → {node.get(key, '—')}"
+                       for key in ("priority", "wave") if old and old.get(key) != node.get(key)]
+            lines.append(" · ".join([f"- {row['title']}", row["summary"], *changes]))
+        elif node.get("owner_choice"):
+            lines.append("- " + node["decision"])
+        elif node.get("owner_try"):
+            lines.append("- For you to try · " + node["owner_try"])
+    if subject.get("change"):
+        kept = delta.promises()["kept"]
+        if kept:
+            lines.extend(["### What must still work", *("- " + n["result"] for n in kept.values())])
+    return "\n".join(lines)
+
+
+def b_summary(graph, plan, groups, picked, *, brief=False):
     order = plan["build_order"]
     results = {ref: node for ref, node in graph.nodes.items() if node["kind"] == "promise"}
     promises = []
     for story, _, children in (*_stories(graph), ("Promises without a story", [], results.keys())):
         if refs := children & results.keys():
-            promises += ["", f"#### {story}"]
+            if not brief:
+                promises += ["", f"#### {story}"]
             for ref in sorted(refs):
                 node = results.pop(ref)
                 reason = plan.get("investigations", {}).get(ref)
                 rule = f"Investigation · a negative finding is allowed · {reason}" if reason else "Must work"
+                if brief:
+                    timing = TIMING.get(node.get("timing"), "")
+                    parts = ["- " + node["result"], timing, reason and rule]
+                    promises.append(" · ".join(filter(None, parts)))
+                    continue
                 promises.append(f"- **{node['action']}** → {node['result']} · {rule}. "
                                 f"Fail if {node['not_met_if']}")
     selected = set(demonstrations(plan, groups, picked))
@@ -201,6 +243,11 @@ def b_summary(graph, plan, groups, picked):
         access.append(f"- {ref}: {row['need']} — {when} · {supplier}. Local only: {local}")
     gaps = review_issues(graph, planner=False)
     issues = [f"- {issue}" for issue in plan.get("delivery_issues", [])]
+    if brief:
+        sections = [("What you get", promises), ("Demonstrations", demos),
+                    ("Still open", [*issues, *plan.get("open", [])]), ("Access needs", access),
+                    ("Your choices", choices), ("Trace gaps", gaps)]
+        return "\n".join(line for title, rows in sections if rows for line in (f"### {title}", *rows))
     checks = [f"- {_details(n)}" for n in graph.nodes.values() if n["kind"] == "check"]
     stages = []
     for i, row in enumerate(order, 1):

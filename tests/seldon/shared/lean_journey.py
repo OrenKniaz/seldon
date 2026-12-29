@@ -866,7 +866,11 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
             assert not notes["mainStoryProven"]
             assert offer["ask"]["groups"][0]["default"] == "change"
             short = frontdoor.state(product)["waitingFor"]["ask"]["proposal"]
-            assert short.index(interrupted) < short.index(reopen_action) < short.index(limits_summary)
+            proven = next(step for check in notes["requiredPromises"].values()
+                          for step in check["scenarios"].values() if step["status"] == "proven")
+            assert short.index(proven["reason"]) < short.index(limits_summary)
+            assert short.index(interrupted) < short.index(reopen_action)
+            assert "Restarted and read 15." not in short
             for gap in ("Offline export", "USB export"):
                 assert gap not in short and gap in offer["ask"]["proposal"]
             assert next(o["label"] for o in offer["ask"]["groups"][0]["options"]

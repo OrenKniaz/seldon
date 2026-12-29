@@ -242,12 +242,14 @@ def _quiet_watch(files, streams, timeout, silence_window, watch=None, native_eve
     poll_at = 0
 
     def quiet():
-        nonlocal deadline, tail, poll_at, sizes
+        nonlocal deadline, ceiling, tail, poll_at, sizes
         now = time.monotonic()
-        if now >= poll_at or now >= deadline:
+        if now >= poll_at or now >= deadline or ceiling is not None and now >= ceiling:
             poll_at = now + .1
             if watch and watch.poll(now, silence_window):
                 deadline = now + silence_window
+                if ceiling is not None and watch.advanced:
+                    ceiling = now + timeout
             if stream is None:
                 current = tuple(os.fstat(pipe.fileno()).st_size for pipe in streams)
                 if current != sizes:

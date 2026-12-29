@@ -7,7 +7,7 @@ from urllib.parse import quote, unquote
 
 from seldon.lead2.common import chat, inbox
 from seldon.lead2.common.priorities import overrides, story_codes
-from seldon.lead2.common.views import scope_text
+from seldon.lead2.common.views import SPEC_COMPARISON, decision_view, scope_text
 from seldon.lead2.pages.walk_page import shot
 from seldon.lead2.planning import align_turn
 from seldon.lead2.store import SpecStore
@@ -63,6 +63,9 @@ def offer(store, run, request, item, *, detail=True):
     for key in ("overview", "priorities", "changes", "notices"):
         if key not in value and ask.get(key):
             value[key] = clean(ask[key], store)
+    if gate == "scope" or gate == "B" and not chat.legacy_b(item):
+        summary = clean(decision_view(store, item), store)
+        value["overview"] = "\n".join(filter(None, (value.get("overview"), summary)))
     if pending := inbox.pending_rows(store, request):
         changes = value.setdefault("changes", {})
         changes[inbox.HEADING] = [*changes.get(inbox.HEADING, ()), *pending]
@@ -216,7 +219,9 @@ def compact(card):
     result["compact"] = True
     if card.get("changes"):
         result["changes"] = {title: [dict(title=r["title"], summary=r["summary"]) for r in rows]
-                             for title, rows in card["changes"].items()}
+                             for title, rows in card["changes"].items() if title != SPEC_COMPARISON}
+    if card["gate"] in {"scope", "B"} and card.get("overview"):
+        result["overview"] = card["overview"]
     if card["kind"] == "models":
         result["overview"] = model_overview(card)
     consequences = card["gate"] == "Repeated work"

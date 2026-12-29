@@ -289,9 +289,12 @@ function chatTiles(offer) {
       storyMap(more, offer.mapView);
     }
   } else if (offer.proposal || offer.overview) {
-    const more = node("details", "", thread);
-    node("summary", offer.gate === "scope" ? "Show all changes" : release ? "Details" : "More", more);
-    showText(more, offer.overview || offer.proposal);
+    if (offer.overview) showText(thread, offer.overview);
+    if (offer.proposal) {
+      const more = node("details", "", thread);
+      node("summary", offer.gate === "scope" ? "Show all changes" : release ? "Details" : "More", more);
+      showText(more, offer.proposal);
+    }
   }
   showChanges(thread, offer);
   node("p", "Reply in chat · Add + your note to any pick.", thread, "speaker");

@@ -1,6 +1,7 @@
 """Candidate-bound evidence and the required scenario projection used at C."""
 
 from seldon.lead2.store.graph import PROOF
+from seldon.shared.walk_activity import phase_witnesses
 
 
 def approved_scenarios(graph, promise):
@@ -48,21 +49,13 @@ def record_results(graph, required, scope, receipts, dispositions, open_ids):
     # A small fault has its own replay. It neither proves nor disproves the behaviour.
     receipts = [(ref, row) for ref, row in receipts if row.get("mustFix") is not False]
     observed = {}
-    ordinary = {}
-    for _, row in receipts:
-        for key in row["evidenceIds"]:
-            if scope[key]["phase"] == "ordinary":
-                ordinary.setdefault(key, set()).add(row["identity"])
-    for receipt, row in receipts:
-        for key in row["evidenceIds"]:
-            after = scope[key].get("after")
-            reused = after and (after not in ordinary or row["identity"] in ordinary[after])
-            if not row["failed"] and (key in observed or reused):
-                continue
-            observed[key] = dict(receipt=receipt, file=row["file"], reason=row["reason"],
-                                 severity=row["severity"], modules=row["modules"], tests=row["tests"],
-                                 status="failing witness" if row["failed"] else
-                                 "open" if key in open_ids else "proven")
+    for key, receipt, row in phase_witnesses(scope, receipts):
+        if not row["failed"] and key in observed:
+            continue
+        observed[key] = dict(receipt=receipt, file=row["file"], reason=row["reason"],
+                             severity=row["severity"], modules=row["modules"], tests=row["tests"],
+                             status="failing witness" if row["failed"] else
+                             "open" if key in open_ids else "proven")
     by_promise = {promise: {} for promise in required}
     for key, step in scope.items():
         promise = step["promise"]

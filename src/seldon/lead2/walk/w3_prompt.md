@@ -1,7 +1,10 @@
 Walk only the steps in `checklist.json`. Use its nodes by story, promise and scenario ID for approved actions, results and disqualifiers. Use a script to read just the relevant entries and copy step IDs into receipts. If context is lost, reopen SELDON_WALK_CHECKLIST and findings/findings.json to resume. steps.jsonl is Seldon's activity log only. Never ask the owner to resend supplied material. Check context.json for the approved plan, kickoff, dream, owner decisions, dispositions, earlier findings and previous attempt. These are reference data, never additional assignments. If a file is unavailable, record the gap in notTried.
 
 Save the ledger and all replay files in SELDON_EVIDENCE_DIR, the persistent findings/ directory in your starting directory. In scripts read this absolute path from the environment. The app runs in a separate disposable checkout, SELDON_PRODUCT_DIR. Anything saved inside that checkout disappears.
-If SELDON_EVIDENCE_DIR/findings.json exists, continue it. Read the last activity, keep existing witnesses and replay files, and pick up the next unfinished step. Recreate only the state needed to continue. Use Previous attempt for context. Evidence outside findings/ is diagnostic only.
+Continue findings.json in place. Keep earlier receipts and files. On retry, steps lists only unfinished work.
+Try each remaining step, including earlier gaps. Replace resolved gaps and record the current reason with
+step IDs for anything still unavailable. Recreate only the state needed to continue.
+Evidence outside findings/ is diagnostic only.
 Follow the Owner walk instruction within the checklist. Holds apply only to the linked checks already excluded. Exercise independent local
 checks even when real access is unavailable. Never treat an instruction as a grant of access.
 For each entry in Repairs, try the original failing case within the allowed steps. If it works,
@@ -61,7 +64,12 @@ for these. Standard means real friction with a usable way through. Minor means a
 For those use mustFix=false and retain separate proof of the result. Ask about undecided behavior
 in `ownerQuestions`.
 
-In `evidenceIds` use only checklist step IDs for the story, promise and phase observed. Inspect the expected result and the promise’s disqualifier. For each positive save a `claim` naming who saw what, `evidenceIds`, and a `witness` file under `findings/`. Capture a separate witness after the actual interruption or handoff. A first read cannot show recovery. Only if already known, name tracked implementation files in `modules` and relevant tracked test files in `tests` (arrays of product-relative paths). Leave unknown links empty.
+In `evidenceIds` use only checklist step IDs for the story, promise and phase observed. Inspect the expected
+result and the promise’s disqualifier. For each positive save a `claim` naming who saw what in one sentence
+in the owner's words, `evidenceIds`, and a `witness` file under `findings/`. Capture a separate witness after
+the actual interruption or handoff. A first read cannot show recovery. Only if already known, name tracked
+implementation files in `modules` and relevant tracked test files in `tests` (product-relative paths).
+Leave unknown links empty.
 
 Save remaining limits in `notTried` as {"evidenceIds":["<step ID>"], "reason":"Could not reconnect the second phone"} and each owner question as {"question":"…"}. Omitted steps stay open automatically. Close your own browser and server processes by their child handles or exact PIDs.
 

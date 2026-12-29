@@ -5,24 +5,36 @@ from seldon.lead2.common import chat, repeated_work as loop
 from seldon.lead2.pages.timing import walk_calls
 from seldon.shared import gitwork
 from seldon.shared.processes import UncertainCleanup
+from seldon.shared.walk_activity import step_ids, witnessed
 
 from .preview import launch_fields
 
 
-def _observed(ledger):
-    return {key for group in ("findings", "positiveProofClaims")
-            if isinstance(rows := ledger.get(group), list)
-            for row in rows if isinstance(row, dict) and isinstance(row.get("evidenceIds"), list)
-            for key in row["evidenceIds"] if isinstance(key, str)}
+def outstanding(folder, scope, ledger, *, previous=None):
+    """A saved gap is work for the next tester. Only a new explanation can defer it again."""
+    seen = witnessed(folder, ledger, scope)
+    deferred = set()
+    for group, field in (("notTried", "reason"), ("ownerQuestions", "question")):
+        rows = ledger.get(group)
+        prior = (previous or {}).get(group)
+        for row in rows if isinstance(rows, list) else ():
+            if not isinstance(row, dict) or not row.get(field):
+                continue
+            keys = step_ids(row)
+            if previous is None or isinstance(prior, list) and row in prior:
+                seen -= keys
+            else:
+                deferred.update(keys)
+    return scope.keys() - seen - deferred
 
 
 def progress(folder, paths, workspace, ledger, diagnosis, scope, stopped):
-    steps = scope.keys() & _observed(ledger)
+    steps = witnessed(folder, ledger, scope)
     current = ledger.get("currentStep")
     point = [diagnosis["limit"], current, sorted(steps)]
     repeated = any(row.get("point") == point for _, row in stopped)
     # A walk can span many slices. Count stops against the retry route only when stuck.
-    fresh = steps.difference(*(_observed(row.get("partialLedger", {})) for _, row in stopped))
+    fresh = steps.difference(*(row["point"][2] for _, row in stopped if row.get("point")))
     ask = repeated or (len(stopped) + 1 >= loop.ROUTE_AFTER and not fresh)
     return dict(point=point, ask=ask, partialLedger=ledger, **launch_fields(folder, paths, workspace),
                 activity=ledger.get("activity") or diagnosis.get("lastEvent"))

@@ -457,7 +457,7 @@ class Provider:
         watch = {}
         if question["kind"] == "LEAD2-W3":
             temp.update(question["execution"]["runtimeEnvironment"])
-            watch["watch"] = LedgerActivity(Path(walk) / "findings" / "findings.json")
+            watch["watch"] = LedgerActivity(Path(walk))
         elif walk and (evidence := question["execution"].get("evidence")):
             temp.update(SELDON_EVIDENCE_DIR=evidence, SELDON_WALK_ACTIVITY=str(Path(evidence) / "activity"),
                         SELDON_PREVIEW_RECIPE=str(Path(evidence) / "preview-launch.json"))
@@ -522,7 +522,7 @@ class Provider:
             receipt["routedModel"] = copilot.routed_model(output)
         if stall := result.get("walkStall"):
             cause = result["processControl"]["timeoutReason"]
-            limit = (f"{invocation['timeout']} s overall" if cause == "ceiling" else
+            limit = (f"{invocation['timeout']} s without a newly witnessed step" if cause == "ceiling" else
                      f"{silence} s without output or ledger growth")
             size = len(result["stdout"]) + len(result["stderr"])
             event = next((row for line in reversed(output.splitlines()) for row in claude.events(line)), {})

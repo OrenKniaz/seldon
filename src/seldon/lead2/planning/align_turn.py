@@ -32,7 +32,8 @@ def proposal(current, stage):
             sections.append(f"### {surface['label']}\n{surface['outcome']}")
         for role in surface["roles"]:
             steps = "\n".join(f"{i}. {step}" for i, step in enumerate(role["steps"], 1))
-            sections.append(f"#### {role['label']}\n" + (steps or "Walk still to define."))
+            if steps:
+                sections.append(f"#### {role['label']}\n{steps}")
     for heading, rows in (
         ("Development work", current.get("build_work", [])),
         ("Outside this tranche", [row["label"] for row in current["map"]["outOfScope"]]),

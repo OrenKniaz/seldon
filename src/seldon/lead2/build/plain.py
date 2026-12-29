@@ -54,6 +54,7 @@ addresses stay private. Never request or include secrets. Distinguish missing fr
 Only run a real check when listed as granted, within the owner's limits. Never infer permission
 to open connections, change devices or reboot. Leave access setup to the owner.
 Build to the approved mock when supplied.
+Hide unfinished features and planning terms (wave, delivery, promise, scope) unless the owner requests them.
 For a web app, keep the approved first screen intact and make 390px screens clean and usable,
 with clear headers, empty states and comfortable touch targets. Return the tracked guide path in
 fresh_copy_guide and disposable demo identities in demo_users (no secrets)."""

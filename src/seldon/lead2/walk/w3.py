@@ -14,7 +14,7 @@ from seldon.lead2.store import SpecStore
 from seldon.shared import desktop, gitwork, inference, rule_hits
 from seldon.shared.processes import UncertainCleanup, reconcile_call
 from seldon.shared.schema import REFS, array, choice, obj
-from seldon.shared.walk_activity import WalkStalled
+from seldon.shared.walk_activity import WalkStalled, artifact
 
 from . import builder_proof, coverage, preview, stalls, walk_kit
 from .check_results import evidence_scope, record_results, step_id
@@ -35,20 +35,6 @@ def _ids(values):
     if not isinstance(values, list):
         values = [values]
     return list(dict.fromkeys(value for raw in values if (value := _text(raw))))
-
-
-def artifact(folder, value):
-    name = _text(value).replace("\\", "/")
-    path = folder / name
-    root = folder / "findings"
-    try:
-        if (path.is_relative_to(root) and path.resolve() == path
-                and not any(part.lower().startswith(".env") for part in path.relative_to(root).parts)
-                and path.is_file()):
-            return path.relative_to(folder).as_posix()
-    except (OSError, ValueError, RuntimeError):
-        pass
-    return None
 
 
 def _ledger(folder):
@@ -287,6 +273,8 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
         checklist["Local runner"]["browser"] = browser
     if retry:
         context["Previous attempt"] = retry
+        remaining = stalls.outstanding(folder, runnable, _ledger(folder))
+        checklist["steps"] = {key: step for key, step in runnable.items() if key in remaining}
     if claims := environment.deferred(last):
         context["External checks still owed"] = claims
     _readonly(folder / "context.json", json.dumps(context, ensure_ascii=False, indent=2))
@@ -316,10 +304,33 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
     def unchanged():
         return not gitwork.git(workspace, "diff", "--name-only", candidate, "--")
 
+    def stopped_walk(diagnosis, diagnostics, clean, ledger):
+        item, count = f"w3:{target}", len(stopped) + 1
+        reason = diagnosis["reason"]
+        progress = stalls.progress(folder, paths, workspace, ledger, diagnosis, runnable, stopped)
+        findings = folder / "findings"
+        # Never promote observations made on an edited copy to the clean retry.
+        if not clean:
+            findings = findings.rename(folder / f"stalled-{uuid4().hex}")
+            if (recipe := folder / "preview-launch.json").is_file():
+                recipe.replace(findings / "preview-launch.json")
+        ref = store.record("lead2_w3_stall", dict(stamp, workspace=str(workspace), evidence=str(findings),
+                           diagnostics=diagnostics, cleanupVerified=True, reason=reason, **progress))
+        loop.record(store, revision, ref, [item], {}, tried="Walk the post-build candidate.",
+                    failed={item: reason})
+        rule_hits.hit(store, "walk-" + diagnosis["limit"], item, count,
+                      "ask-owner" if progress["ask"] else "retry-walk", ref)
+        events.event(log, "walker-stalled", attempt=count, reason=reason)
+
     def publish(source, answer):
         events.event(log, "walker-returned", answer=source)
         clean = unchanged()
         ledger = _ledger(folder) if clean else {}
+        if retry and clean:
+            missing = stalls.outstanding(folder, runnable, ledger, previous=retry["partialLedger"])
+            if missing:
+                reason = f"{len(missing)} steps still need a check or an updated reason they cannot run."
+                return stopped_walk(dict(limit="incomplete", reason=reason), source, clean, ledger)
         if not ledger:
             reason = ("The walker did not return an evidence ledger." if clean else
                       "The walker changed tracked product files. Its evidence was discarded.")
@@ -352,23 +363,9 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
         if findings.resolve() != findings:
             rule_hits.hit(store, rule, item, count, "restore-evidence-directory", target)
             raise UncertainCleanup(f"Restore the walker evidence directory before resuming: {findings}")
-        reason = error.diagnosis["reason"]
         clean = unchanged()
-        progress = stalls.progress(folder, paths, workspace, _ledger(folder) if clean else {},
-                                   error.diagnosis, runnable, stopped)
         with store.transaction():
-            # The target owns the ledger and witnesses across disposable checkouts.
-            # Never promote observations made on an edited copy to the clean retry.
-            if not clean:
-                findings = findings.rename(folder / f"stalled-{uuid4().hex}")
-                if (recipe := folder / "preview-launch.json").is_file():
-                    recipe.replace(findings / "preview-launch.json")
-            ref = store.record("lead2_w3_stall", dict(stamp, workspace=str(workspace), evidence=str(findings),
-                               diagnostics=error.diagnostics, cleanupVerified=True, reason=reason, **progress))
-            loop.record(store, revision, ref, [item], {}, tried="Walk the post-build candidate.",
-                        failed={item: reason})
-            rule_hits.hit(store, rule, item, count, "ask-owner" if progress["ask"] else "retry-walk", ref)
-            events.event(log, "walker-stalled", attempt=count, reason=reason)
+            stopped_walk(error.diagnosis, error.diagnostics, clean, _ledger(folder) if clean else {})
     finally:
         events.flush()
     stalls.dispose(store, workspace, target)

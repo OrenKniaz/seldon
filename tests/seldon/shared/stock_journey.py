@@ -711,13 +711,18 @@ def journey(tmp_path, monkeypatch):
     script.wave = 2
     # No owner decision between a completed wave and its independent check. Explicit
     # gaps still reach the owner, unlike the old progress choice followed by stale QA.
-    second, _ = show("Walk decision")
+    second, progress = show("Walk decision")
     assert len(script.walks) == 2 and script.walks[0] != script.walks[1]
     view = call("state", full_spec=True)["living"]
     assert view["builderRevision"] == view["acceptedRevision"] == script.revision
     assert f"Builder revision {script.revision}" in view["now"]
     assert "wave 2" in second["groups"][0]["question"].lower()
-    assert "incomplete" in second["notices"][0].lower()
+    checks = progress["releaseNotes"]["requiredPromises"].values()
+    seen = next(c for c in checks if c["label"] == "Add inbound units")
+    missed = next(c for c in checks if c["label"] == "Double an inbound batch")
+    summary = "\n".join(second["notices"])
+    assert seen["status"] == "passed" and missed["status"] == "unexercised"
+    assert summary.index(seen["reason"]) < summary.index(missed["label"])
     from seldon.lead2.pages import walk_page
 
     # Follow the host's live link. Direct store reads miss a stale status listener after update.

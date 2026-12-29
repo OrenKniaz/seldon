@@ -108,7 +108,16 @@ def test_fresh_lead_keeps_locked_scope_choices_and_review_through_qualified_b(tm
         scope = _align3_offer(run)
         assert scope["gate"] == "scope"
         assert all(text in scope["ask"]["proposal"] for text in (original, replacement))
-        from seldon.shared import card_run, owner_card_views
+        from seldon.shared import card_run, frontdoor, owner_card_views
+
+        decision = frontdoor.state(run.project)["waitingFor"]
+        details = frontdoor.state(run.project, full_spec=True)["waitingFor"]
+        assert decision["request"] == details["request"] == run.store.cursor().decision
+        assert decision["subject"] == details["subject"] == scope["subject"]
+        assert replacement in decision["ask"]["proposal"] and warning in decision["ask"]["notices"]
+        assert details["ask"]["proposal"] == scope["ask"]["proposal"]
+        assert all(row["expected"] not in str(decision) for row in checks)
+        proposed = spec.snapshot(decision["subject"]["lead2_revision"])
 
         card = owner_card_views.offer(run.store, "drafts", run.store.cursor().decision, scope)
         short = owner_card_views.describe(owner_card_views.compact(card))
@@ -127,6 +136,7 @@ def test_fresh_lead_keeps_locked_scope_choices_and_review_through_qualified_b(tm
 """)
         assert spec.snapshot() == locked
         _align3_reply(run, ("round", "approve"))
+        assert spec.snapshot().graph == proposed.graph
         assert spec.snapshot().graph.nodes[story]["story"] == replacement
         if saved_choices:
             # Earlier offers carried the edits on each option, without a separate approval binding.
