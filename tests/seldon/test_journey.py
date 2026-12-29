@@ -246,7 +246,9 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None):
     from seldon.shared.providers import ResumeUnavailable
 
     change = "Center the count and show an export button beside it."
+    amend = "Put Export next to the count and center them."
     mixed = "Center the heading and add export beside the existing count."
+    centered = "Always shows a centered count of 15 beside Export"
     polish = {"Make the count larger": "h1 { font-size: 48px }", "Center it too": "h1 { text-align: center }"}
     differences = ["The number is larger.", "The larger number is centered."]
     clarification = "The count already appears on the board."
@@ -294,6 +296,12 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None):
                     return dict(reason=polish[request], build_action="build")
                 if request == "Is the count visible?":
                     return dict(reason=clarification, build_action="answer")
+                if request == amend:
+                    count, = re.findall(r"^\[(v[^\]]+)\]", facts["Current proposal"], re.M)
+                    return dict(reason=mixed, build_action="build",
+                                story_edits=[dict(ref=count, result=centered,
+                                                  not_met_if="Count is missing or off center")],
+                                scope_changes=[dict(sentence=mixed, refs=[count])])
                 assert facts["Release change"] == change
                 return dict(reason=mixed, build_action="build",
                             promise=[dict(ref="export", action="Open the board", result=changed_result,
@@ -343,14 +351,18 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None):
             if origin or (not pages and not with_access and len(builds) == 1):
                 action = dict(action="Open the board and check the count.",
                               evidenceIds=walker.evidence(list(walker.nodes)))
+                steps = [action]
                 change_seen = differences[len(builds) - 2] if len(builds) > 1 else ""
                 if change_seen:
                     assert walker.context["Requested change"] == list(polish)[len(builds) - 2]
                     # The count was witnessed even though the same scenario still owes a field check.
                     action["witness"] = walker.ledger["positiveProofClaims"][0]["witness"]
+                    recovery = walker.ledger["positiveProofClaims"][1]
+                    steps.append(dict(action="Reopen the board. " + change_seen,
+                                      evidenceIds=recovery["evidenceIds"], witness=recovery["witness"]))
                     walker.ledger["notTried"].append(dict(evidenceIds=action["evidenceIds"],
                                                           reason="Viewing distance at the desk"))
-                return walker.save() | dict(tryIt=dict(mainStory="worked", steps=[action],
+                return walker.save() | dict(tryIt=dict(mainStory="worked", steps=steps,
                     change=change_seen, obstacle="The label is small.", owner="Check the size at your desk."))
             return walker.save()
         if kind == "WORK":
@@ -504,6 +516,9 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None):
             assert rebuilt["releaseNotes"]["mainStoryProven"]
             check, = rebuilt["releaseNotes"]["requiredPromises"].values()
             assert check["status"] == "partly evidenced"
+            path = rebuilt["releaseNotes"]["tryIt"]["steps"]
+            assert [check["scenarios"][key]["phase"] for step in path
+                    for key in step["evidenceIds"]] == ["ordinary", "recovery"]
             address, previous = current["request"], current["subject"]
         assert len(builds) == len(walked) == 3
         send(address, "accept-revision", option="approve")
@@ -517,9 +532,16 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None):
                    for row in state["releaseNotes"]["items"])
     if not with_access:
         public("answer", request=address, replyId="change-note", selections=[
-            dict(groupId="round", optionId="change", text=change)])
+            dict(groupId="round", optionId="change", text=change if pages else amend)])
         assert drive().state == "L2-SPEC"
-        send(frontdoor.state(product)["waitingFor"]["request"], "keep-card", option="keep")
+        proposed = frontdoor.state(product)["waitingFor"]
+        if not pages:
+            ask = proposed["ask"]
+            note, = ask["changes"]["Your notes since the last card"]
+            assert note["title"] == amend and mixed in ask["notices"]
+            for result in (retained_result, centered):
+                assert result in ask["proposal"] and result not in note["summary"]
+        send(proposed["request"], "keep-card", option="keep")
         assert drive().state == "C"
         address = frontdoor.state(product)["waitingFor"]["request"]
     send(address, "accepted-v1", option="approve")

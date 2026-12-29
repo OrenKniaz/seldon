@@ -2,14 +2,20 @@
 
 import json
 import os
+import re
 import shutil
 import subprocess
+import time
+from contextlib import closing
 from pathlib import Path
+from urllib.request import urlopen
 
 from mcp.server import MCPServer
 
+from seldon.lead2.walk import preview
 from seldon.shared import desktop, frontdoor, gitwork
 from seldon.shared.owner_card_views import Views
+from seldon.shared.store import Store
 
 
 class Rounds:
@@ -35,7 +41,17 @@ class Rounds:
             const m = JSON.parse(read(path.join(stage, "manifest.json")));
             const lib = require(path.join(process.env.SELDON_RUNTIME_DIR, "counter.cjs"));
             if (lib.version !== require("./client/package-lock.json").version) throw Error("stale");
-            console.log(lib.read(m.readOnlyData[0]) + ":" + require("./turn.json"));
+            const value = lib.read(m.readOnlyData[0]) + ":" + require("./turn.json");
+            if (!process.argv[2]) console.log(value);
+            else {
+                const wide = !!process.argv[3];
+                const server = require("http").createServer((req, res) => {
+                    res.setHeader("Content-Security-Policy", "frame-ancestors 'none'");
+                    res.end(wide ? "" : value);
+                });
+                server.listen(Number(process.argv[2]), wide ? "0.0.0.0" : "127.0.0.1",
+                              () => console.log(server.address().address));
+            }
         """)
         (workspace / "turn.json").write_text(str(turn))
         info = facts["Runtime"]
@@ -74,6 +90,18 @@ class Rounds:
         if turn == self.total:
             again = subprocess.check_output(recipe.split(), cwd=walker.product, env=env, text=True).strip()
             walker.record("restart", list(walker.nodes), observed=again, expected=f"15:{turn}", phase="recovery")
+            path = Path(env["SELDON_PREVIEW_RECIPE"])
+            check = walker.checklist["Local runner"]["checkPreview"]
+            path.write_text(json.dumps(dict(argv=recipe.split(), ready="/")))
+            rejected = subprocess.run(check, cwd=walker.target, env=env, capture_output=True)
+            assert rejected.returncode and rejected.stderr
+            argv = ["node", "board.cjs", "{port}"]
+            if self.missing:
+                argv.append("127.0.0.1")  # The app ignores the requested host.
+            path.write_text(json.dumps(dict(argv=argv, ready="/")))
+            subprocess.run(check, cwd=walker.target, env=env, check=True)
+        elif turn == 1:
+            Path(env["SELDON_PREVIEW_RECIPE"]).write_text(json.dumps(dict(argv=recipe.split(), ready="/")))
 
     def delete_runtime(self):
         root = self.builds[0].resolve()
@@ -108,6 +136,35 @@ class Rounds:
         view = Views(MCPServer("Prep"), frontdoor.opened, frontdoor.Refusal).state(str(product), None, None)
         assert state["disk"] == view["living"]["disk"]
         assert "MiB" in state["disk"] and f"{self.total} rounds" in state["disk"]
+        with closing(Store(product, readonly=True)) as store:
+            walks = store.records("lead2_walk")
+            if not self.missing:
+                rejected = walks[0][2]
+                assert not rejected["launch"] and rejected["launchError"]
+            scratch = Path(store.cursor().scratch)
+            start = frontdoor.display(product)["statusPage"] + "walk-preview/" + walks[-1][2]["candidate"]
+        try:
+            with urlopen(start, data=b"", timeout=5) as response:
+                page = response.read()
+            deadline = time.monotonic() + 50
+            while b'http-equiv="refresh"' in page:
+                if time.monotonic() > deadline:
+                    raise TimeoutError("Preview did not reach a startup decision")
+                time.sleep(.1)
+                with urlopen(start, timeout=5) as response:
+                    page = response.read()
+            links = re.findall(rb'href="(http://127\.0\.0\.1:\d+)"', page)
+            assert b"<iframe" not in page
+            if self.missing:
+                log, = scratch.glob("preview-*/startup.log")
+                assert b"0.0.0.0" in log.read_bytes() and not links
+            else:
+                link, = links
+                with urlopen(link.decode(), timeout=3) as response:
+                    assert response.read() == b"15:4"
+        finally:
+            with urlopen(start + "/stop", data=b"", timeout=5):
+                pass
 
 
 class LegacyBoard:
@@ -172,12 +229,7 @@ class LegacyBoard:
                           failure="Check the stale external count again.")
 
     def reopen(self, store):
-        import time
-        from contextlib import closing
-        from urllib.request import urlopen
-
         from seldon.lead2.common import preparation
-        from seldon.lead2.walk import preview
 
         (_, _, first), (_, _, second) = store.records("lead2_walk")
         assert first["candidate"] == second["candidate"]

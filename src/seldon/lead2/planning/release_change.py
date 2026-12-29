@@ -157,7 +157,7 @@ def propose(store, spec, before, source, answer, context):
     chat.request(store, "scope", proposed.revision, [chat.group(chat.ROUND, "How should we continue?", choices)],
                  proposal="\n".join(lines), summary="Proposed changes", change=change, plan_answer=source,
                  proposed_plan=plan,
-                 details=review["details"])
+                 details=review["details"], summarized=review["summarized"])
 
 
 def reply(store, spec, cursor, item, envelope, words, picks, provider):

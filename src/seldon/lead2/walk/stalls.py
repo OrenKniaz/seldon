@@ -6,7 +6,7 @@ from seldon.lead2.pages.timing import walk_calls
 from seldon.shared import gitwork
 from seldon.shared.processes import UncertainCleanup
 
-from .preview import launch_recipe
+from .preview import launch_fields
 
 
 def _observed(ledger):
@@ -16,7 +16,7 @@ def _observed(ledger):
             for key in row["evidenceIds"] if isinstance(key, str)}
 
 
-def progress(folder, paths, ledger, diagnosis, scope, stopped):
+def progress(folder, paths, workspace, ledger, diagnosis, scope, stopped):
     steps = scope.keys() & _observed(ledger)
     current = ledger.get("currentStep")
     point = [diagnosis["limit"], current, sorted(steps)]
@@ -24,7 +24,7 @@ def progress(folder, paths, ledger, diagnosis, scope, stopped):
     # A walk can span many slices. Count stops against the retry route only when stuck.
     fresh = steps.difference(*(_observed(row.get("partialLedger", {})) for _, row in stopped))
     ask = repeated or (len(stopped) + 1 >= loop.ROUTE_AFTER and not fresh)
-    return dict(point=point, ask=ask, partialLedger=ledger, launch=launch_recipe(folder, paths),
+    return dict(point=point, ask=ask, partialLedger=ledger, **launch_fields(folder, paths, workspace),
                 activity=ledger.get("activity") or diagnosis.get("lastEvent"))
 
 
@@ -32,7 +32,7 @@ def retry(store, revision, target, stopped):
     if not stopped:
         return {}, ""
     ref, last = stopped[-1]
-    context = {key: last.get(key) for key in ("reason", "partialLedger", "launch", "activity")}
+    context = {key: last.get(key) for key in ("reason", "partialLedger", "launch", "launchError", "activity")}
     context["evidenceDirectory"] = last["evidence"]
     if last.get("ask"):
         reason = f"The walk stopped again. {last['reason']}."

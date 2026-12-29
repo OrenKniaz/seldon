@@ -126,13 +126,15 @@ class Handler(BaseHTTPRequestHandler):
             body = "<p>The preview stopped. Return to the walk to try again.</p>"
         elif url := proc.url():
             url = escape(url)
-            body = self.device(
-                store,
-                candidate,
-                f'<iframe title="Running build" src="{url}" referrerpolicy="no-referrer" '
-                'sandbox="allow-scripts allow-same-origin allow-forms allow-downloads" '
-                'style="width:100%;height:75vh;border:0"></iframe>',
-            )
+            screen = (f'<p><a href="{url}" target="_blank" rel="noopener noreferrer">'
+                      'Open the app in a new tab</a></p>')
+            if not (proc.folder / "standalone").exists():
+                screen += (
+                    f'<iframe title="Running build" src="{url}" referrerpolicy="no-referrer" '
+                    'sandbox="allow-scripts allow-same-origin allow-forms allow-downloads" '
+                    'style="width:100%;height:75vh;border:0"></iframe>'
+                )
+            body = self.device(store, candidate, screen)
         else:
             head += '<meta http-equiv="refresh" content="1">'
             body = "<p>Starting the build from a clean copy…</p>"

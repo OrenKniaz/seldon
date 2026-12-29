@@ -22,13 +22,14 @@ async function serve(argv, check, {ready = '/', deadline = 30000, preview = fals
   try {
     const until = supervised ? Infinity : Date.now() + deadline;
     if (supervised) for (const stream of [child.stdout, child.stderr]) stream.pipe(process.stderr, {end: false});
+    let response;
     for (;;) {
       if (failure) throw failure;
       if (child.exitCode !== null) throw new Error(`Product exited: ${child.exitCode}`);
       if (Date.now() >= until) throw new Error('Server readiness deadline');
       try {
         const signal = AbortSignal.timeout(Math.min(500, Math.max(1, until - Date.now())));
-        const response = await fetch(url + ready, {signal});
+        response = await fetch(url + ready, {signal});
         await response.body?.cancel();
         if (response.ok) break;
       }
@@ -41,7 +42,7 @@ async function serve(argv, check, {ready = '/', deadline = 30000, preview = fals
       fs.mkdirSync(path.dirname(recipe), {recursive: true});
       fs.writeFileSync(recipe, JSON.stringify({argv, ready}));
     }
-    return await check({url, port, dataDir, pid: child.pid});
+    return await check({url, port, dataDir, pid: child.pid, headers: response.headers});
   } finally {
     if (child.pid) {
       if (process.platform === 'win32') {
@@ -71,17 +72,3 @@ async function serve(argv, check, {ready = '/', deadline = 30000, preview = fals
 }
 
 module.exports = serve;
-
-if (require.main === module) {
-  const [launch, status] = process.argv.slice(2);
-  const {argv, ready} = JSON.parse(launch);
-  const closed = once(process.stdin, 'end');
-  process.stdin.resume();
-  serve(argv, async ({url}) => {
-    fs.writeFileSync(status, url);
-    await closed;
-  }, {ready}).catch(error => {
-    console.error(error.message);
-    process.exitCode = 1;
-  });
-}

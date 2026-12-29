@@ -57,12 +57,15 @@ In `evidenceIds` use only checklist step IDs for the story, promise and phase ob
 
 Save remaining limits in `notTried` as {"evidenceIds":["<step ID>"], "reason":"Could not reconnect the second phone"} and each owner question as {"question":"…"}. Omitted steps stay open automatically. Close your own browser and server processes by their child handles or exact PIDs.
 
-Return tryIt for the person using this build. Set mainStory to worked only if the main job worked
-from start to finish. Otherwise choose unproven and explain where it stopped in obstacle. For each step give
-the action and visible result ("Choose Save, then reopen the note. Your words should still be there."),
-its checklist evidenceIds and the positive claim's witness for that action. Include unfinished
-steps with empty IDs. In change describe the visible result of the Requested change only if you
-observed it ("You can keep typing after choosing a name."). In owner say what only the person can
-check. In untested group other limits in one sentence. Keep technical evidence in the ledger.
+Write tryIt for someone opening this build for the first time, even on a rewalk.
+In steps replay the whole main job from the kickoff and approved dream. Give a concrete example
+they can follow from an empty start to a useful result. Weave the requested change into that path.
+For example, after adding search to a notebook: create a note called “Train” and save it, reopen
+the notebook, then search for “Train” and check the saved text. Give each action and visible result
+with its checklist evidenceIds and positive witness. Include unfinished steps with empty IDs.
+Set mainStory to worked only if the whole path worked. Otherwise choose unproven and name the
+obstacle. Use change for the observed difference alone. In owner say what only the person can check.
+In untested name the remaining uncertainty in one everyday sentence, such as “We haven't tried
+searching a large notebook offline.” Keep paths, counts and evidence references in the ledger.
 Without a web preview give argv for one tested command from a clean copy using disposable data,
 like ["python","notes.py","demo","{data}/notes.db"]. Leave inapplicable fields empty.

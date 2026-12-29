@@ -13,7 +13,7 @@ from .check_results import required_checks, same_walk, step_id, uses_current_qa
 from .findings import walk_findings
 from .observations import observation, observations, observed_reason, read_walk
 from .owner_guide import owner_text, try_command
-from .preview import launch_recipe
+from .preview import launch_fields
 
 CATEGORIES = {"quality": "Not high quality", "documentation": "Not documented properly",
               "untested": "Not tested here", "rough": "Known rough edges", "visual": "Visual check"}
@@ -94,14 +94,14 @@ def finish_walk(store, target, snapshot, last, stories, prior, request, evidence
         current = spec.snapshot(snapshot.revision).graph
         changed = {key: nodes for key, nodes in Delta(before, current).promises().items()
                    if key != "kept" and nodes}
-    launch = launch_recipe(evidence, files, workspace) or prior.get("launch")
-    guide = (store.read(lean).get("tryIt") or {}) if lean and not launch else {}
+    preview = launch_fields(evidence, files, workspace, prior.get("launch"))
+    guide = (store.read(lean).get("tryIt") or {}) if lean and not preview["launch"] else {}
     walk = store.record("lead2_walk", {**stamp, "target": target,
         "final": last["outcome"] == "done" or bool(request.get("fieldOnly") or request.get("qaNow")),
         "stories": stories, "results": {}, "notes": notes, "evidence": evidence_refs,
         "history": list(dict.fromkeys(history)), "replays": [], "changes": changed,
         "guide_text": guide_text or last.get("launch_recipe", ""), "hasGuide": bool(guide_text),
-        "launch": launch, "command": try_command(guide.get("argv", []), files),
+        **preview, "command": try_command(guide.get("argv", []), files),
         "stepImages": _step_images(store, evidence, evidence_refs),
         "leanQA": lean, "tier": tier})
     store.record("lead2_release_notes", {"walk": walk, "source": stamp["source"]})

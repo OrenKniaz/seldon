@@ -129,7 +129,8 @@ def scope_review(prior, current, changes, references):
         qualifier = "other " if notices else ""
         notices.append(f"{other} {qualifier}{noun} to review")
         notices.extend(obligations)
-    return dict(proposal="\n".join(rows), details={"notices": list(dict.fromkeys(notices))})
+    return dict(proposal="\n".join(rows), details={"notices": list(dict.fromkeys(notices))},
+                summarized=covered)
 
 
 def changed_promises(prior, current, *, detailed=False):

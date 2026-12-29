@@ -2,6 +2,7 @@
 
 import json
 import os
+import sys
 from pathlib import Path
 from uuid import uuid4
 
@@ -15,7 +16,7 @@ from seldon.shared.processes import UncertainCleanup, reconcile_call
 from seldon.shared.schema import REFS, array, choice, obj
 from seldon.shared.walk_activity import WalkStalled
 
-from . import builder_proof, coverage, stalls, walk_kit
+from . import builder_proof, coverage, preview, stalls, walk_kit
 from .check_results import evidence_scope, record_results, step_id
 from .findings import walk_findings
 from .step_log import W3StepLog
@@ -110,7 +111,9 @@ def _inputs(store, graph, plan, stories, runnable, dispositions, last, guide, pr
                        + desktop.DESKTOP_CHECK + " If web launch is verified, save a preview recipe to "
                        'SELDON_PREVIEW_RECIPE like {"argv":["node","app.js","127.0.0.1","{port}",'
                        '"{data}/demo.db"],"ready":"/"}. Use a tracked relative script, loopback only, '
-                       "and {data} for disposable storage.",
+                       "and {data} for disposable storage. Run checkPreview after saving and correct "
+                       "any recipe error before returning.",
+            "checkPreview": [sys.executable, "-I", "-B", preview.__file__, last["candidate"]],
         },
     }
     if plan.get("excluded"):
@@ -283,16 +286,17 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
     _readonly(folder / "walk.md", PROMPT.read_text(encoding="utf-8"))
     _readonly(folder / "checklist.json", json.dumps(stamp | checklist, ensure_ascii=False, indent=2))
     text = build_brief.STRING
+    steps = array(obj(action=text, evidenceIds=REFS, witness=text))
+    steps["description"] = "From a fresh start to the main outcome, including the change where it fits."
     guide_for_owner = obj(mainStory=choice("worked", "unproven", "pending"),
-                          obstacle=text, change=text, argv=REFS,
-                          steps=array(obj(action=text, evidenceIds=REFS, witness=text)),
-                          owner=text, untested=text)
+                          obstacle=text, steps=steps, change=text, argv=REFS, owner=text,
+                          untested=dict(text, description="Which everyday uses remain uncertain?"))
     question = build_brief.question(KIND, obj(tryIt=guide_for_owner),
         "Walk checklist.json in your starting directory. Save a receipt per step in findings/findings.json. "
         "Read walk.md first for the verification rules and receipt format. "
         "After context loss reopen checklist.json (SELDON_WALK_CHECKLIST) and resume from the ledger. "
-        "Consult context.json as needed. Never ask the owner to resend supplied material. "
-        "Record unavailable inputs in notTried. Return the short tryIt guide described in walk.md.",
+        "Record unavailable inputs in notTried. For tryIt, read Kickoff and Approved expanded dream "
+        "in context.json. How can a newcomer do that whole job on this build?",
         Candidate=candidate, startRecipe=last.get("launch_recipe", ""))
     question["execution"] = dict(walkTarget=target, walk=str(folder), product=str(workspace), candidate=candidate,
                                  runtimeEnvironment=settings)
@@ -341,14 +345,15 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
             raise UncertainCleanup(f"Restore the walker evidence directory before resuming: {findings}")
         reason = error.diagnosis["reason"]
         clean = unchanged()
-        progress = stalls.progress(folder, paths, _ledger(folder) if clean else {}, error.diagnosis, runnable, stopped)
+        progress = stalls.progress(folder, paths, workspace, _ledger(folder) if clean else {},
+                                   error.diagnosis, runnable, stopped)
         with store.transaction():
             # The target owns the ledger and witnesses across disposable checkouts.
             # Never promote observations made on an edited copy to the clean retry.
             if not clean:
                 findings = findings.rename(folder / f"stalled-{uuid4().hex}")
-                if (preview := folder / "preview-launch.json").is_file():
-                    preview.replace(findings / "preview-launch.json")
+                if (recipe := folder / "preview-launch.json").is_file():
+                    recipe.replace(findings / "preview-launch.json")
             ref = store.record("lead2_w3_stall", dict(stamp, workspace=str(workspace), evidence=str(findings),
                                diagnostics=error.diagnostics, cleanupVerified=True, reason=reason, **progress))
             loop.record(store, revision, ref, [item], {}, tried="Walk the post-build candidate.",

@@ -52,11 +52,11 @@ class RunPages:
             (
                 row
                 for _, _, row in reversed(store.records("lead2_walk"))
-                if row["candidate"] == candidate and row.get("launch")
+                if row["candidate"] == candidate
             ),
             None,
         )
-        if not walk:
+        if not walk or not walk.get("launch"):
             return False
         key = (run, candidate)
         if (old := self.previews.get(key)) and old.process.poll() is not None:

@@ -71,7 +71,7 @@ def build_change(store, delivery):
                 return direction["change"]
 
 
-def _effect(store, spec, row, revision, plan, built):
+def _effect(store, spec, row, revision, plan, built, summarized):
     if not row["edits"]:
         answer = store.read(row["source"]).get("answer", {})
         action = answer.get("build_action")
@@ -140,6 +140,12 @@ def _effect(store, spec, row, revision, plan, built):
             retained = left.get(field) == value
             recorded = written.get(field) == value
             current = right.get(field) == value
+            # The scope card already shows the addition and owns the full comparison.
+            if (ref in summarized and not after.accepted and recorded and current and not retained
+                    and field in {"action", "result", "not_met_if"}):
+                if f"Proposed {version}" not in lines:
+                    lines.append(f"Proposed {version}")
+                continue
             delta = str(value) if retained else f"{left.get(field, 'unset')} → {value}"
             replacement = right.get(field, "unset") if right else "removed"
         if field == "wave" and not recorded:
@@ -184,7 +190,7 @@ def pending_rows(store, request):
             for ref, row in unread(store).items() if int(ref[1:]) > int(request[1:])]
 
 
-def since_card(store, revision, plan_ref, built):
+def since_card(store, revision, plan_ref, built, summarized):
     from seldon.lead2.store import SpecStore
 
     cards = store.records("decision_request")
@@ -197,7 +203,7 @@ def since_card(store, revision, plan_ref, built):
     plan = store.read(plan_ref) if effects and plan_ref else {}
     rows = []
     for key, text in words.items():
-        effect = (_effect(store, spec, effects[key], revision, plan, built) if key in effects
+        effect = (_effect(store, spec, effects[key], revision, plan, built, summarized) if key in effects
                   else timing(store.cursor()))
         rows.append(dict(title=text, summary=effect, text=effect))
     return rows
