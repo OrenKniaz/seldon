@@ -46,10 +46,8 @@ def launch_recipe(evidence, files, workspace=None):
         if script.is_absolute() and workspace:
             script = script.relative_to(workspace)
         args = argv[index + 1:]
-        if (script.suffix.lower() != ".ps1" or script.as_posix() not in files
-                or len(args) % 2 or "{port}" not in args
-                or not any(arg.startswith("{data}/") for arg in args)):
-            raise ValueError("Use a tracked .ps1 with named {port} and {data}/file arguments.")
+        if script.suffix.lower() != ".ps1" or script.as_posix() not in files or len(args) % 2:
+            raise ValueError("Use a tracked .ps1 and name any script parameters.")
         for name, arg in zip(args[::2], args[1::2], strict=True):
             if not name.startswith("-") or not name[1:].isidentifier():
                 raise ValueError("Use named PowerShell parameters such as -Port.")
@@ -63,8 +61,6 @@ def launch_recipe(evidence, files, workspace=None):
     if (runtime not in ("py", "python", "python3", "node") or not args
             or args[0].startswith("-") or args[0] not in files):
         raise ValueError("Use Python or Node with a tracked project-relative script.")
-    if not any("{port}" in arg for arg in args[1:]):
-        raise ValueError("Pass {port} as the server port.")
     for arg in args[1:]:
         gitwork.safe_path(arg.partition("=")[2] if "=" in arg else arg)
     return {"argv": [runtime, *argv[1:]], "ready": ready}

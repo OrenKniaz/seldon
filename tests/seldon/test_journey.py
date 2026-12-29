@@ -181,6 +181,7 @@ def test_fresh_lead_runtime_checkpoint(tmp_path, monkeypatch, case):
     """One-shot staging misses stale dependencies, a deleted environment and destructive round cleanup."""
     from shared.lean_journey import lean_journey
 
+    monkeypatch.delenv("PORT", raising=False)  # Only the preview should start the board's HTTP server.
     lean_journey(tmp_path, monkeypatch, case)
 
 

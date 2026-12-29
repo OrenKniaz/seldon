@@ -95,9 +95,10 @@ def _inputs(store, graph, plan, stories, runnable, dispositions, last, guide, pr
                        "Use the supplied run-local temporary directory for disposable state.",
             "browser": "Use SELDON_WALK_KIT/browser.cjs headlessly for web pages. "
                        + desktop.DESKTOP_CHECK + " If web launch is verified, save a preview recipe to "
-                       'SELDON_PREVIEW_RECIPE like {"argv":["node","app.js","127.0.0.1","{port}",'
-                       '"{data}/demo.db"],"ready":"/"}. Use a tracked relative script, loopback only, '
-                       "and {data} for disposable storage. Run checkPreview after saving and correct "
+                       'SELDON_PREVIEW_RECIPE like {"argv":["node","app.js"],"ready":"/"}. '
+                       "Use a tracked relative script, loopback only and disposable storage. "
+                       "We set PORT, HOST and SELDON_DATA_DIR for the app, so use {port} and {data} "
+                       "only if it takes them as arguments. Run checkPreview after saving and correct "
                        "any recipe error before returning.",
             "checkPreview": [sys.executable, "-I", "-B", preview.__file__, last["candidate"]],
         },

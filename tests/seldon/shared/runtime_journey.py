@@ -42,14 +42,14 @@ class Rounds:
             const lib = require(path.join(process.env.SELDON_RUNTIME_DIR, "counter.cjs"));
             if (lib.version !== require("./client/package-lock.json").version) throw Error("stale");
             const value = lib.read(m.readOnlyData[0]) + ":" + require("./turn.json");
-            if (!process.argv[2]) console.log(value);
+            if (!process.env.PORT) console.log(value);
             else {
-                const wide = !!process.argv[3];
+                const wide = !!process.argv[2];
                 const server = require("http").createServer((req, res) => {
                     res.setHeader("Content-Security-Policy", "frame-ancestors 'none'");
                     res.end(wide ? "" : value);
                 });
-                server.listen(Number(process.argv[2]), wide ? "0.0.0.0" : "127.0.0.1",
+                server.listen(Number(process.env.PORT), wide ? "0.0.0.0" : process.env.HOST,
                               () => console.log(server.address().address));
             }
         """)
@@ -88,21 +88,20 @@ class Rounds:
         assert value == f"15:{turn}"
         walker.record(f"round-{turn}", list(walker.nodes), observed=value, expected=f"15:{self.total}",
                       rechecked=[f"w3:round-{n}" for n in range(1, turn)])
+        path = Path(env["SELDON_PREVIEW_RECIPE"])
+        if turn in (1, self.total):
+            path.write_text(json.dumps(dict(argv=["node", "untracked.cjs", "{port}"], ready="/")))
         if turn == self.total:
             again = subprocess.check_output(recipe.split(), cwd=walker.product, env=env, text=True).strip()
             walker.record("restart", list(walker.nodes), observed=again, expected=f"15:{turn}", phase="recovery")
-            path = Path(env["SELDON_PREVIEW_RECIPE"])
             check = walker.checklist["Local runner"]["checkPreview"]
-            path.write_text(json.dumps(dict(argv=recipe.split(), ready="/")))
             rejected = subprocess.run(check, cwd=walker.target, env=env, capture_output=True)
             assert rejected.returncode and rejected.stderr
-            argv = ["node", "board.cjs", "{port}"]
+            argv = recipe.split()
             if self.missing:
                 argv.append("127.0.0.1")  # The app ignores the requested host.
             path.write_text(json.dumps(dict(argv=argv, ready="/")))
             subprocess.run(check, cwd=walker.target, env=env, check=True)
-        elif turn == 1:
-            Path(env["SELDON_PREVIEW_RECIPE"]).write_text(json.dumps(dict(argv=recipe.split(), ready="/")))
 
     def delete_runtime(self):
         root = self.builds[0].resolve()
@@ -143,9 +142,16 @@ class Rounds:
                 rejected = walks[0][2]
                 assert not rejected["launch"] and rejected["launchError"]
             scratch = Path(store.cursor().scratch)
-            start = frontdoor.display(product)["statusPage"] + "walk-preview/" + walks[-1][2]["candidate"]
+        walk = frontdoor.display(product)["statusPage"] + view["card"]["preview"]
+        script = """require('./src/seldon/shared/kit/browser.cjs')(process.argv[1], async ({page}) => {
+            await page.locator('#walkHero form button').click();
+            await page.waitForURL('**/walk-preview/*');
+            console.log(page.url());
+        })"""
+        start = subprocess.check_output([desktop.NODE, "-e", script, walk],
+                                        env=desktop.environment(), text=True).strip()
         try:
-            with urlopen(start, data=b"", timeout=5) as response:
+            with urlopen(start, timeout=5) as response:
                 page = response.read()
             deadline = time.monotonic() + 50
             while b'http-equiv="refresh"' in page:
