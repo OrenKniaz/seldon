@@ -458,7 +458,7 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None):
     if pages == "identity":
         assert drive().state == "C"
         gitwork.git(product, "config", "user.email", "board@example.test")
-    state = frontdoor.state(str(product))
+    state = frontdoor.state(str(product), full_spec=True)
     first = state["waitingFor"]
     if pages == "identity":
         assert any("Git user name and email" in n for n in first["ask"]["notices"])
@@ -545,7 +545,7 @@ print(json.dumps(state(sys.argv[1])))
         assert replacement in changed["ask"]["proposal"] and len(builds) == 3
         send(changed["request"], "skip-replacement", option="field")
     assert drive().state == "C"
-    final = frontdoor.state(str(product))
+    final = frontdoor.state(str(product), full_spec=True)
     assert final["waitingFor"]["subject"]["candidate"] != first["subject"]["candidate"]
     assert len(builds) == 3
     previous = first["subject"]["candidate"]
@@ -1932,7 +1932,7 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
   assert.match(await revised.textContent(), /Should\s+Planner · Must/);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375);
 }).catch(error => { console.error(error); process.exitCode = 1; });
-""", str(browser), f"http://127.0.0.1:{server.server_port}/"], check=True)
+""", str(browser), f"http://127.0.0.1:{server.server_port}/"], check=True, timeout=90)
             finally:
                 server.shutdown()
                 thread.join()
@@ -2840,7 +2840,7 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
                     ["Inventory", [idea["title"] for idea in ideas[12:16]], 0],
                     ["Reports", [idea["title"] for idea in ideas[16:]], 0],
                     ["Not yet placed", ["Ask for help"], 0, 1],
-                ])], check=True)
+                ])], check=True, timeout=90)
         finally:
             server.shutdown()
             thread.join()
@@ -3689,7 +3689,7 @@ require(process.argv[1])('about:blank', async ({page}) => {
   await stock.getByText('Reserve stock').waitFor();
   assert.equal(await stock.getByRole('heading').evaluate(node => getComputedStyle(node).color), 'rgb(123, 48, 38)');
 }).catch(error => { console.error(error); process.exitCode = 1; });
-""", str(browser), str(fixture)], check=True)
+""", str(browser), str(fixture)], check=True, timeout=90)
 
 
 @pytest.mark.fast
@@ -3844,6 +3844,9 @@ def _notes_delivery(tmp_path, monkeypatch, frame_fix):
     side.mkdir()
     monkeypatch.setattr(frontdoor, "spawn", frontdoor.state)
     demos = ["Save and reopen a note", "Share a saved note"]
+    opening = "Start a terminal in the Notes folder."
+    walkthrough = ["Run python notes.py save hello", "Run python notes.py read and look for hello",
+                   "Run python notes.py share and check the receiver"]
     failures = ["Restart loses the note", "Recipient gets an empty note"]
     builds, walks = [], []
     recipe = "python notes.py save hello && python notes.py read"
@@ -3989,7 +3992,11 @@ def _notes_delivery(tmp_path, monkeypatch, frame_fix):
                           screenshots=shots)
             walker.record(action + "-restart", [key], phase="recovery", observed=launch(walker.product, action),
                           expected="hello", failure="Note lost after restart", replay=replay)
-        return walker.save()
+        guide = [dict(action=walkthrough[0], evidenceIds=walker.evidence(list(walker.nodes)))]
+        for key, row in walker.nodes.items():
+            guide.append(dict(action=walkthrough[1 + demos.index(row["scenario"])],
+                              evidenceIds=walker.evidence([key], "recovery")))
+        return walker.save() | dict(tryIt=dict(now=demos[len(walker.nodes) - 1], open=opening, steps=guide))
 
     class Provider:
         def invoke(self, question, started):
@@ -4040,8 +4047,11 @@ def _notes_delivery(tmp_path, monkeypatch, frame_fix):
         row = run.run()
         assert compact(run)["groups"][0]["recommended"] == "continue"
         assert "Close wave 1 and start wave 2?" in compact(run)["groups"][0]["question"]
-        assert "passed" in compact(run)["notices"][0]
-        state = frontdoor.state(product)
+        state = frontdoor.state(product, full_spec=True)
+        assert state["releaseNotes"]["mainStoryProven"]
+        first_card = owner_card_views.short_description(compact(run))
+        assert first_card.index(opening) < first_card.index(walkthrough[0]) < first_card.index(walkthrough[1])
+        assert walkthrough[2] not in first_card
         offer = state["waitingFor"]
         assert offer["gate"] == "Walk decision" and state["approvedSpec"]["demonstrations"] == [
             "delivery-1", "delivery-2"]
@@ -4125,7 +4135,9 @@ def _notes_delivery(tmp_path, monkeypatch, frame_fix):
         row = run.run()
         assert calls[0] == "WORK"
         assert row.state == "C", run.store.records("lead2_fault")
-        final = frontdoor.state(product)
+        final = frontdoor.state(product, full_spec=True)
+        assert final["releaseNotes"]["mainStoryProven"]
+        assert walkthrough[2] in owner_card_views.short_description(compact(run))
         assert builds[1:] == walks[:2] and len(set(walks)) == len(walks) == 3
         assert gitwork.git(product, "rev-parse", "seldon/wave-1") == walks[0]
         assert gitwork.git(product, "rev-parse", "seldon/wave-2") == walks[2]
@@ -5133,6 +5145,8 @@ def _card_browser(tmp_path, initial, dispatch, steps, *, advertise_tools=True):
     """Use Edge as the app host. Forward the rendered resource's calls to the run's MCP server."""
     from seldon.shared import frontdoor, owner_card_views
 
+    from threading import Timer
+
     fixture = tmp_path / "card.json"
     fixture.write_text(json.dumps(dict(html=owner_card_views.Views.html(), initial=initial,
                                        advertise=advertise_tools)), encoding="utf-8")
@@ -5197,10 +5211,27 @@ require(process.argv[1])('about:blank', async ({page, errors}) => {
     browser = Path(frontdoor.__file__).with_name("kit") / "browser.cjs"
     with subprocess.Popen(["node", "-e", script, str(browser), str(fixture)], stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, text=True, encoding="utf-8") as host:
-        for line in host.stdout:
-            params = json.loads(line)
-            print(json.dumps(dispatch(params["name"], **params["arguments"])), file=host.stdin, flush=True)
-        assert host.wait() == 0
+        # A wait timeout alone cannot interrupt a blocked read from the widget.
+        def timeout():
+            nonlocal expired
+            expired = True
+            host.kill()
+
+        expired = False
+        guard = Timer(90, timeout)
+        guard.start()
+        try:
+            for line in host.stdout:
+                params = json.loads(line)
+                reply = dispatch(params["name"], **params["arguments"])
+                print(json.dumps(reply), file=host.stdin, flush=True)
+            assert host.wait() == 0
+        finally:
+            guard.cancel()
+            if host.poll() is None:
+                host.kill()
+            if expired:
+                pytest.fail("Owner card browser did not finish within 90 seconds")
 
 
 @pytest.mark.fast
@@ -6037,7 +6068,7 @@ require(process.argv[1])(process.argv[2], async ({page, errors}) => {
   assert.equal(await map.count(), 0);
   assert.deepEqual(errors, []);
 }).catch(error => {console.error(error); process.exitCode=1;});
-""", str(browser), url, str(tmp_path / "status-")], check=True)
+""", str(browser), url, str(tmp_path / "status-")], check=True, timeout=90)
         assert run.store.records() == before
     finally:
         run.close()

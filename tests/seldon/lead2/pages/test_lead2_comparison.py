@@ -1,10 +1,12 @@
 """C14/C26: a notification and a plausible total can both conceal a broken comparison."""
 
 import json
+import re
 import struct
 import subprocess
 from contextlib import closing
 from pathlib import Path
+from urllib.parse import urljoin
 from urllib.request import urlopen
 
 from shared.align_fixture import expanding, expansion, met, understanding
@@ -22,7 +24,8 @@ def test_fresh_lead_comparison_evidence(tmp_path, status_process):
     recipe = dict(page="compare.html", current=12, previous=5, difference=7)
     # Each view starts at a tie. A reversed subtraction and a stale plot are invisible there.
     ui = """
-    <style>body{min-height:1800px;font:24px sans-serif}header{position:fixed;right:10px}</style>
+    <style>body{min-height:1800px;font:24px sans-serif}header{position:fixed;right:10px}
+    @media(max-width:500px){main{margin-top:100vh}}</style>
     <header>Counts</header><input value="5" type="number"><button>Compare</button>
     <div role="status"></div><main></main>
     <script>
@@ -49,8 +52,11 @@ def test_fresh_lead_comparison_evidence(tmp_path, status_process):
       await page.getByRole('spinbutton').fill(current);
       const results = await read();
       await shot('comparison');
-      console.log(JSON.stringify([tie, results, await page.locator('[role=status]').textContent()]));
-    }).catch(e => {console.error(e); process.exitCode = 1});
+      const visible = await page.locator('output').first().evaluate(el =>
+        el.getBoundingClientRect().top < innerHeight);
+      console.log(JSON.stringify([tie, results, await page.locator('[role=status]').textContent(), visible]));
+    }, {viewports:[{width:390,height:844},{width:1280,height:800}]})
+      .catch(e => {console.error(e); process.exitCode = 1});
     """
 
     def provider(q):
@@ -81,9 +87,10 @@ def test_fresh_lead_comparison_evidence(tmp_path, status_process):
         env = q["execution"]["runtimeEnvironment"]
         script = walk.target / "findings/compare.cjs"
         script.write_text(replay)
-        tie, results, toast = json.loads(subprocess.check_output([
+        tie, results, toast, visible = json.loads(subprocess.check_output([
             desktop.NODE, str(script), str(Path(env["SELDON_WALK_KIT"]) / "browser.cjs"),
-            (walk.product / case["page"]).as_uri(), str(case["current"])], env=desktop.environment(env)))
+            (walk.product / case["page"]).as_uri(), str(case["current"])],
+            env=desktop.environment(env), timeout=90))
         assert toast == "Success" and all(row[1] == 0 for row in tie)
         expected = [case["difference"], case["current"], case["previous"]]
         for name, *values in results:
@@ -91,6 +98,12 @@ def test_fresh_lead_comparison_evidence(tmp_path, status_process):
             walk.record(name, scenarios, observed=values, expected=expected, replay="findings/compare.cjs",
                         failure=f"{name} change {values[0]}, bars {values[1:]}",
                         screenshots=["findings/comparison-1280.png"])
+            if name == "Counter" and not visible:
+                walk.record("phone", scenarios, observed=visible, expected=True,
+                            replay="findings/compare.cjs",
+                            failure="Compare leaves the new count below the screen.",
+                            screenshots=["findings/comparison-390.png"])
+                walk.ledger["findings"][-1].update(severity="Standard", mustFix=False)
         return walk.save()
 
     def owner(item):
@@ -115,5 +128,8 @@ def test_fresh_lead_comparison_evidence(tmp_path, status_process):
         with urlopen(page + proof["evidenceIndex"], timeout=5) as response:
             index = response.read().decode()
         assert "Summary change -7" in index and "History change 7, bars [0, 0]" in index
+        phone, = set(re.findall('href="([^"]*comparison-390.png)"', index))
+        with urlopen(urljoin(page + proof["evidenceIndex"], phone + "?image=1"), timeout=5) as response:
+            assert struct.unpack(">II", response.read(24)[16:]) == (390, 844)
         shot = next((tmp_path / "workers/walk").glob("*/findings/comparison-1280.png"))
         assert struct.unpack(">II", shot.read_bytes()[16:24]) == (1280, 800)

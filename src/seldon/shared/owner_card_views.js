@@ -273,7 +273,8 @@ function chatTiles(offer) {
   body.after(status, recovery);
   if (!offer) return;
   const thread = node("section", "", body, "exchange");
-  for (const text of offer.notices || []) node("p", text, thread, "note");
+  const release = offer.kind === "release";
+  for (const text of offer.notices || []) node("p", text, thread, release ? "" : "note");
   if (offer.kind === "map") {
     const turn = offer.turn || offer;
     const material = offer.turn ? turn.issues.filter(g => g.material).length : turn.material;
@@ -288,14 +289,15 @@ function chatTiles(offer) {
     }
   } else if (offer.proposal || offer.overview) {
     const more = node("details", "", thread);
-    node("summary", offer.gate === "scope" ? "Show all changes" : "More", more);
+    node("summary", offer.gate === "scope" ? "Show all changes" : release ? "Details" : "More", more);
     showText(more, offer.overview || offer.proposal);
   }
   showChanges(thread, offer);
   node("p", "Reply in chat · Add + your note to any pick.", thread, "speaker");
-  if (offer.fixable?.length)
+  if (!release && offer.fixable?.length)
     node("p", "For bulk fixes add + and the item IDs from " + offer.fixable.join(", "), thread, "note");
   offer.groups.forEach((g, i) => {
+    if (g.id.startsWith("frame:")) return;
     const tile = decisionTile(thread, g, i === 0);
     if (g.id === "priorities") {
       for (const line of offer.priorityGuide || []) node("p", line, tile, "note");
@@ -480,17 +482,17 @@ function conversation(view) {
 }
 
 
-function filmstrip(frames) {
+function filmstrip(frames, parent) {
   const stories = Map.groupBy ? Map.groupBy(frames, frame => frame.story) : new Map();
   if (!Map.groupBy) for (const frame of frames) {
     if (!stories.has(frame.story)) stories.set(frame.story, []);
     stories.get(frame.story).push(frame);
   }
   for (const steps of stories.values()) {
-    const row = node("div", "", body, "proof-row");
+    const row = node("div", "", parent, "proof-row");
     node("strong", steps[0].title, row, "proof-title");
     const strip = node("div", "", row, "frames");
-    const editor = node("div", "", body);
+    const editor = node("div", "", parent);
     for (const frame of steps) {
       const tile = button("", strip, () => {
         if (!hostReady || busy) return;

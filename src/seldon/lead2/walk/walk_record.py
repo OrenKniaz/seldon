@@ -9,7 +9,7 @@ from seldon.lead2.common.field_access import access_fields
 from seldon.lead2.common import repeated_work as loop
 from seldon.lead2.store import SpecStore
 from seldon.lead2.store.graph import Delta
-from .check_results import required_checks, step_id, uses_current_qa
+from .check_results import required_checks, same_walk, step_id, uses_current_qa
 from .findings import walk_findings
 from .observations import observation, observations, observed_reason, read_walk
 from .owner_guide import owner_text
@@ -164,7 +164,11 @@ def release_notes(store, run):
         label = "Owner question" if row.get("ownerQuestion") else CATEGORIES["untested" if untested else kind]
         if deviation:
             label = "Plan deviation"
-        items.append(dict(id=key, deviation=deviation, text=owner_text(observed_reason(row), store.cursor().scratch),
+        replay = row.get("reproduction", {})
+        scratch = store.cursor().scratch
+        items.append(dict(id=key, deviation=deviation, text=owner_text(observed_reason(row), scratch),
+                          symptom=owner_text(replay.get("observed", ""), scratch),
+                          mustFix=bool(blocked or row.get("mustFix") or row.get("wrong_or_lost_result")),
                           artifact=row.get("artifact"), label=label, section=section if applies else "history",
                           candidate=candidate, revision=revision, blocked=blocked,
                           repair=blocked and not held and (not row["currentPromises"]
@@ -213,11 +217,21 @@ def release_notes(store, run):
         result["environmentChecks"] = verified
     if tier := run.get("tier"):
         result["tier"] = tier
-    if lean:
+    if lean and same_walk(lean, run):
+        guide = lean.get("tryIt") or {}
+        if any(guide.values()):
+            result["tryIt"] = guide
+            witnessed = {key for check in required.values() for key, step in check["scenarios"].items()
+                         if step["status"] == "proven"}
+            result["mainStoryProven"] = bool(guide["steps"] and not guide["obstacle"] and all(
+                step["action"] and step["evidenceIds"] and set(step["evidenceIds"]) <= witnessed
+                for step in guide["steps"]))
         if "checksRun" in lean:
             result.update(checksRun=lean["checksRun"], walkSummary=lean["walkSummary"], allHeld=lean["allHeld"])
         result.update(requiredPromises=required, builderTest=lean["builder"],
                       recommendAccept=bool(required and run.get("hasGuide"))
+                      and result.get("mainStoryProven", True)
+                      and not (guide.get("owner") or guide.get("untested"))
                       and not (limits or checks or pending)
                       and not any(item.get("deviation") or item["section"] in {"questions", "untested"} for item in items)
                       and not any(row.get("cannot_complete") for row in rows.values())

@@ -99,7 +99,7 @@ def _obstacle(notes, delivery, debts):
     if notes.get("builderTest", {}).get("status") == "failed":
         return "Builder checks failed. Fix the local test failure before advancing."
     if not notes.get("checksRun"):
-        return _check_line(notes, [])
+        return notes.get("walkSummary") or "No independent check was recorded."
 
 
 def _advance_offer(store, delivery, debts, waiting):
@@ -179,32 +179,71 @@ def _repair(store, run, targets, ids, direction="", *, threshold=None, withheld=
         advance(store, "repair", ref)
 
 
-def _check_line(notes, deviations):
-    if notes.get("checksRun") == 0:
-        return notes["walkSummary"]
-    if notes["recommendAccept"]:
-        return "Checks passed — all required promises verified."
-    if notes.get("tier") == "unchecked":
-        reason = next((item["text"] for item in notes["items"] if item["section"] == "untested"),
-                      "No independent walk evidence is available.")
-        return "Checks unverified — 0 checks recorded. " + " ".join(reason.split())
+def _first_card(run, notes, delivery):
+    guide = notes.get("tryIt", {})
+    job = delivery.get("mission") or {}
+    items = [row for row in notes["items"] if row["section"] != "history"]
+    gaps = [row for row in items if row["section"] == "untested"]
     checks = notes.get("requiredPromises", {}).values()
-    gaps = [row for row in checks if row["status"] != "passed"]
-    if gaps:
-        failed = [row for row in gaps if row["status"] == "failed"]
-        row = (failed or gaps)[0]
-        detail = row["reason"] if failed else row["status"]
-        result = "failed" if failed else "incomplete"
-        return (f"Checks {result} — {len(checks) - len(gaps)}/{len(checks)} passed · "
-                + " ".join(f"{row['label']} · {detail}".split()))
-    builder = notes.get("builderTest", {})
-    if builder.get("status") == "failed":
-        return f"Builder checks failed — test command exited with code {builder['exitCode']}."
-    if deviations:
-        return "Acceptance not recommended — the build differs from the approved plan."
-    issue = next((item["text"] for item in notes["items"] if item["section"] != "history"),
-                 "Owner verification is pending." if notes.get("ownerFieldChecks") else "No verified guide is available.")
-    return "Acceptance not recommended — " + " ".join(issue.split())
+    for row in items:
+        if row.get("deviation"):
+            yield "Plan deviation — " + row["text"]
+        elif row.get("mustFix"):
+            yield "Needs fixing · " + (row["symptom"] or row["text"])
+    if notes.get("tier") == "unchecked":
+        yield "Checks unverified — " + (gaps[0]["text"] if gaps else "No independent walk was recorded.")
+    elif notes.get("mainStoryProven") is False:
+        yield "Main task still unproven · " + (guide["obstacle"] or "The walk did not confirm every step.")
+    elif notes.get("checksRun") == 0:
+        yield notes["walkSummary"]
+    elif not guide:
+        if notes["recommendAccept"]:
+            yield "Checks passed."
+        elif not checks or any(row["status"] != "passed" for row in checks):
+            yield "The check of the main task is incomplete."
+    if notes.get("builderTest", {}).get("status") == "failed":
+        yield "The builder’s own checks failed. See details before accepting."
+    if notes.get("checksRun"):
+        for row in delivery.get("outcomes", {}).values():
+            if row["status"] == "blocked":
+                yield "Still blocked · " + row["label"]
+    if guide.get("now"):
+        yield guide["now"]
+    elif job.get("build"):
+        yield job["build"][-1]["outcome"]
+    if guide.get("open"):
+        yield "Open · " + guide["open"]
+    elif run.get("launch"):
+        yield "Open the preview on the Walk page."
+    elif run.get("guide_text"):
+        yield "Open the setup guide in Details" + (
+            " or follow " + delivery["fresh_copy_guide"] if delivery.get("fresh_copy_guide") else ".")
+    else:
+        yield "No opening instructions were verified."
+    for number, step in enumerate(guide.get("steps", ()), 1):
+        yield f"{number}. {step['action']}"
+    if guide.get("owner"):
+        yield "Only you can check · " + guide["owner"]
+    else:
+        deferred = environment.deferred(delivery)
+        inputs = {ref for row in deferred.values() for ref in row["inputs"]}
+        for key, check in notes["ownerFieldChecks"].items():
+            if key in deferred or key not in inputs:
+                task = " · ".join(filter(None, (check["observable"], check["procedure"])))
+                yield "For you to check · " + task
+    for row in items:
+        if row["section"] == "questions":
+            yield row["text"]
+    incomplete = any(row["status"] in ("unexercised", "partly evidenced") for row in checks)
+    if gaps or guide.get("untested") or incomplete:
+        count = f" ({len(gaps)})" if gaps else ""
+        yield f"Still untested{count} · " + (guide.get("untested") or "See the full list in Details.")
+    for row in items:
+        if row["section"] == "weaker" and not row.get("mustFix") and not row.get("deviation"):
+            yield "Known issue · " + (row.get("symptom") or row["text"])
+    yield from promise_notices(notes["changes"])
+    if job.get("on_hold"):
+        yield "Still on hold · " + " · ".join(job["on_hold"].values())
 
 
 def _offer(store, run, notes, gate="C", options=None, question="How should we continue?",
@@ -262,13 +301,13 @@ def _offer(store, run, notes, gate="C", options=None, question="How should we co
                 revision=run["revision"], candidate=run["candidate"], walk=run["ref"], source=run["source"],
                 launch=run["launch"], guide=run["guide_text"], passed=passed, stories=list(run["stories"]),
                 reason=f'{job["demo"]} · {result} on walk {run["ref"]}'))
-        summary = release_summary(store, run, notes)
+        summary = release_summary(store, run, notes, detail=gate not in (DEMO, "C"))
         proposal = summary["proposal"]
         details["notices"] = summary["notices"]
         if repair_ids:
             proposal = loop.owner_history(store, run["revision"], repair_ids, proposal, work=True)
         ref = chat.request(store, gate, run["revision"], groups,
-                           proposal=proposal, summary=job["demo"] if gate == DEMO else "Release notes",
+                           proposal=proposal, summary="Try this build" if gate == DEMO else "Release notes",
                            candidate=run["candidate"], walk=run["ref"], release=notes["ref"],
                            details=details, **bound_findings)
         if ref:
@@ -276,51 +315,33 @@ def _offer(store, run, notes, gate="C", options=None, question="How should we co
                 rule_hits.hit(store, "repair-attempts", key, count, "ask-owner", run["ref"], request=ref)
 
 
-def release_summary(store, run, notes):
+def release_summary(store, run, notes, *, detail=False):
     from seldon.lead2.pages.status_page import registered_links
     from seldon.lead2.pages.timing import walk_calls
 
-    lines = [f"Build `{notes['candidate']}` · spec revision {notes['revision']}"]
-    lines.extend(f"Checker · {call}" for call in walk_calls(store, run["target"]))
     delivery = environment.delivery(store, run["source"])
-    deviations = [item for item in notes["items"] if item.get("deviation")]
-    notices = [_check_line(notes, deviations)]
+    notices = list(_first_card(run, notes, delivery))
     pages = next((row for _, _, row in reversed(store.records("lead2_project_pages"))
                   if row["revision"] <= run["revision"]), None)
     if pages and pages["notice"]:
         notices.append(pages["notice"])
-    deferred = environment.deferred(delivery)
-    # A deferred check already names the inputs that reopen it.
-    inputs = {ref for row in deferred.values() for ref in row["inputs"]}
-    notices.extend(f"{check['observable']} · {check['procedure']}" if check["procedure"]
-                   else f"{check['label']} — {check['observable']}"
-                   for key, check in notes["ownerFieldChecks"].items() if key in deferred or key not in inputs)
-    for item in notes["items"]:
-        if item["section"] == "untested":
-            # W3 prefixes a gap with the full scenario labels. Keep those in the detailed proposal.
-            notices.append("Not tested · " + item["text"].rsplit(" — ", 1)[-1])
-        elif item["section"] == "weaker" and not item.get("deviation"):
-            notices.append(f"{item['id']} · {item['text']}")
-    if notes.get("checksRun") != 0 and notes.get("tier") != "unchecked":
-        notices.extend("Unmet outcome — " + row["label"]
-                       for row in delivery.get("outcomes", {}).values() if row["status"] == "blocked")
-    notices.extend(promise_notices(notes["changes"]))
-    notices.extend("Plan deviation — " + " ".join(item["text"].split()) for item in deviations)
+    if not detail:
+        return dict(proposal="\n".join(notices), notices=notices)
+    lines = [f"Build `{notes['candidate']}` · spec revision {notes['revision']}"]
+    lines.extend(f"Checker · {call}" for call in walk_calls(store, run["target"]))
     job = delivery.get("mission")
-    if job and job.get("on_hold"):
-        notices.append("Still on hold · " + " · ".join(job["on_hold"].values()))
     if branch := delivery.get("branch"):
         lines.append(f"Candidate branch · `{branch}`")
     if job and job["demo"]:
         lines += ["", f'### Demonstration · {job["demo"]}', f'Walk {store.read(notes["ref"])["walk"]} · {run["tier"]}']
-        if run["guide_text"]:
-            lines += ["", f'From the project, run `git worktree add --detach demo-{run["candidate"][:10]} '
-                      f'{run["candidate"]}`. In `demo-{run["candidate"][:10]}` follow this guide:',
-                      "", run["guide_text"]]
-        elif not run["launch"]:
-            lines += ["", "No launch instructions were verified for this build."]
-        if job["future"]:
-            lines += ["", "Future deliveries: " + " · ".join(job["future"])]
+    if run["guide_text"]:
+        lines += ["", f'From the project, run `git worktree add --detach demo-{run["candidate"][:10]} '
+                  f'{run["candidate"]}`. In `demo-{run["candidate"][:10]}` follow this guide:',
+                  "", run["guide_text"]]
+    elif not run["launch"]:
+        lines += ["", "No launch instructions were verified for this build."]
+    if job and job["future"]:
+        lines += ["", "Future deliveries: " + " · ".join(job["future"])]
     if notes.get("tier") == "unchecked":
         lines += ["", "**Post-build QA · unchecked**"]
     if "requiredPromises" in notes:

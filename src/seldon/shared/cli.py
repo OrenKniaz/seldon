@@ -147,7 +147,7 @@ def main():
         except ValueError as error:
             parser.exit(1, f"{error}\n")
     elif args.command == "status":
-        print(json.dumps(state(args.run), ensure_ascii=False))
+        print(json.dumps(state(args.run, full_spec=True), ensure_ascii=False))
     elif args.command in {"start", "state", "answer", "models", "resume"}:
         try:
             if args.command == "start":

@@ -237,7 +237,7 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
   await panel.getByRole('button', {name: 'Take over the live count', exact:true}).click();
   await page.locator('#insp').getByText('Drafted', {exact:true}).waitFor();
 }).catch(error => { console.error(error); process.exitCode = 1; });
-""", str(browser), page], check=True)
+""", str(browser), page], check=True, timeout=90)
         reply("q1", "o2")
         assert run.step() == "ALIGN"
         working = read_status()
@@ -280,7 +280,7 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
   await page.waitForFunction(() => document.querySelector('#title').textContent === 'Door count');
   await page.locator('#waitpill').getByText(/Waiting on you \\([1-9]/).waitFor();
 }).catch(error => { console.error(error); process.exitCode = 1; });
-""", str(browser), page], check=True)
+""", str(browser), page], check=True, timeout=90)
         request = tool("state", run=str(product))["waitingFor"]["request"]
         tool("answer", run=str(product), request=request, replyId="warm",
              selections=[{"groupId": "mockup", "optionId": "other", "text": "Like Bold with the count first"}])
@@ -406,7 +406,8 @@ run().catch(error => { console.error(error); process.exitCode = 1; });
 """, encoding="utf-8")
         shot = "findings/handoff.png"
         seen, incoming = json.loads(subprocess.check_output(
-            ["node", str(file), str(browser), str(walker.product), str(walker.target / shot)], text=True))
+            ["node", str(file), str(browser), str(walker.product), str(walker.target / shot)],
+            text=True, timeout=90))
         for ref, promise in walker.checklist["nodes"].items():
             if promise.get("result") == "See the same count":
                 walker.record("handoff", walker.scenarios(ref), observed=seen, expected="15 places",
@@ -431,7 +432,7 @@ run().catch(error => { console.error(error); process.exitCode = 1; });
             first_index = reply_card.structured_content["living"]["evidenceIndex"]
             assert first_index == proof["evidenceIndex"]
         download = urljoin(page, f"walk-build/{first.candidate}")
-        assert download in checkpoint["ask"]["proposal"]
+        assert download in tool("state", run=str(product), full_spec=True)["waitingFor"]["ask"]["proposal"]
         with urlopen(download, timeout=5) as response, zipfile.ZipFile(io.BytesIO(response.read())) as archive:
             assert archive.read("index.html") == b"<h1>15 places</h1>"
             assert "count.csv" not in archive.namelist()
@@ -444,7 +445,10 @@ run().catch(error => { console.error(error); process.exitCode = 1; });
         current = tool("state", run=str(product))
         assert "calls" not in current and "approvedSpec" not in current and "releaseNotes" not in current
         state = tool("state", run=str(product), full_spec=True)
-        assert current["waitingFor"] == state["waitingFor"] and state["calls"]
+        short, detailed = current["waitingFor"], state["waitingFor"]
+        assert state["calls"] and short["request"] == detailed["request"]
+        assert short["subject"] == detailed["subject"] and short["ask"]["groups"] == detailed["ask"]["groups"]
+        assert "recordedProposal" not in short and detailed["ask"]["proposal"] not in str(short)
         assert read_status()["releaseNotes"] == state["releaseNotes"]
         assert "field-managed-login" in state["releaseNotes"]["ownerFieldChecks"]
         proof = read_status()["proof"]
@@ -497,7 +501,7 @@ require(process.argv[1])(base + 'walk', async ({page}) => {
   await inspector.getByRole('link', {name: /Saved check r/}).click();
   await page.getByRole('heading', {name: 'Observed 15 places.'}).waitFor();
 }).catch(error => { console.error(error); process.exitCode = 1; });
-""", str(browser), page, first_index], check=True)
+""", str(browser), page, first_index], check=True, timeout=90)
         digest = read_status()["proof"]["digest"]
         with urlopen(urljoin(page, digest), timeout=5) as response:
             assert "Walk digest" in response.read().decode()

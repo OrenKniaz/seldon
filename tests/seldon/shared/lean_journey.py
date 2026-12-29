@@ -41,7 +41,7 @@ def _read_board(workspace, recipe, env):
         await page.reload();
         await read();
     })"""
-    return subprocess.check_output(["node", "-e", script, url], env=env, text=True).splitlines()
+    return subprocess.check_output(["node", "-e", script, url], env=env, text=True, timeout=90).splitlines()
 
 
 def _interrupt_work(product, monkeypatch, capsys):
@@ -147,6 +147,9 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
     printing = case in ("planned-limit", "tool-limit")
     manual = "Open Print and cancel the native dialog."
     minor = "The count appears twice."
+    limits_summary = "Saving files away from the venue still needs a try."
+    reopen_action = "Close the board, reopen it and compare the count."
+    interrupted = "A second reading could not be confirmed."
     print_ids = []
     partial = case == "environment-partial"
     ready = case == "environment-ready" or partial
@@ -328,11 +331,14 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
                     kit_path = str(Path(env["SELDON_WALK_KIT"]) / "browser.cjs")
                     url = (walker.product / "board.html").as_uri()
                     result = subprocess.check_output([desktop.NODE, "-e", script, kit_path, url],
-                                                     text=True, env=env).strip()
+                                                     text=True, env=env, timeout=90).strip()
                     walker.record("print", print_ids, observed=result, expected="15 %PDF 15")
                     walker.record("duplicate", main, observed=board.count("15"), expected=1, failure=minor)
                     walker.ledger["findings"][-1].update(severity="Minor", mustFix=False)
-                    return json.dumps(walker.save()), None
+                    printing_step = dict(action="Print the count.", evidenceIds=walker.evidence(print_ids))
+                    guide = dict(now="A printable count", open="Open board.html",
+                                 owner=manual, steps=[printing_step])
+                    return json.dumps(walker.save() | dict(tryIt=guide)), None
                 if mixed:
                     exported = (walker.product / "export.txt").read_text().splitlines()
                     assert exported == list("1234567"[:len(builds)])
@@ -367,7 +373,7 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
                     claim["evidenceIds"].append("unapproved-step")
                     walker.ledger["positiveProofClaims"].append(dict(
                         claim, claim="Restarted and read 15.", evidenceIds=walker.evidence(main, "recovery")))
-                    walker.ledger["notTried"] = ["Offline export"]
+                    walker.ledger["notTried"] = ["Offline export", "USB export"]
                     walker.ledger["ownerQuestions"].append(dict(question="Should the board retain the last filter?"))
                 elif board == "15":
                     walker.record("reopened", main, phase="recovery", expected="15",
@@ -378,6 +384,10 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
                                   observed=(walker.product / "export.txt").read_text(),
                                   expected="ready", replay=script, failure="The export is unavailable.")
                 answer = walker.save()
+                if case == "one-read":
+                    answer["tryIt"] = dict(now="A local count board", open="Open board.txt",
+                        steps=[dict(action=reopen_action, evidenceIds=walker.evidence(main, "recovery"))],
+                        obstacle=interrupted, untested=limits_summary)
             elif kind == "WORK":
                 workspace = Path(execution["cwd"])
                 from seldon.shared.providers import render_question
@@ -752,7 +762,7 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
     with closing(run):
         end = run.run()
         assert not end.failure, run.store.records("lead2_fault")
-        state = frontdoor.state(product)
+        state = frontdoor.state(product, full_spec=True)
         offer = state["waitingFor"]
         if case == "repeat":
             assert offer["gate"] == "Related findings"
@@ -768,7 +778,10 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
 
             with closing(Run.reopen(product, provider, carry)) as resumed:
                 assert resumed.run().state == "C"
-                notes = frontdoor.state(product)["releaseNotes"]
+                release = frontdoor.state(product)
+                notes = release["releaseNotes"]
+                problem = next(i for i in notes["items"] if i["id"] == "w3:board-count")
+                assert problem["symptom"] in release["waitingFor"]["ask"]["proposal"].splitlines()[0]
                 assert any(row.get("resolution") == "owner-deferred" and not row["repair"]
                            for row in notes["items"] if row["id"] == "w3:board-count")
                 assert not notes["recommendAccept"]
@@ -781,6 +794,7 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
             checks = notes["requiredPromises"][required[0]]["scenarios"].values()
             printed, = [row for row in checks if row["scenario"] == print_ids[0]]
             assert printed["status"] == "open" and printed["receipt"]
+            assert not notes["mainStoryProven"]
             assert any(row["id"] == "w3:duplicate" and row["fixable"] and not row["repair"]
                        for row in notes["items"])
             assert manual in offer["ask"]["proposal"] and minor in offer["ask"]["proposal"]
@@ -847,6 +861,11 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
             return
         if case == "one-read":
             assert notes["recommendAccept"] is False
+            assert not notes["mainStoryProven"]
+            short = frontdoor.state(product)["waitingFor"]["ask"]["proposal"]
+            assert short.index(interrupted) < short.index(reopen_action) < short.index(limits_summary)
+            for gap in ("Offline export", "USB export"):
+                assert gap not in short and gap in offer["ask"]["proposal"]
             assert next(o["label"] for o in offer["ask"]["groups"][0]["options"]
                         if o["id"] == "approve") == "Accept anyway"
             (step_log,) = saved_events

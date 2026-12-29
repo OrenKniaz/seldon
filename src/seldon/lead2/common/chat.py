@@ -144,8 +144,15 @@ def state(store, cursor, run, active, full_spec=False):
             notes = result["releaseNotes"]
             if matches_offer(walk, notes, subject):
                 waiting = result["waitingFor"]
-                waiting["recordedProposal"] = ask["proposal"]
-                waiting["ask"].update(release_summary(store, walk, notes))
+                view = waiting["ask"]
+                view.update(release_summary(store, walk, notes, detail=full_spec))
+                if full_spec:
+                    waiting["recordedProposal"] = ask["proposal"]
+                else:
+                    view.pop("notices")
+                    view.pop("frames", None)
+                    view["groups"] = [g for g in view["groups"] if not g["id"].startswith("frame:")]
+                    view["delta"] = "Guide and checks · Use full_spec=true or seldon status."
         more = (" Use state with full_spec=true for the full spec." if item["gate"] in {"scope", "B"} else "")
         if ask.get("priorities"):
             more += " Show the story priority table with its IDs, picks and reasons."

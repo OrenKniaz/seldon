@@ -12,7 +12,7 @@ from seldon.lead2.planning import required_proof
 from seldon.lead2.store import SpecStore
 from seldon.shared import desktop, gitwork, inference, rule_hits
 from seldon.shared.processes import UncertainCleanup, reconcile_call
-from seldon.shared.schema import REFS, choice, obj
+from seldon.shared.schema import REFS, array, choice, obj
 from seldon.shared.walk_activity import WalkStalled
 
 from . import builder_proof, coverage, stalls, walk_kit
@@ -215,7 +215,7 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
     reconcile_call(store)
     builder = dict(label=builder_proof.LABEL, status="unexercised", reason="No builder suite was exercised.")
 
-    def complete(notes, frames, receipts, open_ids, *, ledger):
+    def complete(notes, frames, receipts, open_ids, *, ledger=False, try_it=None):
         manual = last.get("ownerTry", {})
         open_ids.update(key for key, step in scope.items()
                         if step["scenario"] in manual or step["promise"] in manual)
@@ -228,13 +228,14 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
             summary += ": " + reason
         proof = store.record("lead2_lean_proof", dict(
             stamp, required=record_results(graph, due, scope, receipts, dispositions, open_ids), builder=builder,
-            checksRun=count, walkSummary=summary, allHeld=bool(not runnable and held), ledgerPresent=ledger))
+            checksRun=count, walkSummary=summary, allHeld=bool(not runnable and held),
+            ledgerPresent=ledger, tryIt=try_it))
         finish_walk(store, target, snapshot, last, stories, prior, request, folder, stamp,
                     notes, frames, guide, lean=proof, tier="w3")
 
     if not runnable:
         with store.transaction():
-            complete([], [], [], set(), ledger=False)
+            complete([], [], [], set())
         return
     stopped = [(ref, row) for ref, _, row in store.records("lead2_w3_stall") if row["target"] == target]
     retry, skip = stalls.retry(store, revision, target, stopped)
@@ -277,12 +278,15 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
     _readonly(folder / "context.json", json.dumps(context, ensure_ascii=False, indent=2))
     _readonly(folder / "walk.md", PROMPT.read_text(encoding="utf-8"))
     _readonly(folder / "checklist.json", json.dumps(stamp | checklist, ensure_ascii=False, indent=2))
-    question = build_brief.question(KIND, obj(note=build_brief.STRING),
+    text = build_brief.STRING
+    guide_for_owner = obj(now=text, open=text, steps=array(obj(action=text, evidenceIds=REFS)),
+                          obstacle=text, owner=text, untested=text)
+    question = build_brief.question(KIND, obj(tryIt=guide_for_owner),
         "Walk checklist.json in your starting directory. Save a receipt per step in findings/findings.json. "
         "Read walk.md first for the verification rules and receipt format. "
         "After context loss reopen checklist.json (SELDON_WALK_CHECKLIST) and resume from the ledger. "
         "Consult context.json as needed. Never ask the owner to resend supplied material. "
-        "Record unavailable inputs in notTried. steps.jsonl is activity only.",
+        "Record unavailable inputs in notTried. Return the short tryIt guide described in walk.md.",
         Candidate=candidate, startRecipe=last.get("launch_recipe", ""))
     question["execution"] = dict(walkTarget=target, walk=str(folder), product=str(workspace), candidate=candidate,
                                  runtimeEnvironment=settings)
@@ -294,7 +298,7 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
     def unchanged():
         return not gitwork.git(workspace, "diff", "--name-only", candidate, "--")
 
-    def publish(source, _answer):
+    def publish(source, answer):
         events.event(log, "walker-returned", answer=source)
         clean = unchanged()
         ledger = _ledger(folder) if clean else {}
@@ -312,7 +316,7 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
         if not due:
             notes.append(store.record("lead2_release_item", dict(
                 stamp, kind="untested", stories=[], reason="No required promises were selected for this walk.")))
-        complete(notes, frames, receipts, open_ids, ledger=True)
+        complete(notes, frames, receipts, open_ids, ledger=True, try_it=answer.get("tryIt"))
         events.event(log, "result", ledgerPresent=True, findings=len(notes), witnesses=len(receipts))
 
     try:
@@ -402,6 +406,7 @@ def _publish(store, stamp, folder, ledger, scope, paths):
                     stamp, finding=f"w3:{key}", kind="rough", stories=linked, promises=promised, scenarioIds=ids,
                     steps=identities, deviation=str(raw.get("deviation")).strip().lower() == "true",
                     reason=detail, outcome="broken" if receipt else "can't-test-here",
+                    mustFix=must_fix == "true",
                     wrong_or_lost_result=bool(receipt and must_fix == "true"),
                     reproduction=dict(receipt=receipt, file=file, expected=expected, observed=reason,
                                       candidate=stamp["candidate"], severity=severity, evidenceDir=str(folder),

@@ -9,7 +9,16 @@ Open the product now using Local runner's startRecipe and demo users. Run from S
 
 Walk the app as the people in the approved plan. Use the kickoff and approved dream to understand what they are trying to get done. Use the approved plan to decide what should happen and the checklist to label what you actually exercised. Work only in this target directory with the supplied runtime files and installed tools. Leave other folders, hidden evaluation material, environment files, credentials, and Git history alone.
 
-Start with a story where the outcome could matter later. Where the plan makes these relevant, follow an interrupted action or a missing reply through the person's next decision, restart the app and check what comes back, then check what a second session sees and can do. Open and inspect saved or exported artifacts whose contents matter to the story. Then explore the remaining important branches. Use the app's ordinary controls and the documented interface when the story calls for it. Use localhost and disposable synthetic data. Leave the candidate unchanged.
+First walk the main job once from start to finish as a newcomer, within the allowed steps.
+At each step pause before scrolling, searching or using a known selector. Is the thing I came for
+in view when I need it? Is the next action obvious? Would a stranger understand the words?
+Record obstacles as findings even when the underlying action works. Attach a viewport screenshot
+at the moment of trouble, before working around it. Explain the consequence. Skip style preferences.
+
+Where relevant, follow an interruption or missing reply through the next decision, restart the app
+and check what comes back, then check what a second session sees and can do. Inspect saved or exported
+artifacts that matter. Then explore the remaining branches. Use ordinary controls and documented
+interfaces, localhost and disposable synthetic data. Leave the candidate unchanged.
 Weave the Everyday conditions into each story from the start. Choose the applicable journeys for the person's actual interfaces, including when the surface is unspecified. Share one populated setup across stories. Follow the same values through to what the person sees. Record concrete observations in the relevant findings or witnesses and gaps in notTried. These journeys add no requirements.
 Among the consequence-bearing branches, try each approved input limit at its exact maximum and minimum.
 
@@ -25,15 +34,33 @@ a finding for that evidence step with a runnable replay and no positive claim, e
 For each UI check save a viewport PNG with shot(name) and include its path in screenshots on the claim or finding.
 Scroll and capture separate views for fixed layouts. Open your own images and judge what a user sees.
 Check tables against plots, repeated ticks, inconsistent label numbering and defaults against the documented baseline.
-Look for stacked notifications obscuring controls at 1280px. Report contradictions as findings. Report
-cosmetic inconsistencies as Minor unless they impede use. Leave unseen visual results unverified.
+Report contradictions as findings. Leave unseen visual results unverified.
 
-Create `SELDON_EVIDENCE_DIR/findings.json` before launch if absent. Have the script save each observation with its witness immediately, before starting the next action. Write a temporary file and replace the ledger atomically. Keep launchRecipe, currentStep (a checklist step ID) and activity current, including intermediate results during long waits. The file is an object with arrays `findings`, `positiveProofClaims`, `ownerQuestions`, and `notTried`. For each finding save a local `id`, `symptom` in the affected person's terms, `expected`, `severity`, `mustFix` (boolean), `evidenceIds`, `replayPath`, and `screenshots`. Give a runnable replay and record the state needed to observe it. Record paths relative to your starting directory, e.g. `findings/result.png`.
+Create `SELDON_EVIDENCE_DIR/findings.json` before launch if absent. Have the script save each observation
+with its witness immediately, before starting the next action. Write a temporary file and replace the
+ledger atomically. Keep launchRecipe, currentStep (a checklist step ID) and activity current, including
+intermediate results during long waits. The file is an object with arrays `findings`,
+`positiveProofClaims`, `ownerQuestions`, and `notTried`. For each finding save a local `id`, `symptom` as
+one short sentence about what gets in the person’s way, `expected`, `severity`, `mustFix` (boolean),
+`evidenceIds`, `replayPath`, and `screenshots`. Give a runnable replay and record the state needed to
+observe it. Record paths relative to your starting directory, e.g. `findings/result.png`.
 
 Compare this delivery with its approved commitments, including the stack in the plan's design decisions. Check the actual launch path, runtime and shipped dependencies where relevant, even when the screens look right. Record each departure in findings with deviation=true, the approved choice in expected and what shipped in symptom. Leave the decision to the owner. Report anything you cannot verify in notTried. Future work is outside this delivery.
 
-Use one severity per finding. Critical is a requested feature or promise that is missing or fails completely. Major is a main story that fails in normal use, such as losing or duplicating a record. Standard is a functional app with a materially confusing or awkward experience. Minor is a rare or cosmetic issue. Leave undecided behavior in `ownerQuestions`.
+Judge harm to the job. Critical means a promised capability is missing or fails completely.
+Major means normal use breaks down, risks a wrong decision or loses a result. Set mustFix=true
+for these. Standard means real friction with a usable way through. Minor means a small nuisance.
+For those use mustFix=false and retain separate proof of the result. Ask about undecided behavior
+in `ownerQuestions`.
 
 In `evidenceIds` use only checklist step IDs for the story, promise and phase observed. Inspect the expected result and the promise’s disqualifier. For each positive save a `claim` naming who saw what, `evidenceIds`, and a `witness` file under `findings/`. Capture a separate witness after the actual interruption or handoff. A first read cannot show recovery. Only if already known, name tracked implementation files in `modules` and relevant tracked test files in `tests` (arrays of product-relative paths). Leave unknown links empty.
 
 Save remaining limits in `notTried` as {"evidenceIds":["<step ID>"], "reason":"Could not reconnect the second phone"} and each owner question as {"question":"…"}. Omitted steps stay open automatically. Close your own browser and server processes by their child handles or exact PIDs.
+
+Return tryIt for the person about to use this build. Use short everyday sentences and the actual
+control names. In now say what they have today. In open give the shortest safe way in from a fresh
+copy, without private paths. Give a few steps for that one job, each with an action and visible
+result ("Choose Save, then reopen the note. Your words should still be there.") and its checklist
+evidenceIds. Include unfinished steps with empty IDs. In obstacle explain where the continuous walk
+stopped or what remains unproven. In owner name what only the person can check. In untested group
+the other limits by what they affect in one sentence. Leave inapplicable fields empty.

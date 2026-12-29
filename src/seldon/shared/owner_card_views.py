@@ -27,7 +27,7 @@ MODEL = {"ui": {"visibility": ["model"]}}
 PRESENTER = {"ui": {**BOTH["ui"], "resourceUri": URI}}
 
 
-def offer(store, run, request, item):
+def offer(store, run, request, item, *, detail=True):
     ask, subject, gate = item["ask"], item["subject"], item["gate"]
     kinds = {"B": "plan", "C": "release", "Walk decision": "release", "Mockups": "mockups"}
     kind = ("models" if ask.get("modelSetup") else
@@ -48,7 +48,8 @@ def offer(store, run, request, item):
                           for row in ask.get("retained", [])]}
     citations = {}
     if kind == "release" and (notes := release(store, subject)):
-        value.update(clean(release_summary(store, store.read(subject["walk"]), notes), store))
+        summary = release_summary(store, store.read(subject["walk"]), notes, detail=detail)
+        value.update(clean(summary, store))
         if any(o["id"] == chat.REVISE for g in groups if g["id"] == chat.ROUND for o in g["options"]):
             value["fixable"] = [row["id"] for row in notes["items"] if row["fixable"]]
         citations = {row["id"]: row["citation"] for row in notes["works"]}
@@ -217,7 +218,8 @@ def compact(card):
     result["groups"] = [
         {**group, "options": [{k: o[k] for k in ("id", "label", "code", "note") if k in o} |
                               ({"means": o["means"]} if consequences or o["id"] == group["recommended"] else {})
-                              for o in group["options"]]} for group in card["groups"]]
+                              for o in group["options"]]} for group in card["groups"]
+        if not group["id"].startswith("frame:")]
     if turn := card.get("turn"):
         result.update(inScope=turn["inScope"][:1], uses=turn["uses"][:1], stage=turn["stage"],
                       settled=len(turn["settled"]), open=len(turn["issues"]),
@@ -246,6 +248,9 @@ def short_description(card):
                                 + (" (recommended)" if o["id"] == group["recommended"] else "")
                                 + (" — " + o["means"] if card["gate"] == "Repeated work" and o.get("means") else "")
                                 for o in group["options"]))
+    if card["kind"] == "release":
+        lines.append("Ask for the guide, all checks and fixes in Details (full_spec=true).")
+        return "\n".join(lines)
     if card.get("fixable"):
         lines.append("For bulk fixes add + and the item IDs from " + ", ".join(card["fixable"]))
     lines.append("Relay the exact code and any + note as words for this request. Use full_spec=true for detail.")
@@ -363,7 +368,7 @@ class Views:
             if target and (target == current or target in background):
                 item = background.get(target) or owner_cards.read_offer(store, target)
                 if fresh and "groups" in item.get("ask", {}) and bound(store, item):
-                    card = offer(store, handle, target, item)
+                    card = offer(store, handle, target, item, detail=detail)
                     result["card"] = card if detail else compact(card)
             if request and "card" not in result and not entry:
                 result["status"] = "stale"
