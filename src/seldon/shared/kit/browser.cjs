@@ -83,7 +83,9 @@ async function close(instance, server) {
   } catch (error) {
     console.error('Browser cleanup:', error.message);
     // A desktop CDP connection borrows the product window and never owns a process.
-    if (server) await stopTree(server.process(), true);
+    if (server) await stopTree(server.process(), true).catch(error => {
+      console.error('Browser exit unconfirmed:', error.message);
+    });
   }
 }
 

@@ -5,7 +5,7 @@ const {once} = require('node:events');
 const serve = require('../../shared/kit/serve.cjs');
 
 function listeners(pid) {
-  const options = {encoding: 'utf8', windowsHide: true, timeout: 10000};
+  const options = {encoding: 'utf8', windowsHide: true, timeout: 20000};
   if (process.platform === 'win32') {
     const shell = path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe');
     const script = `

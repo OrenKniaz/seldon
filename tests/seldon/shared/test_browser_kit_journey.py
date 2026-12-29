@@ -83,5 +83,5 @@ def test_browser_kit_reports_the_failed_path_and_closes_edge(tmp_path):
     env = desktop.environment(dict(SELDON_EVIDENCE_DIR=str(tmp_path),
                                    SELDON_WALK_ACTIVITY=str(tmp_path / "log")))
     result = processes.execute(["node", "-e", CHECK], ROOT, timeout=120, env=env)
-    assert result["exitCode"] == 0 and result["cleanupVerified"], result
+    assert result["exitCode"] == 0 and result["cleanupVerified"], result["stderr"].decode(errors="replace")
     assert b"Browser close timed out" in result["stderr"]

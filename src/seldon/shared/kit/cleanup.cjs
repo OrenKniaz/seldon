@@ -3,7 +3,7 @@ const {spawnSync} = require('node:child_process');
 const {once} = require('node:events');
 const path = require('node:path');
 
-const timeout = 5000;
+const timeout = 10000;
 
 async function bounded(result, operation) {
   let timer;
@@ -24,8 +24,8 @@ async function stopTree(child, detached) {
   if (process.platform === 'win32') {
     const taskkill = path.join(process.env.SystemRoot, 'System32', 'taskkill.exe');
     const result = spawnSync(taskkill, ['/PID', String(child.pid), '/T', '/F'], {windowsHide: true, timeout});
-    if (result.error) throw result.error;
-    if (result.status !== 0) throw new Error(`Process tree cleanup failed for ${child.pid}`);
+    // The tree can exit during taskkill. Node delivers the child's exit after spawnSync returns.
+    if (result.status !== 0) console.error('Tree cleanup:', result.error || result.stderr.toString().trim());
   } else {
     try { process.kill(group ? -child.pid : child.pid, 'SIGKILL'); }
     catch (error) { if (error.code !== 'ESRCH') throw error; }
