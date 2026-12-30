@@ -3288,9 +3288,16 @@ def test_fresh_lead_big_plan_radiant_journey(tmp_path, caplog):
         import asyncio
         answer = asyncio.run(frontdoor.server().call_tool("state", {"run": str(product)}))
         assert not answer.is_error
-        tree = [line for line in answer.content[-1].text.splitlines() if "─ " in line]
-        assert len(tree) == len(capabilities) + 1
-        assert all(any(label in line for line in tree) for label in capabilities)
+        short = answer.content[-1].text
+        assert all(label in short for label in capabilities)
+        full = asyncio.run(frontdoor.server().call_tool("state", {"run": str(product), "full_spec": True}))
+        assert not full.is_error
+        tree = full.content[-1].text
+        assert all(label in tree for label in [*capabilities, *(i["title"] for i in ideas),
+                                               *(t["label"] for t in mapped["tiles"]),
+                                               "Find a returned packet", "Ask for help", "Print a desk guide",
+                                               "Lend a seed packet", "Browse the catalog"])
+        assert tree != short and ideas[-1]["title"] not in short
     finally:
         run.close()
 
@@ -3978,6 +3985,11 @@ def test_fresh_lead_step_order_needs_no_link_repair(tmp_path, missing):
 
     def planner(question):
         facts = question["facts"]
+        if expanding(question):
+            ref, = [line.split("]")[0][1:] for line in facts["Current proposal"].splitlines()
+                    if line.startswith("[s")]
+            return json.dumps(dict(expansion(), step_coverage=[
+                dict(step="send", features=[ref]), dict(step="balance", features=[])]))
         if "Draft links" in facts:
             repairs.append(question["prompt"])
             # Each patch resolves its target but can expose another invalid target at the same address.
@@ -4011,6 +4023,16 @@ def test_fresh_lead_step_order_needs_no_link_repair(tmp_path, missing):
         graph = SpecStore(run.store).snapshot().graph
         (source, target), = graph.links
         assert graph.nodes[source]["words"] == work[-1] == graph.nodes[target]["story"]
+        if not missing:
+            from seldon.shared import owner_card_views
+            assert _align3_reply(run, ("round", "confirm")) == "ALIGN"
+            assert run.step() == "A"
+            assert _align3_reply(run, ("round", "review")) == "A"
+            card = owner_card_views.offer(run.store, "queue", run.store.cursor().decision, _align3_offer(run))
+            risks = card["approval"]["risks"]
+            assert any(work[1] in row for row in risks) and all(work[-1] not in row for row in risks)
+            assert work[1] in owner_card_views.describe(owner_card_views.compact(card))
+            assert _align3_reply(run, ("round", "approve")) == "L2-SPEC"
     finally:
         run.close()
 
@@ -5708,7 +5730,11 @@ def test_fresh_lead_owner_inbox(tmp_path, monkeypatch):
         assert run.step() == "L2-SPEC"
         assert run.step() == "L2-REVIEW"
         assert run.step() == run.step() == "B"
-        text = call("state").content[0].text
+        offered = call("state")
+        text = offered.content[0].text
+        notes = offered.structured_content["card"]["approval"]["notes"]["rows"]
+        assert [row["words"] for row in notes] == ordinary
+        assert all(row["result"] in text for row in notes)
         assert "Your notes since the last card" in text and urgent not in text
         assert all(line in text for line in ordinary) and text.count("Note recorded. No scope change shown") == 2
         reply("approve")
@@ -6537,7 +6563,7 @@ def test_fresh_lead_card_correction_survives_loss_and_follows_the_approved_story
   assert.ok((await card.locator("#branches").innerText()).includes("Shift queue"));
   assert.equal(await card.locator("#outline details[open]").count(),0);
   await card.locator("#outline > summary").press("Enter");
-  assert.ok(await card.locator("#branches").isHidden());
+  await card.locator("#branches").waitFor({state:"hidden"});
   await text("How should shift 1 close?").waitFor();
   await text("Map and ideas").click();
   await text("Reviewer").waitFor();
@@ -6655,7 +6681,7 @@ def test_fresh_lead_card_correction_survives_loss_and_follows_the_approved_story
   await text("Map and ideas").click();
   await text("In 2").waitFor();
   assert.match(await steps.first().innerText(), /Keep a shared queue/);
-  await button("Lock this vision at A").waitFor();
+  await card.locator(".exchange > .reply-actions .reply-actions button").waitFor();
   assert.equal(await button("Add").count(), 0);
   assert.equal(await text("W1").count(), 0);
 """)
@@ -6678,11 +6704,11 @@ def test_fresh_lead_card_correction_survives_loss_and_follows_the_approved_story
         assert run.step() == "L2-REVIEW"
         _card_browser(tmp_path, dream_card, call, """
   await text("Read-only").waitFor();
-  assert.equal(await button(/Lock this vision/).count(), 0);
+  assert.equal(await card.locator(".exchange > .reply-actions .reply-actions button").count(), 0);
   await button("One card").click();
   await card.getByRole("heading", {name:"Proposed plan"}).waitFor();
   await text("W1").first().waitFor();
-  assert.equal(await button(/Lock this vision/).count(), 0);
+  assert.equal(await card.locator(".exchange > .reply-actions .reply-actions button").count(), 0);
   await capture("plan");
 """)
         one = call("state", request=lock["request"], replyId="lock", full_spec=True)
@@ -6789,6 +6815,8 @@ def test_fresh_lead_revises_priorities_and_exposes_indirect_access_in_chat(tmp_p
     request = "Make Preview a must. Confirm the review date."
     outstanding = "The review date still needs confirmation from the team."
     corrections = []
+    printer = dict(id="printer", need="Print on the office printer.", supplier="Office",
+                   owner_line="Lend us the printer for five minutes.", stand_in="Render a PDF.", deferred=False)
 
     def provider(question):
         kind, facts = question["kind"], question["facts"]
@@ -6799,8 +6827,6 @@ def test_fresh_lead_revises_priorities_and_exposes_indirect_access_in_chat(tmp_p
             answer = dict(reason="Use local storage")
         elif "Rejected draft addresses" in facts:
             corrections.append(render_question(question)[0])
-            printer = dict(id="printer", need="Print on the office printer.", supplier="Office",
-                           stand_in="Render a PDF.", deferred=False)
             answer = dict(changes=[dict(field="access", id="", value=printer)], correction_note="")
         elif kind == "REVIEW":
             answer = dict(reason="Check the plan", findings="Check all published entries.")
@@ -6860,8 +6886,11 @@ def test_fresh_lead_revises_priorities_and_exposes_indirect_access_in_chat(tmp_p
                 if "External checks" in line] == ["External checks · printer"]
         text = describe(compact(revised))
         assert outstanding in text and "Preview · must" in text
-        assert "Wave 4 lists no access needs but depends on Wave 2" in text
-        assert "Wave 1 lists no access needs" not in text
+        assert len(revised["notices"]) == 2
+        assert all(dependency in text for dependency in revised["notices"])
+        [access] = initial["approval"]["access"]
+        assert access["summary"] in text and access["text"] not in text
+        assert access["summary"] == printer["owner_line"] and printer["need"] in access["text"]
         assert "5B +" in text
         for title, letter in (("Print", "M"), ("Draft", "S")):
             code = re.search(rf"{title} · nice · (\d+)M", text)[1] + letter

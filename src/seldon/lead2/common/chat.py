@@ -322,9 +322,9 @@ def product_groups(questions):
 
 def gate_group(gate, *, recommend=True):
     approved = {
-        "A": ("Lock this vision at A", "Accept the displayed vision and any unanswered defaults."),
+        "A": ("Yes, that’s it", "Accept the displayed vision and any unanswered defaults."),
         "Stack": ("Approve this stack", "Use these tools and deployment choices in the spec."),
-        "B": ("Approve the spec at B",
+        "B": ("Approve",
               "Accept the spec, build order, chosen demonstrations and any displayed testing limits."),
         "scope": ("Accept this change", "Update the agreed scope as shown."),
     }

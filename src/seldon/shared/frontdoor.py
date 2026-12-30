@@ -595,13 +595,13 @@ def server(setup=None, *, paths=None):
                     if "turn" in waiting.get("ask", {}) or waiting.get("ask", {}).get("modelSetup"):
                         with opened(value["run"], readonly=True) as store:
                             card = owner_card_views.offer(store, value["run"], waiting["request"], waiting)
-                        return result(value, owner_card_views.describe(card))
+                        return result(value, owner_card_views.describe(card, full=kwargs.get("full_spec")))
                     if name == "state" and waiting.get("gate") in owner_card_views.PLAN_GATES:
                         # Keep the first JSON block for state readers. Chat relays the second block.
                         with opened(value["run"], readonly=True) as store:
                             if waiting["gate"] == "B" and not chat.legacy_b(waiting):
                                 card = owner_card_views.offer(store, value["run"], waiting["request"], waiting)
-                                tree = owner_card_views.describe(card)
+                                tree = owner_card_views.describe(card, full=kwargs.get("full_spec"))
                             else:
                                 tree = owner_card_views.plan_outline(store, waiting["subject"])
                         if tree:
@@ -700,7 +700,7 @@ def server(setup=None, *, paths=None):
             elif progress and not offer:
                 summary = progress_text(progress)
             elif offer:
-                summary = owner_card_views.describe(offer)
+                summary = owner_card_views.describe(offer, full=full_spec)
             return result(value, summary)
     else:
         app.tool(name="state")(guarded(show_state))

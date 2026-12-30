@@ -69,7 +69,7 @@ def delivery_plan(store, provider, plan, graph):
             else:
                 remaining.append(ref)
                 fallback = waves[0]["outcome"] if len(waves) == 1 else "completion delivery"
-                outcome = f"Placement unresolved — {fallback}"
+                outcome = f"Still to decide when to build this — {fallback}"
             issues.append(f"{cause} · {item['story']} → {outcome}")
     sources = {ref: i for i, row in enumerate(waves) for ref in row["stories"]}
     for i, row in enumerate(waves):
@@ -119,5 +119,5 @@ def _access_warnings(waves, parents, order, result):
             seen.add(parent)
             pending.update(set(parents[parent]) - seen)
         for n in sorted(numbers[i] for i in seen if waves[i]["access"]):
-            yield (f"Wave {numbers[key]} lists no access needs but depends on Wave {n}, which needs outside "
-                   "access or input. Local work can continue while those checks wait.")
+            yield (f"Part {numbers[key]} depends on the outside help needed for part {n}. "
+                   "Local work can continue while those checks wait.")

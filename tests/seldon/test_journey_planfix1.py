@@ -159,7 +159,7 @@ def test_review_shows_unbound_concerns_and_recovers_a_stalled_edit(tmp_path):
         assert review["turn"]["stage"] == "lock"
         text = owner_card_views.describe(review)
         assert "A record could be lost." in text and "How should shift 1 close?" in text
-        assert "Lock with open items" in text and "readiness" in text.lower()
+        assert review["turn"]["required"] and not SpecStore(run.store).pins()
         assert any(o["id"] == "accept" for g in review["groups"] if g["id"] == idea for o in g["options"])
         assert _align3_reply(run, (idea, "accept"), ("q1", "o2"), ("round", "review")) == "ALIGN"
         assert run.step() == "A" and card(run)["turn"]["stage"] == "lock"
@@ -187,7 +187,7 @@ def test_words_only_resolve_missing_readiness_without_accepting_open_defaults(tm
     with closing(_align3_run(tmp_path, _align3_understanding(), grow)) as run:
         _align3_enter_expand(run)
         assert _align3_reply(run, ("round", "review")) == "A"
-        assert "Lock with open items" in owner_card_views.describe(card(run))
+        assert card(run)["turn"]["required"] and not SpecStore(run.store).pins()
         assert _align3_reply(run, words=note) == "ALIGN" and run.step() == "A"
         offer = card(run)
         assert offer["turn"]["stage"] == "lock"

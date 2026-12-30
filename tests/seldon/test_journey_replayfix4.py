@@ -117,7 +117,7 @@ def test_owner_keeps_control_from_long_review_to_ordered_plan(tmp_path, monkeypa
         assert all(f"Review change{i}" in str(card["turn"]["later"]) for i in (6, 7))
         assert "Review change4 with Read entries / History" in str(card["passage"])
         _card_browser(tmp_path, state, call, r"""
-  await button("Lock with open items").waitFor();
+  await card.locator(".exchange > .reply-actions .reply-actions button").waitFor();
   const exchange = card.locator(".exchange");
   assert.match(await exchange.innerText(), /Round 7 · 4 open · 3 settled/);
   assert.doesNotMatch(await exchange.innerText(), /Old tour|Old answer|print view|idea:r|tile-log|\bs2\b/);
@@ -130,9 +130,9 @@ def test_owner_keeps_control_from_long_review_to_ordered_plan(tmp_path, monkeypa
   await text("More").click();
   await text("Shift desk · Review change4").click();
   await button(/Add this idea/).first().click();
-  await button("Add and lock").waitFor();
+  await exchange.locator(":scope > .reply-actions .reply-actions button").waitFor();
   await button(/Add this idea/).first().click();
-  await button(/Add and lock · .*change4/).click();
+  await exchange.locator("#reply button").filter({hasText:/change4/}).click();
   await card.getByText(/Submitted · waiting/).waitFor();
 """)
         run.user = lambda item: frontdoor.delivery(product, item)

@@ -1,6 +1,7 @@
 """C29: project bound offers, living state, and MCP app resources."""
 
 import os
+import re
 from hashlib import sha256
 from pathlib import Path
 from urllib.parse import quote, unquote
@@ -9,7 +10,7 @@ from seldon.lead2.common import chat, inbox
 from seldon.lead2.common.priorities import overrides, story_codes
 from seldon.lead2.common.views import SPEC_COMPARISON, decision_view, scope_text
 from seldon.lead2.pages.walk_page import shot
-from seldon.lead2.planning import align_turn, revisions, skeleton
+from seldon.lead2.planning import align_turn, skeleton
 from seldon.lead2.store import SpecStore
 from seldon.lead2.walk.engine import release_summary
 
@@ -95,7 +96,8 @@ def offer(store, run, request, item, *, detail=True, planned=None):
     if gate == "scope" or gate == "B" and not chat.legacy_b(item):
         summary = clean(decision_view(store, item), store)
         value["overview"] = "\n".join(filter(None, (value.get("overview"), summary)))
-    if pending := inbox.pending_rows(store, request):
+    pending = inbox.pending_rows(store, request)
+    if pending:
         changes = value.setdefault("changes", {})
         changes[inbox.HEADING] = [*changes.get(inbox.HEADING, ()), *pending]
     if rows := value.get("priorities"):
@@ -157,14 +159,28 @@ def offer(store, run, request, item, *, detail=True, planned=None):
                 if row["id"] in guide:
                     row["chat"] = guide[row["id"]]
         actions = next(g["options"] for g in value["groups"] if g["id"] == "round")
+        if gate == "A":
+            # Saved offers predate plain labels. Keep their option IDs and codes intact.
+            for option in actions:
+                if option["id"] in {"approve", "approve-note"}:
+                    option["label"] = brief["yes"] + (" + a note" if option["id"] == "approve-note" else "")
+        for group in value["groups"]:
+            if group["id"].startswith("day:"):
+                pick = next(o for o in group["options"] if o["id"] == group["recommended"])
+                pick["label"] = re.sub(r"(?i)\s*[-—·]\s*recommended$", "", pick["label"])
+                pick["means"] = re.sub(r"(?i)^recommended:\s*", "", pick["means"])
         brief["actions"] = [
             o["code"] + (" " + (o["label"] if gate == "A" else "Approve")
                          if o["id"] == "approve" else " + words Change something")
             for o in actions if o["id"] in {"approve", "revise"}]
-        for title in (inbox.HEADING, revisions.HEADING,
-                      "Earlier acceptance changes — decide separately"):
-            for row in value.get("changes", {}).get(title, []):
-                brief["risks"].append(row["title"] + " · " + row["summary"])
+        if inbox.HEADING in value.get("changes", {}):
+            notes = inbox.since_card(store, subject["lead2_revision"], subject.get("plan"), {}, (),
+                                     request=request)
+            brief["notes"] = dict(heading=inbox.HEADING, rows=[
+                dict(words=row["title"], result=row.get("effect", row["summary"]))
+                for row in [*notes, *pending]])
+        for row in value.get("changes", {}).get("Earlier acceptance changes — decide separately", []):
+            brief["risks"].append(row["title"] + " · " + row["summary"])
         value["approval"] = brief
     return value
 
@@ -321,9 +337,13 @@ def short_description(card):
     return "\n".join(lines)
 
 
-def describe(card):
+def describe(card, *, full=False):
     if "approval" in card:
-        return approval_card.describe(card)
+        summary = approval_card.describe(card)
+        if full:
+            details = [r["text"] for r in card["approval"]["access"]]
+            return "\n\n".join(filter(None, (summary, *details, card.get("outline"))))
+        return summary
     tree = card.get("shortOutline", card.get("outline", ""))
     return "\n\n".join(filter(None, (_description(card), tree, inbox.HINT)))
 

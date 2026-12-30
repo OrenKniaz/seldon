@@ -71,7 +71,7 @@ def build_change(store, delivery):
                 return direction["change"]
 
 
-def _effect(store, spec, row, revision, plan, built, summarized):
+def _effect(store, spec, row, revision, plan, built, summarized, *, short):
     if not row["edits"]:
         answer = store.read(row["source"]).get("answer", {})
         action = answer.get("build_action")
@@ -148,6 +148,16 @@ def _effect(store, spec, row, revision, plan, built, summarized):
                 continue
             delta = str(value) if retained else f"{left.get(field, 'unset')} → {value}"
             replacement = right.get(field, "unset") if right else "removed"
+        if short:
+            if not recorded:
+                lines.append("No matching change was saved for " + title)
+            elif not current:
+                lines.append("A later change replaced this for " + title)
+            elif field == "remove":
+                lines.append(("Removed" if after.accepted else "Proposed removal") + " · " + title)
+            else:
+                lines.append("In the plan." if after.accepted else "Proposed for your approval.")
+            continue
         if field == "wave" and not recorded:
             actual = f"saved Wave {written[field]}" if field in written else "no wave saved"
             delta = f"Requested Wave {value} · {actual} in revision {row['after']}"
@@ -167,7 +177,7 @@ def _effect(store, spec, row, revision, plan, built, summarized):
         if field == "wave" and wave != right.get(field):
             delta += f" · scheduled for {where}" if wave else " · No wave scheduled"
         lines.append(f"{title} · {field} · {delta}" + (f" · {where}" if field != "wave" else ""))
-    return " · ".join(lines)
+    return " · ".join(dict.fromkeys(lines) if short else lines)
 
 
 def timing(cursor):
@@ -184,26 +194,34 @@ def timing(cursor):
     return f"Queued for the planner’s next revision {when}."
 
 
+PENDING = "Waiting for your reply before I can review this."
+
+
 def pending_rows(store, request):
     message = timing(store.cursor())
-    return [dict(title=row["words"], summary=message, text=message)
+    return [dict(title=row["words"], summary=message, text=message, effect=PENDING)
             for ref, row in unread(store).items() if int(ref[1:]) > int(request[1:])]
 
 
-def since_card(store, revision, plan_ref, built, summarized):
+def since_card(store, revision, plan_ref, built, summarized, *, request=None):
     from seldon.lead2.store import SpecStore
 
     cards = store.records("decision_request")
-    previous = int(cards[-1][0][1:]) if cards else 0
+    end = int(request[1:]) if request else float("inf")
+    previous = next((int(r[1:]) for r, _, _ in reversed(cards) if int(r[1:]) < end), 0)
     effects = {row["note"]: row for ref, _, row in store.records("owner_note_effect")
-               if int(ref[1:]) > previous and "edits" in row}
-    words = {ref: row["words"] for ref, _, row in store.records("owner_note") if int(ref[1:]) > previous}
+               if previous < int(ref[1:]) < end and "edits" in row}
+    words = {ref: row["words"] for ref, _, row in store.records("owner_note")
+             if previous < int(ref[1:]) < end}
     words.update({key: row["words"] for key, row in effects.items()})
     spec = SpecStore(store, readonly=True)
     plan = store.read(plan_ref) if effects and plan_ref else {}
     rows = []
     for key, text in words.items():
-        effect = (_effect(store, spec, effects[key], revision, plan, built, summarized) if key in effects
-                  else timing(store.cursor()))
+        if key in effects:
+            effect = _effect(store, spec, effects[key], revision, plan, built, summarized,
+                             short=request is not None)
+        else:
+            effect = PENDING if request else timing(store.cursor())
         rows.append(dict(title=text, summary=effect, text=effect))
     return rows

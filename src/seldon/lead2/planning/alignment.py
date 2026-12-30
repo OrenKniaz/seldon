@@ -112,9 +112,10 @@ def facts(current, references):
                                      for key, (_, row) in decisions.items()},
         "Newly answered product choices": [key for key, (receipt, _) in decisions.items()
                                            if receipt in current.get("newChoices", [])],
-        "Named by the owner": [dict(id=r["id"], kind=r["kind"], person=handles.get(r["person"]))
-                               for r in current.get("named", [])],
-        "Not placed yet. Which tile covers each step? Use reflect with both IDs in focus":
+        "Named by the owner": [
+            dict(id=r["id"], kind=r["kind"], quote=r["quote"], person=handles.get(r["person"]))
+            for r in current.get("named", [])],
+        "Not placed yet. Which features cover each step?":
             {r["id"]: r["quote"] for r in current.get("named", []) if r.get("unplaced")},
         "Latest owner message ID": latest,
         "Latest owner direction": bool(current.get("newDirection")),
@@ -152,6 +153,8 @@ def offer(store, snapshot, source, answer, references, chosen_size, current):
             and intent != "withdrawn" and all(row["ready"] for row in readiness)
             and not answer["reopenUnderstanding"] and not answer["questions"]
             and not any(row["needs_choice"] for row in answer["revisions"])
+            and not answer.get("owner_alerts")
+            and all(row["features"] for row in answer.get("step_coverage", []))
             and not set(answer["thin"]).difference(current.get("plannerRisks", []))):
         advance(store, "aligned", source)
         return _lock(store, SpecStore(store), current, pending, source)
@@ -259,6 +262,7 @@ def _request(store, current, stage, summary, changes=()):
         warning = "Project not inspected during the initial survey. Check the existing files before relying on this plan."
         if not current.get("readiness") or current["readiness"]["ready"]:
             current["readiness"] = {"ready": False, "why": warning}
+        current["ownerAlerts"] = list(dict.fromkeys([*current.get("ownerAlerts", []), warning]))
         changes = [warning, *changes]
     align_turn.review(current)
     attention = align_turn.attention(current)
@@ -316,18 +320,12 @@ def _request(store, current, stage, summary, changes=()):
             options = (("review", "Review the vision", "Review the agreed scope and what is still thin."),
                        *options)
         else:
-            if not current["blockers"]:
-                ready = current["readiness"]
-                lock = "Lock this vision at A" if ready else "I confirm readiness and lock this vision at A"
-                note = "Lock as shown" if ready else "Confirm readiness and lock"
-            else:
-                lock = "Lock with open items"
-                note = lock
+            lock = align_turn.approval_label(any(align_turn.owner_items(current)))
             options = ((chat.APPROVE, lock, "Keep unanswered questions open and include only chosen ideas."),
-                       (APPROVE_NOTE, note + " + planning note", "Changes need a fresh agreement."),
+                       (APPROVE_NOTE, lock + " + a note", "Changes need a fresh agreement."),
                        *options)
             if any(g["id"].startswith("idea:") for g in groups):
-                options = (*options, ("review", "Review with changes", "Apply your picks before Lock."))
+                options = (*options, ("review", "Review with changes", "Review your choices."))
     actions = chat.options(*options)
     for option in actions:
         if option["id"] in {CONFIRM_NOTE, APPROVE_NOTE}:

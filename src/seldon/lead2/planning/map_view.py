@@ -16,6 +16,18 @@ def bind(current, answer, refs, nodes, idea_ids, source):
         key = label.strip().lstrip("$")
         return refs.get(key, key)
 
+    coverage = {r["step"].strip(): r["features"] for r in answer.get("step_coverage", [])}
+    for step in current.get("named", []):
+        if step["kind"] != "step":
+            continue
+        if current["phase"] == "understand":
+            step.pop("features", None)
+        if step["id"] in coverage:
+            labels = coverage[step["id"]]
+            links = [ref for label in labels if nodes.get(ref := resolve(label), {}).get("kind") == "story"]
+            if links or not labels:
+                step["features"] = links
+
     reflected = {key for move in current["moves"] if move["kind"] == "reflect" for key in move["focus"]}
     placements = {row["tile"].strip().lstrip("$"): row for row in answer["placements"]}
     # A proposal may place the exact named step without a separate reflection.
@@ -114,6 +126,10 @@ def corrections(current, nodes):
             for row in rows}
 
 
+def missing_step(row):
+    return f"You asked for “{row['quote']}”. No feature does that yet."
+
+
 def deferrals(current):
     placed = {item for t in current["map"]["tiles"] if t.get("scope") in {"in", "later"}
               for item in (t["id"], *t.get("stories", []))}
@@ -124,7 +140,12 @@ def deferrals(current):
         row.pop("deferred", None)
         row.pop("unplaced", None)
         targets = row.get("targets", [])
-        if row["kind"] != "step" or placed.intersection(targets):
+        if row["kind"] != "step" or row.get("features"):
+            continue
+        if row.get("features") == []:
+            yield False, missing_step(row)
+            continue
+        if placed.intersection(targets):
             continue
         reason = next((excluded[key] for key in targets if key in excluded), None)
         if reason is not None:

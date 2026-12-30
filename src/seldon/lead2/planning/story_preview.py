@@ -54,7 +54,8 @@ Try two what-ifs at tricky moments. Check decisions, exclusions and tests. Answe
 Leave delegated choices with the person responsible.
 For each genuinely open choice quote the closest plan text verbatim and ask only what it leaves
 undecided. Reference its gap ID in gap (answer empty) or link open. Skip earlier questions.
-Rank gaps, giving the first three two options with consequences, recommended first, then [].
+Rank gaps. Give the first three two options with consequences, your pick first, then [].
+The card marks your pick. Write only the action in label and the consequence in means.
 Aim for plain words: title 5, chapter/when 3, role 2, say 12, app 7, value 4, tell 6, q 10,
 answer/question 12, remembers 8. Explain your choices in reason."""
 

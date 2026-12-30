@@ -14,7 +14,7 @@ previous offer. Use revisions only for a proposed reversal that requires a choic
 decision ID in before, the alternative in after, explain why, set needs_choice true and keep the original.
 The card will ask for you. Keep that turn to the decision, with no parallel edits or duplicate questions.
 Use [] when nothing changed.
-Give a caveat once, then refer back briefly. Lead with the lightest design that meets the owner's words.
+Make decisions self-contained. Lead with the lightest design that meets the owner's words.
 Offer heavier measures only as options with their cost. Keep the reason to what's new.\n"""
 DIALOGUE = dict(
     revisions=REVISIONS,
@@ -72,6 +72,7 @@ IDEA = obj(id=TITLE, title=TEXT, story=TEXT, why=TEXT, cost=TEXT, people=REFS, s
 EXPAND = dict(ghosts=array(obj(id=TEXT, idea=TEXT, role=TEXT, moment=TEXT, label=TEXT,
                               scope=choice("in", "later"))),
               named=NAMED, ideas=array(IDEA), thin=REFS, reopenUnderstanding=TITLE,
+              step_coverage=array(obj(step=TEXT, features=REFS)), owner_alerts=REFS,
               topics=array(obj(id=TEXT, topic=TEXT, ideaIds=REFS, reason=TITLE)))
 
 STATE_BACK = """Order development and verification of in_scope in build_work initially or on change,
@@ -93,11 +94,15 @@ GROW = """Update uses even without a build change. For material changes to users
 capabilities and checks in reopenUnderstanding with ideas [], else leave reopenUnderstanding empty.
 Grow the core result first through controls, trade-offs and difficult conditions,
 then supporting workflows across surfaces. Respect requested focus. Offer one expansion for a Lock gap.
+For each named step give its ID and the existing features that deliver it in step_coverage.
+Use [] for features only if the requested action is missing. Keep optional ideas separate.
 Cover core and requested topics with idea links or reasons to defer. Each idea delivers a capability
 the builder can prove independently of the team's results. In story show actor, control and observable
 result. Give title, measurable gain, trade-off, estimate, local name and primary surface or "". Place in
 ghosts by role, moment and tranche until accepted. Reuse equivalent handles. Use revises only for edits
-or revived passes. Respect rejections and accepted features. Report risks in thin. Only the owner locks."""
+or revived passes. Respect rejections and accepted features. Put planning risks in thin.
+In owner_alerts give only other missing outcomes or risks the owner must know now, one plain line each.
+Use [] if none. Avoid process terms, stage numbers and references to earlier rounds."""
 
 BROWNFIELD = """Read pinned documents and plans as evidence of ambition, users and constraints.
 Distinguish current behavior from new scope, future proof and the owner's run instructions.

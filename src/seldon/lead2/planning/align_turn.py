@@ -51,6 +51,25 @@ def proposal(current, stage):
     return "\n\n".join(sections)
 
 
+def approval_label(items):
+    return "Yes, with these open" if items else "Yes, that’s it"
+
+
+def owner_items(current):
+    yield from open_items(current).values()
+    yield from current.get("openDecisions", [])
+    yield from current.get("ownerAlerts", [])
+    yield from current.get("unboundConcerns", [])
+    if (effect := current.get("noteEffect")) and effect["effect"] in {"uncertain", "defer"}:
+        yield effect["why"]
+    for row in current.get("named", []):
+        if row["kind"] == "step" and row.get("features") == []:
+            yield map_view.missing_step(row)
+    for idea in current.get("ideas", []):
+        if idea["status"] == "editing":
+            yield f"Still to change · {idea['title']} — {idea['direction']}"
+
+
 def review(current):
     readiness = current.get("readiness")
     issues = current["issues"]
@@ -128,10 +147,8 @@ def open_items(current):
 def progress(current, stage, reason, attention):
     lines = [m["text"] for m in current["moves"] if m["kind"] == "answer"]
     lines.extend([*current.get("changes", []), reason, *attention])
-    if stage == "lock":
-        lines.extend([*current["unresolved"], *current["deferred"]])
     if stage in {"expand", "lock"}:
-        lines.extend(open_items(current).values())
+        lines.extend(owner_items(current) if stage == "lock" else open_items(current).values())
         if attention:
             lines.append("Revisit these open items before Lock.")
         optional = sum(r["status"] == "proposed" for r in current["ideas"])
@@ -193,6 +210,7 @@ def read(store, request, *, plan=None, revision=None, offer=None):
                 noteEffect=current.get("noteEffect"), reason=reason, quality=current.get("quality", []),
                 readiness=current.get("readiness"), risks=[*risks, *current.get("deferred", [])],
                 issues=current["issues"], required=current.get("blockers", []),
+                ownerItems=list(owner_items(current)),
                 ambition=current["ambition"], inScope=current["inScope"], uses=current.get("uses", []), settled=settled(current),
                 size=dict(value=current["size"], reason=current["sizeReason"], chosen=current.get("sizeChosen", False)),
                 round=current.get("round", 1), agreed=agreed, deferred=[*current.get("deferred", []), *later],

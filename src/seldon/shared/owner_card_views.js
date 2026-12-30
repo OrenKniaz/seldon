@@ -61,10 +61,11 @@ function drawHeader(view, archived, preview, approval) {
   get("badge").textContent = archived ? "Read-only" : view.terminal ? "Recorded state" :
     view.needsOwner ? "Needs you" : view.stages[view.stage];
   const seconds = view.elapsedSeconds;
-  const elapsed = (seconds < 60 ? seconds + " sec" : Math.floor(seconds / 60) + " min") + " elapsed";
+  const elapsed = (seconds < 60 ? seconds + " sec" : seconds < 3600 ? Math.floor(seconds / 60) + " min"
+    : Math.floor(seconds / 3600) + " h " + Math.floor(seconds % 3600 / 60) + " min") + " elapsed";
   get("elapsed").textContent = elapsed + (view.disk ? " · " + view.disk : "");
   get("now").textContent = archived ? view.slots[pinned] + " · Earlier card" : view.now;
-  if (approval && !archived) get("now").append(" · Revision " + approval.revision + " · " + elapsed);
+  if (approval && !archived) get("now").append(" · " + elapsed);
   const repair = get("repair");
   repair.hidden = archived || !view.repairDetails;
   if (repair.hidden) repair.open = false;
@@ -261,7 +262,8 @@ function decisionTile(parent, group, open, choose, issue) {
     if (choose) choose(row, group.id, o.id);
     else node("span", "Say " + o.code + (o.note ? " + words" : ""), row, "say");
     node("strong", o.label, row, "choice-name");
-    if (o.id === group.recommended) row.append(" "), node("span", "Recommended", row, "speaker");
+    row.classList.toggle("suggested", o.id === group.recommended);
+    if (!day && o.id === group.recommended) row.append(" "), node("span", "Recommended", row, "speaker");
     if (day) row.title = price(o);
     else if (o.means && (o.id === group.recommended || !choose)) node("small", price(o), row, "glimpse");
   }
@@ -301,6 +303,19 @@ function fold(parent, label, lines) {
   return box;
 }
 
+function showNotes(section, notes) {
+  section.hidden = !notes;
+  section.replaceChildren();
+  if (!notes) return;
+  node("h3", notes.heading, section);
+  for (const row of notes.rows) {
+    const note = node("p", "", section);
+    node("strong", row.words, note);
+    node("br", "", note);
+    node("span", row.result, note, "note");
+  }
+}
+
 function approvalHead(parent, offer) {
   const brief = offer.approval;
   node("h2", brief.title, parent, "ask");
@@ -317,7 +332,9 @@ function approvalHead(parent, offer) {
       if (mark) node("small", mark, line);
     }
   }
+  showNotes(node("section", "", parent, "owner-notes"), brief.notes);
   for (const line of brief.risks) node("p", line, parent, "risk");
+  for (const row of brief.access) fold(parent, row.summary, [row.text]);
   const notices = offer.notices || [];
   for (const line of offer.storyState ? notices.slice(0,-1) : notices) node("p", line, parent, "risk");
   const questions = node("section", "", parent, "optional");
@@ -553,7 +570,7 @@ function conversation(view) {
     });
     if (turn.stage === "lock" && ready && !words && !picks.length) {
       for (const key of ids.filter(key => ideas.has(key))) {
-        button("Add and lock · " + byId.get(key).question, actions, () => submit([
+        button("Add and agree · " + byId.get(key).question, actions, () => submit([
           {groupId:key, optionId:"accept"}, {groupId:"round", optionId:"approve"}]));
       }
     }
@@ -571,7 +588,7 @@ function conversation(view) {
       const id = o.id === "confirm" && words ? "confirm-note" : o.id;
       const adding = picks.some(p => ideas.has(p.groupId) && p.optionId === "accept");
       const label = id === "confirm-note" ? "Confirm and expand with note" :
-        id === "approve" && adding ? "Add and lock" : o.label;
+        id === "approve" && adding ? "Add and agree" : o.label;
       const target = ["approve", "approve-note"].includes(id) ? lock : actions;
       const action = button(label, target, () => submit([...picks, {groupId:"round", optionId:id}], words),
         ["confirm", "review", "approve", "approve-note"].includes(o.id));

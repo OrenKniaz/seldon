@@ -43,11 +43,11 @@ def expand(current, answer, source, references, nodes):
             ref := references.get(label.strip().lstrip("$")), {}).get("kind") == "person"]
         ideas[key] = {**idea, "id": key, "aliases": aliases, "status": status,
                       "people": list(dict.fromkeys(people))}
-    current.update(ideas=list(ideas.values()), plannerRisks=answer["thin"])
+    current.update(ideas=list(ideas.values()), plannerRisks=answer["thin"],
+                   ownerAlerts=answer.get("owner_alerts", []))
     ids = known_ideas(current)
     incoming = coverage(answer["topics"], ids)
     topics = {r["id"]: r for r in current.get("topics", [])}
-    topics.setdefault("core", dict(id="core", topic="Core result", ideaIds=[], reason=""))
     for row in current["named"]:
         if row["kind"] == "topic":
             topics.setdefault(row["id"], dict(id=row["id"], topic=row["quote"], ideaIds=[],

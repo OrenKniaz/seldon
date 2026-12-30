@@ -57,7 +57,8 @@ Set recommend_demo from the owner's priorities and milestones, including any req
 In after, give prerequisite feature refs or access IDs from earlier stages. An access setup stage can deliver
 no features directly. Use [] for no features, prerequisites or access.
 Honor the owner's milestones at every size. Use one delivery when there is no meaningful boundary."""
-ACCESS = array(obj(id=TITLE, need=TEXT, supplier=TITLE, stand_in=TITLE, deferred=YES_NO, promises=REFS))
+ACCESS = array(obj(id=TITLE, need=TEXT, owner_line=TITLE, supplier=TITLE, stand_in=TITLE,
+                   deferred=YES_NO, promises=REFS))
 STACK = obj(stack=SPEC_EDITS["design"], questions=QUESTIONS, revisions=align_prompts.REVISIONS)
 LINKS = "\n".join(f"{kind} → {', '.join(sorted(b for a, b in LINEAGE | CONTEXT if a == kind))}"
                   for kind in sorted({a for a, _ in LINEAGE | CONTEXT} - {"dream"}))
@@ -174,6 +175,9 @@ even if a later feature also uses them.\n"""
         if owner_cards:
             prompt += ("\nGive each owner option a concrete consequence in its means field. "
                        "Explicitly label any forecast in means as an estimate.")
+    if "access" in fields:
+        prompt += ("\nIn owner_line say what the person must give or do, why and for how long "
+                   "(say if unknown) in one short line. Keep setup details in need.")
     prompt += ("\nEach story record is a feature, one thing the app can do. In owner text use feature "
                "for that and story only for a playable journey.")
     prompt += "\nQuote the owner's own terms for requirements instead of paraphrasing them."
@@ -204,7 +208,7 @@ A defer explanation does not stop work. Leave timing empty for unrelated changes
         fields["scope_changes"] = array(obj(sentence=TEXT, refs=array(TEXT, 1)))
         prompt += """
 In scope_changes compare your edits with the current agreement, including any scope already accepted.
-Name only what is new,
+Name the feature and only what is new,
 removed or different for the owner. Give one plain sentence per consequence and the refs it covers
 (shown handles or local names, both ends for links). Leave out unselected options and implementation
 detail. Use [] if nothing changes for the owner."""

@@ -207,7 +207,8 @@ def typed_reply(body, schema):
                 answer[key] = False
         if isinstance(answer.get("access"), list):
             answer["access"] = [
-                {"id": "", "stand_in": "", "promises": [], **row} if isinstance(row, dict) else row
+                {"id": "", "stand_in": "", "promises": [], "owner_line": "", **row}
+                if isinstance(row, dict) else row
                 for row in answer["access"]
             ]
         if isinstance(answer.get("beads"), list):

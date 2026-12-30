@@ -168,7 +168,7 @@ details.proposal ul,.changes{padding-left:20px}
 .exchange .reply{margin-top:5px}
 .option small{display:block;color:var(--sd-secondary);font-size:var(--sd-small)}
 .option>.speaker,.choice>span{display:inline-block;margin-block:4px}
-.option:has(>.speaker),.choice:has(>span){background:var(--sd-chosen);border-color:#9a8150}
+.suggested{background:var(--sd-chosen);border-color:#9a8150}
 .draft-pick{padding:8px;background:var(--sd-chosen);border:1px solid var(--sd-bronze);border-radius:8px}
 .option[aria-pressed=true],.look[aria-pressed=true],.choice:has(:checked){
   background:var(--sd-chosen);border-color:var(--sd-accent);box-shadow:inset 0 0 0 1px var(--sd-accent)}
@@ -350,7 +350,8 @@ details.proposal ul,.changes{padding-left:20px}
         radio.type = "radio";
         radio.name = group.id;
         label.append(" " + o.label);
-        if (o.id === group.recommended) label.append(" "), node("span", "Recommended", label);
+        label.classList.toggle("suggested", o.id === group.recommended);
+        if (!day && o.id === group.recommended) label.append(" "), node("span", "Recommended", label);
         if (day) label.title = price(o);
         else if (price(o)) node("small", " — " + price(o), label, "note");
         if (priority && o.id === "change")
@@ -440,7 +441,7 @@ details.proposal ul,.changes{padding-left:20px}
       }, option.id === group.recommended);
       if (card.kind === "plan" && option.id === "approve") {
         parent.onchange = () => {
-          action.textContent = parent.querySelector('input[name^="day:"]:checked') ? "Send for revision" : label;
+          action.textContent = parent.querySelector('input[name^="day:"]:checked') ? "Send answers" : label;
         };
       }
       action.title = price(option);
@@ -712,6 +713,12 @@ details.proposal ul,.changes{padding-left:20px}
       return;
     }
     const incoming = value.card || null;
+    const notes = body.querySelector(".owner-notes");
+    if (notes && incoming?.approval && card?.approval && incoming.request === card.request &&
+        incoming.approval.notes?.rows.length !== card.approval.notes?.rows.length) {
+      showNotes(notes, incoming.approval.notes);
+      card.approval.notes = incoming.approval.notes;
+    }
     if (!interactive) {
       const receipt = value.receipt;
       const offer = receipt && receipt.request === incoming?.request && receipt.status !== "rejected" ? null : incoming;

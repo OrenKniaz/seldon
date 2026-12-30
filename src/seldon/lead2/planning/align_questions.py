@@ -137,6 +137,7 @@ def reconcile(current, answer, mapped, source):
                          assumed=row["disposition"] == "assume" and bool(group["options"]))
         elif key not in bound and row["disposition"] == "material":
             unbound.append(row["question"] + " · " + row["why"])
+    current["unboundConcerns"] = unbound
     if unbound:
         current["readiness"] = {"ready": False, "why": "\n".join(unbound)}
     current["laterQuestions"] = [g for g in issues.values() if g.get("later")]
