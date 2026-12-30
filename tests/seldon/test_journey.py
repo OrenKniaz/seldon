@@ -4849,7 +4849,8 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
                 assert card(run)["gate"] == "scope" and not builds
                 return
             if parked == "Preview":
-                assert "start wave 2" in demo["groups"][0]["question"]
+                handoff = demo["groups"][0]["question"]
+                assert re.findall(r"\d+", handoff)[-1] == "2" and "wave" not in handoff.lower()
             while demo["gate"] == "Walk decision":
                 replies[demo["request"]] = "continue"
                 demo = card(run)
@@ -4921,6 +4922,7 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
             assert all(why in str(demo["notices"]) for why in missing.values())
             if blocked == "wait":
                 assert "Nothing offline can start" in group["question"] and "Preview" in group["question"]
+                assert "wave" not in group["question"].lower()
                 assert [o["id"] for o in group["options"]] == ["wait", "change", "other"]
             else:
                 assert group["recommended"] == "continue" and "2 outcomes wait" in group["question"]
