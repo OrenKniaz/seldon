@@ -3374,6 +3374,8 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
     }
   }
   await page.goto(process.argv[2]);
+  assert.ok(await page.locator('#map .node').count());
+  await page.locator('[data-map=skeleton]').press("Enter");
   await page.locator('[data-sk="depth:1"]').press("Enter");
   const limbs = page.locator('.limb');
   const open = page.locator('.limb[aria-expanded=true]');
