@@ -50,11 +50,14 @@ Use short chapters of 2–3 steps for long stories. Give people names and suppli
 counts and physical actions. Set opening values, then update every affected value, including parent
 totals and pending actions when completed. List the feature IDs used
 per step. Empty string for no person, notification, chapter or reference.
-Try two what-ifs at tricky moments. Check decisions, exclusions and tests. Answer settled cases.
+Try two what-ifs by combining rules at the same step. Walk through the actions as another person
+or an outsider. What could they do that only someone else should be able to do? What does the step
+rely on that nobody supplied, such as equipment on site? Check the whole plan and the owner's
+answers first. Answer settled cases. Never invent a need or reopen an exclusion.
 Leave delegated choices with the person responsible.
 For each genuinely open choice quote the closest plan text verbatim and ask only what it leaves
 undecided. Reference its gap ID in gap (answer empty) or link open. Skip earlier questions.
-Rank gaps. Give the first three two options with consequences, your pick first, then [].
+Keep at most two real gaps, most consequential first. Give each two options with consequences, your pick first.
 The card marks your pick. Write only the action in label and the consequence in means.
 Aim for plain words: title 5, chapter/when 3, role 2, say 12, app 7, value 4, tell 6, q 10,
 answer/question 12, remembers 8. Explain your choices in reason."""
