@@ -10,7 +10,7 @@ from .claude import events
 from .store import encode
 
 MODELS = dict(planner="gpt-6.2-sol", reviewer="gpt-6.2-sol", judge="gpt-6.2-sol",
-              build="gpt-6.1-sol", demo="gpt-6.1-sol", decider="gpt-6-luna")
+              build="gpt-6.2-sol", demo="gpt-6.2-sol", decider="gpt-6-luna")
 
 
 def executable(node):

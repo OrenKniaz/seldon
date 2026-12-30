@@ -24,7 +24,7 @@ def roles(provider="codex"):
                  "demo": ("high", 300), "decider": ("low", 90)}.items()}
     for role, config in table.items():
         name = config["provider"]
-        model = {"claude": claude.MODELS, "copilot": copilot.MODELS}.get(name, {}).get(role, "gpt-6.1-sol")
+        model = {"claude": claude.MODELS, "copilot": copilot.MODELS}.get(name, {}).get(role, "gpt-6.2-sol")
         config["model"] = (os.getenv(f"SELDON_MODEL_{families.get(role, 'PLANNER')}")
                            or (os.getenv(f"SELDON_COPILOT_{role.upper()}_MODEL") if name == "copilot" else None)
                            or (os.getenv("SELDON_COPILOT_MODEL") if name == "copilot" else None) or model)

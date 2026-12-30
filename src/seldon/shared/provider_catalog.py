@@ -109,7 +109,7 @@ def _probe(name, setup):
         signed_in = bool(status and status.returncode == 0)
         catalog = _rpc([*command, "app-server"], _codex) if signed_in else None
         defaults = {row["model"] for row in setup["providers"].values()
-                    if isinstance(row, dict) and row.get("provider") == name} | {"gpt-6.1-sol"}
+                    if isinstance(row, dict) and row.get("provider") == name} | {"gpt-6.2-sol"}
     elif installed and name == "claude":
         auth = _run(command, "auth", "status", "--json")
         try:
