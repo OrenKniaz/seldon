@@ -69,7 +69,8 @@ def _plan(store, spec, provider, cursor):
     kickoff = brownfield.seed(initial)
     cards = owner_cards.enabled_for(store)
     if not snapshot.revision:
-        _add_words(spec, snapshot.revision, kickoff, "Record the initial brief")
+        author = "chat" if initial.get("handoff") and not initial["words"] else "owner"
+        _add_words(spec, snapshot.revision, kickoff, "Record the initial brief", author=author)
         snapshot = spec.snapshot()
     kind = {
         "ALIGN": "LEAD2-ALIGN",
@@ -196,7 +197,7 @@ def _plan(store, spec, provider, cursor):
         context = check_context(spec, snapshot, refs, requested, align if kind == "LEAD2-ALIGN" else
                                 {"map": align.get("map", {})})
         consume = partial(_propose, store, spec, snapshot, size=size, context=context, look=look, align=align)
-    question = prompts.question(kind, kickoff, proposal, owner_cards=cards,
+    question = prompts.question(kind, initial["words"], proposal, owner_cards=cards,
                                 nodes=snapshot.graph.nodes, references=refs,
                                 align_phase=phase,
                                 **{k: v for k, v in facts.items() if v})
@@ -205,7 +206,6 @@ def _plan(store, spec, provider, cursor):
                                "Keep earlier requests unless the owner changes them. Explicitly remove "
                                "anything they withdraw and say what was removed in scope_changes.")
     if existing or cursor.leadReturn:
-        question["facts"]["Owner's words"] = initial["words"]
         brownfield.attach_sources(store, existing, question)
     if existing:
         question["prompt"] += "\n" + (align_prompts.BROWNFIELD if kind == "LEAD2-ALIGN" else (

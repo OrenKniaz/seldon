@@ -35,7 +35,7 @@ RELAY = (
          "out and why, and what remains open. Label your unconfirmed suggestions as ideas. "
          "Put their decisive passages verbatim in quotes, preserving corrections. Attach sources as "
          "path and one line on why each file, folder, example or document matters. For a link include "
-         "its public url and a local snapshot as path. Only supply material checked for secrets, never "
+         "its public url and a local snapshot as path when available. Only send checked material, never "
          "credentials, private keys, logins or .env files. Use existing=true for their chosen Git project. "
          "Seldon takes over alignment, expansion and planning. Starting approves nothing. "
          "Show the question and options as written, recommendation first, using your own ask-user tool "
@@ -302,9 +302,9 @@ def start_run(dream: str, folder: str, *, existing=False, handoff=None, setup=No
     """Start a dream in a new folder or an explicitly selected Git working tree."""
     project = Path(folder).resolve()
     if handoff:
-        if dream:
-            raise Refusal("Send either a bare dream or a handoff.")
-        dream = "\n".join(handoff.quotes)
+        if not handoff.dream.strip():
+            raise Refusal("Give the macro dream to start.")
+        dream = "\n".join(q for q in [dream, *handoff.quotes] if q.strip())
     candidate = None
     if existing:
         if state_path(project).is_file():
@@ -318,7 +318,7 @@ def start_run(dream: str, folder: str, *, existing=False, handoff=None, setup=No
             raise Refusal("Choose the root of an existing Git working tree with a commit.")
     elif project.exists():
         raise Refusal("Folder exists. Choose a new folder, or explicitly select this Git project as existing.")
-    elif not dream.strip():
+    elif not handoff and not dream.strip():
         raise Refusal("Provide the owner's dream for the new folder.")
     root = side(project)
     for name in ("calls", "evidence", "temp"):
@@ -330,10 +330,7 @@ def start_run(dream: str, folder: str, *, existing=False, handoff=None, setup=No
         facts["planTransport"] = plan_transport
     if cards:
         facts.update(ownerCards=True, ownerCardsStartedAt=time.time())
-    try:
-        opening = pin(handoff, root) if handoff else None
-    except (OSError, ValueError) as error:
-        raise Refusal(f"Check the handoff sources: {error}") from error
+    opening = pin(handoff, root) if handoff else None
     loop = Run(project, root / "workers", dream, facts, None, None, existing_candidate=candidate,
                handoff=opening)
     ready = True
@@ -343,7 +340,10 @@ def start_run(dream: str, folder: str, *, existing=False, handoff=None, setup=No
             ready = model_settings.start(loop.store, facts.get("providerCatalog"))
     finally:
         loop.close()
-    return display(project, spawn(project) if ready else None)
+    result = display(project, spawn(project) if ready else None)
+    if opening and opening["notices"]:
+        result["sourceNotices"] = opening["notices"]
+    return result
 
 
 def reserve(run, request, words, reply_id, selections):
@@ -560,6 +560,8 @@ def server(setup=None, *, paths=None):
         if paths is not None and (living := value.get("living")):
             living["now"] += " · Seldon restarted after an update"
             text += "\n\nSeldon restarted after an update."
+        if value.get("sourceNotices") and "turn" not in (value.get("waitingFor") or {}).get("ask", {}):
+            text = "\n".join([*value["sourceNotices"], text])
         if value.get("card") or value.get("waitingFor"):
             value["whenWorking"] = WAIT_HINT
             text += f"\n\n{WAIT_HINT}"
@@ -608,6 +610,8 @@ def server(setup=None, *, paths=None):
                             name in ("start", "answer") and value["status"] == "RUNNING" and not open_request(value)):
                         compact_progress(value)
                     waiting = value.get("waitingFor") or {}
+                    if name == "start" and not waiting and value.get("sourceNotices"):
+                        return result(value, progress_text(value))
                     if views and name == "start" and waiting:
                         current = views.state(value["run"], None, None, detail=False)
                         if card := current.get("card"):

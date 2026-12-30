@@ -211,6 +211,9 @@ def passage(turn, *, include_reason=True):
             lines.extend([("Evidence", move["evidence"]), ("Instead", move["alternative"]), ("Cost", move["cost"])])
     if turn.get("noteEffect"):
         lines.append(("Your note", turn["noteEffect"]["why"]))
+    if count := turn.get("unlinked"):
+        lines.append(("", "One of your sentences is not linked yet." if count == 1 else
+                      f"{count} of your sentences are not linked yet."))
     if include_reason:
         lines.append(("Why" if lines else STAGES[turn["stage"]], turn["reason"]))
     return [(label, text) for label, text in lines if text]

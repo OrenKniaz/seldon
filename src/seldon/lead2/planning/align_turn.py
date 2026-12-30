@@ -180,6 +180,10 @@ def read(store, request, *, plan=None, revision=None, offer=None):
         plan, revision = None, pin if locked else displayed
     nodes = spec.snapshot(revision or displayed).graph.nodes
     view = map_view.project(current, nodes, previous, old_nodes, store.read(plan) if plan else {})
+    first = not previous and subject["alignStage"] == "understand"
+    if first:
+        # Keep the named steps for expansion. A reflection is the planner's prose, not another request.
+        view["unplaced"] = [r for r in view["unplaced"] if r.get("stories") or r.get("idea")]
     view["tree"] = skeleton.breakdown(view, current.get("moves", []))
     raw = current.get("trigger")
     reply = store.read(raw) if raw else {}
@@ -217,6 +221,8 @@ def read(store, request, *, plan=None, revision=None, offer=None):
                 open=[*open_items(current).values(), *risks],
                 later=later,
                 visible=groups[:shown], remaining=groups[shown:])
+    if first:
+        turn["unlinked"] = sum(bool(r.get("unplaced")) for r in current.get("named", []))
     turn["visible"].extend(key for key in turn["remaining"] if key.startswith("day:"))
     turn["remaining"] = [key for key in turn["remaining"] if not key.startswith("day:")]
     turn["outstanding"] = []

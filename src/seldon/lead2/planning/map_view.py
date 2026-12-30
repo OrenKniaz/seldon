@@ -19,11 +19,6 @@ def bind(current, answer, refs, graph, idea_ids, source):
 
     reflected = {key for move in current["moves"] if move["kind"] == "reflect" for key in move["focus"]}
     placements = {row["tile"].strip().lstrip("$"): row for row in answer["placements"]}
-    # A proposal may place the exact named step without a separate reflection.
-    proposed = {key for move in current["moves"] if move["kind"] == "propose" for key in move["focus"]}
-    for step in current.get("named", []):
-        if step["kind"] == "step" and step["id"] in proposed and step["id"] in placements:
-            step["targets"] = list(dict.fromkeys([*step.get("targets", []), step["id"]]))
     for tile in mapped["tiles"]:
         if row := placements.get(tile["id"]):
             stories = [key for label in row["stories"] if nodes.get(key := resolve(label), {}).get("kind") == "story"]
@@ -144,7 +139,9 @@ def deferrals(current):
     decisions = align_questions.decisions(current)
     accepted = {r["id"]: r["storyId"] for r in current.get("ideas", []) if r.get("storyId")}
     topics = {r["id"]: r["ideaIds"] for r in current.get("topics", [])}
-    placed = {item for t in current["map"]["tiles"] if t.get("scope") in {"in", "later"}
+    # A feature can already own a step while its policy is still an open question.
+    placed = {item for t in current["map"]["tiles"] if t.get("scope") != "out"
+              and (t.get("stories") or t.get("scope") == "later")
               for item in (t["id"], *t.get("stories", []))}
     excluded = {t["id"]: t["why"] for t in current["map"]["tiles"] if t.get("scope") == "out"}
     active = {r["id"] for r in current.get("ideas", []) if r["status"] in {"proposed", "accepted"}}
@@ -152,7 +149,7 @@ def deferrals(current):
     for row in current.get("named", []):
         row.pop("deferred", None)
         row.pop("unplaced", None)
-        targets = row.get("targets", [])
+        targets = [row["id"], *row.get("targets", [])]
         if row.get("features"):
             continue
         if row.get("features") == []:
@@ -175,7 +172,8 @@ def deferrals(current):
             yield True, f"{row['quote']} — {reason}"
         else:
             row["unplaced"] = "Not placed yet"
-            yield False, f"{row['quote']} — {row['unplaced']}"
+            if current.get("previous"):
+                yield False, f"{row['quote']} — {row['unplaced']}"
 
 
 def _unplaced(current, steps, stories):

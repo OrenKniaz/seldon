@@ -130,13 +130,14 @@ def repository(root):
 
 
 @lru_cache(maxsize=256)
-def _tree_entries(repo, revision):
+def _tree_entries(repo, revision, sizes):
     # Callers supply immutable commit ids, so worktree resets cannot stale these objects.
-    return tuple(e for e in git(repo, "ls-tree", "-rzt", revision, binary=True).split(b"\0") if e)
+    entries = git(repo, "ls-tree", "-rlz" if sizes else "-rzt", revision, binary=True)
+    return tuple(e for e in entries.split(b"\0") if e)
 
 
-def tree_entries(root, revision):
-    return tuple(e for e in _tree_entries(repository(root), revision)
+def tree_entries(root, revision, *, sizes=False):
+    return tuple(e for e in _tree_entries(repository(root), revision, sizes)
                  if e.split(b"\t", 1)[0].split()[1] != b"tree")
 
 

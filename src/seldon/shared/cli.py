@@ -118,7 +118,7 @@ def main():
     start.add_argument("--handoff", type=Path, help=(
         'Instead of a bare dream, give a UTF-8 JSON file with dream (chat summary), quotes (exact owner '
         'passages) and optional sources [{"path":"local copy","why":"one line","url":"public link if any"}]. '
-        'Use absolute paths or paths relative to this file. Exclude secrets.'))
+        'Use a path relative to this file, an absolute path or just a URL. Exclude secrets.'))
     start.add_argument("--existing", action="store_true",
                        help="Use the existing Git tree. Build captures nonignored changes on its current branch.")
     answer = commands.add_parser("answer")
@@ -163,7 +163,7 @@ def main():
                     except OSError as error:
                         parser.error(str(error))
                     for source in handoff.sources:
-                        if source.path.strip():
+                        if source.path and source.path.strip():
                             source.path = str(args.handoff.absolute().parent / source.path)
                 value = start_run(args.dream, args.folder, existing=args.existing, handoff=handoff,
                                   plan_transport="cli")

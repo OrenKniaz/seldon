@@ -16,9 +16,9 @@ from .prices import for_plan
 from seldon.lead2.common.views import explanations
 
 
-def _add_words(spec, revision, words, reason):
+def _add_words(spec, revision, words, reason, *, author="owner"):
     spec.apply(dict(revision=revision, reason=reason, mode="substantive",
-                    edits=[dict(op="add", name=None, node=dict(kind="dream", words=words))]), author="owner")
+                    edits=[dict(op="add", name=None, node=dict(kind="dream", words=words))]), author=author)
 
 
 def _propose(store, spec, snapshot, answer_ref, answer, size, context, look, align):

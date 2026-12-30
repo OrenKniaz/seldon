@@ -279,6 +279,10 @@ def _request(store, current, stage, summary, changes=()):
     if rows:
         details["changes"] = {revisions.HEADING: rows}
         current.setdefault("changes", []).extend(r["title"] for r in rows)
+    if not current.get("previous"):
+        opening = store.read(store.cursor().kickoff).get("handoff", {})
+        if opening.get("notices"):
+            details["notices"] = opening["notices"]
     if stage == "understand":
         # Legacy SVG resolves sameAs directly. Never let an old alias address a reused local handle.
         active = {g["issueId"]: g["id"] for g in issues}

@@ -130,23 +130,59 @@ def test_chat_handoff_keeps_owner_choices_when_an_example_disagrees(tmp_path, mo
 
     project = tmp_path / "board"
     fixture(project)
-    example = tmp_path / "example"
-    example.mkdir()
-    form = example / "old.json"
+    for name in ("src/auth/login.py", "tokens.css"):
+        file = project / name
+        file.parent.mkdir(exist_ok=True)
+        file.write_text(name)
+    gitwork.git(project, "add", ".")
+    gitwork.git(project, "-c", "user.name=Fixture", "-c", "user.email=user@example.org", "commit", "-m", "UI")
+    example = tmp_path / "login-page"
+    (example / "props").mkdir(parents=True)
+    form = example / "props/keys-and-props.md"
     form.write_text(json.dumps(dict(count=14, format="PDF", destination=None)))
     for name in (".env.local", "id_ed25519", "logins.csv"):
         (example / name).write_text("private")
-    guide = tmp_path / "destinations.txt"
+    (example / "node_modules").mkdir()
+    (example / "node_modules/cache.js").write_text("generated")
+    secret = tmp_path / "credentials.json"
+    secret.write_text("private")
+    missing = tmp_path / "absent.md"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "other.txt").write_text("unselected")
+    for name, target in [("inside", form.parent), ("escape", outside)]:
+        link = example / name
+        if os.name == "nt":
+            subprocess.run(["powershell.exe", "-NoProfile", "-Command",
+                            "New-Item -ItemType Junction -Path $env:LINK_PATH -Target $env:LINK_TARGET"],
+                           env=dict(os.environ, LINK_PATH=str(link), LINK_TARGET=str(target)),
+                           capture_output=True, check=True)
+        else:
+            link.symlink_to(target, target_is_directory=True)
+    media = example / "session.wav"
+    with media.open("wb") as stream:
+        stream.truncate(65 * 1024**2)
+    guide = tmp_path / "Design tokens.md"
     guide.write_text("Clipboard\nDownload")
     quotes = ["count = 15", "format = CSV"]
+    address = "https://example.org/help?edition=2#download"
+    (project / ".gitignore").write_text("*.cache\n")
+    (project / "draft.cache").write_text("ignored")
+    (project / "draft.md").write_text("selected")
     handoff = dict(dream="Keep the shift board count and export it at closing.", quotes=quotes,
-                   sources=[dict(path=str(example), why="Previous form"),
-                            dict(path=str(guide), why="Destinations", url="https://example.org/help")])
+                   sources=[dict(path=str(missing)), dict(path=str(secret)),
+                            dict(path=str(example), why="Previous form"),
+                            dict(path=str(guide), why="Two\ndestinations", url=address),
+                            dict(url=address.replace("://", "://guest:sample@")), dict(path=str(project))])
     server = frontdoor.server(lambda: {})
     monkeypatch.setattr(frontdoor, "spawn", frontdoor.state)
     args = dict(folder=str(project), existing=True, handoff=handoff)
     started = asyncio.run(server.call_tool("start", args))
     assert not started.is_error, started
+    notices = (started.structured_content or json.loads(started.content[0].text))["sourceNotices"]
+    for file in (missing, secret, media):
+        assert any(file.name in line for line in notices) and file.name in started.content[0].text
+    assert "sample@" not in str(started)
     form.unlink()
     guide.write_text("New destinations")
 
@@ -155,17 +191,30 @@ def test_chat_handoff_keeps_owner_choices_when_an_example_disagrees(tmp_path, mo
         prompt = render_question(question)[0]
         assert facts["Macro dream"] == handoff["dream"] and handoff["dream"] in prompt
         assert all(quote in prompt for quote in quotes)
-        old, choices = facts["Sources"]
         root = Path(question["execution"]["inspectProject"])
-        assert (root / "board.cjs").is_file()
-        for item, source in zip((old, choices), handoff["sources"], strict=True):
-            assert item["why"] == source["why"] and item["why"] in prompt
-            assert Path(item["path"]).is_relative_to(root)
-        path, = Path(old["path"]).iterdir()
+        for name in ("src/auth/login.py", "tokens.css"):
+            assert (root / name).read_text() == name
+        old, choices, code = [row for row in facts["Sources"] if "path" in row]
+        address_only, = [row for row in facts["Sources"] if "url" in row and "path" not in row]
+        assert address_only["url"] == address and address_only["status"] and not address_only["why"]
+        assert "sample@" not in prompt and address in prompt
+        large, = [row for row in facts["Sources"] if row.get("originalPath") == str(media)]
+        assert large["bytes"] == media.stat().st_size and large["status"] and "path" not in large
+        folder = Path(old["path"])
+        assert folder.is_relative_to(root)
+        path = folder / "props/keys-and-props.md"
+        assert (folder / "inside" / path.name).read_bytes() == path.read_bytes()
+        assert {f.name for f in folder.rglob("*") if f.is_file()} == {path.name}
+        repo = Path(code["path"])
+        assert (repo / "board.cjs").is_file() and (repo / "draft.md").is_file()
+        assert not (repo / "draft.cache").exists() and not (repo / ".git").exists()
+        assert choices["why"].splitlines() == [" ".join(handoff["sources"][3]["why"].splitlines())]
+        assert all(item["why"] in prompt and Path(item["path"]).is_relative_to(root)
+                   for item in (old, choices, code))
         assert path.read_text() not in prompt
         fields = json.loads(path.read_text())
         options = Path(choices["path"]).read_text().splitlines()
-        assert choices["url"] == handoff["sources"][1]["url"] and options[0] not in prompt
+        assert choices["url"] == address and options[0] not in prompt
         if question["kind"] == "LEAD2-EXISTING-PROJECT":
             return json.dumps(dict(macro_paths=["PLAN.md"], working=["Board"], in_progress=[], decisions=[]))
         for line in facts["Owner's words"].splitlines():
@@ -175,8 +224,15 @@ def test_chat_handoff_keeps_owner_choices_when_an_example_disagrees(tmp_path, mo
         questions = [dict(id=key, question=key, recommended=options[0], recommended_means="Copy",
                           alternative=options[1], alternative_means="Save")
                      for key in fields if not fields[key]]
-        return json.dumps(understanding(dict(reason=fields["format"], product_name="Board", size="small",
-                                             size_reason="One export", questions=questions)))
+        answer = understanding(dict(reason=fields["format"], product_name="Board", size="small",
+            size_reason="One export", questions=questions, person=[dict(ref="staff", role="Staff")],
+            story=[dict(ref="save", title="Export", story="Export current count")],
+            named=[dict(kind="step", id=key, person="staff", quote=line, reason="")
+                   for key, line in zip(("export", "count"), reversed(quotes), strict=True)],
+            placements=[dict(tile="export", stories=["save"], feature="Export", scope="open",
+                             confidence="asked for", decision="", why="Use the chosen format")]))
+        answer["map"]["tiles"][0]["id"] = "export"
+        return json.dumps(answer)
 
     with closing(Run.reopen(project, planner, None)) as run:
         run.step()
@@ -187,7 +243,10 @@ def test_chat_handoff_keeps_owner_choices_when_an_example_disagrees(tmp_path, mo
     response = asyncio.run(server.call_tool("state", dict(run=str(project))))
     card = response.structured_content["waitingFor"]["ask"]
     assert quotes[1].split(" = ")[1] in card["notices"]
+    assert set(notices) <= set(card["notices"])
     assert ask["turn"]["owner"]["words"].splitlines() == quotes
+    assert ask["turn"]["unlinked"] == 1 and "unlinked" not in card
+    assert all(line not in card["outline"] for line in quotes)
 
     bare = tmp_path / "bare"
     asyncio.run(server.call_tool("start", dict(folder=str(bare), dream=quotes[0])))
