@@ -24,7 +24,8 @@ GUIDE = """What would an ordinary busy day with this plan be like? Show behaviou
 Write a walk for each main user after months of use. Give people example names and their supplied
 IDs. Follow a real goal through 5–8 steps, with plausible counts, a backlog and repeated work.
 Use a story handle per step where it fits. From and to are people IDs. Empty string means no match,
-an automatic action or no notification. Set only the changed values of things the app remembers.
+an automatic action or no notification. Show opening values, then only what changes. Keep totals
+consistent and identify the item in each value. Include the physical work around each action.
 Aim for 8 holds or fewer. Link their IDs, say how many belong together, set many for a plural target.
 Try two what-ifs per step. Explore doing it by hand, choosing among many, interruptions and tomorrow.
 Answer only from an actual decision. Otherwise leave answer empty and reference a gap ID. Question
@@ -72,7 +73,10 @@ def brief(store, request, revision, plan):
         groups = {key: part["label"] for key, part in parts(tree).items()}
     asked = [g["question"] for _, _, row in store.records("decision_request")
              for g in row["ask"].get("groups", []) if g["id"].startswith(("q", "gap:", "day:"))]
-    asked.extend(g["question"] for _, _, row in store.records(RECORD) for g in row.get("groups", []))
+    for _, _, row in store.records(RECORD):
+        asked.extend(link["open"] for link in row.get("links", []) if link["open"])
+        asked.extend(case["gap"] for walk in row.get("walks", []) for step in walk["steps"]
+                     for case in step["ifs"] if case["gap"])
     facts = {
         "Purpose": turn["ambition"], "Scope": turn["inScope"], "Settled": turn["agreed"],
         "Earlier questions, do not repeat": list(dict.fromkeys(asked)),
@@ -96,7 +100,8 @@ def brief(store, request, revision, plan):
 
 def bind(answer, people, stories, homes, tree, asked):
     holds = {h["id"]: h for h in answer["holds"]}
-    gaps = {g["id"]: g for g in answer["gaps"]}
+    seen = {q.strip().casefold() for q in asked}
+    gaps = {g["id"]: g for g in answer["gaps"] if g["question"].strip().casefold() not in seen}
     used = set()
 
     def gap(key):
@@ -122,7 +127,6 @@ def bind(answer, people, stories, homes, tree, asked):
             steps.append(dict(step, **actors, story=story, part=homes.get(story, ""), set=changes, ifs=cases))
         walks.append(dict(title=walk["title"], people=list(cast.values()), steps=steps))
     groups = []
-    seen = {q.strip().casefold() for q in asked}
     count = 0
     for key, row in gaps.items():
         title = row["question"].strip()

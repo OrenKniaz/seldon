@@ -70,9 +70,10 @@ def _answer(store, spec, user, cursor, provider, item):
                     picked.pop(chat.ROUND, None)
                 graph = spec.snapshot(revision).graph
                 plan = store.read(subject["plan"])
-                ask = {**ask, "proposal": b_summary(graph, plan, ask["groups"], picked)}
-            decisions.request(store, gate, subject, ask={**store.read(ref)["ask"], "proposal": ask["proposal"],
-                                                             "retained": list(picked.values())})
+                # The next offer reads any late story groups from the same revision.
+                ask = store.read(ref)["ask"]
+                ask["proposal"] = b_summary(graph, plan, ask["groups"], picked)
+            decisions.request(store, gate, subject, ask={**ask, "retained": list(picked.values())})
             return
         receipt = {
             "request": ref,

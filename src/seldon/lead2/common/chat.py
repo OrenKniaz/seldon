@@ -72,7 +72,8 @@ def set_paused(store, value):
 
 
 def current_activity_attempts(store, attempts):
-    """Use the last published pause as the cutoff for live display."""
+    """Show foreground work since the last published pause."""
+    attempts = [a for a in attempts if a[2]["operation"] != "LEAD2-PREVIEW"]
     pause = next((ref for ref, _, row in reversed(store.records("lead2_pause")) if row["paused"]), None)
     if pause is None:
         return attempts

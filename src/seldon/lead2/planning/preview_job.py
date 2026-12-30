@@ -35,21 +35,23 @@ def draw(store, provider):
             return
         pin = dict(revision=revision, plan=plan, request=request, offer=cursor.decision)
         store.record(RECORD, dict(pin, state="drawing"))
+    result = dict(state="failed")
     try:
         question, refs = brief(store, request, revision, plan)
         source, answer = inference.call(store, provider, question, binding=pin)
         result = dict(source=source, **bind(answer, *refs))
     except (ValueError, RuntimeError, OSError, TimeoutExpired) as error:
-        result = dict(state="failed", error=str(error))
-    store.record(RECORD, dict(pin, **result))
+        result["error"] = str(error)
+    finally:
+        store.record(RECORD, dict(pin, **result))
 
 
-def attach(store, views):
+def attach(store, views, locks):
     previews = saved(store)
     for key, view in views.items():
         mapped = view["map"]
         row = previews.get((mapped["revision"], mapped["plan"]))
-        if not row or not mapped["plan"] and key != row["request"]:
+        if not row or not mapped["plan"] and key not in locks:
             continue
         mapped["tree"] = regroup(mapped["tree"], clean(row.get("areas", []), store))
         mapped["preview"] = clean({k: row[k] for k in ("state", "walks", "holds", "links") if k in row},

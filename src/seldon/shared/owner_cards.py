@@ -86,7 +86,6 @@ PROCESSING = "Answered, processing"
 def read_offer(store, ref):
     """Keep previously issued Retry and Pause codes usable on the original request."""
     from seldon.lead2.common import repeated_work as loop
-
     from seldon.lead2.planning import preview_job
 
     item = store.read(ref)

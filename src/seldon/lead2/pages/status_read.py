@@ -22,7 +22,7 @@ from seldon.lead2.common import chat
 
 def _views(store, frames):
     """One reading per displayed offer, with delivery only on that plan's revisions."""
-    views = {}
+    views, locks = {}, set()
     for frame in frames:
         request, plan = frame.get("request"), frame.get("plan")
         if not request:
@@ -33,6 +33,8 @@ def _views(store, frames):
             continue
         view = align_turn.read(store, request, plan=plan, revision=frame["revision"])
         turn = view["turn"]
+        if turn["stage"] == "lock":
+            locks.add(key)
         issues = [dict(id=g["id"], question=g["question"],
                        assumption=g["options"][0]["label"] if g.get("assumed") else "") for g in turn["issues"]]
         views[key] = {
@@ -46,7 +48,7 @@ def _views(store, frames):
         from seldon.lead2.planning import preview_job
 
         views = titled(clean(views, store), store)
-        preview_job.attach(store, views)
+        preview_job.attach(store, views, locks)
     return views
 
 
