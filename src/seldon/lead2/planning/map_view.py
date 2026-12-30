@@ -6,7 +6,8 @@ from seldon.lead2.common.delivery_plan import wave_number
 from . import align_questions
 
 
-def bind(current, answer, refs, nodes, idea_ids, source):
+def bind(current, answer, refs, graph, idea_ids, source):
+    nodes = graph.nodes
     mapped = current["map"]
     decisions = align_questions.decisions(current)
     roles = {r["id"] for r in mapped["roles"]}
@@ -15,18 +16,6 @@ def bind(current, answer, refs, nodes, idea_ids, source):
     def resolve(label):
         key = label.strip().lstrip("$")
         return refs.get(key, key)
-
-    coverage = {r["step"].strip(): r["features"] for r in answer.get("step_coverage", [])}
-    for step in current.get("named", []):
-        if step["kind"] != "step":
-            continue
-        if current["phase"] == "understand":
-            step.pop("features", None)
-        if step["id"] in coverage:
-            labels = coverage[step["id"]]
-            links = [ref for label in labels if nodes.get(ref := resolve(label), {}).get("kind") == "story"]
-            if links or not labels:
-                step["features"] = links
 
     reflected = {key for move in current["moves"] if move["kind"] == "reflect" for key in move["focus"]}
     placements = {row["tile"].strip().lstrip("$"): row for row in answer["placements"]}
@@ -48,6 +37,27 @@ def bind(current, answer, refs, nodes, idea_ids, source):
                         confidence=confidence, why=row["why"], receipt=receipt, reading=source)
         if reflected.intersection([tile["id"], *tile.get("stories", [])]):
             tile["ownerSource"] = current.get("trigger")
+    coverage = {r["step"].strip(): r for r in answer.get("step_coverage", [])}
+    for item in current.get("named", []):
+        if item["kind"] == "question":
+            continue
+        if current["phase"] == "understand":
+            item.pop("features", None)
+            item.pop("decision", None)
+            continue
+        row = coverage.get(item["id"])
+        if row:
+            item["decision"] = row["decision"].strip()
+            labels = [resolve(label) for label in row["features"]]
+        else:
+            labels = item.get("features", [])
+            if item["kind"] == "user":
+                labels = [target for person, target in graph.links if person == item["person"]]
+            elif not labels:
+                targets = {item["id"], *item.get("targets", [])}
+                labels = [*targets, *(ref for t in mapped["tiles"] if t["id"] in targets
+                                      and t.get("scope") in {"in", "later"} for ref in t.get("stories", []))]
+        item["features"] = [ref for ref in labels if nodes.get(ref, {}).get("kind") == "story"]
     ghosts = {g["id"]: {**g, "role": resolve(g["role"])} for g in current.get("ghosts", [])
               if resolve(g["role"]) in roles}
     for row in answer.get("ghosts", []):
@@ -126,11 +136,14 @@ def corrections(current, nodes):
             for row in rows}
 
 
-def missing_step(row):
-    return f"You asked for “{row['quote']}”. No feature does that yet."
+def missing_item(row):
+    return f"Still open · No feature covers “{row['quote']}” yet."
 
 
 def deferrals(current):
+    decisions = align_questions.decisions(current)
+    accepted = {r["id"]: r["storyId"] for r in current.get("ideas", []) if r.get("storyId")}
+    topics = {r["id"]: r["ideaIds"] for r in current.get("topics", [])}
     placed = {item for t in current["map"]["tiles"] if t.get("scope") in {"in", "later"}
               for item in (t["id"], *t.get("stories", []))}
     excluded = {t["id"]: t["why"] for t in current["map"]["tiles"] if t.get("scope") == "out"}
@@ -140,10 +153,19 @@ def deferrals(current):
         row.pop("deferred", None)
         row.pop("unplaced", None)
         targets = row.get("targets", [])
-        if row["kind"] != "step" or row.get("features"):
+        if row.get("features"):
             continue
         if row.get("features") == []:
-            yield False, missing_step(row)
+            if choice := decisions.get(row.get("decision")):
+                row["deferred"] = align_questions.display(choice[1])
+                yield True, f"{row['quote']} — {row['deferred']}"
+            elif row["kind"] == "topic" and accepted.keys() & set(topics.get(row["id"], [])):
+                row["features"] = [accepted[k] for k in topics[row["id"]] if k in accepted]
+            else:
+                row["unplaced"] = "No feature yet"
+                yield False, missing_item(row)
+            continue
+        if row["kind"] != "step":
             continue
         if placed.intersection(targets):
             continue

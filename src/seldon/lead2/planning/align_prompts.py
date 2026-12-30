@@ -56,8 +56,7 @@ the concern in focus and new_evidence. Explain dispositions and wave for later.
 Recorded product answers are settled, including notes. Remove resolved open decisions. Never ask them again
 under a new name or as a map gap. In matched_answers use IDs only: question is the local question ID or gap:id,
 decision is d... for match by meaning or reopen with new evidence, i... for continue, "" for new.
-Recast inherited use questions and options
-under their IDs around capabilities, e.g. saving reusable sets instead of choosing values to try.
+Recast inherited use questions and options under their IDs around product capabilities.
 Use selections only for the previous offer. Respect explicit picks and their notes. For remaining recommendations
 use {"group":"questions","option":"recommended","text":""}, round / review for review, accept, pass, reject or other
 for ideas. Words never grant approval. Explain readiness. Set lock_intent to stated even for future intent,
@@ -72,7 +71,7 @@ IDEA = obj(id=TITLE, title=TEXT, story=TEXT, why=TEXT, cost=TEXT, people=REFS, s
 EXPAND = dict(ghosts=array(obj(id=TEXT, idea=TEXT, role=TEXT, moment=TEXT, label=TEXT,
                               scope=choice("in", "later"))),
               named=NAMED, ideas=array(IDEA), thin=REFS, reopenUnderstanding=TITLE,
-              step_coverage=array(obj(step=TEXT, features=REFS)), owner_alerts=REFS,
+              step_coverage=array(obj(step=TEXT, features=REFS, decision=TITLE)), owner_alerts=REFS,
               topics=array(obj(id=TEXT, topic=TEXT, ideaIds=REFS, reason=TITLE)))
 
 STATE_BACK = """Order development and verification of in_scope in build_work initially or on change,
@@ -94,8 +93,9 @@ GROW = """Update uses even without a build change. For material changes to users
 capabilities and checks in reopenUnderstanding with ideas [], else leave reopenUnderstanding empty.
 Grow the core result first through controls, trade-offs and difficult conditions,
 then supporting workflows across surfaces. Respect requested focus. Offer one expansion for a Lock gap.
-For each named step give its ID and the existing features that deliver it in step_coverage.
-Use [] for features only if the requested action is missing. Keep optional ideas separate.
+In step_coverage give every named user, topic and step. Put its unique ID in step, the existing
+features that cover it in features, or [] if missing. For an item the owner set aside cite the
+recorded decision ID in decision, otherwise "". Keep optional ideas separate.
 Cover core and requested topics with idea links or reasons to defer. Each idea delivers a capability
 the builder can prove independently of the team's results. In story show actor, control and observable
 result. Give title, measurable gain, trade-off, estimate, local name and primary surface or "". Place in

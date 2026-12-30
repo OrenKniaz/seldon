@@ -95,6 +95,10 @@ def _effect(store, spec, row, revision, plan, built, summarized, *, short):
     saved = after.graph if row["after"] == revision else spec.snapshot(row["after"]).graph
     version = f"in revision {revision}" + ("" if after.accepted else ", awaiting approval")
     lines = []
+    included = []
+    priorities = {}
+    parts = {}
+    updated = {}
     for ref, field, value in row["edits"]:
         if field == "defer":
             lines.append("Declined · " + value)
@@ -149,14 +153,26 @@ def _effect(store, spec, row, revision, plan, built, summarized, *, short):
             delta = str(value) if retained else f"{left.get(field, 'unset')} → {value}"
             replacement = right.get(field, "unset") if right else "removed"
         if short:
+            requested = {"wave": f"part {value}", "acceptance": delta, "remove": "removal"}.get(field, value)
             if not recorded:
-                lines.append("No matching change was saved for " + title)
+                lines.append(f"Not saved · {title} · {requested}")
             elif not current:
-                lines.append("A later change replaced this for " + title)
+                lines.append(f"Replaced · {title} · {requested} → {replacement}")
             elif field == "remove":
                 lines.append(("Removed" if after.accepted else "Proposed removal") + " · " + title)
+            elif field == "priority":
+                label = {"must": "a must", "should": "a should", "nice": "nice to have"}[value]
+                priorities[ref] = (f"{title} is {'still' if retained else 'now'} {label}", wave, retained)
+            elif field == "wave":
+                if plan and wave != value:
+                    actual = f"scheduled for part {wave}" if wave else "not scheduled yet"
+                    lines.append(f"{title} · saved for part {value}, {actual}.")
+                else:
+                    parts[ref] = (title, value, retained)
+            elif field == "story":
+                updated[ref] = (title, value)
             else:
-                lines.append("In the plan." if after.accepted else "Proposed for your approval.")
+                included.append(delta if field == "acceptance" else f"{title} · {value}")
             continue
         if field == "wave" and not recorded:
             actual = f"saved Wave {written[field]}" if field in written else "no wave saved"
@@ -177,6 +193,26 @@ def _effect(store, spec, row, revision, plan, built, summarized, *, short):
         if field == "wave" and wave != right.get(field):
             delta += f" · scheduled for {where}" if wave else " · No wave scheduled"
         lines.append(f"{title} · {field} · {delta}" + (f" · {where}" if field != "wave" else ""))
+    if len(updated) == 1:
+        included.append(next(iter(updated.values()))[1])
+    elif updated:
+        included.append("Updated " + ", ".join(title for title, _ in updated.values()) + ".")
+    for ref, (text, wave, retained) in priorities.items():
+        if ref in updated and retained:
+            continue
+        included.append(text + (f" and comes in part {wave}." if wave else "."))
+        if wave:
+            parts.pop(ref, None)
+    by_part = {}
+    for ref, (title, number, retained) in parts.items():
+        if not retained or ref not in updated:
+            by_part.setdefault(number, []).append(title)
+    for number, titles in by_part.items():
+        prefix = "Part" if plan else "Planned for part"
+        included.append(f"{prefix} {number} · {', '.join(titles)}.")
+    if included:
+        status = "In the plan." if after.accepted else "Proposed for your approval."
+        lines.insert(0, status + " " + " ".join(dict.fromkeys(included)))
     return " · ".join(dict.fromkeys(lines) if short else lines)
 
 

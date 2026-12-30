@@ -448,10 +448,11 @@ function conversation(view) {
   const thread = node("section", "", panes, "exchange");
   const approval = card.approval && approvalHead(thread, card);
   if (!approval) for (const line of card.notices || []) node("p", line, thread, "note");
+  const details = approval ? fold(thread, "More", []) : null;
   node("div", "Vision · Round " + turn.round + " · " + turn.issues.length + " open · " +
-    turn.settled.length + " settled", thread, "note");
+    turn.settled.length + " settled", details || thread, "note");
   if (turn.owner.receipt && !approval) node("div", "You · Recorded", thread, "speaker");
-  const more = approval ? fold(thread, "More", []) : scopeTile(thread, card);
+  const more = details || scopeTile(thread, card);
   showChanges(approval ? more : thread, card);
   ownerBubble(more, turn.owner, turn.owner.receipt ? "Your reply" : "You said");
   for (const [label, text] of card.passage) {
@@ -467,7 +468,7 @@ function conversation(view) {
   if (approval) review(more, turn);
   const earlier = earlierTurns(more, view.thread);
   const questions = node("div", "", thread, "questions");
-  const settings = node("div", "", thread);
+  const settings = node("div", "", details || thread);
   const reply = node("section", "", thread, "reply");
   reply.id = "reply";
   const summary = node("div", "", reply);

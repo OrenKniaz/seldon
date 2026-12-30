@@ -4038,6 +4038,42 @@ def test_fresh_lead_step_order_needs_no_link_repair(tmp_path, missing):
 
 
 @pytest.mark.fast
+def test_fresh_lead_lock_accounts_for_each_owner_request(tmp_path):
+    from seldon.shared import owner_card_views
+
+    named = [dict(id=key, kind=kind, quote=words, person=person, reason="Discussed")
+             for key, kind, words, person in [
+                 ("staff", "user", "shift leads", "lead"), ("guest", "user", "guest auditors", ""),
+                 ("logs", "topic", "daily logs", ""), ("paper", "topic", "paper copies", ""),
+                 ("audit", "topic", "weekend audit", ""), ("alerts", "step", "send warnings", "")]]
+    question = dict(_align3_question(1), question="Include paper copies?", recommended="Skip paper")
+    first = _align3_understanding(named=named, questions=[question],
+                                 story=[dict(ref="log", story="Save daily logs")],
+                                 link=[dict(source="lead", targets=["log"])])
+
+    def grow(q):
+        decision, = q["facts"]["Recorded product answers"]
+        return dict(expansion(), step_coverage=[
+            dict(step="logs", features=["s1"]), dict(step="paper", features=[], decision=decision),
+            dict(step="audit", features=["unknown"], decision="missing")])
+
+    with closing(_align3_run(tmp_path, first, grow)) as run:
+        assert run.step() == "A"
+        assert _align3_reply(run, ("q1", "o1"), ("round", "confirm")) == "ALIGN"
+        assert run.step() == "A"
+        assert _align3_reply(run, ("round", "review")) == "A"
+        offer = _align3_offer(run)
+        card = owner_card_views.offer(run.store, "queue", run.store.cursor().decision, offer)
+        short = owner_card_views.describe(owner_card_views.compact(card))
+        assert "Yes, with these open" in short
+        for words in ("weekend audit", "guest auditors", "send warnings"):
+            assert words in short and words in offer["ask"]["delta"]
+        risks = " ".join(card["approval"]["risks"])
+        assert all(words not in risks for words in ("daily logs", "shift leads", "paper copies"))
+        assert any("paper copies" in row and "Skip paper" in row for row in card["approval"]["excluded"])
+
+
+@pytest.mark.fast
 def test_fresh_lead_align3_repairs_uncovered_owner_topics(tmp_path):
     """A fake provider returns a dangling idea ID. The bound owner offer needs a real idea or a reason."""
     from seldon.lead2.planning.planner_check import check
@@ -4340,6 +4376,61 @@ require(process.argv[1])('about:blank', async ({page}) => {
   assert.equal(await stock.getByRole('heading').evaluate(node => getComputedStyle(node).color), 'rgb(123, 48, 38)');
 }).catch(error => { console.error(error); process.exitCode = 1; });
 """, str(browser), str(fixture)], check=True, timeout=90)
+
+
+@pytest.mark.fast
+def test_fresh_lead_preview_uses_the_approved_look_and_keeps_the_agreed_priority(tmp_path):
+    from seldon.lead2.planning import preview_job
+    from seldon.shared import owner_cards, owner_card_views
+
+    pending = "Layout approval pending."
+    repaired = []
+
+    def planner(q):
+        kind, facts = q["kind"], q["facts"]
+        if kind == "LEAD2-ALIGN":
+            answer = expansion() if expanding(q) else _align3_understanding(
+                story=[dict(ref="find", story="Find a case")])
+        elif "Rejected draft addresses" in facts:
+            repaired.append(q["prompt"])
+            answer = dict(changes=[dict(field="story_edits", id="s1", value=None)], correction_note="")
+        elif kind == "LEAD2-SPEC":
+            answer = dict(reason="Keep a list", design=[dict(ref="draft", decision="Offer a grid",
+                          words=pending, reason="Compare cases")],
+                          story_edits=[dict(ref="s1", priority="should", decision="Should, as requested.")],
+                          mockups=[dict(id="list", label="List", means="See cases together", css="main{}")],
+                          screens=[dict(id="main", stories=["s1"], html="<main>Cases</main>")])
+        elif kind == "REVIEW":
+            answer = dict(reason="Check the list", findings="Ready",
+                          story_edits=[dict(ref="s1", priority="nice")])
+        else:
+            assert kind == "LEAD2-PREVIEW"
+            assert any("List" in choice for choice in facts["Settled"])
+            step = dict(when="Start", chapter="Search", uses=["s1"], say="Lee searches.", app="One match",
+                        to="", tell="", set=[], ifs=[dict(q="Which layout?", gap="old", answer="")],
+                        **{"from": "p0"})
+            walk = dict(people=[dict(id="p0", name="Lee", role="Lead")], steps=[step])
+            answer = dict(reason="Find a case", a_to_z=dict(walk, moments=[]), joining_later=walk,
+                          holds=[], links=[], areas=[], extras=[], gaps=[dict(id="old", quote=pending,
+                          question="Which layout should we approve?", options=[
+                              dict(label="Grid", means="Compare"), dict(label="List", means="Scan")])])
+        return json.dumps(dict(answer=answer))
+
+    with closing(Run(tmp_path / "cases", tmp_path / "workers", "Find a case", {}, planner, None)) as run:
+        _align3_enter_expand(run)
+        _align3_reply(run, ("round", "review"))
+        assert _align3_reply(run, ("round", "approve")) == "L2-SPEC"
+        run.step()
+        assert len(repaired) == 1
+        assert _align3_reply(run, ("mockup", "list")) == "L2-REVIEW"
+        assert run.step() == run.step() == "B"
+        preview_job.draw(run.store, planner)
+        ref = run.store.cursor().decision
+        card = owner_card_views.offer(run.store, "cases", ref, owner_cards.read_offer(run.store, ref))
+        assert card["storyState"] == "ready"
+        assert not any(group["id"].startswith("day:") for group in card["groups"])
+        assert card["priorities"][0]["priority"] == "must"
+        assert "as requested" not in card["proposal"]
 
 
 @pytest.mark.fast
@@ -6385,7 +6476,8 @@ def test_fresh_lead_mcp_update_keeps_first_card_and_refreshes_status(tmp_path, m
             assert any("gpt-6.1-terra" in line for line in card["notices"])
             assert card["request"] == start.structured_content["waitingFor"]["request"]
             with (package / "shared/owner_card_views.py").open("a") as release:
-                release.write("\noriginal = describe\ndef describe(card): return 'Updated ' + original(card)\n")
+                release.write("\noriginal = describe\ndef describe(card, *, full=False):\n"
+                              "    return 'Updated ' + original(card, full=full)\n")
             updated = await client.call_tool("state", dict(run=card["run"]))
             assert updated.content[0].text.startswith("Updated "), updated
             assert updated.structured_content["card"] == card
@@ -6886,6 +6978,8 @@ def test_fresh_lead_revises_priorities_and_exposes_indirect_access_in_chat(tmp_p
                 if "External checks" in line] == ["External checks · printer"]
         text = describe(compact(revised))
         assert outstanding in text and "Preview · must" in text
+        result = revised["approval"]["notes"]["rows"][0]["result"]
+        assert "Preview is now a must" in result and "part 4" in result and outstanding in result
         assert len(revised["notices"]) == 2
         assert all(dependency in text for dependency in revised["notices"])
         [access] = initial["approval"]["access"]

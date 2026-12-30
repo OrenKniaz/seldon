@@ -158,7 +158,8 @@ def _approve_look(store, revision, approval, name, label, reason="", screens=())
                     op="add",
                     name=None,
                     node=dict(
-                        kind="design", decision=label, words=label, reason=reason or "Visual direction"
+                        kind="design", decision="Approved look · " + label, words=label, owner_choice=True,
+                        reason=reason or "Visual direction"
                     ),
                 )
             ],

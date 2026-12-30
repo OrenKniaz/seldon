@@ -99,8 +99,12 @@ def test_same_saved_priority_and_card_across_consent(tmp_path, monkeypatch, rout
             assert original.count("Superseded") == 2 and "must → should" in original and "Wave 1 → Wave 2" in original
             assert "Declined · No remote account available" in text
             return
-        assert ("awaiting approval" if route == "note" else "Applied") in text
-        assert "nice → must" in text and ("Wave 2 → Wave 1" if route == "note" else "Wave 2") in text
+        if route == "note":
+            assert "awaiting approval" in text and "nice → must" in text and "Wave 2 → Wave 1" in text
+        else:
+            assert "In the plan. Preview is now a must and comes in part 2." in text
+            detail = card["changes"]["Your notes since the last card"][0]["text"]
+            assert "Applied" in detail and "nice → must" in detail and "Wave 2" in detail
         assert _align3_reply(run, approve) == "L2-READY"
     with closing(Run.reopen(product, provider, None)) as run:
         assert SpecStore(run.store).snapshot().graph.nodes[ref]["priority"] == "must"

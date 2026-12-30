@@ -168,7 +168,9 @@ def offer(store, run, request, item, *, detail=True, planned=None):
             if group["id"].startswith("day:"):
                 pick = next(o for o in group["options"] if o["id"] == group["recommended"])
                 pick["label"] = re.sub(r"(?i)\s*[-—·]\s*recommended$", "", pick["label"])
-                pick["means"] = re.sub(r"(?i)^recommended:\s*", "", pick["means"])
+            for option in group["options"]:
+                reason = re.sub(r"(?i)^recommended:\s*", "", option["means"]).strip()
+                option["means"] = reason[:1].upper() + reason[1:]
         brief["actions"] = [
             o["code"] + (" " + (o["label"] if gate == "A" else "Approve")
                          if o["id"] == "approve" else " + words Change something")

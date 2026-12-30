@@ -48,10 +48,6 @@ def expand(current, answer, source, references, nodes):
     ids = known_ideas(current)
     incoming = coverage(answer["topics"], ids)
     topics = {r["id"]: r for r in current.get("topics", [])}
-    for row in current["named"]:
-        if row["kind"] == "topic":
-            topics.setdefault(row["id"], dict(id=row["id"], topic=row["quote"], ideaIds=[],
-                                              reason=row["reason"]))
     current["topics"] = list((topics | incoming).values())
     return missing(incoming)
 
@@ -59,9 +55,10 @@ def expand(current, answer, source, references, nodes):
 def outstanding(current):
     """A pass takes effect even on a local Review without a planner round."""
     active = known_ideas(current)
+    named = {r["id"] for r in current.get("named", []) if r["kind"] == "topic" and "features" in r}
     for row in current.get("topics", []):
         row["ideaIds"] = [ref for ref in row["ideaIds"] if ref in active]
-        if not row["ideaIds"]:
+        if not row["ideaIds"] and row["id"] not in named:
             reason = row["reason"] or "No current proposal or assessment."
             yield bool(row["reason"]), f"{row['topic']} — {reason}"
     for row in current.get("ideas", []):

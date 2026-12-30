@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import shlex
 import sys
 from pathlib import Path
@@ -55,6 +56,26 @@ def plan_access(previous, answer, references, errors):
     return access
 
 
+def owner_corrections(answer, snapshot):
+    requests = snapshot.get("requests", {})
+    reply = snapshot.get("owner_answer") or snapshot.get("align", {}).get("reply")
+    for index, row in enumerate(answer.get("story_edits", [])):
+        if row.get("priority"):
+            if not row["request"] and reply and len(requests) == 1:
+                row["request"] = reply
+            if not requests.get(row["request"], "").strip():
+                yield f"answer.story_edits[{index}]: Cite the owner request ID or leave priority empty."
+    # Reserve the attribution for the message attached by inbox.record, including on repaired drafts.
+    for field in ("story", "story_edits", "scope_changes", "option_story"):
+        for index, row in enumerate(answer.get(field, [])):
+            for key in ("story", "decision", "sentence", "nice_why", "core_job_why"):
+                text = row.get(key, "")
+                if re.search(r"\bas requested\b", text, re.I) and text not in requests.values():
+                    yield (f"answer.{field}[{index}]: State the change without 'as requested'. "
+                           "Seldon attaches the owner message.")
+                    break
+
+
 def validate(answer, snapshot, apply=None):
     """Resolve edits, decisions and delivery IDs through the same planning rules."""
     graph = Graph(snapshot["nodes"], tuple(map(tuple, snapshot["links"])))
@@ -66,7 +87,11 @@ def validate(answer, snapshot, apply=None):
               if "surface" in row else row for row in answer[key]]
         for key in ("story", "option_story") if key in answer
     }}
+    issues = list(owner_corrections(answer, snapshot))
+    if issues and apply:
+        raise Mismatch("answer", "\n".join(issues))
     merges, errors = people_merges(graph, answer, references)
+    errors.extend(issues)
     steps = snapshot.get("steps", []) + step_ids(answer) + answer["build_work"] if "build_work" in answer else []
     before, inherited = graph, []
     edits, edit_errors = normalise_edits(graph, answer, references, steps=steps, inherited=inherited)
@@ -171,6 +196,10 @@ def planning_reply(draft, schema):
         answer["build_action"] = answer["build_action"] or "build"
     if isinstance(answer, dict) and "lock_intent" in answer:
         answer["lock_intent"] = answer["lock_intent"] or "unchanged"
+        if isinstance(answer.get("step_coverage"), list):
+            for row in answer["step_coverage"]:
+                if isinstance(row, dict):
+                    row.setdefault("decision", "")
         if isinstance(answer.get("named"), list):
             answer["named"] = [{"source": "", **row} if isinstance(row, dict) else row for row in answer["named"]]
         moves = answer["turn"]

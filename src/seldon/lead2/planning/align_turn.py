@@ -16,7 +16,7 @@ def attention(current):
     lines = ["Missing walk · " + r["label"] for r in current["map"]["roles"] if r["id"] not in people]
     for row in current.get("named", []):
         covered = row["person"] in people if row["kind"] == "user" else row["id"] in topics
-        if row["kind"] in {"user", "topic"} and not covered and not row["reason"]:
+        if "features" not in row and row["kind"] in {"user", "topic"} and not covered and not row["reason"]:
             lines.append(f"Uncovered {row['kind']} · {row['quote']}")
     return lines
 
@@ -63,8 +63,8 @@ def owner_items(current):
     if (effect := current.get("noteEffect")) and effect["effect"] in {"uncertain", "defer"}:
         yield effect["why"]
     for row in current.get("named", []):
-        if row["kind"] == "step" and row.get("features") == []:
-            yield map_view.missing_step(row)
+        if row.get("features") == [] and not row.get("deferred"):
+            yield map_view.missing_item(row)
     for idea in current.get("ideas", []):
         if idea["status"] == "editing":
             yield f"Still to change · {idea['title']} — {idea['direction']}"

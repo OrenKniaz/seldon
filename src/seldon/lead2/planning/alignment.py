@@ -115,7 +115,7 @@ def facts(current, references):
         "Named by the owner": [
             dict(id=r["id"], kind=r["kind"], quote=r["quote"], person=handles.get(r["person"]))
             for r in current.get("named", [])],
-        "Not placed yet. Which features cover each step?":
+        "Not placed yet. Which features cover each item?":
             {r["id"]: r["quote"] for r in current.get("named", []) if r.get("unplaced")},
         "Latest owner message ID": latest,
         "Latest owner direction": bool(current.get("newDirection")),
@@ -227,7 +227,7 @@ def offer(store, snapshot, source, answer, references, chosen_size, current):
     changes = align_questions.reconcile(current, dialogue, current["map"], source)
     idea_ids = align_expansion.known_ideas(current)
     current["moves"] = align_turn.passage(current, answer, idea_ids, references, prior_ids)
-    map_view.bind(current, answer, references, snapshot.graph.nodes, idea_ids, source)
+    map_view.bind(current, answer, references, snapshot.graph, idea_ids, source)
     if reopen:
         return _reopen(store, snapshot.revision, source, current, reopen)
     current.pop("replySource", None)

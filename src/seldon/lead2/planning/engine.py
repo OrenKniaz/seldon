@@ -245,7 +245,9 @@ def _plan(store, spec, provider, cursor):
     elif kind == "LEAD2-ALIGN" and align.get("newDirection"):
         requests[align["trigger"]] = store.read(align["trigger"])["words"]
         question["facts"]["Owner answer ID"] = align["trigger"]
+        context["align"]["reply"] = align["trigger"]
     context.update(requests=requests, revision=snapshot.revision)
+    prompts.bind_requests(question, requests)
     if notes and kind == "LEAD2-ALIGN":
         context["align"]["newDirection"] = True
     if notes and not inbox.urgent(notes):

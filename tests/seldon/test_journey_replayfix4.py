@@ -119,10 +119,11 @@ def test_owner_keeps_control_from_long_review_to_ordered_plan(tmp_path, monkeypa
         _card_browser(tmp_path, state, call, r"""
   await card.locator(".exchange > .reply-actions .reply-actions button").waitFor();
   const exchange = card.locator(".exchange");
-  assert.match(await exchange.innerText(), /Round 7 · 4 open · 3 settled/);
+  assert.doesNotMatch(await exchange.innerText(), /Vision · Round|Your size ·/);
   assert.doesNotMatch(await exchange.innerText(), /Old tour|Old answer|print view|idea:r|tile-log|\bs2\b/);
   await card.locator(".full-plan > summary").press("Enter");
   await text("More").click();
+  assert.match(await exchange.innerText(), /Round 7 · 4 open · 3 settled/);
   assert.match(await exchange.innerText(), /shift 1 close.*Save/);
   await text("Full history").click();
   assert.match(await exchange.innerText(), /Use the print view/);

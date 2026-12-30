@@ -101,25 +101,37 @@ def brief(store, request, revision, plan, notes, prior):
         asked.extend(case["gap"] for walk in row.get("walks", []) for step in walk["steps"]
                      for case in step["ifs"] if case["gap"])
     facts = {
-        "Purpose": turn["ambition"], "Scope": turn["inScope"], "Settled": turn["agreed"],
+        "Purpose": turn["ambition"], "Scope": turn["inScope"],
         "Outside scope": view["outOfScope"], "Deferred": turn["deferred"], "Quality": turn["quality"],
         "People": {key: graph.nodes[ref]["role"] for key, ref in people.items()},
         FEATURES: {
             key: [actors[ref], homes.get(ref, ""), s["scope"], s["story"]]
             for key, ref in stories.items() if (s := view["stories"][ref])},
         "Owner directions": [n["words"] for n in graph.nodes.values() if n["kind"] == "dream"],
-        "Agreements": [dict(decision=n["decision"], words=n.get("words", ""))
-                       for n in graph.nodes.values() if n["kind"] == "design"],
         "Required outcomes": [[n["action"], n["result"], n["not_met_if"]]
                               for n in graph.nodes.values() if n["kind"] == "promise"],
         "Checks": [[n["action"], n["expected"]] for n in graph.nodes.values() if n["kind"] == "check"],
         "Contracts": [n["contract"] for n in graph.nodes.values() if n["kind"] == "interface"],
         "Parts to group": groups,
     }
+    settled = list(turn["agreed"])
+    settled.extend(n["decision"] + " · " + n["words"] for n in graph.nodes.values() if n.get("owner_choice"))
     if plan:
         row = store.read(plan)
-        facts.update(choices=row.get("choices", []), builds=[w["outcome"] for w in row["build_order"]])
+        facts["builds"] = [w["outcome"] for w in row["build_order"]]
+        settled.extend(row.get("choices", []))
+        for _, _, look in reversed(store.records("lead2_approved_mock")):
+            offer = store.read(store.read(look["source"])["request"])
+            if offer["subject"]["lead2_revision"] < revision:
+                asked.extend(g["question"] for g in offer["ask"]["groups"] if g["id"] == "mockup")
+                settled.append("Approved visual direction · " + look["label"])
+                break
+    # Draft alternatives and settled answers are context, never evidence of an open choice.
     evidence = tuple(plan_text(facts))
+    facts["Design context (may include unchosen alternatives)"] = [
+        dict(decision=n["decision"], words=n.get("words", ""))
+        for n in graph.nodes.values() if n["kind"] == "design" and not n.get("owner_choice")]
+    facts["Settled"] = list(dict.fromkeys(settled))
     facts["Earlier questions, do not repeat"] = list(dict.fromkeys(asked))
     facts[inbox.INPUT] = notes
     large = len(stories) > 24
@@ -133,8 +145,8 @@ def brief(store, request, revision, plan, notes, prior):
         schema = obj(reason=TEXT, extras=EXTRAS, gaps=GAPS)
     question = dict(kind="LEAD2-PREVIEW", prompt=prompt + "\n" + GUIDE,
                     facts=facts, schema=obj(answer=schema),
-                    execution={}, renderContext={}, examples=[dict(when="Closing", say="Jo checks 18 returns.",
-                    app="Flags two overdue loans", set=[dict(hold="loans", value="2 late")])])
+                    execution={}, renderContext={}, examples=[dict(when="<moment>", say="<person and action>",
+                    app="<visible result>", set=[dict(hold="<id>", value="<updated value>")])])
     return question, (people, stories, homes, tree, asked, evidence, notes, prior)
 
 
@@ -147,7 +159,8 @@ def remaining(question, walk):
              "People": walk["people"], "Remaining features": features}
     return dict(kind="LEAD2-PREVIEW", prompt=MOMENT_GUIDE, facts=facts, execution={}, renderContext={},
                 schema=obj(answer=obj(reason=TEXT, moments=MOMENTS)),
-                examples=[dict(feature="s2", chapter="Closing", person="p0", say="Jo renews a loan.")])
+                examples=[dict(feature="<feature ID>", chapter="<chapter>", person="<person ID>",
+                               say="<person and action>")])
 
 
 def place_moments(walk, rows, stories):

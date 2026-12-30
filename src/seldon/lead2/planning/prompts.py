@@ -77,8 +77,8 @@ Keep each previous stack decision and its unique ref unless redirected. Use shor
 Incorporate the latest reply. Offer alternatives only when the answer changes the build.""",
     "LEAD2-SPEC": """Cover the agreed build in the fewest features. Keep connected jobs and recovery together.
 Use Development work for constraints and sequence. Team activities outside the plan are context only.
-Give core_job why then boolean per feature. Saving orders is core, icons are nice, search is should.
-For core use nice_why "" and nice false. Keep the reason for the chosen priority to one line.
+For new features, core_job means essential (must), nice means optional, both false means should.
+Keep existing priorities. Give one line of rationale. For core use nice_why "" and nice false.
 """ + WAVES + "\n" + LOOK_GUIDE + "\nFor a product without a screen leave screens and mockups empty.",
     "REVIEW": """Trace each commitment from the owner's words and choices to a working result,
 its delivery, dependencies, design and a check that would fail without it. Try the counterexample.
@@ -108,7 +108,7 @@ Keep every agreed behavior through edits, including side jobs and recovery. If y
 narrowing one, keep it in the plan and ask a specific review question with keep and change options. Attach the
 change only to its option. General plan approval is not a choice to remove a particular behavior.
 Keep a promise's ID when revising it. If reissuing under new IDs, retire the old ID once and
-declare replaces: {{"source":"v1","targets":["new-save"]}}. This carries its proof links.
+declare replaces: {{"source":"v1","targets":["v2"]}}. This carries its proof links.
 Leave old links alone. Retire without a replacement only for an explicit removal by the owner."""
 PROMISE_GUIDE = """Carry each choice into delivery or make the deferral explicit. Link each design
 to the promises it serves. The builder owns implementation, checks
@@ -186,7 +186,7 @@ even if a later feature also uses them.\n"""
         fields["story_edits"] = array(STORY_EDIT)
         prompt += """
 Use story_edits for owner corrections. Give request (Owner notes ID or Owner answer ID, else "")
-and ref (shown handle). Set priority directly to must, should or nice. Set story_edits.wave to the
+and ref (shown handle). Seldon supplies the attribution. Set story_edits.wave to the
 owner's target wave number from the displayed build order. For work due later, attach acceptance
 to a feature in that wave, creating one if needed. Keep unrelated current work in its own wave.
 Edit acceptance by promise ref with action, result or not_met_if. To attach promises list their refs
@@ -253,6 +253,20 @@ split only independently checkable work, group inseparable edits. Seldon adds st
             "renderContext": {"lead2": True},
             "prompt": prompt,
             "facts": {"Owner's words": words, "Current proposal": current, **facts}}
+
+
+def bind_requests(question, requests):
+    fields = question["schema"]["properties"]["answer"]["properties"]
+    if "story_edits" not in fields:
+        return
+    if requests:
+        question["prompt"] += ("\nChange priority only for an explicit owner correction. "
+                               "Cite its request ID. Use defer for each part you cannot take, naming it.")
+    else:
+        edit = dict(fields["story_edits"]["items"]["properties"], request=choice(""))
+        del edit["priority"]
+        fields["story_edits"] = array(obj(**edit))
+
 
 def render(question):
     if question["renderContext"].get("flatAnswer"):
