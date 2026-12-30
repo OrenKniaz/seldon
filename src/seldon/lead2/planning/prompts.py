@@ -72,9 +72,13 @@ REVIEW = obj(retry=RETURN_FIELDS["retry"], findings=TEXT, build_order=DELIVERY,
              questions=array(obj(id=TEXT, recommended_id=TEXT, alternative_id=TEXT, **QUESTION_FIELDS)),
              **OPTION_FIELDS)
 TASK = {
-    "LEAD2-STACK": align_prompts.CONTINUITY + """Recommend a stack with one plain reason per choice.
-Keep each previous stack decision and its unique ref unless redirected. Use short local refs, not citations.
-Incorporate the latest reply. Offer alternatives only when the answer changes the build.""",
+    "LEAD2-STACK": align_prompts.CONTINUITY + """In reason tell the owner first, in plain words, where
+it runs, what they pay per month (estimate or unknown if needed), and who handles startup, backups
+and updates. For a small group or one place recommend running locally without monthly fees unless
+the owner's needs require more. Explain any unavoidable cost or upkeep. Save technical names for stack.
+Return the complete updated stack ready for approval, with one short reason per choice. Keep stable
+refs and unaffected choices. Previous stack is a draft. Replace conflicting entries directly.
+Offer alternatives only when the answer changes the build.""",
     "LEAD2-SPEC": """Cover the agreed build in the fewest features. Keep connected jobs and recovery together.
 Use Development work for constraints and sequence. Team activities outside the plan are context only.
 For new features, core_job means essential (must), nice means optional, both false means should.

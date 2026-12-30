@@ -421,6 +421,7 @@ function chatTiles(offer) {
     }
   } else if (offer.proposal || offer.overview) {
     if (offer.overview) showText(thread, offer.overview);
+    else if (offer.gate === "Stack") showText(thread, offer.delta);
     if (offer.proposal) {
       const more = node("details", "", thread);
       node("summary", offer.gate === "scope" ? "Show all changes" : release ? "Details" : "More", more);

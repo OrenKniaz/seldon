@@ -571,13 +571,14 @@ details.proposal ul,.changes{padding-left:20px}
     heading(release ? "Try this build" : card.gate === "scope" ? card.delta : titles[card.kind],
       release ? "" : detail);
     if (release) for (const text of card.notices) node("p", text, body);
+    if (card.gate === "Stack") showText(body, card.delta);
     for (const [title, rows] of Object.entries(card.changes || {})) {
       node("h3", title, body);
       changeList(body, title, rows);
     }
     if (!release) for (const text of card.notices || []) node("p", text, body, "note");
     if (card.overview) showText(body, card.overview);
-    if (card.delta && card.kind !== "release" && card.gate !== "scope") node("p", card.delta, body, "note");
+    if (card.delta && !release && !["scope", "Stack"].includes(card.gate)) node("p", card.delta, body, "note");
     if (card.prices) showPrices(card.prices);
     if (card.proposal && !card.previews) {
       const proposal = node("details", "", body, "proposal");

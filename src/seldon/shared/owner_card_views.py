@@ -294,6 +294,8 @@ def compact(card):
                              for title, rows in card["changes"].items() if title != SPEC_COMPARISON}
     if card["gate"] in {"scope", "B"} and card.get("overview"):
         result["overview"] = card["overview"]
+    if card["gate"] == "Stack":
+        result["overview"] = card["delta"]
     if card["kind"] == "models":
         result["overview"] = model_overview(card)
     consequences = card["gate"] == "Repeated work"
@@ -361,9 +363,13 @@ def _description(card):
     if card["kind"] == "models":
         return model_overview(card)
     lines = [card["gate"]]
+    if card["gate"] == "Stack":
+        lines.append(card["delta"])
     for heading, rows in card.get("changes", {}).items():
         lines.extend([heading, *(f"- {row['title']} · {row['text']}" for row in rows)])
-    lines.extend([*card.get("notices", []), card.get("overview", ""), card["proposal"], card["delta"]])
+    lines.extend([*card.get("notices", []), card.get("overview", ""), card["proposal"]])
+    if card["gate"] != "Stack":
+        lines.append(card["delta"])
     for group in card["groups"]:
         lines.append(group["question"])
         lines.extend(f"- {row['label']}{' · Recommended' if row['id'] == group['recommended'] else ''} — "

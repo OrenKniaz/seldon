@@ -197,6 +197,8 @@ def state(store, cursor, run, active, full_spec=False):
 
 def visible_request(ref, item):
     ask = item["ask"]
+    if item["gate"] == "Stack" and ask["proposal"] != ask["delta"]:
+        ask = {**ask, "proposal": ask["delta"] + "\n\n" + ask["proposal"]}
     groups = visible_groups(ask["groups"])
     for group in groups:
         group["options"] = decisions.options_for(group)

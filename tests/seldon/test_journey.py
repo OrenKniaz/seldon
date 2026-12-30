@@ -1792,6 +1792,7 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer):
             assert stack["gate"] == "Stack" and "Reopen claims without internet" in stack["ask"]["proposal"]
             assert "PostgreSQL" in str(stack["ask"]["changes"])
             assert [g["id"] for g in stack["ask"]["groups"]] == ["round"]
+            assert stack["ask"]["proposal"].startswith(stack["ask"]["delta"])
             assert run.step() == "L2-SPEC"
         assert run.step() == "L2-SPEC"
         mockup = reply("visual", ("mockup", "choose", {}))
