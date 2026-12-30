@@ -59,6 +59,7 @@ class Skeleton {
     if (!this.roles.has(this.role)) this.role = "";
     this.feeds = map?.links || [];
     const changes = new Map(map?.changes.filter(c=>c.kind==="tiles").map(c=>[c.id,c.change]));
+    this.dropped = map?.changes.filter(c=>c.kind==="tiles" && c.change==="dropped") || [];
     for (const [id,tile] of tiles) tiles.set(id,{...tile,change:changes.get(id),destinations:[]});
     for (const {source,target,label} of this.feeds)
       tiles.get(source).destinations.push(label+" → "+tiles.get(target).label);
@@ -171,6 +172,27 @@ class Skeleton {
       ${open && row.ghost ? '<span class="explain">Reply in your chat.</span>' : ""}</button></li>`;
   }
 
+  bars(rows,id,key) {
+    const bars = rows.filter(r=>r.kind==="story" || r.ghost);
+    if (!bars.length) return "";
+    const totals = new Map();
+    const dots = bars.map(r=>{
+      const kind = r.ghost ? "ghost" : r.gaps.length ? "question" : r.change==="new" ? "fresh" : r.state;
+      totals.set(kind,(totals.get(kind) || 0)+1);
+      const title = [r.label,r.ghost ? "Idea" : words[r.state],r.change,...r.gaps].filter(Boolean);
+      return `<i class="${kind}${this.role && !r.roles.includes(this.role)?" dim":""}"
+        title="${esc(title.join(" · "))}" aria-hidden="true"></i>`;
+    }).join("");
+    const labels = {question:"wait for you",broken:"to fix",fresh:"new",ghost:"ideas",
+      building:"being built",tried:"tried",working:"working",built:"built",planned:"planned"};
+    const tell = Object.entries(labels).filter(([kind])=>totals.has(kind)).map(([kind,label])=>{
+      const n = totals.get(kind);
+      const one = {question:"waits for you",ghost:"idea"}[kind];
+      return `<em class="${kind}">${amount(n,one || label,label)}</em>`;
+    }).join(" · ");
+    return `<span class="beads" ${key}>${dots}<span class="tell" id="${id}">${tell}</span></span>`;
+  }
+
   branch(part,hit,shut) {
     const open = this.query || (this.depth===1 ? this.single===part.key : !this.folded.has(part.key));
     const rows = hit ? part.rows : part.rows.filter(r=>
@@ -179,16 +201,14 @@ class Skeleton {
     const stories = rows.filter(r=>r.kind==="story");
     const [state,summary] = stories.length ? partState(stories) : ["",amount(rows.length,"item")];
     const waiting = part.gaps.length || rows.some(r=>r.gaps.length);
-    const dots = rows.filter(r=>r.kind==="story" || r.ghost).map(r=>
-      `<i class="${this.style(r)} ${r.change==="new"?"fresh":""}" title="${esc(r.label)}"></i>`
-    ).join("");
-    const lights = `<button class="beads" data-sk="part:${esc(part.key)}" tabindex="-1" aria-hidden="true">
-      ${dots}</button>`;
     const key = `data-sk="part:${esc(part.key)}"`;
+    const id = "bars-"+encodeURIComponent(part.key);
+    const lights = open ? "" : this.bars(rows,id,key);
     return `<section class="branch"><button class="limb ${state}${waiting?" question":""}"
-      ${key} aria-expanded="${!!open}"><b>${esc(part.label)}</b>${hint(part)}
+      ${key} aria-expanded="${!!open}" ${lights ? `aria-describedby="${id}"` : ""}>
+      <b>${esc(part.label)}</b>${hint(part)}
       <small>${waiting?"Needs you":summary}</small>${questions(part)}</button>
-      ${open ? `<ul>${rows.map(r=>this.leaf(r)).join("")}</ul>` : dots ? lights : ""}</section>`;
+      ${open ? `<ul>${rows.map(r=>this.leaf(r)).join("")}</ul>` : lights}</section>`;
   }
 
   matches(fields) {
@@ -214,12 +234,16 @@ class Skeleton {
     const caret = active.matches(".find") && [active.selectionStart,active.selectionEnd];
     this.query = this.find.trim().toLowerCase();
     const body = this.areas.map(a=>this.area(a)).join("");
+    const dropped = this.dropped.map(c=>`<p>Dropped · <s>${esc(c.label)}</s></p>`).join("");
     const count = this.list.length ? amount(this.list.length,"story","stories") : "";
     h.innerHTML = !this.n ? `<div class="seed">${dial(this.list)}<p>${esc(this.title)}</p></div>` :
       `${this.tools()}<div class="tree${this.links?" linked":""}${this.big?" big":""}">
       <svg aria-hidden="true"></svg><div class="core">${dial(this.list)}<b>${esc(this.title)}</b>
         <small>${amount(this.n,"part")}${count ? "<span> · </span><br>"+count : ""}</small></div>
       <div class="branches">${body || "<p>No match. Try another word.</p>"}</div></div>`;
+    if ($(".beads",h))
+      $(".branches",h).insertAdjacentHTML("afterbegin",'<p class="barKey">Each bar is one story.</p>');
+    h.insertAdjacentHTML("beforeend",dropped);
     if (!this.n) return;
     const find = $(".find",h), path = $(".path",h);
     find.oninput = ()=>{ this.find = find.value; this.render(); };

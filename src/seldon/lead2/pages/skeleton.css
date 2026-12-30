@@ -25,7 +25,8 @@
 .core small{color:var(--soft)}
 .core small span{display:none}
 .branches{display:grid;gap:20px}
-.branch{display:grid;grid-template-columns:minmax(140px,190px) minmax(0,1fr);gap:44px;align-items:center}
+.branch,.barKey{display:grid;grid-template-columns:minmax(140px,190px) minmax(0,1fr);
+  gap:44px;align-items:center}
 .branch ul{list-style:none;margin:0;padding:0;display:grid;gap:7px}
 .limb,.leaf{position:relative;border:var(--row);border-radius:10px;background:#13141b}
 .limb{padding:11px 14px;background:linear-gradient(100deg,#1b1c26,#11121a)}
@@ -56,7 +57,14 @@
 /* Large apps: closed parts are beads, one light per story. */
 .limb{display:block;width:100%;cursor:pointer}
 .limb:hover{border-color:var(--cream)}
-.beads{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:8px 2px;min-height:36px}
+.beads{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:8px 2px;min-height:36px;cursor:pointer}
+.barKey,.tell{font-size:var(--small);color:var(--soft)}
+.barKey:before{content:""}
+.tell{margin-left:8px}
+.tell :is(.fresh,.question){color:var(--cream)}
+.tell .ghost{color:#dccb9f}
+.tell .broken{color:var(--rose)}
+.tell :is(.working,.building,.tried){color:var(--gold)}
 .beads i{width:18px;height:6px;border-radius:3px;background:#4a4b58}
 .beads i:is(.working,.building,.tried){background:var(--gold)}
 .beads i.question{background:none;box-shadow:inset 0 0 0 1.5px var(--cream)}
@@ -66,7 +74,7 @@
 .beads i.dim{opacity:.25}
 .big .core{align-self:start}
 .big .branches{gap:7px}
-.big .branch{grid-template-columns:minmax(200px,270px) minmax(0,1fr)}
+.big :is(.branch,.barKey){grid-template-columns:minmax(200px,270px) minmax(0,1fr)}
 .big .limb{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:10px;
   padding:7px 12px}
 .big .limb b{font-size:14px;flex:1 1 100px}
@@ -91,9 +99,9 @@
 @container (max-width:700px){
   .tree{grid-template-columns:76px minmax(0,1fr);gap:26px}
   .core .dial{width:72px}
-  .branch{grid-template-columns:128px minmax(0,1fr);gap:26px}
+  .branch,.barKey{grid-template-columns:128px minmax(0,1fr);gap:26px}
   .limb{padding:9px 10px}
-  .big .branch{grid-template-columns:minmax(150px,210px) minmax(0,1fr)}
+  .big :is(.branch,.barKey){grid-template-columns:minmax(150px,210px) minmax(0,1fr)}
   .big .limb{display:block}
   .limb b{font-size:14px}
 }
@@ -110,6 +118,7 @@
   .big .branch{grid-template-columns:minmax(0,1fr);gap:6px}
   .big .beads{padding:2px 0 8px 12px}
   .area{padding-left:34px}
+  .barKey{display:block;padding-left:34px}
   .find{flex:1 1 140px;width:auto}
 }
 

@@ -3011,7 +3011,16 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
   const limbs = page.locator('.limb');
   const open = page.locator('.limb[aria-expanded=true]');
   assert.equal(await open.count(),0);
+  const catalog = page.getByRole("button",{name:/Catalog/,description:/4.*new/i});
+  await catalog.focus();
+  assert.ok(await page.getByText(/bar.*story/i).isVisible());
+  const bars = page.locator('.branch').filter({has:catalog}).locator('[title]');
+  await bars.first().hover();
+  const names = await bars.evaluateAll(items=>items.map(item=>item.title));
   await limbs.first().press("Enter");
+  const titles = await page.locator('.leaf[data-kind=story] b').allTextContents();
+  assert.equal(titles.length,5);
+  assert.ok(titles.every(title=>names.some(name=>name.includes(title))));
   await limbs.nth(1).press("Enter");
   assert.equal(await open.count(),1);
   assert.equal(await limbs.first().getAttribute("aria-expanded"),"false");
@@ -6063,7 +6072,7 @@ def test_fresh_lead_card_correction_survives_loss_and_follows_the_approved_story
                 named=[dict(id="advice", kind="question", quote="What am I missing?", person="", reason=advice,
                             source=facts["Latest owner message ID"])],
                 note_effect=[dict(effect="change", why="Audit now included.")],
-                remove_map=[dict(collection="outOfScope", id="audit")],
+                remove_map=[dict(collection="outOfScope", id="audit"), dict(collection="tiles", id="queue")],
                 story=[dict(ref="audit", title="Audit", story="Read the shift audit.", surface="main"),
                        dict(ref="file", title="Export", story="Save a copy of the audit.", surface="main")],
                 link=[dict(source="brief", targets=["audit", "file"])],
@@ -6126,6 +6135,10 @@ def test_fresh_lead_card_correction_survives_loss_and_follows_the_approved_story
   await text("How should shift 1 close?").waitFor();
   await text("Map and ideas").click();
   await text("Reviewer").waitFor();
+  const gap = card.locator('[data-map-id="gap:close"]');
+  const pending = await gap.locator('small').innerText();
+  await page.setViewportSize({width:430,height:844});
+  assert.ok(await card.locator('html').evaluate(el=>el.scrollWidth<=el.clientWidth));
   await capture("first");
   await page.setViewportSize({width:390,height:844});
   await card.locator('[data-map-id="gap:close"]').click();
@@ -6138,6 +6151,10 @@ def test_fresh_lead_card_correction_survives_loss_and_follows_the_approved_story
   await card.getByText(/log who opens the audit/).first().waitFor();
   await text("Map and ideas").click();
   await button(/Later · Export audit · .*New/).waitFor();
+  assert.notEqual(await gap.locator('small').innerText(),pending);
+  const removed = card.locator('summary').filter({hasText:"Find a shift"});
+  assert.ok(await removed.locator("s").isVisible());
+  assert.match(await removed.innerText(),/drop/i);
   await text("Needs placement").waitFor();
   await card.locator(".sm-edge").filter({hasText:"Archive afterwards."}).waitFor();
   await card.locator('[data-map-id="gap:close"]').click();
@@ -6184,7 +6201,7 @@ def test_fresh_lead_card_correction_survives_loss_and_follows_the_approved_story
         assert status(run.store)["frames"][-1]["alignment"] == turn["alignment"]
         assert view["tiles"][0]["confidence"] == "unresolved"
         assert [t["label"] for t in view["tiles"]][1] == "Read queue"
-        assert [r["id"] for r in view["changes"] if r["change"] == "dropped"] == ["audit"]
+        assert {r["id"] for r in view["changes"] if r["change"] == "dropped"} == {"audit", "queue"}
         assert view["counts"]["in"] == 1
         assert _align3_reply(run, ("round", "confirm")) == "A"
         assert "Who reads history?" in current()["delta"]
@@ -6285,7 +6302,9 @@ require(process.argv[1])(process.argv[2], async ({page, errors}) => {
     const ids = live.stories[frame.revision].map(s=>s.id).sort();
     assert.deepEqual(await page.locator("#map [data-arc]").evaluateAll(rows=>rows.map(p=>p.dataset.arc).sort()),ids);
     assert.equal(await page.locator("#wavePlan li").count(),live.planWork[frame.plan]?.length || 0);
-    assert.equal(await page.locator('form,input:not([type=range],[type=search]),textarea').count(),0);
+    const inputs = 'form,input:not([type=range],[type=search]),textarea,[contenteditable=true]';
+    assert.equal(await page.locator(inputs).count(),0);
+    assert.equal(await page.locator('.plan button:not([data-watch],[data-sk],[data-map],[data-zoom])').count(),0);
     const view = live.views[frame.view];
     if (view) {
       const scope = await page.locator("#scope").textContent();
@@ -6297,7 +6316,8 @@ require(process.argv[1])(process.argv[2], async ({page, errors}) => {
     line.split(/(?:├|└)─ /).at(-1).split("  (")[0]);
   const labels = await page.locator(".area b,.limb b,.leaf b").allTextContents();
   assert.deepEqual(labels,outline);
-  let gap = false, idea = false;
+  let gap = false, settled = false, idea = false;
+  await page.setViewportSize({width:430,height:960});
   for (const step of await page.locator("#timeline [data-step]").all()) {
     await step.press("Enter");
     await verify();
@@ -6315,6 +6335,15 @@ require(process.argv[1])(process.argv[2], async ({page, errors}) => {
       assert.ok(await page.locator('[data-kind=tile]').count());
       gap = true;
     }
+    if (!settled && await page.locator('#map s').filter({hasText:"Find a shift"}).count()) {
+      assert.ok(gap);
+      assert.equal(await page.locator('[data-sk="jump:you"]').count(),0);
+      await page.locator('[data-sk="depth:2"]').press("Enter");
+      assert.equal(await page.locator('#map .gap').count(),0);
+      assert.equal(await page.locator('#map [data-id=queue]').count(),0);
+      assert.ok(await page.locator('#map').evaluate(el=>el.scrollWidth<=el.clientWidth));
+      settled = true;
+    }
     if (!idea && await page.locator('[data-sk="jump:ideas"]').count()) {
       assert.equal(await page.locator('.gap').count(),0);
       const target = await jump("ideas");
@@ -6324,8 +6353,8 @@ require(process.argv[1])(process.argv[2], async ({page, errors}) => {
       idea = true;
     }
   }
-  assert.ok(gap && idea);
-  for (const width of [390,1440]) {
+  assert.ok(gap && settled && idea);
+  for (const width of [390,430,1440]) {
     await page.setViewportSize({width,height:960});
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   }
