@@ -33,7 +33,7 @@ def present(answer, current, source, *, stack=False):
         title = f"{before} → {after}"
         if votes:
             key = f"q-change-{source}-{i}"
-            questions.append(dict(id=key, question=f"Change this choice? {why}",
+            questions.append(dict(id=key, question=f"Change {before}?" if stack else f"Change this choice? {why}",
                                   recommended=before, recommended_means="Keep the current choice.",
                                   alternative=after, alternative_means=why))
             if ref in prior:

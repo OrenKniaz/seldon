@@ -1786,7 +1786,8 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer):
             with pytest.raises(decisions.Waiting):
                 run.step()
             stack = reply("change stack", ("q1", "o2", {}), ("round", "approve", {}))
-            assert stack["ask"]["groups"][0]["options"][0]["label"] == "SQLite"
+            stack_options = stack["ask"]["groups"][0]["options"]
+            assert stack_options[0]["label"] == "SQLite"
             assert run.step() == "L2-STACK" and run.step() == "L2-STACK"
             stack = reply("stack", ("round", "approve", {}))
             assert stack["gate"] == "Stack" and "Reopen claims without internet" in stack["ask"]["proposal"]
@@ -1852,7 +1853,7 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer):
         issue = "Feature has no promise linked yet" if loose_answer else "Promise has no design yet"
         assert issue in offered
         if loose_answer:
-            assert "Use PostgreSQL" in offered and "Use the existing shop server" in offered
+            assert stack_options[1]["label"] in offered and stack_options[1]["means"] not in offered
             original_graph = spec.snapshot().graph
             original = reply("condition", ("round", "approve", {}), words=qualification)
             assert run.step() == "L2-SPEC" and "B" not in spec.pins()

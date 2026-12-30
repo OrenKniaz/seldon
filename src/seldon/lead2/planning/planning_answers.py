@@ -85,6 +85,8 @@ def _answer(store, spec, user, cursor, provider, item):
         }
         if gate == "Stack" and notes:
             receipt["stack_direction"] = notes
+            notes = [*notes, *(c["meaning"] for key, c in picked.items()
+                               if key.startswith("q") and not c["text"])]
         if split:
             receipt["splitWaves"] = True
         if gate == "B":
@@ -158,5 +160,5 @@ def _reply_notes(gate, ask, reply, choices, picked):
         defaults = {group["id"]: group["default"] for group in ask["groups"]}
         answers = [c for key, c in picked.items() if key.startswith("q")]
         if notes or chat.ROUND not in picked or any(defaults[c["group"]] != c["optionId"] for c in answers):
-            notes.extend(f"{c['question']} {c['label']} — {c['meaning']}" for c in answers if not c["text"])
+            notes.extend(align_questions.display(c) for c in answers if not c["text"])
     return notes

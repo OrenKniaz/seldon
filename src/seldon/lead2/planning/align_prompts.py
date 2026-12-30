@@ -13,7 +13,7 @@ CONTINUITY = """Keep earlier owner decisions unless the owner explicitly redirec
 Apply the owner's request now, including all dependent changes, even when phrased as a question.
 Your previous offer is not an owner decision. Never ask them to choose their request again.
 In revisions show each update with needs_choice false, before (recorded decision ID if any,
-otherwise the old choice in plain words), after and why. Use [] for no change.
+otherwise the old choice in plain words), after (short answer only) and why. Use [] for no change.
 Only when YOU propose reversing an owner decision, keep it intact and set needs_choice true
 with its decision ID and your alternative. The card asks for you. Give that reversal its own turn
 without other edits, after applying any owner requests.

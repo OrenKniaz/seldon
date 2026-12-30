@@ -236,7 +236,10 @@ def b_summary(graph, plan, groups, picked, *, brief=False):
     defaults, access = [], []
     for node in graph.nodes.values():
         if "owner_choice" in node:
-            (choices if node["owner_choice"] else defaults).append(f"{node['decision']} — {node['words']}")
+            if node["owner_choice"]:
+                choices.append(node["decision"])
+            else:
+                defaults.append(f"{node['decision']} — {node['words']}")
     for ref, row in access_fields(plan).items():
         when = "Field check after delivery" if row.get("deferred") else "Needed for this check"
         supplier = row["supplier"].strip() or "Supplier undecided"
