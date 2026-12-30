@@ -172,7 +172,7 @@ def summary(store, request, item, mapped, turn):
     data = dict(title="Did I understand you?" if turn else "Shall I build this?",
                 revision=revision, summary=lead, features=rows, risks=list(dict.fromkeys(warnings)),
                 excluded=list(dict.fromkeys(out)), checks=checks, more=ask.get("moreQuestions", 0),
-                access=access)
+                access=access, later=scope.get("later_ideas", []))
     if turn:
         data["yes"] = approval_label(turn["ownerItems"])
     return titled(clean(data, store), store, revision)
@@ -192,6 +192,8 @@ def describe(card):
         lines.append(notes["heading"])
         for row in notes["rows"]:
             lines.extend([row["words"], row["result"]])
+    if later := brief.get("later"):
+        lines.extend(["Later ideas", *later])
     lines.extend(brief["risks"])
     for row in brief["access"]:
         lines.append(row["summary"] + " · Ask for details")

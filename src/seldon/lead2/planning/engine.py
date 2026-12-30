@@ -123,6 +123,8 @@ def _plan(store, spec, provider, cursor):
         # The plan has absorbed the initial synthesis. Later turns use the current decisions.
         plan = store.read(cursor.leadPlan)
         facts["Owner-settled choices"] = plan.get("choices", [])
+        if not cursor.B:
+            facts["Later ideas"] = plan.get("later_ideas")
         handles = {ref: label for label, ref in refs.items()}
         facts["Proposed build order"] = [
             {

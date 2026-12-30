@@ -210,6 +210,12 @@ A defer explanation does not stop work. Leave timing empty for unrelated changes
                 prompt += ("\nIf ambiguous, list candidate refs in which_promise for one owner choice. "
                            "Otherwise [].")
     if kind in {"LEAD2-SPEC", "REVIEW"}:
+        if "Build in progress" not in facts and "Release change" not in facts:
+            fields["later_ideas"] = array(TEXT)
+            prompt += """
+Read each part of the owner's answer. In later_ideas quote each new future extra on first mention,
+even alongside a request for today. Already saved ideas stay saved. Keep them outside this delivery:
+no feature, promise, check, scope change, question or build. A later build in this plan is different."""
         fields["scope_changes"] = array(obj(sentence=TEXT, refs=array(TEXT, 1)))
         prompt += """
 In scope_changes compare your edits with the current agreement, including any scope already accepted.

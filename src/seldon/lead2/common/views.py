@@ -231,6 +231,7 @@ def b_summary(graph, plan, groups, picked, *, features=None):
     selected = set(demonstrations(plan, groups, picked))
     demos = [f"- Wave {wave_number(i, item)} · {item.get('demo') or delivery_name(item)}"
              for i, item in enumerate(order, 1) if f"delivery-{i}" in selected]
+    later = [f"- {line}" for line in plan.get("later_ideas", [])]
     choices = list(plan.get("choices", []))
     defaults, access = [], []
     for node in graph.nodes.values():
@@ -256,7 +257,7 @@ def b_summary(graph, plan, groups, picked, *, features=None):
         issues.extend("Investigation only · " + why for why in plan.get("investigations", {}).values())
         sections = [("What changed", plan.get("updates", {})), ("What you get", lines), ("Demonstrations", demos),
                     ("Still open", [*issues, *plan.get("open", [])]), ("Access needs", access),
-                    ("Your choices", choices), ("Trace gaps", gaps)]
+                    ("Later ideas", later), ("Your choices", choices), ("Trace gaps", gaps)]
         return "\n".join(line for title, rows in sections if rows for line in (f"### {title}", *rows))
     results = {ref: node for ref, node in graph.nodes.items() if node["kind"] == "promise"}
     promises = []
@@ -287,6 +288,7 @@ def b_summary(graph, plan, groups, picked, *, features=None):
                       "", "### Demonstrations", *(demos or ["None selected."]),
                       *(["", "### Still open", *(f"- {line}" for line in plan["open"])]
                         if plan.get("open") else []),
+                      *(["", "### Later ideas", *later] if later else []),
                       "", "### Checks", *(checks or ["None planned."]),
                       "", "### Access needs", *(access or ["None identified."]),
                       *(["", "### Your choices", *(f"- {line}" for line in choices)] if choices else []),

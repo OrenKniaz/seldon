@@ -101,6 +101,8 @@ def _propose(store, spec, snapshot, answer_ref, answer, size, context, look, ali
     }
     updates = {} if "required_proof_revision" in previous else previous.get("updates", {})
     plan["updates"] = {**updates, **explanations(snapshot.graph, updated.graph, answer["scope_changes"], references)}
+    later = previous.get("later_ideas", [i["title"] for i in align.get("ideas", []) if i["status"] == "later"])
+    plan["later_ideas"] = list(dict.fromkeys([*later, *answer.get("later_ideas", [])]))
     if answer.get("beads"):
         plan["beads"] = beads.resolve(answer["beads"], references)
     elif "beads" in previous and "beads" not in answer:

@@ -334,6 +334,7 @@ function approvalHead(parent, offer) {
     }
   }
   showNotes(node("section", "", parent, "owner-notes"), brief.notes);
+  if (brief.later?.length) fold(parent, "Later ideas", brief.later);
   for (const line of brief.risks) node("p", line, parent, "risk");
   for (const row of brief.access) fold(parent, row.summary, [row.text]);
   const notices = offer.notices || [];

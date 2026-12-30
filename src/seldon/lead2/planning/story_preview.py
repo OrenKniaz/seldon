@@ -119,6 +119,7 @@ def brief(store, request, revision, plan, notes, prior):
     if plan:
         row = store.read(plan)
         facts["builds"] = [w["outcome"] for w in row["build_order"]]
+        facts["Deferred"] = [*facts["Deferred"], *row.get("later_ideas", [])]
         settled.extend(row.get("choices", []))
         for _, _, look in reversed(store.records("lead2_approved_mock")):
             offer = store.read(store.read(look["source"])["request"])

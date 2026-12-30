@@ -7412,7 +7412,8 @@ def test_fresh_lead_reviews_owner_words_until_success(tmp_path, monkeypatch, leg
     monkeypatch.setattr(frontdoor, "spawn", frontdoor.state)
     app = frontdoor.server()
     messages = [f"Keep entry {n} exactly as entered — including  spaces." for n in range(20)]
-    later = "Keep the archive offline."
+    extra = "Paper copies can wait for later."
+    later = "Keep the archive offline. " + extra
     reviews, corrected = [], []
     title = "Read saved entries"
     correction = "Let me download a copy of my journal."
@@ -7444,7 +7445,7 @@ def test_fresh_lead_reviews_owner_words_until_success(tmp_path, monkeypatch, leg
             assert issue.partition(":")[0] == "answer.story_edits[2]" and "absent" in issue
         elif kind == "LEAD2-SPEC":
             assert list(notes.values()) == ([later] if reviews else messages)
-            answer = dict(reason="One journal")
+            answer = dict(reason="One journal", later_ideas=[extra] if reviews else [])
             if not reviews:
                 answer.update(story=[dict(ref="log", story=title, core_job=True,
                                           core_job_why="Essential", nice=False, nice_why="")],
@@ -7516,6 +7517,8 @@ def test_fresh_lead_reviews_owner_words_until_success(tmp_path, monkeypatch, leg
         assert run.step() == "L2-REVIEW" and run.step() == run.step() == "B"
         assert _align3_offer(run)["gate"] == "B"
         assert "Preserve spacing" in _align3_offer(run)["ask"]["proposal"]
+        first = frontdoor.state(product)["waitingFor"]["ask"]["proposal"]
+        assert first.count(extra) == 1
         assert corrected and reviews[0] == reviews[1] and len(reviews[2]) == 1
 
         from seldon.lead2.store import SpecStore
@@ -7538,7 +7541,10 @@ def test_fresh_lead_reviews_owner_words_until_success(tmp_path, monkeypatch, leg
         assert plan["gate"] == "B" and "B" not in spec.pins()
         from seldon.shared import frontdoor
         summary = frontdoor.state(product)["waitingFor"]["ask"]["proposal"]
-        assert correction in summary
+        assert correction in summary and summary.count(extra) == 1
+        delivery = run.store.read(plan["subject"]["plan"])
+        assert delivery["later_ideas"] == [extra] and extra not in str(delivery["build_order"])
+        assert extra not in str([n for n in proposed.nodes.values() if n["kind"] in {"story", "promise"}])
         assert "Include downloads at launch" in str(plan["ask"]["changes"])
         graph = spec.snapshot().graph
         assert any(graph.nodes[k].get("expected") == saved for k in graph.follow(promise))
