@@ -116,7 +116,7 @@ def test_comparison_survives_review_and_selective_demos(tmp_path):
         _card_browser(tmp_path, state, lambda *a, **kw: state, """
   await text("Approve the plan").waitFor();
   const first = card.getByRole("group", {name:"Demonstrate wave 1?", exact:true});
-  assert.match(await first.locator("label").first().innerText(), /Show me this working · Recommended/);
+  assert.match(await first.locator("label").first().innerText(), /Show me this working\s+Recommended/);
   assert.equal(await first.locator("input:checked").count(), 0);
   const list = card.locator("ul.changes").filter({hasText:"green,blue"});
   assert.equal(await list.getByRole("listitem").count(), 1);

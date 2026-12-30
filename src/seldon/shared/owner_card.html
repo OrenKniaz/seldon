@@ -335,7 +335,7 @@ details.proposal ul,.changes{padding-left:20px}
         radio.type = "radio";
         radio.name = group.id;
         label.append(" " + o.label);
-        if (o.id === group.recommended) node("span", " · Recommended", label);
+        if (o.id === group.recommended) label.append(" "), node("span", "Recommended", label);
         if (price(o)) node("small", " — " + price(o), label, "note");
         if (priority && o.id === "change")
           field.querySelectorAll("select").forEach(input => input.addEventListener("change", () => radio.click()));
