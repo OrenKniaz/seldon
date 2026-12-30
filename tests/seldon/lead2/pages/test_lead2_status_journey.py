@@ -231,6 +231,7 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
   const state = await page.request.get(process.argv[2]+"state.json").then(r=>r.json());
   const frame = state.frames.at(-1);
   const ids = state.stories[frame.revision].map(s=>s.id).sort();
+  await page.locator('[data-map=ring]').press('Enter');
   await page.locator('#map .node').first().press('Enter');
   assert.ok(await page.locator('dialog').isVisible());
   await page.locator('dialog summary').first().press('Enter');
@@ -352,6 +353,17 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
     reopened = tool("state", run=str(product))
     assert reopened["statusPage"] == page and reopened["statusHome"] == home
     assert read_status()["frames"][-1] == build
+    subprocess.run(["node", "-e", """
+const assert = require('node:assert/strict');
+require(process.argv[1])(process.argv[2], async ({page,errors}) => {
+  const state = await page.request.get(process.argv[2]+"state.json").then(r=>r.json());
+  await page.locator('[data-map=ring][aria-pressed=true]').waitFor();
+  await page.locator('[data-map=skeleton]').press("Enter");
+  const ids = state.stories[state.frames.at(-1).revision].map(s=>s.id).sort();
+  assert.deepEqual(await page.locator('.leaf[data-kind=story]').evaluateAll(r=>r.map(s=>s.dataset.id).sort()),ids);
+  assert.deepEqual(errors,[]);
+}).catch(error=>{ console.error(error); process.exitCode=1; });
+""", str(browser), page], check=True, timeout=90)
     earlier = read_home().split('id="earlier"', 1)[1]
     assert "Another venue" in earlier and "Missing" in earlier
     assert all("Another venue" not in label for _, label, _ in sidebar_links(page))

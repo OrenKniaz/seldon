@@ -21,7 +21,8 @@ def status_template(name):
     folder = Path(__file__).parent
     tokens = folder.parents[1] / "shared" / "owner_card_tokens.css"
     styles = tokens.read_text("utf-8") + folder.joinpath("status_shell.css").read_text("utf-8")
-    scripts = ("radiant.js", "designs.js", "evidence.js", "status.js")
+    styles += folder.joinpath("skeleton.css").read_text("utf-8")
+    scripts = ("radiant.js", "designs.js", "evidence.js", "skeleton.js", "status.js")
     script = "\n".join(folder.joinpath(path).read_text("utf-8") for path in scripts)
     return folder.joinpath(name).read_text("utf-8").replace("/* styles */", styles).replace(
         "/* scripts */", script

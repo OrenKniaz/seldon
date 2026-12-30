@@ -14,7 +14,7 @@ function pass(from,to) {
   if (to.matches(".dial") && pageName()==="map" && from.d>35) {
     const move = `translate(${from.x-end.x}px,${from.y-end.y}px) scale(${from.d/end.d})`;
     to.animate([{transform:move},{transform:"none"}],{duration:590,easing});
-    $("#map canvas").animate([{opacity:0},{opacity:1}],{duration:570,easing});
+    $("#map canvas")?.animate([{opacity:0},{opacity:1}],{duration:570,easing});
   }
   const mid = {x:(from.x+end.x)/2,y:(from.y+end.y)/2-26,d:Math.min(100,Math.sqrt(from.d*end.d))};
   flight = ray.animate([
@@ -110,7 +110,7 @@ function pick(id) {
   $(".x",sheet).onclick = ()=>sheet.close();
   sheet.showModal();
   map.living.run();
-  sheet.onclose = ()=>{ sheet.replaceChildren(); map?.living.run(); };
+  sheet.onclose = ()=>{ sheet.replaceChildren(); map?.living?.run(); };
 }
 
 function historyPanel() {
@@ -158,7 +158,7 @@ function planDetails({frame,view,list,groups,live}) {
     }
   }
   return fold("catalog","Story list",catalog)+fold("scope","Scope and decisions",scope)+
-    fold("wavePlan","Build waves",work && `<ul>${work}</ul>`)+
+    fold("wavePlan","Build order",work && `<ul>${work}</ul>`)+
     fold("priorities","Story priorities",priorities && `<table aria-label="Story priorities">
       <thead><tr><th>Story</th><th>Priority</th><th>Reason</th></tr></thead>
       <tbody>${priorities}</tbody></table>`)+(live ? usage(data.timeCost) : "");
@@ -179,8 +179,12 @@ function usage(cost) {
     Object.entries(cost.routes).map(([key,value])=>key+" · "+value))));
 }
 
+let mapChoice;
 function planPage() {
   return `<div class="plan"><aside aria-live="polite"></aside>
+    <div class="mapHead seg">
+      <button data-map="skeleton">Skeleton</button><button data-map="ring">Ring</button>
+    </div>
     <section id="map" aria-label="Map of your app"></section></div>
     <p class="key">Inner rings merge when every story passes Seldon’s checks.</p>
     <div class="folds"><div id="details"></div>${historyPanel()}<div id="designs"></div></div>`;
@@ -200,7 +204,7 @@ function drawFrame(index,playing=false) {
   const line = ask || frame.activity;
   const replayLabel = `Replay · ${index+1} of ${data.frames.length}`;
   const detail = !live ? [replayLabel,frame.detail || frame.chunk].filter(Boolean).join(" · ") :
-    ask ? "Answer in chat" : frame.detail || frame.chunk;
+    ask ? "Reply in your chat." : frame.detail || frame.chunk;
   $("aside").innerHTML = `<div class="now${ask?" ask":""}"><b>${esc(line)}</b>
     ${detail ? `<span>${esc(detail)}</span>` : ""}
     ${data.frames.length>1 ? `<button class="link" data-watch>${watch}</button>` : ""}</div>`;
@@ -209,9 +213,19 @@ function drawFrame(index,playing=false) {
     prior.list.some(old=>old.id===s.id && old.state!=="working"));
   const event = complete && !played.has(proof.candidate) ? "finish" : changed?.id;
   if (complete) played.add(proof.candidate);
-  map.set(model,"Your idea",event);
+  const mode = mapChoice || (frame.stage<6 ? "skeleton" : "ring");
+  const host = $("#map");
+  if (!map || host.className!==mode) {
+    map?.destroy();
+    host.style.minHeight = "";
+    host.className = mode;
+    map = mode==="ring" ? new Radiant(host) : new Skeleton(host);
+    for (const button of document.querySelectorAll("[data-map]"))
+      button.setAttribute("aria-pressed",button.dataset.map===mode);
+  }
+  map.set(model,mode==="ring" ? "Your idea" : data.idea.label,event);
   $("#map").inert = playing && !live && !still.matches;
-  $(".key").hidden = !list.length;
+  $(".key").hidden = mode!=="ring" || !list.length;
   const slider = $("#timeline input");
   if (slider) slider.value = index;
   $("#details").innerHTML = planDetails(model);
@@ -235,15 +249,22 @@ function render() {
   }
   clearTimeout(timer);
   timer = null;
-  map?.destroy();
-  map = null;
+  const refresh = page==="map" && map instanceof Skeleton;
+  if (!refresh) {
+    map?.destroy();
+    map = null;
+  }
   replay = null;
   mockSize.disconnect();
   for (const link of document.querySelectorAll(".mock-item a")) URL.revokeObjectURL(link.href);
   const body = $("#body");
   if (page==="map") {
-    body.innerHTML = planPage();
-    map = new Radiant($("#map"));
+    if (!refresh) body.innerHTML = planPage();
+    else {
+      $("#timeline")?.remove();
+      $("#details").insertAdjacentHTML("afterend",historyPanel());
+      $("#designs").replaceChildren();
+    }
     drawFrame(i);
     if (data.mockups?.length) {
       $("#designs").innerHTML = fold("looks","Screen designs",'<div id="mockOptions"></div>');
@@ -287,6 +308,9 @@ document.addEventListener("click",e=>{
     $("h1").focus({preventScroll:true});
     render();
     pass(source,anchor(d.proof));
+  } else if (d.map) {
+    mapChoice = d.map;
+    drawFrame(replay ?? data.frames.length-1);
   } else if ("group" in d) pick(d.group);
   else if ("step" in d) drawFrame(+d.step);
   else if ("watch" in d) {
