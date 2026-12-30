@@ -166,7 +166,7 @@ function planDetails({frame,view,list,groups,live}) {
 
 function usage(cost) {
   const phases = {planning_pre_spec:"Understanding",planning_spec:"Planning",planning_review:"Review",
-    build:"Build",walk:"Checks"};
+    preview:"Story previews",build:"Build",walk:"Checks"};
   const rows = Object.entries(cost.phases).map(([key,r])=>{
     const tokens = r.fresh_input_tokens+r.output_tokens;
     const cached = r.cached_input_tokens.toLocaleString();
@@ -182,10 +182,12 @@ function usage(cost) {
 let mapChoice, zoom;
 function planPage() {
   return `<div class="plan"><aside aria-live="polite"></aside>
+    <p class="previewNote" role="status" hidden></p>
     <div class="mapHead">
       <button class="link crumb" data-zoom="" hidden></button>
       <div class="seg" role="group" aria-label="Shape of the map">
         <button data-map="ring">Ring</button><button data-map="skeleton">Skeleton</button>
+        <button data-map="walk">▶ Play a story</button><button data-map="holds">What it holds</button>
       </div>
     </div>
     <section id="map" aria-label="Map of your app"></section></div>
@@ -193,7 +195,7 @@ function planPage() {
     <div class="folds"><div id="details"></div>${historyPanel()}<div id="designs"></div></div>`;
 }
 
-function drawFrame(index,playing=false) {
+function drawFrame(index,playing=false,start) {
   clearTimeout(timer);
   const prior = model;
   model = project(data,index);
@@ -219,8 +221,21 @@ function drawFrame(index,playing=false) {
   if (prior?.frame.view!==frame.view || prior?.frame.revision!==frame.revision) zoom = null;
   const groups = ringView(model,zoom);
   const preferred = mapChoice || (frame.stage<6 ? "skeleton" : "ring");
-  const mode = groups ? preferred : "skeleton";
-  $(".mapHead").hidden = !groups;
+  const preview = model.view?.map.preview;
+  const note = $(".previewNote");
+  note.textContent = preview?.state==="drawing" ? "Drawing your story…" :
+    preview?.state==="failed" ? "Couldn’t draw your story. You can still decide in chat." : "";
+  note.hidden = !note.textContent;
+  const shapes = {skeleton:Skeleton};
+  if (groups) shapes.ring = Radiant;
+  if (preview?.walks?.length) shapes.walk = StoryPlayer;
+  if (preview?.holds?.length) shapes.holds = Holds;
+  const mode = shapes[preferred] ? preferred : "skeleton";
+  $(".mapHead").hidden = Object.keys(shapes).length===1;
+  for (const button of document.querySelectorAll(".mapHead [data-map]")) {
+    button.hidden = !shapes[button.dataset.map];
+    button.setAttribute("aria-pressed",button.dataset.map===mode);
+  }
   const back = $(".crumb");
   back.hidden = !zoom || mode!=="ring";
   back.textContent = "← "+data.idea.label;
@@ -229,12 +244,12 @@ function drawFrame(index,playing=false) {
     map?.destroy();
     host.style.minHeight = "";
     host.className = mode;
-    map = mode==="ring" ? new Radiant(host) : new Skeleton(host);
-    for (const button of document.querySelectorAll("[data-map]"))
-      button.setAttribute("aria-pressed",button.dataset.map===mode);
+    map = new shapes[mode](host);
   }
   if (mode==="ring") map.set({groups,complete},"Your idea",event);
-  else map.set(model,data.idea.label);
+  else if (mode==="skeleton") map.set(model,data.idea.label);
+  else map.set(preview,JSON.stringify([frame.view,frame.revision]),start);
+  $("aside").hidden = live && (mode==="walk" || mode==="holds");
   $("#map").inert = playing && !live && !still.matches;
   $(".key").hidden = mode!=="ring" || !list.length;
   const slider = $("#timeline input");
@@ -260,7 +275,7 @@ function render() {
   }
   clearTimeout(timer);
   timer = null;
-  const refresh = page==="map" && map instanceof Skeleton;
+  const refresh = page==="map" && map && !(map instanceof Radiant);
   if (!refresh) {
     map?.destroy();
     map = null;
@@ -322,7 +337,8 @@ document.addEventListener("click",e=>{
   } else if (d.map) {
     zoom = null;
     mapChoice = d.map;
-    drawFrame(replay ?? data.frames.length-1);
+    drawFrame(replay ?? data.frames.length-1,false,d.walk);
+    if (d.walk) $(".playBtn").focus();
   } else if ("zoom" in d) {
     const previous = zoom;
     zoom = d.zoom;
@@ -352,10 +368,12 @@ async function poll() {
   if (document.hidden || sheet.open || replay!=null) return;
   let response, next, version;
   try {
-    const check = await fetch("revision");
-    if (!check.ok) throw Error(check.status);
-    version = await check.text();
-    if (revision===version) { $("#error").textContent=""; return; }
+    if (revision) {
+      const check = await fetch("revision");
+      if (!check.ok) throw Error(check.status);
+      version = await check.text();
+      if (revision===version) { $("#error").textContent=""; return; }
+    }
     response = await fetch("state.json");
     if (!response.ok) throw Error(response.status);
     next = await response.json();

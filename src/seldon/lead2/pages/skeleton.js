@@ -53,6 +53,7 @@ class Skeleton {
     this.title = title;
     this.list = list;
     const map = view?.map;
+    this.playable = new Set(map?.preview?.walks?.flatMap(w=>w.steps.map(s=>s.story)));
     const states = new Map(list.map(s=>[s.id,s]));
     const tiles = new Map(map?.tiles.map(t=>[t.id,t]));
     this.roles = new Map(map?.roles.filter(r=>map.tiles.some(t=>t.role===r.id)).map(r=>[r.id,r.label]));
@@ -164,12 +165,15 @@ class Skeleton {
       `<span class="explain">${esc(text)}</span>`).join("") : "";
     const badge = [tag,row.scope].filter(Boolean).join(" · ");
     const label = row.kind==="story" ? words[row.state] : tag;
+    const play = row.kind==="story" && this.playable.has(row.id) ?
+      `<button class="leafPlay" data-map="walk" data-walk="${esc(row.id)}"
+        aria-label="Play ${esc(row.label)}">▶ Play</button>` : "";
     return `<li><button class="leaf ${this.style(row)}" data-sk="leaf:${esc(row.key)}"
       data-kind="${row.kind}" data-id="${esc(row.id)}" aria-expanded="${open}"
       title="${esc(label || row.label)}"><b>${mark(row)}${esc(row.label)}</b>
       <span class="faces">${hint(row)}${badge?`<small>${esc(badge)}</small>`:""}${faces}</span>
       ${questions(row)}${steps?`<span class="how">${steps}</span>`:""}${info}
-      ${open && row.ghost ? '<span class="explain">Reply in your chat.</span>' : ""}</button></li>`;
+      ${open && row.ghost ? '<span class="explain">Reply in your chat.</span>' : ""}</button>${play}</li>`;
   }
 
   bars(rows,id,key) {

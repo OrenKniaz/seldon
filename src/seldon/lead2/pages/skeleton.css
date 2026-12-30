@@ -124,7 +124,11 @@
 
 .mapHead{display:flex;justify-content:end;align-items:center;gap:8px;flex-wrap:wrap}
 .crumb{margin-right:auto}
-.skeleton :is(.limb,.leaf,.area){scroll-margin-top:var(--tools)}
+.skeleton :is(.limb,.leaf,.area,.leafPlay){scroll-margin-top:var(--tools)}
+.branch li:has(.leafPlay){display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px}
+.leafPlay{border:var(--row);border-radius:10px;padding:6px 10px;color:var(--gold);font-size:var(--small)}
+.leafPlay:hover{color:var(--cream);border-color:var(--cream)}
+.previewNote{text-align:center;color:var(--cream)}
 .branches,.branch,.branch>*,.branch li,.leaf>*{min-width:0}
 .gap,.explain{grid-column:1/-1;color:var(--gold);font-size:var(--small);white-space:pre-line}
 .explain{color:var(--soft);margin-top:4px}
@@ -133,8 +137,5 @@
 .path:focus-visible,.find:focus-visible{outline:2px solid var(--cream)}
 .jumps:empty{display:none}
 .jumps .broken,.limb.broken{border-color:var(--rose)}
-@media(min-width:960px){
-  .mapHead:has(+.skeleton){justify-self:end;margin-bottom:-54px;position:relative;z-index:4}
-  .mapHead:not([hidden])+.skeleton .skTools{padding-right:142px}
-}
+.mapHead .seg button{flex-grow:1}
 @media(prefers-reduced-motion:reduce){.grows{animation:none}}

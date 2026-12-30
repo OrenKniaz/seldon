@@ -50,7 +50,6 @@ function dial(list, large = false, seed = "") {
 function ringView({view,list,groups},zoom) {
   const max = 6;
   const tree = view?.map.tree || [];
-  if (tree.length>max || tree.some(a=>a.parts.length>max)) return null;
   const byId = new Map(list.map(s=>[s.id,s]));
   const areas = [];
   for (const area of tree) {
@@ -68,7 +67,7 @@ function ringView({view,list,groups},zoom) {
   if (stories(areas).length!==list.length) return groups.length<=max ? groups : null;
   const parts = areas.flatMap(a=>a.parts);
   if (parts.length<=max) return parts;
-  if (areas.some(a=>!a.title || !a.id)) return null;
+  if (areas.length>max || areas.some(a=>!a.title || !a.id)) return null;
   return areas.find(a=>a.id===zoom)?.parts || areas;
 }
 
