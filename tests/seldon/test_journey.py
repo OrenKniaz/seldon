@@ -3228,6 +3228,8 @@ def test_fresh_lead_big_plan_radiant_journey(tmp_path, caplog):
                                 alternative="Let each branch choose", alternative_means="Allow a local policy.")
                            for q in questions],
                 person=[dict(ref="volunteer", role="Volunteer")],
+                placements=[dict(tile="step-0-0", stories=["manual", "browse"], feature="", scope="in",
+                                 confidence="asked for", decision="", why="Both start at the catalog.")],
                 story=[dict(ref="manual", title="Print a desk guide", story="Print the desk guide.", surface="cap-0"),
                        dict(ref="loan", title="Lend a seed packet", story="Lend a seed packet.", surface="cap-1"),
                        dict(ref="browse", title="Browse the catalog", story="Browse the catalog.", surface="cap-0")],
@@ -3355,6 +3357,18 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
       issues);
     assert.deepEqual(await page.locator('#map [data-arc]').evaluateAll(rows=>rows.map(r=>r.dataset.arc).sort()), ids);
     assert.ok(await page.locator('#map .limb').count());
+    if (path==="understand") {
+      const data = await page.request.get(page.url()+"state.json").then(r=>r.json());
+      const frame = data.frames.at(-1);
+      const shared = data.views[frame.view].map.tiles.find(t=>t.stories.length>1);
+      for (const id of shared.stories) {
+        const leaf = page.locator('.leaf[data-id="'+id+'"]');
+        await leaf.click();
+        const shown = await leaf.innerText();
+        assert.ok(shown.includes(data.stories[frame.revision].find(s=>s.id===id).text));
+        assert.ok(!shown.includes(shared.label));
+      }
+    }
   }
   await page.goto(process.argv[2]);
   await page.locator('[data-sk="depth:1"]').press("Enter");

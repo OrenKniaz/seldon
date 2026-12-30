@@ -51,7 +51,9 @@ Answer direct questions first even on repeat (named question, answer in reason, 
 from intent. Recommend consequential gaps, why and when. Use handles only in references. In named quote new
 product users, topics and steps with local names. Link users by person. Reflect each requested product step
 in focus by name with its enabling tile, feature or idea. Place now or later or explain deferral.
-In placements use stories for feature IDs and feature for their part name. Give scope and confidence.
+Place each new or changed step under the feature that performs it. In placements use the exact step
+ID (map tile, never surface) in tile, its feature IDs in stories and part name in feature.
+Give setup its own placement. Share a step only if it performs both jobs. Give scope and confidence.
 Decided needs a receipt handle. Give payoff and cost for proposals, branches for what-if.
 Challenge with evidence, cheapest viable alternative and cost. Revisit only with materially new evidence, citing
 the concern in focus and new_evidence. Explain dispositions and wave for later.

@@ -50,20 +50,20 @@ def breakdown(mapped, moves):
         return parts[keys.pop()] if len(keys) == 1 else part()
 
     cells = defaultdict(list)
+    shared = {t["id"] for t in mapped["tiles"] if len(t["stories"]) > 1}
     for ref, story in mapped["stories"].items():
         feature = placed.get(ref)
         parent = part(feature[0] if areas and feature else story.get("surface", ""), feature)
-        add(parent, "story", ref, story["label"], story["steps"], scope=story["scope"])
+        steps = [step for step in story["steps"] if step not in shared]
+        add(parent, "story", ref, story["label"], steps, scope=story["scope"])
     ghosts = defaultdict(list)
     for tile in mapped["tiles"]:
         ref = tile["id"]
         if tile.get("pending"):
             ghosts[tile["idea"]].append(ref)
             continue
-        if tile["stories"]:
-            parents = [homes[key] for key in tile["stories"]]
-            if all(p is parents[0] for p in parents):
-                homes[ref] = parents[0]
+        if len(tile["stories"]) == 1:
+            homes[ref] = homes[tile["stories"][0]]
         else:
             parent = part(tile.get("surface", ""), features.get(ref))
             add(parent, "tile", ref, tile["label"], [ref], tile.get("why", ""), tile["scope"])

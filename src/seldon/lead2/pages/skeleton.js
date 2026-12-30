@@ -76,7 +76,7 @@ class Skeleton {
     const moments = new Set(first?.moments?.map(m=>m.feature));
     const states = new Map(list.map(s=>[s.id,s]));
     const tiles = new Map(map?.tiles.map(t=>[t.id,t]));
-    this.roles = new Map(map?.roles.filter(r=>map.tiles.some(t=>t.role===r.id)).map(r=>[r.id,r.label]));
+    this.roles = new Map(map?.roles.map(r=>[r.id,r.label]));
     if (!this.roles.has(this.role)) this.role = "";
     this.feeds = map?.links || [];
     const changes = new Map(map?.changes.filter(c=>c.kind==="tiles").map(c=>[c.id,c.change]));
@@ -101,7 +101,8 @@ class Skeleton {
         const story = child.kind==="story" && states.get(child.id);
         const id = child.kind+":"+child.id;
         const row = {...child,key:id,steps,state:story?.state || "planned",text:story?.text,
-          ghost:["idea","what-if"].includes(child.kind),roles:[...new Set(steps.map(t=>t.role))]};
+          ghost:["idea","what-if"].includes(child.kind),
+          roles:story?.people?.length ? story.people : [...new Set(steps.map(t=>t.role))]};
         locate(row,"leaf:"+id);
         return row;
       });
@@ -183,9 +184,10 @@ class Skeleton {
       return label ? `<i title="${esc(label)}" aria-label="${esc(label)}">${esc([...label][0])}</i>` : "";
     }).join("");
     const tag = {"what-if":"What if",idea:"Idea",note:"Unplaced",tile:"Step"}[row.kind];
-    const detail = [row.detail || row.text];
+    const detail = [row.detail];
     if (row.kind==="tile") detail.push(this.roles.get(row.steps[0].role),row.steps[0].feature);
     if (this.links) detail.push(...row.steps.flatMap(t=>t.destinations));
+    const sentence = show && row.text && row.text!==row.label ? `<span class="explain">${esc(row.text)}</span>` : "";
     const info = open ? detail.filter(Boolean).map(text=>
       `<span class="explain">${esc(text)}</span>`).join("") : "";
     const badge = [tag,row.scope].filter(Boolean).join(" · ");
@@ -197,7 +199,7 @@ class Skeleton {
       data-kind="${row.kind}" data-id="${esc(row.id)}" aria-expanded="${open}"
       title="${esc(label || row.label)}"><b>${mark(row)}${esc(row.label)}</b>
       <span class="faces">${hint(row)}${badge?`<small>${esc(badge)}</small>`:""}${faces}</span>
-      ${questions(row)}${steps?`<span class="how">${steps}</span>`:""}${info}
+      ${questions(row)}${sentence}${steps?`<span class="how">${steps}</span>`:""}${info}
       ${open && row.ghost ? '<span class="explain">Reply in your chat.</span>' : ""}</button>${play}</li>`;
   }
 
