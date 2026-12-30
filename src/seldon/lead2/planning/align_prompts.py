@@ -89,8 +89,9 @@ Give each human or agent
 one person ref across roles and tiles and a walk per relevant surface. Use owner_person only for a named
 owner using the product. Order actions and results within moments. Use map.links for handoffs. Show
 controls, trade-offs, difficult conditions and recovery. Return changed graph and map rows only, local
-names for additions and shown handles for edits. Keep accepted ideas. Mark core, supporting and nice
-features with primary surface or "". Use remove_map for obsolete rows, merge_people for moves, retire for
+names for additions and shown handles for edits. Keep accepted ideas. Give every new feature, including
+owner additions, a story row with title, priority and primary surface. Link its steps in placements.
+Use remove_map for obsolete rows, merge_people for moves, retire for
 departures without successors or obsolete unagreed features. Order changed or new material choices by
 importance. Ask each decision once. For a question on the map set gap.sameAs to its question ID and options
 to []. Only independent gaps have their own options and empty sameAs."""

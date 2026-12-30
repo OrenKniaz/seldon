@@ -28,6 +28,7 @@ def check_context(spec, snapshot, references, owner_answer, align):
     return dict(nodes=graph.nodes, links=graph.links, references=references, owner_answer=owner_answer,
                 agreed=sorted(spec.snapshot(pins.get("B", pins.get("A", 0))).graph.nodes), steps=step_ids(align),
                 surfaces=sorted(dream_map.surface_ids(align.get("map", {}))),
+                tile_surfaces={t["id"]: t.get("surface") for t in align.get("map", {}).get("tiles", [])},
                 align=dict(ideas=[{"id": row["id"], "status": row["status"]} for row in align.get("ideas", [])],
                            newDirection=bool(align.get("newDirection")), newChoices=bool(align.get("newChoices"))))
 
@@ -95,6 +96,22 @@ def validate(answer, snapshot, apply=None):
     steps = snapshot.get("steps", []) + step_ids(answer) + answer["build_work"] if "build_work" in answer else []
     before, inherited = graph, []
     edits, edit_errors = normalise_edits(graph, answer, references, steps=steps, inherited=inherited)
+    # Owner additions through story_edits have no surface field. Keep an unambiguous placement.
+    if answer.get("placements"):
+        tiles = {**snapshot.get("tile_surfaces", {})}
+        tiles.update((t["id"], t.get("surface")) for t in answer.get("map", {}).get("tiles", []))
+        homes = {}
+        for row in answer["placements"]:
+            key = row["tile"].strip().lstrip("$")
+            surface = tiles.get(key, key)
+            if surface in surfaces and row["scope"] in {"in", "later"}:
+                for label in row["stories"]:
+                    homes.setdefault(label.strip().lstrip("$"), set()).add(surface)
+        for edit in edits:
+            if edit["op"] == "add" and edit["node"]["kind"] == "story" and not edit["node"].get("surface"):
+                candidates = homes.get(edit["name"].lstrip("$"), ())
+                if len(candidates) == 1:
+                    edit["node"]["surface"] = next(iter(candidates))
     errors.extend(edit_errors)
     for index, row, key, value in story_fields(answer):
         if key != "timing":

@@ -3963,7 +3963,8 @@ def test_fresh_lead_existing_project_correction_placement(tmp_path, scope):
             named=[dict(id="history", kind="step", quote=correction, person="lead", reason="Requested history")],
             turn=[dict(kind="propose", text=correction, focus=["history"], payoff="Trace changes",
                        cost="One view", branches=[])],
-            placements=[dict(tile="history", stories=[], feature="History", scope=scope,
+            story_edits=[dict(ref="log", story=correction)] if scope == "in" else [],
+            placements=[dict(tile="history", stories=["log"] if scope == "in" else [], feature="History", scope=scope,
                              confidence="asked for", decision="", why="Needs saved logs.")] if accessible else [])
         answer["map"]["tiles"][0]["id"] = "history"
         return json.dumps(answer)
@@ -3981,6 +3982,11 @@ def test_fresh_lead_existing_project_correction_placement(tmp_path, scope):
         assert ("Deferred · " in offer["ask"]["delta"]) == (scope == "out")
         if accessible:
             assert [t["scope"] for t in record["map"]["tiles"] if t["id"] == "history"] == [scope]
+        if scope == "in":
+            from seldon.lead2.pages.status_read import status
+            page = status(run.store)
+            [feature] = page["stories"][record["revision"]]
+            assert feature["surface"] == record["map"]["tiles"][0]["surface"]
         assert _align3_reply(run, ("round", "confirm")) == "ALIGN"
         assert run.step() == "A"
         assert _align3_reply(run, ("round", "review")) == "A"
