@@ -90,7 +90,7 @@ function steps(stage) {
   ).join("")}</ol>`;
 }
 
-function pick(id) {
+function pick(id,feature) {
   const group = map.groups.find(g=>g.id===id);
   const detail = story=>{
     const trace = story.rows.map(row=>{
@@ -108,12 +108,14 @@ function pick(id) {
     <small>${ringState(group)[1]}</small><h2 id="part">${esc(group.title)}</h2>
     ${group.stories.map(detail).join("")}`;
   $(".x",sheet).onclick = ()=>sheet.close();
+  if (feature) $(`[data-id="${CSS.escape(feature)}"]`,sheet).open = true;
   sheet.showModal();
-  map.living.run();
+  if (feature) $("details[open] summary",sheet).focus();
+  map.run();
   sheet.onclose = ()=>{
     if (sheet.open) return; // A previous close event can arrive after another part opens.
     sheet.replaceChildren();
-    map?.living?.run();
+    map?.run?.();
   };
 }
 
@@ -132,7 +134,7 @@ function historyPanel() {
     <div>${stops.join("")}</div><button data-step="${data.frames.length-1}">Live</button></div>`);
 }
 
-function planDetails({frame,view,list,groups,live}) {
+function planDetails({frame,view,list,live},areas) {
   const waves = data.planWork[frame.plan] || [];
   const work = waves.map(row=>`<li data-wave="${esc(row.id)}"><strong>${esc(row.label)}</strong>
     ${frame.demos?.includes(row.id) ? paragraphs([row.demo]) : ""}
@@ -141,11 +143,23 @@ function planDetails({frame,view,list,groups,live}) {
     <td>${esc(s.priority)}
       ${s.plannerPriority ? `<small>Planner · ${esc(s.plannerPriority)}</small>` : ""}</td>
     <td>${esc(s.priorityReason)}</td></tr>`).join("");
-  const catalog = groups.map(group=>section(group.title,group.stories.map(s=>{
+  const tiles = new Map(view?.map.tiles.map(t=>[t.id,t.label]));
+  const feature = s=>{
     const wave = waves.find(row=>row.stories.includes(s.id));
-    return `<p data-id="${esc(s.id)}">${mark(s)} ${esc(s.label)} · ${words[s.state]}
-      ${wave ? `<small>${esc(wave.label)}</small>` : ""}</p>`;
-  }).join(""))).join("");
+    const steps = (s.steps || []).map(id=>tiles.get(id)).filter(Boolean);
+    return `<details data-id="${esc(s.id)}" id="feature-${esc(s.id)}">
+      <summary>${mark(s)}<span>${esc(s.label)}</span><small>${words[s.state]}</small></summary>
+      <div class="in">${paragraphs([s.text,wave?.label])}
+      ${steps.length ? `<ol>${steps.map(t=>`<li>${esc(t)}</li>`).join("")}</ol>` : ""}</div></details>`;
+  };
+  const catalog = areas.map(a=>{
+    const parts = a.parts.map(p=>`<details id="part-${esc(p.id)}">
+      <summary><span>${esc(p.title)}</span><small>${partSummary(p)}</small></summary>
+      ${p.stories.map(feature).join("")}</details>`).join("");
+    return !a.title ? parts : `<details id="area-${esc(a.id)}">
+      <summary><span>${esc(a.title)}</span><small>${amount(a.stories.length,"feature")}</small></summary>
+      ${parts}</details>`;
+  }).join("");
   let scope = paragraphs([data.idea.text]);
   if (view) {
     const block = (name,items)=>section(name,paragraphs(items));
@@ -161,10 +175,10 @@ function planDetails({frame,view,list,groups,live}) {
       scope += view.map.ideas.map(i=>block(i.title,[i.status,i.story,i.why,i.cost])).join("");
     }
   }
-  return fold("catalog","Story list",catalog)+fold("scope","Scope and decisions",scope)+
+  return fold("catalog","All features",catalog)+fold("scope","Scope and decisions",scope)+
     fold("wavePlan","Build order",work && `<ul>${work}</ul>`)+
-    fold("priorities","Story priorities",priorities && `<table aria-label="Story priorities">
-      <thead><tr><th>Story</th><th>Priority</th><th>Reason</th></tr></thead>
+    fold("priorities","Feature priorities",priorities && `<table aria-label="Feature priorities">
+      <thead><tr><th>Feature</th><th>Priority</th><th>Reason</th></tr></thead>
       <tbody>${priorities}</tbody></table>`)+(live ? usage(data.timeCost) : "");
 }
 
@@ -183,19 +197,18 @@ function usage(cost) {
     Object.entries(cost.routes).map(([key,value])=>key+" · "+value))));
 }
 
-let mapChoice, zoom;
+let mapChoice;
 function planPage() {
   return `<div class="plan"><aside aria-live="polite"></aside>
     <p class="previewNote" role="status" hidden></p>
     <div class="mapHead">
-      <button class="link crumb" data-zoom="" hidden></button>
       <div class="seg" role="group" aria-label="Shape of the map">
         <button data-map="ring">Ring</button><button data-map="skeleton">Skeleton</button>
         <button data-map="walk">▶ Play a story</button><button data-map="holds">What it holds</button>
       </div>
     </div>
     <section id="map" aria-label="Map of your app"></section></div>
-    <p class="key">Inner rings merge when every story passes Seldon’s checks.</p>
+    <p class="key">Inner rings merge when every feature passes Seldon’s checks.</p>
     <div class="folds"><div id="details"></div>${historyPanel()}<div id="designs"></div></div>`;
 }
 
@@ -218,12 +231,13 @@ function drawFrame(index,playing=false,start) {
     ${detail ? `<span>${esc(detail)}</span>` : ""}
     ${data.frames.length>1 ? `<button class="link" data-watch>${watch}</button>` : ""}</div>`;
   if (focused) $("[data-watch]").focus({preventScroll:true});
-  const changed = prior && list.find(s=>s.state==="working" &&
-    prior.list.some(old=>old.id===s.id && old.state!=="working"));
+  const previous = new Map(prior?.list.map(s=>[s.id,s.state]));
+  const changes = list.filter(s=>previous.has(s.id) && previous.get(s.id)!==s.state);
+  const changed = changes.find(s=>s.state==="working");
   const event = complete && !played.has(proof.candidate) ? "finish" : changed?.id;
   if (complete) played.add(proof.candidate);
-  if (prior?.frame.view!==frame.view || prior?.frame.revision!==frame.revision) zoom = null;
-  const groups = ringView(model,zoom);
+  const areas = mapAreas(model), groups = areas.flatMap(a=>a.parts);
+  const large = groups.length>6;
   const preferred = mapChoice || (frame.stage<6 ? "skeleton" : "ring");
   const preview = model.view?.map.preview;
   const note = $(".previewNote");
@@ -231,7 +245,9 @@ function drawFrame(index,playing=false,start) {
     preview?.state==="failed" ? "Couldn’t draw your story. You can still decide in chat." : "";
   note.hidden = !note.textContent;
   const shapes = {skeleton:Skeleton};
-  if (groups) shapes.ring = Radiant;
+  if (!large) shapes.ring = Radiant;
+  else if (areas.length<=6 && areas.every(a=>a.title && a.id)) shapes.ring = Sphere;
+  $(".mapHead [data-map=ring]").textContent = large ? "Sphere" : "Ring";
   if (preview?.walks?.length) shapes.walk = StoryPlayer;
   if (preview?.holds?.length) shapes.holds = Holds;
   const mode = shapes[preferred] ? preferred : "skeleton";
@@ -240,25 +256,23 @@ function drawFrame(index,playing=false,start) {
     button.hidden = !shapes[button.dataset.map];
     button.setAttribute("aria-pressed",button.dataset.map===mode);
   }
-  const back = $(".crumb");
-  back.hidden = !zoom || mode!=="ring";
-  back.textContent = "← "+data.idea.label;
   const host = $("#map");
-  if (!map || host.className!==mode) {
+  if (!(map instanceof shapes[mode])) {
     map?.destroy();
     host.style.minHeight = "";
-    host.className = mode;
+    host.className = shapes[mode]===Sphere ? "sphere" : mode;
     map = new shapes[mode](host);
   }
-  if (mode==="ring") map.set({groups,complete},"Your idea",event);
+  if (map instanceof Sphere) map.set(areas,data.idea.label,changed?.id || changes[0]?.id || event);
+  else if (mode==="ring") map.set({groups,complete},"Your idea",event);
   else if (mode==="skeleton") map.set(model,data.idea.label);
   else map.set(preview,JSON.stringify([frame.view,frame.revision,preview.walks.length]),start,list);
   $("aside").hidden = live && (mode==="walk" || mode==="holds");
   $("#map").inert = playing && !live && !still.matches;
-  $(".key").hidden = mode!=="ring" || !list.length;
+  $(".key").hidden = mode!=="ring" || large || !list.length;
   const slider = $("#timeline input");
   if (slider) slider.value = index;
-  $("#details").innerHTML = planDetails(model);
+  $("#details").innerHTML = planDetails(model,areas);
   $("#designs").hidden = !live;
   if (playing && !live && !still.matches && !document.hidden) {
     for (const path of document.querySelectorAll("#map path"))
@@ -339,16 +353,9 @@ document.addEventListener("click",e=>{
     render();
     pass(source,anchor(d.proof));
   } else if (d.map) {
-    zoom = null;
     mapChoice = d.map;
     drawFrame(replay ?? data.frames.length-1,false,d.walk);
     if (d.walk) $(".playBtn").focus();
-  } else if ("zoom" in d) {
-    const previous = zoom;
-    zoom = d.zoom;
-    drawFrame(replay ?? data.frames.length-1);
-    const target = zoom ? $(".crumb") : $(`#map [data-zoom="${CSS.escape(previous)}"]`);
-    target.focus();
   } else if ("group" in d) pick(d.group);
   else if ("step" in d) drawFrame(+d.step);
   else if ("watch" in d) {

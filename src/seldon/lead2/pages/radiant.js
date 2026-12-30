@@ -41,14 +41,13 @@ function dial(list, large = false, seed = "") {
     return `<path data-arc="${esc(s.id)}" class="${s.state}"
       d="M${point(a,42.5)} A42.5 42.5 0 ${b-a>Math.PI?1:0} 1 ${point(b,42.5)}"/>`;
   }).join("");
-  const score = n ? `<div>${number}</div><span>stories </span>${label}` : esc(seed);
+  const score = n ? `<div>${number}</div><span>${n===1?"feature":"features"} </span>${label}` : esc(seed);
   return `<div class="dial${large?" large":""}"><svg viewBox="0 0 100 100" aria-hidden="true">
     ${n ? `<g>${arcs}</g>` : '<circle cx="50" cy="50" r="42.5"/>'}</svg>
     ${large ? `<div class="score">${score}</div>` : '<i class="light"></i>'}</div>`;
 }
 // Use the selected offer's parts, but take evidence from this frame.
-function ringView({view,list,groups},zoom) {
-  const max = 6;
+function mapAreas({view,list,groups}) {
   const tree = view?.map.tree || [];
   const byId = new Map(list.map(s=>[s.id,s]));
   const areas = [];
@@ -56,7 +55,7 @@ function ringView({view,list,groups},zoom) {
     const parts = [];
     for (const part of area.parts) {
       const rows = part.children.filter(c=>c.kind==="story" && byId.has(c.id))
-        .map(c=>({...byId.get(c.id),waiting:!!c.gaps.length}));
+        .map(c=>({...byId.get(c.id),waiting:!!c.gaps.length,steps:c.steps}));
       if (rows.length) parts.push({id:JSON.stringify(part.id),title:part.label,stories:rows,
         waiting:!!part.gaps.length || rows.some(s=>s.waiting)});
     }
@@ -64,11 +63,13 @@ function ringView({view,list,groups},zoom) {
       waiting:parts.some(p=>p.waiting)});
   }
   // During planning a new revision can precede its first saved offer.
-  if (stories(areas).length!==list.length) return groups.length<=max ? groups : null;
-  const parts = areas.flatMap(a=>a.parts);
-  if (parts.length<=max) return parts;
-  if (areas.length>max || areas.some(a=>!a.title || !a.id)) return null;
-  return areas.find(a=>a.id===zoom)?.parts || areas;
+  return stories(areas).length===list.length ? areas : [{title:"",parts:groups,stories:list}];
+}
+
+function partSummary(part) {
+  const [state,label] = ringState(part);
+  const count = amount(part.stories.length,"feature");
+  return `${mark({id:part.id,state})} ${state==="planned" ? count+" planned" : count+" · "+label}`;
 }
 
 function ringState(group) {
@@ -78,17 +79,16 @@ function ringState(group) {
 
 function ringBox(group) {
   const [state,label] = ringState(group);
-  const action = group.parts ? `data-zoom="${esc(group.id)}"` : 'aria-haspopup="dialog"';
   const urgent = s=>s.waiting || s.state==="broken";
-  const rows = group.parts || [...group.stories].sort((a,b)=>urgent(b)-urgent(a));
-  const shown = !group.parts && rows.length>5 ? rows.slice(0,3) : rows;
+  const rows = [...group.stories].sort((a,b)=>urgent(b)-urgent(a));
+  const shown = rows.length>5 ? rows.slice(0,3) : rows;
   const names = shown.map(row=>{
     const waiting = row.waiting && row.state!=="broken";
-    const state = group.parts ? ringState(row)[0] : waiting ? "question" : row.state;
+    const state = waiting ? "question" : row.state;
     return `<span class="story ${state}">${mark({id:row.id,state})}${esc(row.title)}</span>`;
   }).join("");
   const more = rows.length>shown.length ? `<span class="more">+ ${rows.length-shown.length} more</span>` : "";
-  return `<button class="node ${state}" data-group="${esc(group.id)}" ${action}
+  return `<button class="node ${state}" data-group="${esc(group.id)}" aria-haspopup="dialog"
     data-slots="${group.stories.length}"><b>${esc(group.title)}</b>
     <span class="state">${label}</span><span class="names">${names}${more}</span></button>`;
 }
@@ -188,6 +188,7 @@ class Radiant {
     this.observer.disconnect();
     this.living.destroy();
   }
+  run() { this.living.run(); }
   set({groups,complete}, seed, event) {
     const list = stories(groups);
     const nodes = this.host.id==="homeMap" ? [] : groups;

@@ -3013,7 +3013,34 @@ require(process.argv[1])(process.argv[2], async ({page, errors}) => {
   await page.emulateMedia({reducedMotion:"reduce"});
   const press = selector => page.locator(selector).first().press("Enter");
   await press(".mapHead [data-map=ring]");
-  assert.equal(await page.locator("#map .node").count(),2);
+  const globe = page.locator("#map canvas");
+  await globe.press("ArrowRight");
+  assert.equal(await page.locator(".panel h3").innerText(),"Outside");
+  await press(".turns button");
+  assert.equal(await page.locator(".panel h3").innerText(),"Inside");
+  const touch = await page.context().newCDPSession(page);
+  await touch.send("Emulation.setTouchEmulationEnabled",{enabled:true});
+  const bounds = await globe.boundingBox();
+  const x = Math.floor(bounds.x+bounds.width*.54);
+  let y = Math.floor(bounds.y+bounds.height*.35);
+  const tip = page.locator(".tip b");
+  for (;y<bounds.y+bounds.height*.65;y+=6) {
+    await page.mouse.move(x,y);
+    if (await tip.isVisible()) break;
+  }
+  const title = await tip.innerText();
+  await touch.send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:[{x,y}]});
+  await touch.send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});
+  assert.equal(await page.locator("dialog details[open] b").innerText(),title);
+  await page.keyboard.press("Escape");
+  await press("#catalog > summary");
+  assert.equal(await page.locator("#catalog details[open]").count(),0);
+  await press("#catalog details > summary");
+  await press("#catalog details details > summary");
+  const item = page.locator("#catalog [data-id]").first();
+  assert.ok(await item.locator(".in").isHidden());
+  await item.locator("summary").press("Enter");
+  assert.ok(await item.locator(".in").isVisible());
   await press(".mapHead [data-map=skeleton]");
   await press('[data-sk="depth:2"]');
   const counts = await page.locator(".limb .coverage").allTextContents();
@@ -3205,6 +3232,8 @@ def test_fresh_lead_big_plan_radiant_journey(tmp_path, caplog):
             dict(id=f"desk-{i}", label=f"Desk {i}", surface=f"cap-{i // per_area}",
                  stories=refs[3*i:3*i+3]) for i in range(8)]
         mapped["tree"] = breakdown(mapped, [])
+        changed = mapped["features"][-1]["stories"][0]
+        snapshot["frames"].insert(-1, dict(frame, storyStates={changed: "failed"}))
         return snapshot
 
     for name, snapshot in {"": payload, **align_offers, "areas": branches(2), "wide": branches(7)}.items():
@@ -3242,7 +3271,7 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
   assert.equal(await open.count(),0);
   const catalog = page.getByRole("button",{name:/Catalog/,description:/4.*new/i});
   await catalog.focus();
-  assert.ok(await page.getByText(/bar.*story/i).isVisible());
+  assert.ok(await page.getByText(/bar.*feature/i).isVisible());
   const bars = page.locator('.branch').filter({has:catalog}).locator('[title]');
   await bars.first().hover();
   const names = await bars.evaluateAll(items=>items.map(item=>item.title));
@@ -3314,27 +3343,37 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
   assert.equal(await page.locator('[data-proof]').count(),0);
   assert.deepEqual(await page.evaluate(()=>document.getAnimations().map(a=>a.playState)),[]);
   await page.goto(process.argv[2]+"areas/");
-  const nodes = page.locator('#map .node');
-  await nodes.first().waitFor();
-  assert.equal(await nodes.count(),4);
-  assert.match(await nodes.first().innerText(),/Desk 1/);
-  await nodes.first().press("Enter");
-  assert.equal(await nodes.count(),2);
-  assert.equal(await page.locator('#map [data-arc]').count(),6);
-  const back = page.locator(".mapHead [data-zoom]");
-  assert.ok(await back.evaluate(el=>el===document.activeElement));
-  await nodes.first().press("Enter");
-  assert.equal(await page.locator("dialog [data-id]").count(),3);
+  const parts = page.locator(".onSide");
+  await parts.first().waitFor();
+  assert.equal(await parts.count(),2);
+  assert.match(await parts.nth(1).innerText(),/Desk 1/);
+  const globe = page.locator(".globe canvas");
+  await globe.press("Enter");
+  assert.ok(await parts.first().evaluate(el=>el===document.activeElement));
+  const seen = [];
+  for (let side=0;side<4;side++) {
+    for (const part of await parts.all()) {
+      await part.press("Enter");
+      seen.push(...await page.locator("dialog [data-id]").evaluateAll(rows=>rows.map(r=>r.dataset.id)));
+      await page.keyboard.press("Escape");
+      assert.ok(await part.evaluate(el=>el===document.activeElement));
+    }
+    await globe.press("ArrowRight");
+  }
+  assert.deepEqual(seen.sort(),expected.ids);
+  await page.locator("#timeline > summary").press("Enter");
+  await page.locator("#timeline input").press("ArrowLeft");
+  const failed = parts.filter({has:page.locator(".broken")});
+  assert.match(await failed.innerText(),/Desk 7/);
+  const changed = await failed.locator("span").innerText();
+  await failed.press("Enter");
+  assert.ok(changed.includes(await page.locator("dialog summary:has(.broken) b").innerText()));
   await page.keyboard.press("Escape");
-  await back.press("Enter");
-  assert.equal(await nodes.count(),4);
-  assert.equal(await page.locator('#map [data-arc]').count(),expected.ids.length);
   await page.goto(process.argv[2]+"wide/");
-  await nodes.first().waitFor();
-  assert.equal(await nodes.count(),2);
-  await nodes.first().press("Enter");
-  assert.equal(await nodes.count(),7);
-  assert.equal(await page.locator('#map [data-arc]').count(),21);
+  await parts.first().waitFor();
+  assert.equal(await parts.count(),7);
+  await page.locator('[data-side="1"]').press("Enter");
+  assert.equal(await parts.count(),1);
 }).catch(error => { console.error(error); process.exitCode = 1; });
 """, str(browser), f"http://127.0.0.1:{server.server_port}/",
                 json.dumps(dict(

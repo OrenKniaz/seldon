@@ -123,7 +123,6 @@
 }
 
 .mapHead{display:flex;justify-content:end;align-items:center;gap:8px;flex-wrap:wrap}
-.crumb{margin-right:auto}
 .skeleton :is(.limb,.leaf,.area,.leafPlay){scroll-margin-top:var(--tools)}
 .branch li:has(.leafPlay){display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px}
 .leafPlay{border:var(--row);border-radius:10px;padding:6px 10px;color:var(--gold);font-size:var(--small)}

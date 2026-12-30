@@ -23,7 +23,8 @@ def status_template(name):
     styles = tokens.read_text("utf-8") + folder.joinpath("status_shell.css").read_text("utf-8")
     styles += folder.joinpath("skeleton.css").read_text("utf-8")
     styles += folder.joinpath("story.css").read_text("utf-8")
-    scripts = ("radiant.js", "designs.js", "evidence.js", "skeleton.js", "story.js", "status.js")
+    styles += folder.joinpath("sphere.css").read_text("utf-8")
+    scripts = ("radiant.js", "sphere.js", "designs.js", "evidence.js", "skeleton.js", "story.js", "status.js")
     script = "\n".join(folder.joinpath(path).read_text("utf-8") for path in scripts)
     return folder.joinpath(name).read_text("utf-8").replace("/* styles */", styles).replace(
         "/* scripts */", script

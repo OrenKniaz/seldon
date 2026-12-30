@@ -1,6 +1,6 @@
 // C20. The store owns the branches. This view owns only navigation and layout.
 const amount = (n, one, many=one+"s") => n+" "+(n===1 ? one : many);
-const storyCount = rows => amount(rows.filter(r=>r.kind==="story").length,"story","stories");
+const storyCount = rows => amount(rows.filter(r=>r.kind==="story").length,"feature");
 const hint = row => row.change ? `<small class="fresh">${esc(row.change)}</small>` : "";
 const questions = row => row.gaps.map(label=>
   `<span class="gap">${esc(label)} · Reply in your chat.</span>`).join("");
@@ -128,7 +128,7 @@ class Skeleton {
     const segment = (key,items,chosen)=>`<div class="seg">${items.map(([value,label])=>
       `<button data-sk="${key}:${esc(value)}" aria-pressed="${chosen===value}">${esc(label)}</button>`
     ).join("")}</div>`;
-    const depths = [[1,"Parts"],[2,this.list.length ? "Stories" : "Steps"]];
+    const depths = [[1,"Parts"],[2,this.list.length ? "Features" : "Steps"]];
     if (this.hasSteps) depths.push([3,"Steps"]);
     const roles = [...this.roles];
     const paths = roles.length>2 ? `<select class="path" aria-label="Whose path">
@@ -246,7 +246,7 @@ class Skeleton {
     this.query = this.find.trim().toLowerCase();
     const body = this.areas.map(a=>this.area(a)).join("");
     const dropped = this.dropped.map(c=>`<p>Dropped · <s>${esc(c.label)}</s></p>`).join("");
-    const count = this.list.length ? amount(this.list.length,"story","stories") : "";
+    const count = this.list.length ? amount(this.list.length,"feature") : "";
     h.innerHTML = !this.n ? `<div class="seed">${dial(this.list)}<p>${esc(this.title)}</p></div>` :
       `${this.tools()}${this.coverage===null ? "" :
         `<p class="dayCount">The examples use ${this.coverage} of ${this.list.length} small stories.</p>`}
@@ -255,7 +255,7 @@ class Skeleton {
         <small>${amount(this.n,"part")}${count ? "<span> · </span><br>"+count : ""}</small></div>
       <div class="branches">${body || "<p>No match. Try another word.</p>"}</div></div>`;
     if ($(".beads",h))
-      $(".branches",h).insertAdjacentHTML("afterbegin",'<p class="barKey">Each bar is one story.</p>');
+      $(".branches",h).insertAdjacentHTML("afterbegin",'<p class="barKey">Each bar is one feature.</p>');
     h.insertAdjacentHTML("beforeend",dropped);
     if (!this.n) return;
     const find = $(".find",h), path = $(".path",h);
