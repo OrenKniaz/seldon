@@ -95,6 +95,8 @@ def offer(store, run, request, item, *, detail=True, planned=None):
             value[key] = clean(ask[key], store)
     if gate == "scope" or gate == "B" and not chat.legacy_b(item):
         summary = clean(decision_view(store, item), store)
+        if gate == "scope" and subject.get("change"):
+            value.pop("notices", None)
         value["overview"] = "\n".join(filter(None, (value.get("overview"), summary)))
     pending = inbox.pending_rows(store, request)
     if pending:

@@ -5,7 +5,7 @@ from dataclasses import replace
 from seldon.shared import decisions, inference
 from seldon.lead2.common import beads, chat, inbox, owner_decisions
 from seldon.lead2.common.delivery_plan import place
-from seldon.lead2.common.views import promise_sections, scope_review
+from seldon.lead2.common.views import kept_results, scope_review
 from seldon.lead2.store.graph import Delta, edited
 from .planner_check import validate
 from seldon.shared.states import advance
@@ -144,9 +144,11 @@ def propose(store, spec, before, source, answer, context):
         from seldon.lead2.build.build_tasks import _scope_question
 
         return _scope_question(store, spec, proposed, plan, answer["scope_changes"], refs)
-    review = scope_review(before.graph, proposed.graph, answer["scope_changes"], refs)
+    review = scope_review(before.graph, proposed.graph, answer["scope_changes"], refs, release=True)
     promises = Delta(before.graph, proposed.graph).promises()
-    lines = [review["proposal"], *promise_sections({"kept": promises["kept"]}, kept=True)]
+    lines = [review["proposal"]]
+    if kept := kept_results(store, change, promises):
+        lines.extend(("", "### What stays", *(f"- {result}" for result in kept)))
     if promises["added"] or promises["changed"]:
         lines.append("New and changed promises will need independent evidence at release.")
     choices = chat.options(

@@ -4877,6 +4877,7 @@ def _notes_delivery(tmp_path, monkeypatch, frame_fix):
         assert calls == ["LEAD2-SPEC"], run.store.records("lead2_fault")
         proposal = frontdoor.state(product)["waitingFor"]
         assert proposal["gate"] == "scope" and "Paper copy" in proposal["ask"]["proposal"]
+        assert "Note survives" in proposal["ask"]["proposal"] and "Note arrives" not in proposal["ask"]["proposal"]
     send(row.decision, "keep")
     with closing(Run.reopen(product, Provider(), owner)) as run:
         row = run.run()
