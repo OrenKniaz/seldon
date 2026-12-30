@@ -63,7 +63,7 @@ def step(store, spec, provider, user):
     if debts:
         if obstacle := _obstacle(notes, delivery, debts):
             return _offer(store, run, notes, gate="Build blocker", question=obstacle, options=chat.options(
-                ("rewalk", "Check again", "Repeat the independent walk after the obstacle changes."),
+                ("rewalk", "Check again", "Check the app again once the obstacle is gone."),
                 (chat.CHANGE, "Revise the plan", "Describe the change for review.")))
     if cursor.state == "C":
         return _offer(store, run, notes)
@@ -75,12 +75,12 @@ def step(store, spec, provider, user):
         upcoming = job.get("following", position + 1)
         following = wave_number(upcoming, order[upcoming - 1])
         question = (f"Close wave {wave} and start wave {following}?" if notes["recommendAccept"]
-                    else f"Wave {wave} has outstanding checks. How should we continue?")
+                    else f"Build {wave} still needs checks. What should we do next?")
         return _offer(store, run, notes, gate=DEMO, question=question, options=chat.options(
             ("continue", "Continue", "Keep this build and start the next agreed delivery."),
-            ("rewalk", "Walk again", "Repeat independent verification on this candidate."),
+            ("rewalk", "Check again", "Have the reviewer check this build again."),
             (chat.CHANGE, "Change the app", "Describe the change for review."),
-            ("stop", "Stop here", "Keep the current candidate and end the run.")))
+            ("stop", "Stop here", "Keep this build and end the run.")))
     advance(store, "proved", target, failure="")
 
 
@@ -109,7 +109,7 @@ def _advance_offer(store, delivery, debts, waiting):
     question = f"{count} for {names}. "
     if waiting:
         return question + "Use the access request when ready, or choose another action.", chat.options(
-            ("rewalk", "Check again", "Repeat the independent walk within the existing access limits."),
+            ("rewalk", "Check again", "Check again with the same access."),
             (chat.CHANGE, "Change the plan", "Describe the change for review."),
             ("stop", "Stop here", "Keep the current build and end the run."))
     if job["final"]:
@@ -129,7 +129,7 @@ def _advance_offer(store, delivery, debts, waiting):
         question += "Start work on " + ", ".join(ready) + "?"
         if waiting:
             question += " Still blocked: " + ", ".join(row["label"] for row in waiting.values()) + "."
-        close = ("continue", "Close this wave with deferrals", "Start the available work in the next wave.")
+        close = ("continue", "Move on with checks still open", "Start the next stage with the work that’s ready.")
     return question, chat.options(close, ("build", "Keep building", "Wait for new input or a local task."))
 
 
@@ -385,11 +385,11 @@ def release_summary(store, run, notes, *, detail=False):
     if not detail:
         return dict(summary, proposal="\n".join(notices))
     delivery = environment.delivery(store, run["source"])
-    lines = [f"Build `{notes['candidate']}` · spec revision {notes['revision']}"]
+    lines = [f"Build `{notes['candidate']}` · plan version {notes['revision']}"]
     lines.extend(f"Checker · {call}" for call in walk_calls(store, run["target"]))
     job = delivery.get("mission")
     if branch := delivery.get("branch"):
-        lines.append(f"Candidate branch · `{branch}`")
+        lines.append(f"Build branch · `{branch}`")
     if job and job["demo"]:
         lines += ["", f'### Demonstration · {job["demo"]}', f'Walk {store.read(notes["ref"])["walk"]} · {run["tier"]}']
     if run["guide_text"]:
@@ -450,7 +450,7 @@ def release_summary(store, run, notes, *, detail=False):
             provenance = ""
             if section == "history" or row["candidate"] != notes["candidate"]:
                 candidate = f"build `{row['candidate']}`" if row["candidate"] else "build unknown"
-                revision = f" · spec revision {row['revision']}" if row["revision"] is not None else ""
+                revision = f" · plan version {row['revision']}" if row["revision"] is not None else ""
                 provenance = f" ({candidate}{revision})"
             label = f"{row['label']} · " if section == "history" else ""
             address = f"{row['id']} · " if row["observation"] else ""

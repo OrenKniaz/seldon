@@ -48,8 +48,8 @@ def _offer_b(store, spec, cursor, provider, *, refresh=False):
         groups.append(chat.group("acceptance", "Earlier acceptance changes need your decision",
                                  [keep, {**revise, "note": True}]))
     split, single = chat.options(
-        ("split", "Split into waves", "Ask the planner for working stages and their demos."),
-        ("single", "Keep a single wave", "Approve the build order shown."))
+        ("split", "Build in stages", "Ask the planner for working stages and their demos."),
+        ("single", "Build it all together", "Approve the build order shown."))
     for i, wave in enumerate(order, 1):
         demos = chat.options(("skip", "Skip demonstration", "Keep this in the build order."),
                              ("show", "Show me this working", wave.get("demo") or wave["outcome"]))
@@ -100,7 +100,7 @@ def _offer_b(store, spec, cursor, provider, *, refresh=False):
         chat.request(
             store, "B", snapshot.revision, [*groups, chat.gate_group("B")],
             proposal=b_summary(snapshot.graph, plan, groups, {}),
-            summary="Plan with open checks" if plan["open"] else "Reviewed spec",
+            summary="Plan with open checks" if plan["open"] else "Review the plan",
             plan=plan_ref, review=cursor.review,
             details={"overview": overview(snapshot.graph, plan), "priorities": priorities, "notices": plan["access_warnings"],
                      "changes": {title: rows for title, rows in sections.items() if rows},

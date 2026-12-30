@@ -63,15 +63,15 @@ def glance(store, run, item, offers, processing=""):
     progress = SpecStore(store, readonly=True).build_status() if cursor.B else {}
     features = [{"title": name, "state": status} for name, status in progress.get("features", {}).items()]
     align_stage = item.get("subject", {}).get("alignStage")
-    align_label = {"understand": "Check the product understanding", "expand": "Review expansion ideas",
-                   "lock": "Review the vision for lock"}.get(align_stage, "Review the dream")
+    align_label = {"understand": "Is this what you meant?", "expand": "Review the ideas",
+                   "lock": "Confirm what to build"}.get(align_stage, "Review the dream")
     waiting = {"Mockups": "Choose a look", "A": align_label, "B": "Approve the reviewed plan",
-               "C": "Review the walked release"}
+               "C": "Try this build"}
     activity = {
                "ALIGN": "Shaping the dream", "A": "Updating the dream map",
-               "L2-STACK": "Shaping the stack", "L2-SPEC": "Writing the plan",
+               "L2-STACK": "Choosing tools", "L2-SPEC": "Writing the plan",
                "L2-REVIEW": "Reviewing the plan", "B": "Preparing the plan for approval",
-               "L2-READY": "Building the approved plan", "L2-WALK": "Walking the product",
+               "L2-READY": "Building the approved plan", "L2-WALK": "Checking the app",
                "C": "Preparing the release review", "ACCEPTED": "Release accepted",
                "SCRIPTED_C": "Scripted acceptance recorded", "STOPPED": "Run stopped",
                "L2-BUILT": "Build ready",
@@ -89,7 +89,7 @@ def glance(store, run, item, offers, processing=""):
     if builder:
         now += f" · Builder revision {builder}"
         if approved != builder:
-            now += f" · Approved revision {approved} pending handoff"
+            now += f" · The builder hasn’t received plan version {approved} yet"
     subject = item.get("subject", {})
     evidence = ""
     if subject.get("release") and (walk := subject.get("walk")):

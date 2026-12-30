@@ -130,7 +130,7 @@ def step(store, spec, provider, user):
     if not job["build"]:
         title = "All remaining work is on hold."
         options = chat.options(("release", "Propose resuming held work", "Review before building."),
-                               ("stop", "Stop here", "Keep the current candidate and end the run."))
+                               ("stop", "Stop here", "Keep this build and end the run."))
         return chat.request(store, "Build blocker", revision, [chat.group(chat.ROUND, title, options)],
                             proposal="\n".join(job["on_hold"].values()), summary=title,
                             source=cursor.leadReturn)
@@ -506,7 +506,7 @@ def _blocker(store, revision, source, rows, last, *, conflict=False, obstacle=""
         title = "The remaining work needs direction"
         notices = [obstacle]
         options = chat.options(("build", "Keep building", "Try the local work identified in review."),
-                               ("stop", "Stop here", "Keep the candidate and end the run."))
+                               ("stop", "Stop here", "Keep this build and end the run."))
     elif conflict:
         title = "Approved scope conflicts with a rule"
         notices = [f"You approved “{row['label']}”. The builder reports “{row['conflicting_rule']}”."
@@ -517,11 +517,11 @@ def _blocker(store, revision, source, rows, last, *, conflict=False, obstacle=""
     else:
         job = last["mission"]
         wave = wave_number(job["through"], job["build"][-1])
-        title = f"Wave {wave} stalled for {last['idle']} attempts"
+        title = f"Build {wave} stalled for {last['idle']} attempts"
         notices = [f"{row['label']} · {row.get('progress') or 'No progress reported'}" for row in rows.values()]
         notices.extend(last["deviations"])
         options = chat.options(
-            ("qa", "Check this build with the gap", "Run independent QA and disclose unfinished work."),
+            ("qa", "Check this build with the gap", "Have the reviewer check the build and list unfinished work."),
             ("stop", "Stop here", "Keep this build and end the run."))
     group = chat.group(chat.ROUND, title + ". What should change?", options)
     chat.request(store, "Build blocker", revision, [group], proposal=title,
