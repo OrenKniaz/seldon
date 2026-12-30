@@ -3233,6 +3233,18 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
     assert.ok(await group.evaluate(el=>el===document.activeElement));
   }
   assert.deepEqual(found.sort(),expected.ids);
+  // Move between two parts before the browser dispatches the first dialog's close event.
+  const reopened = await page.evaluate(async () => {
+    const parts = document.querySelectorAll("#map .node"), sheet = document.querySelector("dialog");
+    parts[0].click();
+    const closed = new Promise(resolve=>sheet.addEventListener("close",resolve,{once:true}));
+    sheet.close();
+    parts[1].click();
+    await closed;
+    return sheet.querySelectorAll("[data-id]").length;
+  });
+  assert.ok(reopened);
+  await page.keyboard.press("Escape");
   await page.locator('[data-watch]').press('Enter');
   assert.equal(await page.locator('#map path').count(),0);
   await page.locator('[data-watch]').press('Enter');

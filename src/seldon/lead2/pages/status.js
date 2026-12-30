@@ -110,7 +110,11 @@ function pick(id) {
   $(".x",sheet).onclick = ()=>sheet.close();
   sheet.showModal();
   map.living.run();
-  sheet.onclose = ()=>{ sheet.replaceChildren(); map?.living?.run(); };
+  sheet.onclose = ()=>{
+    if (sheet.open) return; // A previous close event can arrive after another part opens.
+    sheet.replaceChildren();
+    map?.living?.run();
+  };
 }
 
 function historyPanel() {
