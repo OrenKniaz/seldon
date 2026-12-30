@@ -327,7 +327,10 @@ def _offer(store, run, notes, gate="C", options=None, question="How should we co
                        for option in choices]
             choices[:0] = chat.options(("rebuild", "Rebuild to plan", "Return these deviations to the builder."))
         elif gate == DEMO and not deferred and not notes["recommendAccept"] and not notes.get("allHeld"):
-            choices.sort(key=lambda option: option["id"] != "rewalk")
+            if any(row["fixable"] for row in notes["items"]):
+                choices.insert(0, chat.FIX.copy())
+            else:
+                choices.sort(key=lambda option: option["id"] != "rewalk")
         elif try_first and not deferred:
             question = "Try it before deciding. What would you like to do next?"
         elif qualified and not deferred and any(row.get("mustFix") and row["fixable"]
@@ -476,7 +479,7 @@ def _selected_repairs(store, provider, notes, frames, action, reply):
     directions = []
     # The widget sends exact handles. Only the model interprets prose.
     pick, words = "", ""
-    if action.get("optionId") == chat.REVISE:
+    if action.get("optionId") in (chat.REVISE, "other"):
         pick, words = action["text"], reply.get("words", "")
     handles = set((pick or words).replace(",", " ").split())
     if handles and handles <= names.keys():
@@ -525,8 +528,6 @@ def _reply(store, spec, provider, user, ref):
               if row["id"] in selected]
     if frames and picked != chat.REVISE:
         picked, text = chat.REVISE, ""
-    if bound and picked == chat.REVISE:
-        repairs = _selected_repairs(store, provider, notes, frames, action, reply)
     instruction = {}
     if bound and not accepted and item["gate"] in (DEMO, "C") and text and picked in ("other", "rewalk"):
         # A plain chat answer can also name a displayed demo action such as Continue.
@@ -535,6 +536,8 @@ def _reply(store, spec, provider, user, ref):
         picked = instruction["option"]
     elif bound and item["gate"] == DEMO and text and picked not in (chat.REVISE, "rewalk"):
         picked = chat.CHANGE
+    if bound and picked == chat.REVISE:
+        repairs = _selected_repairs(store, provider, notes, frames, action, reply)
     if bound and item["gate"] == REPAIR_DECISION and picked == "other":
         picked = loop.owner_direction(store, provider, "LEAD2-REPAIR-DIRECTION",
                                  item["ask"]["groups"][0]["options"], text)["option"]

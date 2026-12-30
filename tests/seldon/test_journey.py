@@ -4631,6 +4631,7 @@ def _notes_delivery(tmp_path, monkeypatch, frame_fix):
     stack = "Use Python for the command line."
     departure = "Used a shell script in place of Python for a quicker prototype."
     unchecked = []
+    confirmation = "Saving a note gives no confirmation."
     calls = []
     change = "Let me print a copy before sharing."
     condition = "Only on this computer."
@@ -4751,6 +4752,12 @@ def _notes_delivery(tmp_path, monkeypatch, frame_fix):
         if not unchecked:
             unchecked.append(facts["Candidate"])
             return dict(note="Interrupted before saving evidence.")
+        if not frame_fix and len(unchecked) == 1:
+            unchecked.append(facts["Candidate"])
+            walker.record("confirmation", list(walker.nodes), observed=launch(walker.product, "save", "hello"),
+                          expected="Saved", failure=confirmation)
+            walker.ledger["findings"][-1].update(severity="Minor", mustFix=False)
+            return walker.save()
         walks.append(facts["Candidate"])
         assert facts["Candidate"] == gitwork.git(walker.product, "rev-parse", "HEAD")
         # Before the receiver grant, the local restart regression must still be exercised.
@@ -4830,6 +4837,13 @@ def _notes_delivery(tmp_path, monkeypatch, frame_fix):
         assert interrupted["gate"] == "Walk decision" and interrupted["groups"][0]["recommended"] == "rewalk"
         assert "unverified" in interrupted["notices"][0] and "evidence ledger" in interrupted["notices"][0]
     send(row.decision, "rewalk")
+    if not frame_fix:
+        with closing(Run.reopen(product, Provider(), owner)) as run:
+            row = run.run()
+            faults = compact(run)
+            assert faults["groups"][0]["recommended"] == "revise"
+            assert faults["fixable"] == ["w3:confirmation"] and confirmation in owner_card_views.short_description(faults)
+        send(row.decision, "rewalk")
     with closing(Run.reopen(product, Provider(), owner)) as run:
         row = run.run()
         handoff = compact(run)["groups"][0]
