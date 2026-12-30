@@ -75,10 +75,12 @@ def _folder(folder, notices):
         except (OSError, RuntimeError):
             notices.append(f"Left out {path.name}, it could not be read. Send it again if it matters.")
 
-    if not any((p / ".git").exists() for p in (folder, *folder.parents)):
+    files = b""
+    if any((p / ".git").exists() for p in (folder, *folder.parents)):
+        files = gitwork.git(folder, "ls-files", "-z", "--cached", "--others", "--exclude-standard", binary=True)
+    if not files:  # No Git, or the owner chose a folder that Git ignores.
         yield from walk(folder, set())
         return
-    files = gitwork.git(folder, "ls-files", "-z", "--cached", "--others", "--exclude-standard", binary=True)
     for raw in dict.fromkeys(files.split(b"\0")):
         if not raw:
             continue
