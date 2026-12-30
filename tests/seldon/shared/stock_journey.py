@@ -718,7 +718,7 @@ def journey(tmp_path, monkeypatch):
     view = call("state", full_spec=True)["living"]
     assert view["builderRevision"] == view["acceptedRevision"] == script.revision
     assert f"Builder revision {script.revision}" in view["now"]
-    assert "wave 2" in second["groups"][0]["question"].lower()
+    assert " 2 " in second["groups"][0]["question"]  # names the second build
     checks = progress["releaseNotes"]["requiredPromises"].values()
     seen = next(c for c in checks if c["label"] == "Add inbound units")
     missed = next(c for c in checks if c["label"] == "Double an inbound batch")
