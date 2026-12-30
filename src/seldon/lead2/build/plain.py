@@ -19,7 +19,7 @@ from seldon.shared.schema import REFS, array, choice, obj
 from . import bead_checks, build_brief, dispatcher, environment, items, outcomes
 from .build_fields import deferred_fields
 from .build_return import _capture, _recover, returned_session
-from .build_tasks import _answer, _scope_question
+from .build_tasks import _answer, _scope_question, directions_for
 from .build_walk import _walk, repair_batches
 from seldon.lead2.common import preparation
 
@@ -147,8 +147,7 @@ def step(store, spec, provider, user):
                   and (not fresh or interim)
                   and last.get("mission", {}).get("destination") == job["destination"]
                   and not preparation.missing(last))
-    directions = [(ref, row) for ref, _, row in store.records("lead2_build_direction")
-                  if row["source"] == cursor.leadReturn and row["revision"] == revision]
+    directions, request = directions_for(store, revision, last, repairs)
     after, direction = directions[-1] if directions else (cursor.leadReturn or cursor.B, {})
     progress = last.get("outcomes", {}) if same_scope else {}
     pending = {key: row for key, row in progress.items() if outcomes.unfinished(row)}
@@ -271,10 +270,11 @@ def step(store, spec, provider, user):
         facts["On hold. Do not build or test"] = plan["excluded"]
     if grants:
         facts["Granted checks"] = grants
-    # A later note can supplement the release request before either reaches WORK.
-    if change := next((row["change"] for _, row in directions if row.get("change")), None):
-        facts["Owner's change"] = "\n".join(owner_words(store, store.read(change)))
-        facts["Planner direction"] = "\n".join(row["words"] for _, row in directions if row.get("planner"))
+    if request:
+        words = owner_words(store, store.read(request["change"]))
+        words.extend(store.read(ref)["words"] for ref in request["notes"])
+        facts["Owner's change"] = "\n".join(words)
+        facts["Planner direction"] = "\n".join(store.read(ref)["answer"]["reason"] for ref in request["planners"])
     elif direction.get("words"):
         facts["Planner direction" if direction.get("planner") else "Owner's direction"] = direction["words"]
     assignment = " → ".join(row["outcome"] for row in facts["Mission"]["build"])
@@ -308,6 +308,8 @@ def step(store, spec, provider, user):
                    "In real_checks report the access ID, actual observation, whether it passed and the file "
                    "saved in SELDON_EVIDENCE_DIR. Leave unavailable checks out. Never report a stand-in here.")
     question = build_brief.question("WORK", schema, prompt, **facts)
+    if request:
+        question["execution"]["releaseRequest"] = request
     if session:
         question["renderContext"]["resumePrompt"] = "Continue.\n" + finish if continuation and not grants else prompt
     access = fields.keys() | owed.keys()
@@ -474,7 +476,7 @@ def _returned(store, spec, source, answer, session=None, *, combined=None, tree=
     ref = store.record("lead2_bead_merge" if combined else "lead2_return", dict(
         candidate=candidate, branch=branch, workspace=workspace, revision=revision, acknowledged=revision,
         **extra, session=None if combined else returned_session(store, attempt, session or execution.get("session")),
-        mission=question["facts"]["Mission"], attempt=attempt,
+        mission=question["facts"]["Mission"], attempt=attempt, releaseRequest=execution.get("releaseRequest"),
         deviations=(last.get("deviations", []) if combined and previous else []) + answer.get("deviations", []),
         outcome=state, ready=ready, idle=idle, asked=asked, outcomes=progress, marks=marks,
         offline_task=answer.get("offline_task", ""),

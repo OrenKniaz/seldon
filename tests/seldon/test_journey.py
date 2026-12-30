@@ -263,6 +263,8 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None, fix=Non
     change = "Center the count and show an export button beside it."
     refine = not (pages or with_access or origin or fix)
     extra = "Keep both and add a Count label."
+    rule = "Approved. Test Export offline with a sample file only."
+    offline = "Verify the export with a local fixture."
     withdraw = "Drop Export. Keep the count centered."
     layout, label_result = "The count is centered", "Count appears above the number"
     amend = "Put Export next to the count and center them. Fix what the tester found too."
@@ -312,7 +314,17 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None, fix=Non
                         person=[dict(ref="staff", role="Staff"), dict(ref="manager", role="Manager")],
                         story=[dict(ref="board", story="See the current count", title="Current board")],
                         link=[dict(source=ref, targets=["board"]) for ref in ("brief", "staff", "manager")]))
+        if kind == "LEAD2-SCOPE-DIRECTION":
+            assert facts["Owner's words"] == rule
+            return dict(option="approve", reason="Approved with test instructions.")
         if kind == "LEAD2-SPEC":
+            if "Build in progress" in facts:
+                assert list(facts["Owner notes"].values()) == [rule]
+                export, = [ref for ref, body in re.findall(r"^\[(v[^\]]+)\] (.+)$", facts["Current proposal"], re.M)
+                           if json.loads(body)["result"] == changed_result]
+                return dict(reason=offline, build_action="build",
+                            check=[dict(ref="sample", action=offline, expected="The file contains 15")],
+                            link=[dict(source=export, targets=["sample"])])
             if "Release change" in facts:
                 request = facts["Release change"]
                 if request == direction:
@@ -473,8 +485,10 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None, fix=Non
                 board = "<h1>14</h1>" if fix == "rounds" else path.read_text()
                 path.write_text(" ".join(faults[key][0] for key in sorted(selected)) + board)
                 return dict(outcome="done", outcomes=met(facts, "Read board.html"))
-            if origin and len(builds) > 1:
+            if origin and len(builds) > 1 or refine and len(builds) == 4:
                 request = facts["Owner's change"]
+                if refine:
+                    assert request == next(iter(polish))
                 assert facts["Planner direction"] == polish[request]
                 path = workspace / "board.html"
                 path.write_text(path.read_text() + f"<style>{polish[request]}</style>")
@@ -493,16 +507,20 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None, fix=Non
                     holds = facts["Verification on hold"]
                     assert all(holds[key]["earlier_answer"] == "Skip for now" for key in inputs)
                     assert not frontdoor.state(product)["pendingRequests"]
+            from seldon.shared.providers import render_question
+
+            if refine and len(builds) > 1:
+                assert facts["Owner's change"].splitlines() == [change, extra, rule]
+                assert facts["Planner direction"].splitlines() == [label_result, offline]
+                prompt = render_question(question)[0]
+                assert facts["Owner's change"] in prompt and facts["Planner direction"] in prompt
             if len(builds) == 2:
                 assert (workspace / "board.html").read_text() == "<h1>15</h1>"
                 if refine:
                     assert {layout, changed_result, label_result} <= set(facts["Remaining outcomes"].values())
-                    assert facts["Owner's change"].splitlines() == [change, extra]
                 else:
                     assert facts["Owner's change"] == change
                     assert facts["Planner direction"] == mixed
-                from seldon.shared.providers import render_question
-
                 assert execution["session"] is None and retained_result in render_question(question)[0]
             if len(builds) == 3:
                 batch, = facts["Repair records"].values()
@@ -803,7 +821,14 @@ print(json.dumps(state(sys.argv[1])))
             assert result in offer["ask"]["proposal"]
     if with_access:
         gitwork.git(product, "switch", "seldon/wave-1")
-    send(offer["request"], "approve-change", option="approve")
+    send(offer["request"], "approve-change", option="approve", words=rule if refine else None)
+    if refine:
+        assert drive().state == "L2-READY"
+        checks = frontdoor.state(product, full_spec=True)["waitingFor"]
+        assert checks["gate"] == "scope" and offline in checks["ask"]["proposal"]
+        note, = checks["ask"]["changes"]["Your notes since the last card"]
+        assert note["title"] == rule and offline in note["summary"]
+        send(checks["request"], "approve-checks", option="approve")
     if with_access is True:
         with closing(Run.reopen(product, provider, queued)) as run:
             assert run.run().state == "C" and not run.store.records("lead2_fault")
@@ -859,6 +884,9 @@ print(json.dumps(state(sys.argv[1])))
     if refine:
         expected.update({layout: "passed", label_result: "passed"})
     assert {row["label"]: row["status"] for row in final["releaseNotes"]["requiredPromises"].values()} == expected
+    if refine:
+        send(final["waitingFor"]["request"], "new-release", option="change", words=next(iter(polish)))
+        assert drive().state == "C" and len(builds) == 4
 
 
 @pytest.mark.fast

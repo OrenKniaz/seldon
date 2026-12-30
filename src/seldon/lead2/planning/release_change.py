@@ -63,7 +63,7 @@ def facts(store, change, refs, requested):
     return result
 
 
-def _direct(store, revision, source, answer, *, change=None, approval=None, rows=None):
+def _direct(store, revision, source, answer, *, change=None, approval=None, rows=None, note=None):
     action = answer.get("build_action", "build")
     if change:
         subject = store.read(change)["subject"]
@@ -80,6 +80,7 @@ def _direct(store, revision, source, answer, *, change=None, approval=None, rows
                   words=answer["reason"], planner=source)
     if change:
         advice["change"] = change
+        advice["notes"] = [note] if note else []
     if rows is not None:
         advice["beads"] = rows
     store.record("lead2_build_direction", advice)
@@ -139,6 +140,7 @@ def propose(store, spec, before, source, answer, context, pending):
     if not change:
         from seldon.lead2.build.build_tasks import _scope_question
 
+        review.update(plan_answer=source, scope_notes=[*pending.get("scope_notes", ()), *context["requests"]])
         return _scope_question(store, spec, proposed, plan, review)
     promises = Delta(before.graph, proposed.graph).promises()
     lines = [review.pop("proposal")]
@@ -171,11 +173,10 @@ def reply(store, spec, cursor, item, envelope, words, picks, provider):
         })
         if approve:
             spec.bind_decision("scope", revision, event)
-            if text:
-                store.record("owner_note", dict(words=text, now=True))
+            note = store.record("owner_note", dict(words=text, now=True)) if text else None
             source = subject["plan_answer"]
             _direct(store, revision, source, store.read(source)["answer"],
-                    change=subject["change"], approval=event)
+                    change=subject["change"], approval=event, note=note)
         elif picked == "keep":
             store.record("lead2_scope_declined", {"proposal": revision, "reply": raw})
             advance(store, "keep-" + change["subject"]["originState"], event,

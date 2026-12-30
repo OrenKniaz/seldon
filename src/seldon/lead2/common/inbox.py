@@ -81,6 +81,8 @@ def _effect(store, spec, row, revision, plan, built, summarized, *, short):
             return answer["reason"]
         if row["note"] in built:
             return "Built. " + built[row["note"]]
+        if row["before"] != revision == row["after"] and answer.get("check"):
+            return answer["reason"]
         if any(d.get("change") and d["planner"] == row["source"]
                for _, _, d in store.records("lead2_build_direction")):
             return "Sent to the builder."

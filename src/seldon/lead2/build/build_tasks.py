@@ -7,6 +7,23 @@ from seldon.lead2.common import beads, chat, owner_decisions
 from seldon.lead2.common.views import scope_review
 
 
+def directions_for(store, revision, last, repairs=()):
+    """Commands belong to one return. The request follows unfinished work and its repairs."""
+    cursor = store.cursor()
+    directions = [(ref, row) for ref, _, row in store.records("lead2_build_direction")
+                  if row["source"] == cursor.leadReturn and row["revision"] == revision]
+    request = last.get("releaseRequest")
+    if request and (last["revision"] != revision or last["mission"]["previous"] != cursor.checkin
+                    or last["ready"] and not repairs):
+        request = None
+    for _, row in directions:
+        if row.get("change"):
+            request = dict(change=row["change"], notes=row.get("notes", []), planners=row.get("planners", []))
+        if request and row.get("planner"):
+            request = dict(request, planners=[*request["planners"], row["planner"]])
+    return directions, request
+
+
 def _scope_question(store, spec, proposal=None, proposed_plan=None, review=None):
     head = spec.snapshot()
     if proposal is None:
@@ -51,14 +68,22 @@ def _answer(store, spec, user, ref, provider):
                 "request": ref, "subject": item["subject"], "userWords": raw,
                 "effect": "approve", "scripted": setup.get("scriptedUser", False),
             })
-            old_plan, before = store.cursor().leadPlan, spec.snapshot()
+            cursor, before = store.cursor(), spec.snapshot()
+            last = store.read(cursor.leadReturn) if cursor.leadReturn else {}
+            _, request = directions_for(store, before.revision, last)
             spec.bind_decision("scope", revision, approval)
-            if old_plan and beads.capacity():
-                beads.revise(store, old_plan, before, spec.snapshot())
+            if cursor.leadPlan and beads.capacity():
+                beads.revise(store, cursor.leadPlan, before, spec.snapshot())
+            note = store.record("owner_note", dict(words=text, now=True)) if text else None
+            if request and (planner := item["subject"].get("plan_answer")):
+                notes = [*request["notes"], *item["subject"]["scope_notes"]]
+                if note:
+                    notes.append(note)
+                request["notes"] = list(dict.fromkeys(notes))
+                store.record("lead2_build_direction", dict(
+                    source=store.cursor().leadReturn, revision=revision, option="build", **request,
+                    planner=planner, words=store.read(planner)["answer"]["reason"]))
         else:
             store.record("lead2_scope_declined", {"proposal": revision, "reply": raw})
-        if text:
-            note = dict(words=text, now=True)
-            if not approve and item["gate"] == "scope":
-                note.update(request=ref, refine=revision)
-            store.record("owner_note", note)
+            if text:
+                store.record("owner_note", dict(words=text, now=True, request=ref, refine=revision))

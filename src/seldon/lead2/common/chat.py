@@ -212,7 +212,7 @@ def visible_request(ref, item):
         else:
             other.update(label="Change models", means="Use the models tool to choose settings for each role.")
             other.pop("note")
-    hidden = {"review_groups", "verification", "loop_issues", "loop_scope", "scope_updates"}
+    hidden = {"review_groups", "verification", "loop_issues", "loop_scope", "scope_updates", "scope_notes"}
     subject = {k: v for k, v in item["subject"].items() if k not in hidden}
     return {"request": ref, "gate": item["gate"], "subject": subject, "ask": {**ask, "groups": groups}}
 
