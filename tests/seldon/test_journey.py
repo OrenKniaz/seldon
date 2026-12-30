@@ -5208,7 +5208,20 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
                 held = labels["Print"] if words == "Hold Print" else set(results) - labels["Print"]
             timing = "hold" if facts.get("Owner notes", {}).get(request, "").startswith("Hold ") else "resume"
             if "Release change" in facts:
+                from seldon.shared.providers import render_question
+
                 assert not facts["Proposed build order"][0]["delivered"]
+                assert facts["Release change"] == "Resume Print"
+                assert any("Short date" in line and "hold" in line
+                           for line in facts["Current proposal"].splitlines())
+                ref = offer["request"]
+                decision = facts["Owner decisions"][ref]
+                assert decision["revision"] == offer["subject"]["lead2_revision"]
+                prior = run.store.read(ref)["ask"]["proposal"].splitlines()[0]
+                assert prior and prior not in render_question(q)[0]
+                receipt = run.store.read(SpecStore(run.store).decision("scope", decision["revision"]))
+                assert decision["answer"] == run.store.read(receipt["userWords"])["words"]
+                assert decision["approved"] is True
             return json.dumps(dict(reason=timing, story_edits=[
                 dict(ref=ref, request=request, timing=timing) for ref, body in
                 re.findall(r"^\[(v[^\]]+)\] (.+)$", facts["Current proposal"], re.M)

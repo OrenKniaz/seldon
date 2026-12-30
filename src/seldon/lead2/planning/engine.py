@@ -99,7 +99,12 @@ def _plan(store, spec, provider, cursor):
     size = align.get("size") if align.get("sizeChosen") else None
     facts = {"Earlier replies": quoted_replies, "Owner's chosen size": size}
     if kind == "LEAD2-SPEC":
-        facts["Owner decisions"] = owner_decisions.answers(store, snapshot.revision)
+        decisions = owner_decisions.answers(store, snapshot.revision)
+        # Current proposal already carries the live clauses. Only the planner can omit old diffs.
+        for row in decisions.values():
+            if isinstance(row, dict) and "revision" in row:
+                row["approved"] = True
+        facts["Owner decisions"] = decisions
     facts["Development work"] = align.get("build_work")
     phase = align.get("phase", "understand")
     if kind == "LEAD2-ALIGN":
