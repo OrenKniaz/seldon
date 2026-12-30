@@ -4094,8 +4094,8 @@ def test_fresh_lead_align3_pass_disposes_only_displayed_unticked_ideas(tmp_path,
         state = call("state", run=str(run.store.project), request=run.store.cursor().decision)
         _card_browser(tmp_path, state, call, """
   await button(/Add this idea/).first().click();
-  await card.locator("summary").filter({hasText:"Review backup"}).click();
-  await card.locator("summary").filter({hasText:"Review notes"}).click();
+  await card.locator("summary:not(#outline summary)").filter({hasText:"Review backup"}).click();
+  await card.locator("summary:not(#outline summary)").filter({hasText:"Review notes"}).click();
   await button(/Pass these 2.*backup.*notes/).click();
   await button("Review the vision").click();
   await card.getByText(/Submitted · waiting/).waitFor();
