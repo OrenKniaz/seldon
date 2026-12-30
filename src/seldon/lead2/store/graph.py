@@ -75,10 +75,10 @@ def review_issues(graph, *, planner=True):
             missing = {"role": "person"}
             if not planner:
                 missing["owner's words"] = "dream"
-            issues.extend(f"Story has no {label} linked yet: {node['story']}"
+            issues.extend(f"Feature has no {label} linked yet: {node['story']}"
                           for label, kind in missing.items() if kind not in sources)
             if graph.follow(ref) == {ref}:
-                issues.append(f"Story has no promise linked yet: {node['story']}")
+                issues.append(f"Feature has no promise linked yet: {node['story']}")
         elif planner and node["kind"] == "design":
             if not any(graph.nodes[key]["kind"] == "promise" for key in graph.follow(ref, upstream=True)):
                 issues.append(f"Trace this design to a promise or explain deferral: {node['decision']}")
@@ -87,11 +87,11 @@ def review_issues(graph, *, planner=True):
             witnesses = {graph.nodes[child]["kind"] for child in graph.follow(ref, PROOF)}
             missing = {"design", "check", "walk"} - witnesses
             if planner and "story" not in roots:
-                missing.add("story")
+                missing.add("feature")
             if not planner and "dream" not in roots:
                 missing.add("link to the owner's words")
             issues.extend(f"Promise has no {kind} yet: {node['result']}" for kind in sorted(missing))
-    return issues or (["The spec has no stories yet."] if not any(
+    return issues or (["The spec has no features yet."] if not any(
         node["kind"] == "story" for node in graph.nodes.values()) else [])
 
 
@@ -197,16 +197,16 @@ class Delta:
             old, new = self.before.nodes.get(ref), self.after.nodes.get(ref)
             label = f" {ref}" if references else ""
             if old is None:
-                changes.append(f"Added {new['kind']}{label}: {_body(new)}")
+                changes.append(f"Added {_label_kind(new['kind'])}{label}: {_body(new)}")
             elif targets := self.after.replacements.get(ref):
                 names = ", ".join(_label(self.after, key, references) for key in targets)
                 changes.append(f"Promise{label} replaced by {names}")
             elif new is None:
-                changes.append(f"Retired {old['kind']}{label}: {_body(old)}")
+                changes.append(f"Retired {_label_kind(old['kind'])}{label}: {_body(old)}")
             else:
-                fields = [f"{key} from {old.get(key)!r} to {new.get(key)!r}"
+                fields = [f"{_label_kind(key)} from {old.get(key)!r} to {new.get(key)!r}"
                           for key in sorted(old.keys() | new.keys()) if old.get(key) != new.get(key)]
-                changes.append(f"Amended {new['kind']}{label}: " + ", ".join(fields))
+                changes.append(f"Amended {_label_kind(new['kind'])}{label}: " + ", ".join(fields))
         changes.extend(text for _, text in self.link_rows(references=references))
         return tuple(changes)
 
@@ -218,6 +218,10 @@ class Delta:
             yield (source, target), f"{verb} {left} → {right}"
 
 
+def _label_kind(name):
+    return "feature" if name == "story" else name
+
+
 def _body(node: dict) -> str:
     return " / ".join(str(value) for key, value in sorted(node.items()) if key != "kind")
 
@@ -226,4 +230,4 @@ def _label(graph: Graph, ref: str, references: bool) -> str:
     node = graph.nodes[ref]
     kind = node["kind"]
     field = next(iter(NODE_BODIES[kind]["properties"]))
-    return f"{kind} {node[field]!r}" + (f" ({ref})" if references else "")
+    return f"{_label_kind(kind)} {node[field]!r}" + (f" ({ref})" if references else "")

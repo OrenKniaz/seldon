@@ -90,6 +90,13 @@ def read_offer(store, ref):
 
     item = store.read(ref)
     preview_job.include_questions(store, item)
+    if item["gate"] == "B":
+        for group in item["ask"]["groups"]:
+            if group["id"] == "priorities":
+                group["question"] = priorities.QUESTION
+                for option in group["options"]:
+                    if option["id"] == "change":
+                        option["means"] = priorities.CODES
     if item["gate"] == "C":
         for option in item["ask"]["groups"][0]["options"]:
             if option["id"] == chat.REVISE:

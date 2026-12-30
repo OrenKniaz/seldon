@@ -120,7 +120,7 @@ def validate(answer, snapshot, apply=None):
             ref = references.get(label, label)
             if value != scheduled.get(ref):
                 errors.append(f"{path}: {label!r} is a promise. Set wave {value} on its "
-                              "story or link the promise to a story in that wave.")
+                              "feature or link the promise to a feature in that wave.")
             else:
                 row["wave"] = 0
     return references, groups, order, errors

@@ -390,7 +390,7 @@ def normalise_edits(graph, answer, references, *, prefix="", steps=(), inherited
         ref = resolve(row["ref"])
         if _reference(row["ref"]) and ref not in kinds:
             errors.append(f"answer.story_edits[{index}]: Unknown ref {row['ref']!r}. Use a shown ID, "
-                          "give story text or supply both action and result.")
+                          "give feature text or supply both action and result.")
     retire = {label: f"answer.retire[{i}]" for i, label in enumerate(answer.get("retire", ()))}
     for index, row, field, value in story_fields(answer):
         path = f"answer.story_edits[{index}]"
@@ -412,7 +412,7 @@ def normalise_edits(graph, answer, references, *, prefix="", steps=(), inherited
                 or kind == "promise" and (field == "timing" or field in NODE_BODIES["promise"]["properties"])
                 or field == "decision" and node.get("owner_choice") is False):
             errors.append(f"{path}: {row['ref']!r} cannot use {field}={value!r}. "
-                          "Use a matching story, promise or assumption ID.")
+                          "Use a matching feature, promise or assumption ID.")
             continue
         if kind == "promise":
             previous = written.setdefault((ref, field), value)
@@ -512,6 +512,6 @@ def normalise_edits(graph, answer, references, *, prefix="", steps=(), inherited
             promises = sorted(b for a, b in links if a == story and kinds.get(b) == "promise")
             if not promises:
                 errors.append(f"answer.{op}[{offset}]: {op} {story!r} and {design!r}: "
-                              "link the design to a promise for this story.")
+                              "link the design to a promise for this feature.")
             edits.extend(dict(op=op, source=promise, target=design) for promise in promises)
     return edits, errors

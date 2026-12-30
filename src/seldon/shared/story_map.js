@@ -8,7 +8,7 @@ function storyMap(parent, map, {focus = [], choose, correct, receipt, direction,
     return el;
   };
   const root = add(parent, "section", "", "story-map");
-  root.setAttribute("aria-label", "Story map");
+  root.setAttribute("aria-label", "Feature map");
   add(root, "style", `
     .story-map{container-type:inline-size;min-width:0;overflow-wrap:anywhere;--line:var(--sd-line,currentColor);
       --mark:var(--sd-accent,currentColor);font-size:.9rem;line-height:1.4}
@@ -42,9 +42,9 @@ function storyMap(parent, map, {focus = [], choose, correct, receipt, direction,
       .sm-role{grid-column:1/-1;border-top:1px solid var(--line);padding-top:10px}
       .sm-col,.sm-cell:empty{display:none}.sm-caption{display:block}
     }`);
-  add(root, "h2", "Story map");
+  add(root, "h2", "Feature map");
   const totals = add(root, "div", "", "sm-counts");
-  add(totals, "strong", "Stories");
+  add(totals, "strong", "Features");
   for (const [key, label] of Object.entries({in:"In", later:"Later", out:"Out", open:"Open", ideas:"Ideas"})) {
     if (map.counts[key] || key === "in") add(totals, "span", label + " " + map.counts[key]);
   }

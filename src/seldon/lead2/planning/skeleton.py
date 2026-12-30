@@ -131,7 +131,7 @@ def outline(name, tree, *, fold=False):
             if fold:
                 n = sum(c["kind"] == "story" for c in children)
                 if n:
-                    line += f" · {n} {'story' if n == 1 else 'stories'}"
+                    line += f" · {n} {'feature' if n == 1 else 'features'}"
                 other = len(children) - n
                 if other:
                     line += f" · {other} more" if n else f" · {other} {'item' if other == 1 else 'items'}"

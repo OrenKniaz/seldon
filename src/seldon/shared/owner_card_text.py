@@ -47,7 +47,7 @@ def titled(value, store, revision=None):
     labels = {}
     for ref, key in graph.story_keys.items():
         story = graph.nodes.get(ref, {})
-        labels[ref] = labels[key] = story.get("title") or story.get("story") or "earlier story"
+        labels[ref] = labels[key] = story.get("title") or story.get("story") or "earlier feature"
     for _, _, state in store.records("lead2_alignment"):
         labels.update({t["id"]: t["label"] for t in state.get("map", {}).get("tiles", [])})
         labels.update({i["id"]: i["title"] for i in state.get("ideas", [])})

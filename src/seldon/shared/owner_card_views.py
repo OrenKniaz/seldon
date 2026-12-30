@@ -101,7 +101,7 @@ def offer(store, run, request, item, *, detail=True, planned=None):
     if rows := value.get("priorities"):
         picked = overrides(ask, {row["group"]: row for row in ask["retained"]})
         change = next(o for g in groups if g["id"] == "priorities" for o in g["options"] if o["id"] == "change")
-        change["means"] = (f"Say {change['code']} + story codes, for example {change['code']} + 1M. "
+        change["means"] = (f"Say {change['code']} + feature codes, for example {change['code']} + 1M. "
                            "M = Must, S = Should, N = Nice. Approve separately.")
         value["priorityGuide"] = [change["means"]]
         for row, options in story_codes(rows):
@@ -322,7 +322,7 @@ def _description(card):
                      f"{'Estimate · ' if row.get('estimated') else ''}{row['means']}"
                      for row in group["options"])
     if priorities := card.get("priorities"):
-        lines += ["Story · Priority · Codes | Planner's reason",
+        lines += ["Feature · Priority · Codes | Planner's reason",
                   *(f"{line} | {row['reason']}" for line, row in zip(card["priorityGuide"][1:], priorities))]
     for price in card.get("prices", []):
         lines.append(f"- {price['title']} · {'Estimate · ' if price['estimated'] else ''}{price['text']}")

@@ -17,8 +17,8 @@ def _place(store, provider, waves, disputed):
     schema = obj(placements=array(obj(story=choice(*disputed), delivery=choice(*deliveries))), reason=TEXT)
     question = build_brief.question(
         "LEAD2-PLACEMENT", schema,
-        "Place each listed story in the delivery where it belongs. Give just its story and delivery IDs.",
-        **{"Deliveries": deliveries, "Stories to place": disputed})
+        "Place each listed feature in the delivery where it belongs. Give just its feature and delivery IDs.",
+        **{"Deliveries": deliveries, "Features to place": disputed})
     try:
         source, answer = inference.call(store, provider, question)
     except AnswerRejected:
@@ -99,7 +99,7 @@ def delivery_plan(store, provider, plan, graph):
     if len(result) == 1:
         result[0]["stories"].extend(remaining)
     elif remaining:
-        result.append(dict(outcome="Remaining stories", stories=remaining))
+        result.append(dict(outcome="Remaining features", stories=remaining))
     # A partial or duplicate draft numbering is not an identity. Number once before B.
     if {row.get("number") for row in result} != set(range(1, len(result) + 1)):
         for number, row in enumerate(result, 1):

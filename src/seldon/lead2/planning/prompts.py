@@ -24,7 +24,7 @@ SCREENS = array(obj(id=TEXT, stories=REFS, width=PIXELS, height=PIXELS,
                     drawings=array(obj(look=TEXT, html=TITLE))))
 VISUALS = dict(mockups=MOCKUPS, screens=SCREENS, screen_css=TITLE)
 LOOK_GUIDE = """Design a bold, polished product in use. Follow the owner's references and usage conditions.
-For each confirmed Product surface ID (main without a map), choose its key decision and placed story refs.
+For each confirmed Product surface ID (main without a map), choose its key decision and placed feature refs.
 Give the intended viewport width and height in CSS pixels, e.g. desktop 1440×900, tablet 1024×768,
 phone 390×844. Fill the canvas edge to edge. Check box sizes, reset body margin and fit the first view.
 Show the normal job already underway with rich, realistic sample records and a clear next action.
@@ -52,10 +52,10 @@ Apply Owner decisions before proposing new needs. Keep local work independent of
 including through intermediate stages. Put the access ID
 only on the stage that needs it. Name the exact acceptance check that must wait and what can proceed.
 Leave wave numbers out of titles and demos. Seldon numbers the agreed build order.
-Give each outcome, story refs, access IDs and a useful demo or "".
+Give each outcome, feature refs, access IDs and a useful demo or "".
 Set recommend_demo from the owner's priorities and milestones, including any request to see each stage working.
-In after, give prerequisite story refs or access IDs from earlier stages. An access setup stage can deliver
-no stories directly. Use [] for no stories, prerequisites or access.
+In after, give prerequisite feature refs or access IDs from earlier stages. An access setup stage can deliver
+no features directly. Use [] for no features, prerequisites or access.
 Honor the owner's milestones at every size. Use one delivery when there is no meaningful boundary."""
 ACCESS = array(obj(id=TITLE, need=TEXT, supplier=TITLE, stand_in=TITLE, deferred=YES_NO, promises=REFS))
 STACK = obj(stack=SPEC_EDITS["design"], questions=QUESTIONS, revisions=align_prompts.REVISIONS)
@@ -74,9 +74,9 @@ TASK = {
     "LEAD2-STACK": align_prompts.CONTINUITY + """Recommend a stack with one plain reason per choice.
 Keep each previous stack decision and its unique ref unless redirected. Use short local refs, not citations.
 Incorporate the latest reply. Offer alternatives only when the answer changes the build.""",
-    "LEAD2-SPEC": """Cover the agreed build in the fewest stories. Keep connected jobs and recovery together.
+    "LEAD2-SPEC": """Cover the agreed build in the fewest features. Keep connected jobs and recovery together.
 Use Development work for constraints and sequence. Team activities outside the plan are context only.
-Give a core_job why then boolean for each story. Saving bakery orders is core; icons are nice, search is should.
+Give core_job why then boolean per feature. Saving orders is core, icons are nice, search is should.
 For core use nice_why "" and nice false. Keep the reason for the chosen priority to one line.
 """ + WAVES + "\n" + LOOK_GUIDE + "\nFor a product without a screen leave screens and mockups empty.",
     "REVIEW": """Trace each commitment from the owner's words and choices to a working result,
@@ -131,8 +131,8 @@ def question(kind, words, current, *, nodes, references, qualification=None, own
         prompt = """Propose the smallest change to the displayed agreement. Keep unrelated clauses verbatim.
 For in-scope build advice leave edits empty and give the builder direction in reason.
 Keep existing obligation IDs and applicable safeguards. Use a new promise only for new work.
-Unless the owner specifies another wave, link fixes to the delivered story that needs them,
-even if a later story also uses them.\n"""
+Unless the owner specifies another wave, link fixes to the delivered feature that needs them,
+even if a later feature also uses them.\n"""
         if qualification:
             facts["B condition"] = qualification
             fields["build_order"] = DELIVERY
@@ -168,12 +168,14 @@ even if a later story also uses them.\n"""
                 prompt += "\nSet owner_staged when the owner requested multiple deliveries."
                 if owner_cards:
                     fields["delivery_prices"] = DELIVERY_PRICES
-                    prompt += ("\nAttach a delivery price to each story by ref. State the practical consequence "
+                    prompt += ("\nPrice each feature by ref. State the practical consequence "
                                "for delivery or verification. Mark any time or work forecast as estimated.")
             prompt = "\n\n".join((prompt, PROMISE_GUIDE, EDIT_GUIDE))
         if owner_cards:
             prompt += ("\nGive each owner option a concrete consequence in its means field. "
                        "Explicitly label any forecast in means as an estimate.")
+    prompt += ("\nEach story record is a feature, one thing the app can do. In owner text use feature "
+               "for that and story only for a playable journey.")
     prompt += "\nQuote the owner's own terms for requirements instead of paraphrasing them."
     prompt += "\nIdentify reference files by hash. Echo the owner's names and hashes verbatim."
     if kind != "LEAD2-STACK":
@@ -182,9 +184,9 @@ even if a later story also uses them.\n"""
 Use story_edits for owner corrections. Give request (Owner notes ID or Owner answer ID, else "")
 and ref (shown handle). Set priority directly to must, should or nice. Set story_edits.wave to the
 owner's target wave number from the displayed build order. For work due later, attach acceptance
-to a story in that wave, creating one if needed. Keep unrelated current work in its own wave.
+to a feature in that wave, creating one if needed. Keep unrelated current work in its own wave.
 Edit acceptance by promise ref with action, result or not_met_if. To attach promises list their refs
-in acceptance on the story. Set remove only for explicit removal, decision for an assumption, defer
+in acceptance on the feature. Set remove only for explicit removal, decision for an assumption, defer
 for a gap and its reason. Leave unchanged fields "", 0, false or []. Never report success in prose."""
         if "Build in progress" in facts or "Release change" in facts:
             fields["story_edits"] = array(obj(**STORY_EDIT["properties"],
@@ -207,28 +209,28 @@ removed or different for the owner. Give one plain sentence per consequence and 
 (shown handles or local names, both ends for links). Leave out unselected options and implementation
 detail. Use [] if nothing changes for the owner."""
     if kind != "LEAD2-ALIGN" and ("story" in fields or "option_story" in fields):
-        prompt += ("\nFor each story you add or edit, set surface to its one primary ID from Product surfaces. "
+        prompt += ("\nFor each added or edited feature, set surface to its primary ID from Product surfaces. "
                    "Keep the current ID if it still applies, or use an empty string if no surface applies.")
     if "build_order" in fields:
         hours = {"type": "integer", "minimum": 0}
         fields.update(story_effort=array(obj(story=TEXT, low=hours, high=hours)),
                       owner_first=array(obj(story=TEXT, why=TEXT, start_now=TEXT)))
         prompt += """
-In story_effort give each story's low and high effort in person-hours, once per story, including
+In story_effort give each feature's low and high effort in person-hours, once per feature, including
 its share of common work. On revisions send only changed estimates. Keep estimates out of price text.
-If the owner explicitly named a step to do first, link its story in owner_first. Explain any required
+If the owner explicitly named a step to do first, link its feature in owner_first. Explain any required
 prerequisites in why and offer the smallest useful slice that can start immediately in start_now.
 Otherwise use []. Use titles in prose, never internal references."""
     if beads.capacity() and kind == "LEAD2-SPEC" and ("story" in fields or "build_action" in fields):
         edge = obj(id=TEXT, kind=choice("ordering", "contract"), contract=TITLE)
         fields["beads"] = array(obj(id=TEXT, outcomes=REFS, after=array(edge), area=TITLE, contracts=REFS))
         prompt += """
-For independent builds propose beads or [] for one builder. Group every open story and promise
+For independent builds propose beads or [] for one builder. Group every open feature and promise
 ref exactly once, one outcome or a tight cluster per bead. Give a unique id, optional file area
 hint (or ""), and after edges with prerequisite id. Use kind ordering and contract "" for sequence
 alone. If this bead consumes a producer's output, use kind contract and give a one-line contract
 (fields, identity key and uniqueness scope). Separately list shared contracts this bead writes
-under contracts. A shared reference alone is not a prerequisite. Prefer one ready story,
+under contracts. A shared reference alone is not a prerequisite. Prefer one ready feature,
 split only independently checkable work, group inseparable edits. Seldon adds stage prerequisites."""
     if os.environ.get("SELDON_SPEC_DOCS") == "1":
         titled = fields.keys() & {"design", "check", "option_design", "option_check", "stack"}

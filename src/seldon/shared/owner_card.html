@@ -16,6 +16,8 @@ h1{font-size:28px}
 h2,h3,legend{font-size:15px;letter-spacing:-.02em}
 pre{white-space:pre-wrap;font:inherit}
 #outline,#run-details{margin:0 var(--pad)}
+#outline details{padding-left:12px;border-top:1px solid var(--sd-line)}
+#outline details p{margin:4px 0 8px;color:var(--sd-secondary)}
 #outline pre{margin:0 0 12px;padding:14px;border:1px solid var(--sd-control-line);border-radius:10px;
   background:#0e0f14;color:var(--sd-secondary);font:13px/1.55 Consolas,"Cascadia Mono",Menlo,monospace;
   overflow-wrap:anywhere;max-height:45vh;overflow-y:auto}
@@ -218,7 +220,7 @@ details.proposal ul,.changes{padding-left:20px}
     <p id="moved" class="notice"></p>
     <div id="body" class="body"></div>
     <details id="outline" hidden><summary>See it broken down</summary>
-      <pre tabindex="0" aria-label="Your dream, broken down"></pre>
+      <div id="branches"></div>
     </details>
     <details id="run-details"><summary>Details</summary><p class="meta" id="elapsed"></p></details>
     <p class="note">Add a note any time: say 'note: ...'</p>
@@ -303,11 +305,14 @@ details.proposal ul,.changes{padding-left:20px}
   }
 
   function priorityTable(parent) {
-    const scroll = node("div", "", parent, "priority-scroll");
+    const list = node("details", "", parent, "priority-list");
+    node("summary", "Review priorities and codes", list);
+    const scroll = node("div", "", list, "priority-scroll");
     const table = node("table", "", scroll);
-    table.setAttribute("aria-label", "Story priorities");
+    table.setAttribute("aria-label", "Feature priorities");
     const head = node("tr", "", node("thead", "", table));
-    for (const title of ["Story", "Planner pick", "Reason", "Override"]) node("th", title, head).scope = "col";
+    for (const title of ["Feature", "Planner pick", "Reason", "Override"])
+      node("th", title, head).scope = "col";
     const body = node("tbody", "", table);
     const controls = card.priorities.map(row => {
       const tr = node("tr", "", body);
@@ -348,7 +353,9 @@ details.proposal ul,.changes{padding-left:20px}
         if (priority && o.id === "change")
           field.querySelectorAll("select").forEach(input => input.addEventListener("change", () => radio.click()));
         radio.addEventListener("change", () => {
-          const read = priority && o.id === "change" ? readOverrides : () => input.value;
+          const change = priority && o.id === "change";
+          if (change) field.querySelector(".priority-list").open = true;
+          const read = change ? readOverrides : () => input.value;
           selected.set(group.id, { groupId: group.id, optionId: o.id, read, note: o.note });
           other.hidden = o.id !== "other" && (!o.note || priority);
         });
@@ -598,6 +605,51 @@ details.proposal ul,.changes{padding-left:20px}
     return [receipt.message, draft].filter(Boolean).join(" · ");
   }
 
+  let outlineKey;
+  function showOutline(view) {
+    const outline = get("outline"), root = get("branches");
+    const map = view.mapView || view.planMap;
+    outline.hidden = !view.outline;
+    const key = [view.outline,map?.revision,map?.plan].join("/");
+    if (outlineKey === key) return;
+    outlineKey = key;
+    root.replaceChildren();
+    outline.open = false;
+    if (!view.outline) return;
+    if (!map?.tree) {
+      node("pre",view.outline,root).tabIndex = 0;
+      return;
+    }
+    node("b",view.outline.split("\n")[0],root);
+    const tiles = new Map(map.tiles.map(t => [t.id,t.label]));
+    const fold = (parent,label) => {
+      const row = node("details","",parent);
+      node("summary",label,row);
+      return row;
+    };
+    for (const area of map.tree) {
+      const group = area.label ? fold(root,area.label) : root;
+      for (const part of area.parts) {
+        const count = part.children.filter(c => c.kind === "story").length;
+        const waiting = part.gaps.length || part.children.some(c => c.gaps.length);
+        const state = waiting ? "? Needs you" : "○ Planned";
+        const label = count === 1 ? "1 feature" : count + " features";
+        const branch = fold(group,[part.label,part.change,state,label].filter(Boolean).join(" · "));
+        for (const gap of part.gaps) node("p",gap,branch);
+        for (const child of part.children) {
+          const tag = {note:"Unplaced",idea:"Idea","what-if":"What if",tile:"Step"}[child.kind];
+          const title = [tag,child.label,child.scope,child.change].filter(Boolean).join(" · ");
+          const body = [child.detail || map.stories[child.id]?.story,...child.gaps,
+            ...child.steps.map(id => tiles.get(id))].filter(Boolean);
+          if (body.length) {
+            const item = fold(branch,title);
+            for (const text of body) node("p",text,item);
+          } else node("p",title,branch);
+        }
+      }
+    }
+  }
+
   function showState(value, initial = false) {
     get("moved").textContent = value.statusMoved ? "Status page moved · " + value.statusPage : "";
     const view = value.living;
@@ -610,18 +662,10 @@ details.proposal ul,.changes{padding-left:20px}
     const archived = pinned !== null && pinned !== view.slot;
     if (value.receipt?.status === "recorded") lastReceipt = value.receipt;
     living = view;
-    if (!archived) pinnedView = {...view, outline:value.card?.outline || view.outline};
+    if (!archived) pinnedView = {...view, mapView:value.card?.mapView,
+      outline:value.card?.outline || view.outline};
     drawHeader(archived ? pinnedView : view, archived, value.card?.preview);
-    const outline = get("outline");
-    const tree = pinnedView.outline;
-    outline.hidden = !tree;
-    const planning = !archived && view.stage <= 1;
-    if (tree && (outline.querySelector("pre").textContent !== tree ||
-        outline.dataset.planning !== String(planning))) {
-      outline.querySelector("pre").textContent = tree;
-      outline.open = planning;
-      outline.dataset.planning = planning;
-    }
+    showOutline(pinnedView);
     recovery.replaceChildren();
     hostReady = false;
     if (archived) {

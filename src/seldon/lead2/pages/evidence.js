@@ -50,10 +50,10 @@ function project(data,index=data.frames.length-1) {
 
 function headline({list,complete,proof}) {
   const n = list.length, bad = count(list,"broken"), open = count(list,"tried");
-  if (!n) return "No stories yet";
-  if (bad) return bad===1 ? "One story does not work yet" : `${bad} stories do not work yet`;
-  if (complete) return n===1 ? "One story works" : `All ${n} stories work`;
-  if (open) return open===1 ? "One story still needs checks" : `${open} stories still need checks`;
+  if (!n) return "No features yet";
+  if (bad) return bad===1 ? "One feature does not work yet" : `${bad} features do not work yet`;
+  if (complete) return n===1 ? "One feature works" : `All ${n} features work`;
+  if (open) return open===1 ? "One feature still needs checks" : `${open} features still need checks`;
   if (proof) return "Checks still open";
   return partState(list)[1];
 }
@@ -137,7 +137,7 @@ function storyEvidence(s,proof) {
   const rows = proof?.rows.filter(row=>matches(row,proof) &&
     (row.story===s.id || row.stories?.includes(s.id))) || [];
   const observed = rows.map(row=>`<p>${esc(row.reason)}${shot(row)}</p>`).join("");
-  return `<div class="ev"><div><small>The story</small>${paragraphs([s.text])}
+  return `<div class="ev"><div><small>The feature</small>${paragraphs([s.text])}
     ${section("Checks",checks)}
     ${observed ? `<details><summary>Observed on this build</summary>${observed}</details>` : ""}
     </div></div>`;

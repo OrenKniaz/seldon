@@ -300,7 +300,7 @@ function chatTiles(offer) {
   node("p", "Reply in chat · Add + your note to any pick.", thread, "speaker");
   offer.groups.forEach((g, i) => {
     if (g.id.startsWith("frame:")) return;
-    const tile = decisionTile(thread, g, i === 0);
+    const tile = decisionTile(thread, g, i === 0 && g.id !== "priorities");
     if (g.id === "priorities") {
       for (const line of offer.priorityGuide || []) node("p", line, tile, "note");
     }
@@ -558,7 +558,7 @@ function filmstrip(frames, parent) {
 
 function showPrices(prices) {
   const list = node("details", "", body, "proposal");
-  node("summary", "Story estimates and trade-offs", list);
+  node("summary", "Feature estimates and trade-offs", list);
   for (const item of prices) {
     const row = node("div", "", list, "plan-row");
     node("span", item.title, row);

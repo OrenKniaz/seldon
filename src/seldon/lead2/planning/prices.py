@@ -38,7 +38,7 @@ def overview(graph, plan):
         refs = set(refs)
         known = refs & effort.keys()
         if not known:
-            return "Unestimated" if refs else "No separate story estimate"
+            return "Unestimated" if refs else "No separate feature estimate"
         low, high = zip(*(effort[ref] for ref in known), strict=True)
         missing = len(refs - known)
         return (f"{sum(low)}–{sum(high)} person-hours" +

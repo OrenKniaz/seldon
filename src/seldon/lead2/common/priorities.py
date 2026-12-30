@@ -4,6 +4,9 @@ import json
 
 from seldon.lead2.store.contracts import PRIORITY
 
+QUESTION = "Feature priorities"
+CODES = "Pick or give feature codes (M Must, S Should, N Nice)."
+
 
 def priority_rows(graph):
     return [{"id": ref, "story": row.get("title") or row["story"], "priority": row.get("priority", "must"),
@@ -17,7 +20,7 @@ def story_codes(rows):
 
 
 def normalise(ask, picked):
-    """Expand displayed story codes on either transport, keeping earlier partial picks."""
+    """Expand displayed feature codes on either transport, keeping earlier partial picks."""
     pick = picked.get("priorities", {})
     if pick.get("optionId") != "change":
         return
@@ -30,10 +33,10 @@ def normalise(ask, picked):
     changes = overrides(ask, {row["group"]: row for row in ask["retained"]})
     tokens = note.upper().replace(",", " ").split()
     if not tokens:
-        raise ValueError("Choose a story priority or use the story codes on this card.")
+        raise ValueError("Choose a feature priority or use the feature codes on this card.")
     for token in tokens:
         if token not in codes:
-            raise ValueError("Use the story codes on this card after +.")
+            raise ValueError("Use the feature codes on this card after +.")
         ref, value = codes[token]
         changes[ref] = value
     pick["text"] = json.dumps(changes)
@@ -55,5 +58,5 @@ def overrides(ask, picked):
         values = None
     if not isinstance(values, dict) or not values or any(
             ref not in current or value not in PRIORITY["enum"] for ref, value in values.items()):
-        raise ValueError("Choose a story priority or use the story codes on this card.")
+        raise ValueError("Choose a feature priority or use the feature codes on this card.")
     return {ref: value for ref, value in (retained | values).items() if current[ref] != value}

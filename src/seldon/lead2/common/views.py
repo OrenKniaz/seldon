@@ -39,7 +39,7 @@ def render_person(spec: SpecStore, *, revision: int | None = None, commit: str |
         shown.update(promises)
         lines.extend(promise_line(ref) for ref in graph.nodes if ref in promises)
     if unlinked := status.keys() - shown:
-        lines += ["", "## Promises without a story"]
+        lines += ["", "## Promises without a feature"]
         lines.extend(promise_line(promise) for promise in sorted(unlinked))
     if detailed:
         lines += ["", "## Spec details"]
@@ -87,7 +87,7 @@ def _changes(delta, *, complete=False):
         if not complete and (not field or field == "story" and old and new and old[field] == new[field]):
             continue
         verb = "Added" if old is None else "Removed" if new is None else "Updated"
-        title = node.get("title") or node.get("action") or node.get("scenario") or "Story"
+        title = node.get("title") or node.get("action") or node.get("scenario") or "Feature"
         if old and new and old.get("timing") != new.get("timing"):
             verb = TIMING[new.get("timing", "resume")]
         previous = f"\nPreviously {_details(old)}" if old and new else ""
@@ -224,7 +224,7 @@ def b_summary(graph, plan, groups, picked, *, brief=False):
     order = plan["build_order"]
     results = {ref: node for ref, node in graph.nodes.items() if node["kind"] == "promise"}
     promises = []
-    for story, _, children in (*_stories(graph), ("Promises without a story", [], results.keys())):
+    for story, _, children in (*_stories(graph), ("Promises without a feature", [], results.keys())):
         if refs := children & results.keys():
             if not brief:
                 promises += ["", f"#### {story}"]
@@ -350,6 +350,8 @@ def _stories(graph):
 
 
 def _details(node, *, local=False):
+    if node["kind"] == "story":
+        return f"Feature · {node['story']}"
     fields = NODE_BODIES[node["kind"]]["properties"]
     details = " · ".join(f"{field.replace('_', ' ').capitalize()} — {value}"
                          for field in fields if (value := node[field]).strip())

@@ -6,7 +6,7 @@ from .prices import overview
 from .waves import delivery_plan
 from seldon.lead2.common import chat
 from seldon.lead2.common.delivery_plan import wave_number
-from seldon.lead2.common.priorities import priority_rows
+from seldon.lead2.common.priorities import CODES, QUESTION, priority_rows
 from seldon.lead2.common.views import SPEC_COMPARISON, b_changes, b_summary, change_rows
 
 
@@ -63,9 +63,9 @@ def _offer_b(store, spec, cursor, provider, *, refresh=False):
     if priorities:
         accept, change = chat.options(
             ("accept", "Use the planner's priorities", "Clear any priority changes you selected."),
-            ("change", "Change priorities", "Pick or give story codes (M Must, S Should, N Nice)."),
+            ("change", "Change priorities", CODES),
         )
-        groups.append(chat.group("priorities", "Story priorities", [accept, {**change, "note": True}]))
+        groups.append(chat.group("priorities", QUESTION, [accept, {**change, "note": True}]))
     offers = reversed(store.records("decision_request"))
     prior = next((r["subject"] for _, _, r in offers if r["gate"] == "B"), None)
     consent = spec.scope_revision() or 0

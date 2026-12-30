@@ -1847,7 +1847,8 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer):
             for result in ("CSV rows", "print rows", "screen rows"):
                 assert f"pickup time and claim ID, {result}" in offered
         assert "### Trace gaps" in offered
-        assert ("Story has no promise linked yet" if loose_answer else "Promise has no design yet") in offered
+        issue = "Feature has no promise linked yet" if loose_answer else "Promise has no design yet"
+        assert issue in offered
         if loose_answer:
             assert "Use PostgreSQL" in offered and "Use the existing shop server" in offered
             original_graph = spec.snapshot().graph
@@ -1879,7 +1880,7 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer):
             assert "The CSV omits any correction reason" in summary
             assert "Desk tablet — Needed for this check · Volunteer lead" in summary
             assert "field-venue-printer: Check the label printer at the venue." in summary
-            assert "Story has no promise linked yet: A volunteer can look for a lost claim" in summary
+            assert "Feature has no promise linked yet: A volunteer can look for a lost claim" in summary
             updated = spec.snapshot().graph
             changed = [ref for ref, node in original_graph.nodes.items() if node != updated.nodes[ref]]
             assert len(changed) == 1
@@ -1932,7 +1933,10 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer):
   await text("Volunteers share a live list").waitFor();
   await text("What you'll do with it (outside this plan)").waitFor();
   await text("Plan desk shifts using the live list").waitFor();
-  await card.getByRole("table", {name:"Story priorities"}).getByText("1M / 1S / 1N", {exact:true}).waitFor();
+  assert.ok(await card.locator(".priority-list table").isHidden());
+  await card.locator(".priority-list > summary").press("Enter");
+  const table = card.getByRole("table", {name:"Feature priorities"});
+  await table.getByText("1M / 1S / 1N", {exact:true}).waitFor();
 """)
             shown = state["card"]
             assert shown["request"] == waiting["request"] and shown["subject"]["plan"] == waiting["subject"]["plan"]
@@ -2207,7 +2211,7 @@ def test_fresh_lead_b23_review_placement_and_resume(tmp_path, monkeypatch):
             answer = dict(reason="Add independent review", findings="Add a second reviewer",
                           story=[dict(ref="second", story="Second review")])
         elif kind == "LEAD2-PLACEMENT":
-            pending = facts["Stories to place"]
+            pending = facts["Features to place"]
             calls.append({item["story"] for item in pending.values()})
             return json.dumps(dict(placements=[dict(story=key, delivery="delivery-2") for key in pending],
                                    reason="Both reviews belong at Check."))
@@ -5822,7 +5826,12 @@ def test_fresh_lead_chat_codes_when_widget_calls_are_refused(tmp_path, monkeypat
   assert.equal(await page.evaluate(() => window.requestedMode), "fullscreen");
   await text("Say 1A").waitFor();
   await text("Say 1 + words").waitFor();
-  await card.locator("#outline[open] pre").waitFor();
+  await card.locator("#outline > summary").waitFor();
+  assert.ok(await card.locator("#branches").isHidden());
+  await card.locator("#outline > summary").press("Enter");
+  await card.locator("#outline[open] #branches").waitFor();
+  assert.ok((await card.locator("#branches").innerText()).includes("Shift queue"));
+  assert.equal(await card.locator("#outline details[open]").count(),0);
   assert.ok(await card.locator("#elapsed").isHidden());
   await card.locator("#run-details summary").press("Enter");
   assert.ok(await card.locator("#elapsed").isVisible());
@@ -6394,9 +6403,14 @@ def test_fresh_lead_card_correction_survives_loss_and_follows_the_approved_story
         _card_browser(tmp_path, call("state", request=first["request"]), lose_response, """
   await text("What we build").waitFor();
   await text("Review staffing using the queue").waitFor();
-  await card.locator("#outline[open] pre").waitFor();
-  await card.locator("#outline summary").press("Enter");
-  assert.ok(await card.locator("#outline pre").isHidden());
+  await card.locator("#outline > summary").waitFor();
+  assert.ok(await card.locator("#branches").isHidden());
+  await card.locator("#outline > summary").press("Enter");
+  await card.locator("#outline[open] #branches").waitFor();
+  assert.ok((await card.locator("#branches").innerText()).includes("Shift queue"));
+  assert.equal(await card.locator("#outline details[open]").count(),0);
+  await card.locator("#outline > summary").press("Enter");
+  assert.ok(await card.locator("#branches").isHidden());
   await text("How should shift 1 close?").waitFor();
   await text("Map and ideas").click();
   await text("Reviewer").waitFor();

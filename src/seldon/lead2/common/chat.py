@@ -164,7 +164,7 @@ def state(store, cursor, run, active, full_spec=False):
                     view["delta"] = "Guide and checks · Use full_spec=true or seldon status."
         more = (" Use state with full_spec=true for the full spec." if item["gate"] in {"scope", "B"} else "")
         if ask.get("priorities"):
-            more += " Show the story priority table with its codes, picks and reasons."
+            more += " Show the feature priority table with its codes, picks and reasons."
         if not active and not manually_paused(store):
             result["status"] = "WAITING"
         from seldon.lead2.planning.alignment import legacy_offer

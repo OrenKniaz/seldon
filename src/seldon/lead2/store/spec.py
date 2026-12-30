@@ -100,7 +100,7 @@ class SpecStore:
         graph = snapshot.graph
         kind = graph.nodes.get(node, {}).get("kind")
         if kind not in {"story", "promise"}:
-            raise ValueError(f"Choose an active story or promise in revision {snapshot.revision}: {node}")
+            raise ValueError(f"Choose an active feature or promise in revision {snapshot.revision}: {node}")
         refs = graph.follow(node) | graph.follow(node, upstream=True)
         if kind == "story":
             refs.update(target for source, target in graph.links
@@ -199,7 +199,7 @@ class SpecStore:
                     raise ValueError(errors[0])
                 for edit in edits:
                     edit["node"]["planner_priority"] = snapshot.graph.nodes[edit["id"]].get("priority", "must")
-                revision = self.apply(dict(revision=revision, reason="Record the owner's story priorities",
+                revision = self.apply(dict(revision=revision, reason="Record the owner's feature priorities",
                                            edits=edits, mode="substantive"), author="owner").revision
                 context = dict(requests={approval: "Your priority choices"}, revision=snapshot.revision)
                 inbox.record(self._store, approval, context, answer, refs, revision)

@@ -144,7 +144,7 @@ def _unplaced(current, steps, stories):
     for key, story in stories.items():
         if not story["steps"]:
             covered.add(key)
-            yield dict(id=key, label=story["label"], stories=[key], why="No map step links to this story.")
+            yield dict(id=key, label=story["label"], stories=[key], why="No map step links to this feature.")
     for idea in current.get("ideas", []):
         key = idea["id"]
         if idea["status"] in {"proposed", "editing"} and key not in covered:

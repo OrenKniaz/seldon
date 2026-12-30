@@ -22,5 +22,5 @@ def frames(store, run):
 
 def groups(rows):
     return [chat.group(row["id"], f"{row['title']} · {row['caption']}", [
-        {"id": "other", "label": "Describe a fix", "means": "Request a fix for this story and frame."}])
+        {"id": "other", "label": "Describe a fix", "means": "Request a fix for this feature and frame."}])
         for row in rows]
