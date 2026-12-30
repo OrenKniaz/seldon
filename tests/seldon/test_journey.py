@@ -6138,7 +6138,9 @@ def test_fresh_lead_card_correction_survives_loss_and_follows_the_approved_story
   await text("Map and ideas").click();
   await text("Reviewer").waitFor();
   const gap = card.locator('[data-map-id="gap:close"]');
-  const pending = await gap.locator('small').innerText();
+  const badge = gap.locator('small');
+  assert.ok(await badge.isVisible());
+  assert.match(await badge.innerText(),/open|unanswered|pending/i);
   await page.setViewportSize({width:430,height:844});
   assert.ok(await card.locator('html').evaluate(el=>el.scrollWidth<=el.clientWidth));
   await capture("first");
@@ -6153,7 +6155,8 @@ def test_fresh_lead_card_correction_survives_loss_and_follows_the_approved_story
   await card.getByText(/log who opens the audit/).first().waitFor();
   await text("Map and ideas").click();
   await button(/Later · Export audit · .*New/).waitFor();
-  assert.notEqual(await gap.locator('small').innerText(),pending);
+  assert.ok(await badge.isVisible());
+  assert.match(await badge.innerText(),/\\b(answered|settled|resolved)\\b/i);
   const removed = card.locator('summary').filter({hasText:"Find a shift"});
   assert.ok(await removed.locator("s").isVisible());
   assert.match(await removed.innerText(),/drop/i);
@@ -6306,7 +6309,8 @@ require(process.argv[1])(process.argv[2], async ({page, errors}) => {
     assert.equal(await page.locator("#wavePlan li").count(),live.planWork[frame.plan]?.length || 0);
     const inputs = 'form,input:not([type=range],[type=search]),textarea,[contenteditable=true]';
     assert.equal(await page.locator(inputs).count(),0);
-    assert.equal(await page.locator('.plan button:not([data-watch],[data-sk],[data-map],[data-zoom])').count(),0);
+    const actions = page.getByRole('button',{name:/^(answer|send|submit|reply|approve|accept|reject)\\b/i});
+    assert.equal(await actions.count(),0);
     const view = live.views[frame.view];
     if (view) {
       const scope = await page.locator("#scope").textContent();
