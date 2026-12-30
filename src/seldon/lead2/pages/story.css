@@ -56,6 +56,17 @@
 .wAnswer.open small{color:var(--cream)}
 .wFound p{color:var(--ink);margin-bottom:10px}
 
+.dayCount,.kept,.wUses{color:var(--soft);font-size:var(--small);margin-block:12px}
+.wThings small.kept{grid-column:1/-1;display:block}
+.chapters{margin-top:12px;gap:6px;flex-wrap:wrap}
+.chapters button{border-radius:20px;display:flex;align-items:center;gap:7px;padding:6px 12px 6px 6px;
+  border:var(--row);font-size:var(--small);color:var(--soft)}
+.chapters i{display:grid;place-items:center;width:23px;height:23px;background:#272831;border-radius:50%;font-style:normal}
+.chapters [aria-current=true]{border-color:var(--cream);color:var(--cream);background:var(--chosen)}
+.chapters [aria-current=true] i{background:var(--cream);color:var(--bg)}
+.ownerBox{padding:16px;border:1px solid var(--gold);border-radius:16px;margin-top:14px;
+  background:linear-gradient(165deg,#b39a6214,transparent 70%);color:var(--soft)}
+.ownerBox>b{font-size:18px;color:var(--cream);margin-right:12px}
 .hMap{display:grid;position:relative;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);
   gap:6%;align-items:center;margin:20px 0 24px}
 .hMap>svg{stroke:#777788}
@@ -83,8 +94,12 @@
   .wApp b{min-height:0}
   .thing .prior{margin-left:0;flex-basis:100%}
   .wSay{font-size:19px;min-height:50px}
-  .hMap{gap:26px}
+  .chapters button:not([aria-current=true]) span{display:none}
+  .chapters button:not([aria-current=true]){padding:6px}
+  .ownerBox{padding:12px 8px}
+  .hMap{gap:18px}
   .hMap button{padding:9px 7px}
-  .hMap b{font-size:13px}
+  .hMap b{font-size:clamp(11px,3cqw,13px);overflow-wrap:normal;word-break:normal}
+  .hMap button{overflow:auto}
   .hMore{grid-template-columns:1fr}
 }

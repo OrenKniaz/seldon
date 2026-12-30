@@ -25,7 +25,7 @@ class StoryPlayer {
       this.pause();
       const [key,index] = action.split(":");
       if (key==="story") this.choose(this.preview.walks[+index]);
-      if (key==="step") this.step(+index);
+      if (key==="step" || key==="chapter") this.step(+index);
       if (key==="if") this.ask(this.answer===+index ? null : +index);
       $(`[data-w="${action}"]`,host)?.focus({preventScroll:true});
     };
@@ -38,39 +38,52 @@ class StoryPlayer {
     this.resize.disconnect();
   }
 
-  set(preview,view,start) {
+  set(preview,view,start,list) {
     if (this.preview && this.view===view && !start) return;
     clearTimeout(this.timer);
     this.timer = null;
     this.preview = preview;
     this.view = view;
     this.found = new Map();
+    this.titles = new Map(list.map(s=>[s.id,s.title]));
+    const used = new Set(preview.walks.flatMap(w=>w.steps.flatMap(stepStories)));
+    const missing = list.filter(s=>!used.has(s.id)).length;
     const choices = preview.walks.map((w,i)=>
       `<button data-w="story:${i}">${esc(w.title)}</button>`).join("");
     this.host.innerHTML = `<div class="wTop"><div class="seg" role="group" aria-label="Stories">
       ${choices}</div><p class="wPart"></p></div>
+      <nav class="chapters" aria-label="Chapters"></nav>
       <div class="wStage"></div><p class="wSay" aria-live="polite"></p>
       <div class="wBar"><button class="btn playBtn" data-w="play"></button>
         <div class="ticks"></div><span></span></div>
+      <details class="wUses"></details>
       <div class="wIf"></div><div class="wAnswer" aria-live="polite"></div>
-      <details class="wFound" hidden><summary></summary><div></div></details>`;
+      <details class="wFound" hidden><summary></summary><div></div></details>
+      <p class="dayCount">Each play follows a day across small stories. ${missing} of ${list.length} are in no day yet.
+        Ask in chat for another day.</p>`;
     this.resize.disconnect();
     this.stage = $(".wStage",this.host);
     this.resize.observe(this.stage);
-    const match = start && preview.walks.find(w=>w.steps.some(s=>s.story===start));
-    this.choose(match || preview.walks[0], match ? match.steps.findIndex(s=>s.story===start) : 0);
+    const touches = step=>stepStories(step).includes(start);
+    const match = start && preview.walks.find(w=>w.steps.some(touches));
+    this.choose(match || preview.walks[0], match ? match.steps.findIndex(touches) : 0);
   }
 
   choose(walk,index=0) {
     this.walk = walk;
     this.started = false;
-    const changed = new Set(walk.steps.flatMap(s=>Object.keys(s.set)));
-    this.things = this.preview.holds.filter(h=>changed.has(h.id));
+    this.chapters = [];
+    walk.steps.forEach((step,i)=>{
+      if (!i || step.chapter!==walk.steps[i-1].chapter) this.chapters.push(i);
+    });
+    const nav = $(".chapters",this.host);
+    nav.hidden = this.chapters.length<2;
+    nav.innerHTML = this.chapters.map((i,n)=>
+      `<button data-w="chapter:${i}" aria-label="Chapter ${n+1} ${esc(walk.steps[i].chapter || "")}">
+        <i>${n+1}</i><span>${esc(walk.steps[i].chapter || "")}</span></button>`).join("");
+    this.start = null;
     this.host.querySelectorAll(".wTop button").forEach((b,i)=>
       b.setAttribute("aria-pressed",walk===this.preview.walks[i]));
-    $(".ticks",this.host).innerHTML = walk.steps.map((s,i)=>
-      `<button data-w="step:${i}" aria-label="Step ${i+1}: ${esc(s.say)}" title="${esc(s.say)}">
-      </button>`).join("");
     this.step(index);
   }
 
@@ -98,14 +111,32 @@ class StoryPlayer {
     const at = $(".wPart",this.host);
     at.innerHTML = esc(s.when)+(s.part ? ` · in <b>${esc(s.part)}</b>` : "");
     $(".wSay",this.host).textContent = s.say;
-    $(".wBar span",this.host).textContent = `${index+1} of ${this.walk.steps.length}`;
-    this.host.querySelectorAll(".ticks button").forEach((b,i)=>{
+    const chapter = this.chapters.findLastIndex(i=>i<=index);
+    const start = this.chapters[chapter];
+    if (this.start!==start) {
+      this.start = start;
+      const steps = this.walk.steps.slice(start,this.chapters[chapter+1]);
+      this.size = steps.length;
+      this.people = this.walk.people.filter(p=>steps.some(t=>t.from===p.id || t.to===p.id));
+      this.changed = new Set(steps.flatMap(t=>Object.keys(t.set)));
+      this.host.querySelectorAll(".chapters button").forEach((b,i)=>
+        b.setAttribute("aria-current",i===chapter));
+      $(".ticks",this.host).innerHTML = steps.map((t,i)=>
+        `<button data-w="step:${start+i}" aria-label="Step ${i+1}: ${esc(t.say)}" title="${esc(t.say)}"></button>`).join("");
+    }
+    const uses = $(".wUses",this.host), ids = stepStories(s);
+    uses.hidden = !ids.length;
+    uses.innerHTML = `<summary>Uses ${amount(ids.length,"small story","small stories")}</summary>`+
+      paragraphs(ids.map(id=>this.titles.get(id)).filter(Boolean));
+    $(".wBar span",this.host).textContent = `${index-start+1} of ${this.size}`;
+    this.host.querySelectorAll(".ticks button").forEach((b,n)=>{
+      const i = start+n;
       b.classList.toggle("past",i<index);
       if (index===i) b.setAttribute("aria-current","step");
       else b.removeAttribute("aria-current");
     });
     this.label();
-    const people = this.walk.people.map(({id,name,role})=>{
+    const people = this.people.map(({id,name,role})=>{
       const hears = id===s.to && s.tell;
       return `<div class="who ${id===s.from?"acts":""} ${hears?"hears":""}">
         <i aria-hidden="true">${esc([...name][0] || "")}</i><div>${esc(name)}<small>${esc(role)}</small></div>
@@ -113,7 +144,9 @@ class StoryPlayer {
     }).join("");
     // Rewind by folding only changes before this step. The prior value is never guessed.
     const before = new Map(this.walk.steps.slice(0,index).flatMap(x=>Object.entries(x.set)));
-    const holds = this.things.map(({id,name})=>{
+    const rest = this.preview.holds.filter(h=>!this.changed.has(h.id) && before.has(h.id))
+      .map(h=>esc(h.name)+" · "+esc(before.get(h.id)));
+    const holds = this.preview.holds.filter(h=>this.changed.has(h.id)).map(({id,name})=>{
       const changed = Object.hasOwn(s.set,id);
       const prior = before.get(id), value = changed ? s.set[id] : prior;
       return `<div class="thing ${changed?"changed":value?"":"empty"}"><small>${esc(name)}</small>
@@ -123,7 +156,8 @@ class StoryPlayer {
     this.stage.innerHTML = `<svg aria-hidden="true"></svg>
       <div class="wPeople">${people ? "<small>People</small>"+people : ""}</div>
       <div class="wApp">${dial([])}<b>${esc(s.app)}</b>${s.from ? "" : "<small>By itself</small>"}</div>
-      <div class="wThings">${holds ? "<small>What the app keeps</small>"+holds : ""}</div>`;
+      <div class="wThings">${holds ? "<small>What the app keeps</small>"+holds : ""}
+        ${rest.length ? `<small class="kept">Also kept · ${rest.join(" · ")}</small>` : ""}</div>`;
     const options = s.ifs.map((q,i)=>`<button data-w="if:${i}">${esc(q.q)}</button>`).join("");
     $(".wIf",this.host).innerHTML = options ? `<h3>What if…</h3><div>${options}</div>` : "";
     this.ask(null);
@@ -240,13 +274,23 @@ class Holds {
     this.preview = preview;
     this.view = view;
     this.holds = new Map(preview.holds.map(h=>[h.id,h]));
+    const {holds,links} = preview;
+    const root = holds.length>1 && holds.find(parent=>
+      holds.every(h=>h===parent || h.belongs===parent.id));
+    const nodes = holds.filter(h=>h!==root);
+    this.edges = root ? links.filter(l=>l.from!==root.id && l.to!==root.id) : links;
     const item = id=>{
       const h = this.holds.get(id);
-      return `<button data-h="${esc(id)}"><b>${esc(h.name)}</b><small>${esc(h.remembers)}</small></button>`;
+      const parent = this.holds.get(h.belongs);
+      const part = !root && parent && parent!==h ? `<small>Part of ${esc(parent.name)}</small>` : "";
+      return `<button data-h="${esc(id)}"><b>${esc(h.name)}</b><small>${esc(h.remembers)}</small>${part}</button>`;
     };
-    const cols = holdColumns(preview).map(layer=>`<div>${layer.map(item).join("")}</div>`).join("");
-    this.host.innerHTML = `<p>What the app remembers. Pick one to see its connections.</p>
-      <div class="hMap"><svg aria-hidden="true"></svg>${cols}</div>
+    const cols = holdColumns({holds:nodes,links:this.edges}).map(layer=>`<div>${layer.map(item).join("")}</div>`).join("");
+    this.host.innerHTML = `<p>${root ? "Everything inside belongs to "+esc(root.name)+". " : ""}
+      ${this.edges.length && "belongs" in holds[0] ? "Lines show what is used to make what." : ""}
+      Pick one to see its connections.</p>
+      ${root ? `<div class="ownerBox"><b>${esc(root.name)}</b> ${esc(root.remembers)}` : ""}
+      <div class="hMap"><svg aria-hidden="true"></svg>${cols}</div>${root ? "</div>" : ""}
       <div class="hMore" aria-live="polite"></div>`;
     this.grid = $(".hMap",this.host);
     this.nodes = new Map([...this.grid.querySelectorAll("button")].map(b=>[b.dataset.h,b]));
@@ -259,7 +303,7 @@ class Holds {
   lines(animate=false) {
     const svg = $("svg",this.grid);
     const at = id=>shapeBox(this.grid,this.nodes.get(id));
-    svg.innerHTML = this.preview.links.map(({from,to,many,open},i)=>{
+    svg.innerHTML = this.edges.map(({from,to,many,open},i)=>{
       const a = at(from), b = at(to);
       const forward = a.right<b.left, reverse = a.left>b.right;
       const offset = reverse ? -8 : 8;
@@ -278,7 +322,7 @@ class Holds {
   }
 
   highlight() {
-    const links = this.preview.links;
+    const links = this.edges;
     this.grid.querySelectorAll("g").forEach((el,i)=>
       el.classList.toggle("dim",!!this.chosen && !this.near.includes(links[i])));
   }
@@ -294,7 +338,8 @@ class Holds {
     }
     const chosen = this.holds.get(id);
     const uses = this.preview.walks.filter(w=>w.steps.some(s=>Object.hasOwn(s.set,id)));
-    const gaps = [...new Set(this.near.map(l=>l.open).filter(Boolean))];
+    const unresolvedHolds = (chosen ? [chosen] : this.preview.holds).map(h=>h.open);
+    const gaps = [...new Set([...this.near.map(l=>l.open),...unresolvedHolds].filter(Boolean))];
     const info = chosen ? [chosen.remembers,...uses.map(w=>"In “"+w.title+"”")] : [];
     $(".hMore",this.host).innerHTML = `<div><h3>${esc(chosen?.name || "In words")}</h3>
       ${paragraphs([...info,...this.near.map(l=>l.says)])}</div>

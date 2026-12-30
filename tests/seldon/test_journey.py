@@ -2913,14 +2913,17 @@ def test_play_the_plan_before_approval(tmp_path, monkeypatch, status_process):
                         tell="Two need attention.", set=[dict(hold="loan", value="2 overdue")],
                         ifs=[dict(q="Another week?", answer="", gap="renew")], **{"from": who})
             answer = dict(reason="Consider late returns", holds=[
-                dict(id="loan", name="Loans", remembers="Due date")], links=[],
+                dict(id="desk", name="Desk", remembers="Location", belongs="alone"),
+                dict(id="loan", name="Loans", remembers="Due date", belongs="desk"),
+                dict(id="queue", name="Queue", remembers="Next reader", belongs="desk")], links=[],
                 walks=[dict(title="Closing time", people=[dict(id=who, name="Jo", role="Librarian")],
-                    steps=[dict(step, story=next(iter(facts["Stories by ID (users, part, scope, behaviour)"]))),
-                           dict(step, story="missing")])],
+                    steps=[dict(step, chapter="Review", uses=list(facts["Stories by ID (users, part, scope, behaviour)"])[:2]),
+                           dict(step, chapter="Close", uses=["missing"], set=[dict(hold="queue", value="3 waiting")])])],
                 gaps=[dict(id="renew", question=renew, options=[
                     dict(label=by_phone, means="No trip"), dict(label="In person", means="One visit")])],
                 areas=[dict(label="Inside", parts=ids[::2]), dict(label="Outside", parts=ids[1::2])])
             if facts.get("builds"):
+                answer["holds"].append(dict(id="receipt", name="Receipt", remembers="Number", belongs=""))
                 answer["walks"][0]["steps"][1]["ifs"] = [dict(q="Lose the ticket?", gap="lost", answer="")]
                 answer["gaps"].append(dict(answer["gaps"][0], id="lost", question="Replace a lost ticket?"))
         return json.dumps(dict(answer=answer))
@@ -2956,7 +2959,7 @@ def test_play_the_plan_before_approval(tmp_path, monkeypatch, status_process):
     assert {p["label"] for a in mapped["tree"] for p in a["parts"]} == {p["label"] for p in parts}
     walk = mapped["preview"]["walks"][0]
     assert walk["people"][0]["person"] in {r["id"] for r in mapped["roles"]}
-    assert walk["steps"][0]["story"] in mapped["stories"] and walk["steps"][1]["story"] is None
+    assert set(walk["steps"][0]["uses"]) <= mapped["stories"].keys() and not walk["steps"][1]["uses"]
     browser = Path(frontdoor.__file__).with_name("kit") / "browser.cjs"
     subprocess.run(["node", "-e", """
 const assert = require("node:assert/strict");
@@ -2968,10 +2971,13 @@ require(process.argv[1])(process.argv[2], async ({page, errors}) => {
   await press(".mapHead [data-map=skeleton]");
   await press('[data-sk="depth:2"]');
   await press(".leafPlay");
-  await press('[data-w="step:1"]');
+  assert.equal(await page.locator(".wUses p").count(),2);
+  await press('[data-w="chapter:1"]');
+  assert.ok(await page.locator(".kept").isVisible());
   await press('[data-w="if:0"]');
   assert.ok((await page.locator(".wAnswer").innerText()).includes(process.argv[3]));
   await press(".mapHead [data-map=holds]");
+  assert.equal(await page.locator(".ownerBox [data-h]").count(),2);
   await press("[data-h]");
   assert.ok((await page.locator(".hMore").innerText()).includes(process.argv[4]));
   assert.deepEqual(errors,[]);
@@ -2990,7 +2996,9 @@ require(process.argv[1])(process.argv[2], async ({page, errors}) => {
             assert any(by_phone in row for row in waiting()["ask"]["turn"]["settled"])
             mode = "ready"
             reply("approve")
-            assert waiting()["gate"] == "B" and page()["preview"]["state"] == "ready"
+            preview = page()["preview"]
+            assert waiting()["gate"] == "B" and preview["state"] == "ready"
+            assert any(h.get("open") and h["name"] in h["open"] for h in preview["holds"])
         finally:
             release.set()
         blocked.result()

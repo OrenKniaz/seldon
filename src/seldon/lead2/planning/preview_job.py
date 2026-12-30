@@ -6,7 +6,7 @@ from seldon.lead2.common import chat
 from seldon.shared import inference
 from seldon.shared.owner_card_text import clean
 
-from .story_preview import RECORD, bind, brief, regroup
+from .story_preview import RECORD, bind, brief, check_ownership, regroup
 
 
 def target(item):
@@ -38,7 +38,7 @@ def draw(store, provider):
     result = dict(state="failed")
     try:
         question, refs = brief(store, request, revision, plan)
-        source, answer = inference.call(store, provider, question, binding=pin)
+        source, answer = inference.call(store, provider, question, check=check_ownership(), binding=pin)
         result = dict(source=source, **bind(answer, *refs))
     except (ValueError, RuntimeError, OSError, TimeoutExpired) as error:
         result["error"] = str(error)

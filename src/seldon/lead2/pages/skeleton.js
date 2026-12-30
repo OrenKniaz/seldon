@@ -5,6 +5,8 @@ const hint = row => row.change ? `<small class="fresh">${esc(row.change)}</small
 const questions = row => row.gaps.map(label=>
   `<span class="gap">${esc(label)} · Reply in your chat.</span>`).join("");
 
+const stepStories = step => step.uses || (step.story ? [step.story] : []);
+
 class Skeleton {
   constructor(host) {
     this.host = host;
@@ -53,7 +55,8 @@ class Skeleton {
     this.title = title;
     this.list = list;
     const map = view?.map;
-    this.playable = new Set(map?.preview?.walks?.flatMap(w=>w.steps.map(s=>s.story)));
+    this.playable = new Set(map?.preview?.walks?.flatMap(w=>w.steps.flatMap(stepStories)));
+    this.coverage = map?.preview?.walks ? list.filter(s=>this.playable.has(s.id)).length : null;
     const states = new Map(list.map(s=>[s.id,s]));
     const tiles = new Map(map?.tiles.map(t=>[t.id,t]));
     this.roles = new Map(map?.roles.filter(r=>map.tiles.some(t=>t.role===r.id)).map(r=>[r.id,r.label]));
@@ -241,7 +244,9 @@ class Skeleton {
     const dropped = this.dropped.map(c=>`<p>Dropped · <s>${esc(c.label)}</s></p>`).join("");
     const count = this.list.length ? amount(this.list.length,"story","stories") : "";
     h.innerHTML = !this.n ? `<div class="seed">${dial(this.list)}<p>${esc(this.title)}</p></div>` :
-      `${this.tools()}<div class="tree${this.links?" linked":""}${this.big?" big":""}">
+      `${this.tools()}${this.coverage===null ? "" :
+        `<p class="dayCount">${this.coverage} of ${this.list.length} stories appear in a day.</p>`}
+      <div class="tree${this.links?" linked":""}${this.big?" big":""}">
       <svg aria-hidden="true"></svg><div class="core">${dial(this.list)}<b>${esc(this.title)}</b>
         <small>${amount(this.n,"part")}${count ? "<span> · </span><br>"+count : ""}</small></div>
       <div class="branches">${body || "<p>No match. Try another word.</p>"}</div></div>`;
