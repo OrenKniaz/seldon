@@ -8,7 +8,7 @@ from secrets import token_urlsafe
 
 from seldon.shared.store import Store, state_path, encode
 from seldon.lead2.walk import preview
-from .status_home import Home, read_summary, status_template
+from .status_home import Home, read_summary
 from .status_read import status
 
 OPEN_PLAN_CACHE = 20
@@ -39,7 +39,6 @@ class RunPages:
     def __init__(self, db):
         self.db = db
         self.opened = OrderedDict()
-        self.plan = status_template("status_page.html")
         self.home = Home(db)
         self.previews = {}
 

@@ -22,7 +22,8 @@ def status_template(name):
     tokens = folder.parents[1] / "shared" / "owner_card_tokens.css"
     styles = tokens.read_text("utf-8") + folder.joinpath("status_shell.css").read_text("utf-8")
     styles += folder.joinpath("skeleton.css").read_text("utf-8")
-    scripts = ("radiant.js", "designs.js", "evidence.js", "skeleton.js", "status.js")
+    styles += folder.joinpath("story.css").read_text("utf-8")
+    scripts = ("radiant.js", "designs.js", "evidence.js", "skeleton.js", "story.js", "status.js")
     script = "\n".join(folder.joinpath(path).read_text("utf-8") for path in scripts)
     return folder.joinpath(name).read_text("utf-8").replace("/* styles */", styles).replace(
         "/* scripts */", script
@@ -105,7 +106,8 @@ class Home:
             self.save(run, plan)
         return plan
 
-    def sidebar(self, current):
+    def frame(self, current):
+        """Show the current name and recent projects before the replay is loaded."""
         with self.db:
             rows = self.db.execute("""
                 SELECT home.run, folder, summary FROM home JOIN run ON run.id = home.run
@@ -113,11 +115,16 @@ class Home:
                 ORDER BY activity DESC, home.run DESC
             """, (current,)).fetchall()
             plans = []
+            heading = ""
             for run, folder, body in rows:
+                if len(plans) == 5 and run != current:
+                    continue
                 plan = self.refresh(run, folder, HomeSummary(**json.loads(body)))
-                if run == current or not plan.earlier:
+                if run == current:
+                    heading = escape(plan.name)
+                if len(plans) < 5 and (run == current or not plan.earlier):
                     plans.append((run, plan))
-                if len(plans) == 5:
+                if len(plans) == 5 and heading:
                     break
         links = []
         for run, plan in plans:
@@ -129,9 +136,12 @@ class Home:
                 links.append(
                     f'<a class="{css}" href="../{run}/" aria-label="{label}"{active}>{label}</a>'
                 )
-        if len(links) < 2:
-            return ""
-        return '<details id="recent"><summary>Recent projects</summary>' + "".join(links) + "</details>"
+        recent = ""
+        if len(links) >= 2:
+            recent = '<details id="recent"><summary>Recent projects</summary>' + "".join(links) + "</details>"
+        return self.template.replace("<!-- project name -->", heading).replace(
+            "<!-- recent plans -->", recent
+        )
 
     @staticmethod
     def _saved_summary(folder, body):

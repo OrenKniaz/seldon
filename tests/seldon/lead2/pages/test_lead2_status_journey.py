@@ -7,6 +7,7 @@ import subprocess
 import sys
 import zipfile
 from contextlib import closing
+from dataclasses import replace
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.error import HTTPError
@@ -171,6 +172,10 @@ def test_kickoff_page_follows_the_plan_and_keeps_a_replay(tmp_path, monkeypatch,
             Sidebar().feed(response.read().decode())
         return links
 
+    # A saved vision from an older planner can have a null name. Keep both projects accessible.
+    with closing(Store(tmp_path / "other")) as store, store.transaction():
+        vision = store.record("vision", {"answer": {"product_name": None}})
+        store.cursor(replace(store.cursor(), vision=vision))
     listing = read_home()
     assert "Another venue" in listing and "Keep one shared door count" in listing
     assert '<span>you</span>' in listing and "Keep its door count separate." in listing
@@ -208,6 +213,9 @@ def test_kickoff_page_follows_the_plan_and_keeps_a_replay(tmp_path, monkeypatch,
         assert revision() == initial
         run.step()
         align = read_status()
+        with urlopen(page, timeout=5) as response:
+            heading = response.read().decode().split("<h1", 1)[1].split("</h1>", 1)[0]
+            assert align["idea"]["label"] in heading
         assert revision() != initial
         assert align["frames"][-1]["activity"] == "Waiting on you"
         assert align["trace"][str(align["frames"][-1]["revision"])] == []

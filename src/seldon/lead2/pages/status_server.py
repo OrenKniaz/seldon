@@ -65,7 +65,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_error(404)
         row = pages.db.execute("SELECT folder FROM run WHERE id = ?", (run,)).fetchone()
         if row and name in ("", "walk", "proof"):
-            body = pages.plan.replace("<!-- recent plans -->", pages.home.sidebar(int(run)))
+            body = pages.home.frame(int(run))
             if url := self.server.phone_url(run):
                 body = body.replace("<!-- phone link -->",
                                     f'<p style="overflow-wrap:anywhere">On your phone · <a href="{url}">{url}</a></p>')
