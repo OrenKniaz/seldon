@@ -7,6 +7,8 @@ from seldon.lead2.common import beads, chat, inbox, owner_decisions
 from seldon.lead2.common.delivery_plan import place
 from seldon.lead2.common.views import kept_results, scope_review
 from seldon.lead2.store.graph import Delta, edited
+from seldon.lead2.walk.observations import read_walk
+from seldon.lead2.walk.walk_record import release_notes
 from .planner_check import validate
 from seldon.shared.states import advance
 
@@ -45,11 +47,16 @@ def owner_words(store, receipt):
 def facts(store, change, refs, requested):
     reply = store.read(change["userWords"])
     subject = change["subject"]
-    walk = store.read(subject["walk"])
+    walk = read_walk(store, subject["walk"], store.read(subject["walk"]))
+    notes = release_notes(store, walk)
+    handles = {ref: key for key, ref in refs.items()}
     result = {
         "Owner answer ID": requested, "Release change": reply["words"],
         "Spec ID by displayed handle": refs.copy(), "Displayed release": subject,
-        "Prior walk": {story: store.read(ref) for story, ref in walk["results"].items()},
+        "Open walk findings": {
+            row["id"]: dict(symptom=row["symptom"] or row["text"], expected=row["expected"],
+                            mustFix=row["mustFix"], features=[handles[key] for key in row["stories"]])
+            for row in notes["items"] if row["fixable"]},
     }
     if change.get("previousDirection"):
         result.update({"Refining this scope": store.read(reply["request"])["ask"]["proposal"],

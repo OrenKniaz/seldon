@@ -189,6 +189,7 @@ def release_notes(store, run):
         scratch = store.cursor().scratch
         items.append(dict(id=key, deviation=deviation, text=owner_text(observed_reason(row), scratch),
                           symptom=owner_text(replay.get("observed", ""), scratch),
+                          expected=owner_text(replay.get("expected", ""), scratch),
                           mustFix=current and outcome == "broken" and bool(
                               row.get("mustFix") or row.get("wrong_or_lost_result")),
                           artifact=row.get("artifact"), label=label, section=section if applies else "history",

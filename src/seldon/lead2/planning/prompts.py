@@ -151,6 +151,11 @@ even if a later feature also uses them.\n"""
                        "the run (stop) or independently check this build now (qa). For those leave edits empty.")
         elif "Release change" in facts:
             fields["build_action"] = choice("build", "answer")
+            if facts.get("Open walk findings"):
+                prompt += ("\nWhen the owner asks to fix the tester's findings, use Open walk findings. "
+                           "Unless they narrow it, cover every listed fault, including minor ones. "
+                           "Make the expected behaviour explicit in the affected feature's acceptance "
+                           "and add a regression check for each requested fix.")
             prompt += ("\nUse build_action build for a requested change. For a mixed request, include "
                        "the in-scope direction in reason and edit only the changed agreement. "
                        "Use answer only when there is nothing to build. Leave edits empty and give "

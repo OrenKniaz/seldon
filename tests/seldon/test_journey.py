@@ -261,7 +261,8 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None, fix=Non
     direction = "Just explain the number. Put Count above it and leave the date alone."
     selected = {"words": {"label"}, "checkbox": {"date"}}.get(fix, set(faults))
     change = "Center the count and show an export button beside it."
-    amend = "Put Export next to the count and center them."
+    amend = "Put Export next to the count and center them. Fix what the tester found too."
+    labelled = "Count 15"
     mixed = "Center the heading and add export beside the existing count."
     centered = "Always shows a centered count of 15 beside Export"
     polish = {"Make the count larger": "h1 { font-size: 48px }", "Center it too": "h1 { text-align: center }"}
@@ -318,7 +319,12 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None, fix=Non
                     return dict(reason=clarification, build_action="answer")
                 if request == amend:
                     count, = re.findall(r"^\[(v[^\]]+)\]", facts["Current proposal"], re.M)
+                    finding, = facts["Open walk findings"].values()
+                    assert finding["symptom"] == faults["label"][1] and not finding["mustFix"]
+                    assert finding["features"] == ["s1"]
                     return dict(reason=mixed, build_action="build",
+                                check=[dict(ref="label", action="Read the heading", expected=finding["expected"])],
+                                link=[dict(source=count, targets=["label"])],
                                 story_edits=[dict(ref=count, result=centered,
                                                   not_met_if="Count is missing or off center")],
                                 scope_changes=[dict(sentence=mixed, refs=[count])])
@@ -396,7 +402,8 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None, fix=Non
                             evidenceIds=walker.evidence(walker.scenarios(ref)),
                             reason="Check the board from the back row."))
                 elif not origin and not pages and not with_access and len(builds) == 1:
-                    walker.record("label", walker.scenarios(ref), observed="Count" in board, expected=True)
+                    walker.record("label", walker.scenarios(ref), observed=board, expected=labelled,
+                                  failure=faults["label"][1])
                     walker.ledger["findings"][-1].update(severity="Minor", mustFix=False)
             if carry:
                 action = dict(action="Read the number.", evidenceIds=walker.evidence(list(walker.nodes)))
@@ -708,6 +715,7 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None, fix=Non
             assert note["title"] == amend and mixed in ask["notices"]
             for result in (retained_result, centered):
                 assert result in ask["proposal"] and result not in note["summary"]
+            assert labelled in frontdoor.state(product, full_spec=True)["waitingFor"]["ask"]["proposal"]
         send(proposed["request"], "keep-card", option="keep")
         assert drive().state == "C"
         address = frontdoor.state(product)["waitingFor"]["request"]
