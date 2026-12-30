@@ -185,7 +185,7 @@ function planPage() {
     <div class="mapHead">
       <button class="link crumb" data-zoom="" hidden></button>
       <div class="seg" role="group" aria-label="Shape of the map">
-        <button data-map="skeleton">Skeleton</button><button data-map="ring">Ring</button>
+        <button data-map="ring">Ring</button><button data-map="skeleton">Skeleton</button>
       </div>
     </div>
     <section id="map" aria-label="Map of your app"></section></div>
