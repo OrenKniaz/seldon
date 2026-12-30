@@ -3129,7 +3129,7 @@ def test_play_the_plan_before_approval(tmp_path, monkeypatch, status_process, lo
     by_phone = "Allow phone renewals"
     parts = [dict(id=f"desk{i}", label=f"Desk {i}", outcome=f"Process loan {i}") for i in range(12)]
     size = 145 if losses == 1 else 12
-    tasks = [dict(ref=f"loan{i}", title=f"Loan {i}", story=f"Process loan {i}",
+    tasks = [dict(ref=f"loan{i}", title=f"Loan {i:03}", story=f"Process loan {i:03}",
                   surface=parts[i % len(parts)]["id"]) for i in range(size)]
     remaining = []
     first = understanding(dict(reason="Manage loans", product_name="Loan desk", size="small",
@@ -3174,7 +3174,10 @@ def test_play_the_plan_before_approval(tmp_path, monkeypatch, status_process, lo
                         ifs=[dict(q="Another week?", answer="", gap="renew")], **{"from": who})
             cast = [dict(id=who, name="Jo", role="Librarian")]
             stories = facts["Features by ID (users, part, scope, behaviour)"]
-            opening = dict(step, chapter="Review", uses=list(stories)[:2][::-1])
+            # IDs are random. Play features from two different parts to keep the coverage counts fixed.
+            start = next(iter(stories))
+            opened = [next(k for k in stories if stories[k][1] != stories[start][1]), start]
+            opening = dict(step, chapter="Review", uses=opened)
             closing_step = dict(step, chapter="Close", uses=["missing"],
                                 set=[dict(hold="queue", value="3 waiting")])
             returning = dict(step, say="Jo finds a late return.", chapter="Return", uses=list(stories)[1:2],
@@ -3192,7 +3195,7 @@ def test_play_the_plan_before_approval(tmp_path, monkeypatch, status_process, lo
             if size == 12:
                 answer["a_to_z"]["moments"] = [
                     dict(feature=key, chapter="Review", person=who, say="Jo checks another loan.")
-                    for key in list(stories)[2:]]
+                    for key in stories if key not in opened]
             for note, words in facts.get("Owner notes", {}).items():
                 if words == extra:
                     answer["extras"].append(dict(note=note, title="Van trouble", people=cast,
