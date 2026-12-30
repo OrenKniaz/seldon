@@ -500,7 +500,19 @@ require(process.argv[1])(base + 'walk', async ({page}) => {
   assert.equal(await page.locator('path.working').count(),1);
   assert.equal(await page.locator('#gaps').count(),1);
   const result = handoff.locator('[data-promise="'+promise+'"]');
-  await result.locator('summary').click();
+  await result.locator(':scope > summary').click();
+  const repair = result.locator('.repair');
+  await repair.locator('summary').click();
+  for (const ref of [check.repair.check,check.repair.verified]) {
+    const link = repair.locator('a[href="walk-check/'+ref+'/"]');
+    assert.ok((await page.request.get(new URL(await link.getAttribute('href'),base).href)).ok());
+  }
+  const frame = check.frames.find(f=>f.stories.includes(id));
+  const image = result.locator('a[href="walk-shot/'+encodeURIComponent(frame.artifact)+'"]');
+  await image.click();
+  await page.waitForFunction(()=>document.querySelector('img')?.naturalWidth>0);
+  await page.goto(base+'proof#'+id);
+  await result.locator(':scope > summary').click();
   const saved = result.locator('a[href="walk-check/'+check.receipt+'/"]').first();
   await saved.click();
   assert.equal(page.url(),base+'walk-check/'+check.receipt+'/');

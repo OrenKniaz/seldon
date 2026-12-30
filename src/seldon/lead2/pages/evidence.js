@@ -30,7 +30,7 @@ function project(data,index=data.frames.length-1) {
     let state = "planned";
     if (delivery.includes("building")) state = "building";
     else if (delivery.length && delivery.every(item=>item==="built")) state = "built";
-    if (status==="failed" || observed?.status==="failed") state = "broken";
+    if ((!live && status==="failed") || observed?.status==="failed") state = "broken";
     else if (status==="partly evidenced" || status==="passed") {
       if (!live || observed?.walked) state = "tried";
       if (status==="passed" && observed?.status==="passed" && observed.promises.length &&
@@ -64,7 +64,7 @@ function tryPage(m) {
   if (!proof) return `<section class="try">${ring}<div><h2>Still taking shape</h2>
     <p>${data.proof ? "The last checks belong to an earlier build." : "No current guide yet."}</p>
     <a class="btn" data-page="map" href="./">See the map →</a></div></section>`;
-  const steps = proof.card?.steps || guide?.steps.map(s=>s.action) || [];
+  const steps = proof.card?.steps.length ? proof.card.steps : guide?.steps.map(s=>s.action) || [];
   const advice = (label,text) => text ? `<div><small>${label}</small>${paragraphs([text])}</div>` : "";
   const fields = rows => Object.values(rows || {}).map(item=>paragraphs(
     typeof item==="string" ? [item] : [item.label,item.observable,item.procedure])).join("");
@@ -77,12 +77,14 @@ function tryPage(m) {
     <h2>${headline(m)}</h2>${paragraphs([guide?.obstacle || proof.card?.lead[0]])}
     ${open}
     <a class="${preview?"link":"btn"}" href="walk-build/${build}">Download a clean copy ↓</a>
-    <div class="advice">${advice("Try this first",steps[0])}${advice("Only you can judge",guide?.owner)}</div>
+    <div class="advice">${advice("Try this first",steps[0])}
+      ${advice("Only you can judge",guide?.owner)}</div>
     </div></section><div class="folds">
     ${fold("steps","Next steps",paragraphs(steps.slice(1)))}
     ${fold("guide","Full guide",proof.guide)}
     ${fold("release","What changed and what remains",paragraphs([guide?.change,guide?.untested])+
-      fields(notes?.ownerFieldChecks)+fields(notes?.deliveryExclusions)+evidenceLinks(proof))}
+      section("For you to check",fields(notes?.ownerFieldChecks))+
+      section("Left out",fields(notes?.deliveryExclusions))+evidenceLinks(proof))}
     </div>`;
 }
 
@@ -102,12 +104,24 @@ function shot(row) {
   return row.artifact ? ` <a href="walk-shot/${encodeURIComponent(row.artifact)}">Screenshot ↗</a>` : "";
 }
 
+function repairHistory(repair) {
+  if (!repair) return "";
+  const link = receiptId=>receipt({receipt:receiptId,file:true});
+  const attempts = new Set([...repair.attempts,repair.check]);
+  return `<details class="repair"><summary>Repair history</summary>
+    <p>Failed on ${esc(repair.candidate.slice(0,8))} · ${esc(repair.reason)}
+      ${[...attempts].map(link).join(" · ")}</p>
+    <p>Verified on ${esc(repair.verifiedCandidate.slice(0,8))} ${link(repair.verified)}</p></details>`;
+}
+
 function result(check,story) {
   if (!check) return "<p>No recorded result</p>";
   const steps = Object.values(check.scenarios).filter(step=>!story || step.story===story);
   const modules = check.modules.map(m=>m.url ? `<a href="${esc(m.url)}">${esc(m.path)}</a>` : esc(m.path));
   return `<p><b>${esc(check.status)}</b> · ${esc(check.reason)}${receipt(check)}</p>
-    ${steps.map(s=>`<p>${esc(s.label)} · ${esc(s.status)}${receipt(s)}${paragraphs([s.reason])}</p>`).join("")}
+    ${steps.map(s=>
+      `<p>${esc(s.label)} · ${esc(s.status)}${receipt(s)}</p>${paragraphs([s.reason])}`).join("")}
+    ${repairHistory(check.repair)}
     ${check.frames.filter(f=>!story || f.stories.includes(story)).map(shot).join(" ")}
     ${section("Code",modules.join(" · "))}${section("Tests",paragraphs(check.tests))}`;
 }
@@ -116,22 +130,25 @@ function storyEvidence(s,proof) {
   const story = proof?.stories[s.id];
   const checks = (story?.promises || []).map(id=>{
     const check = proof.checks[id];
-    const title = check?.label || s.rows.find(row=>row.promise===id)?.feature.label || id;
+    const title = s.rows.find(row=>row.promise===id)?.feature.label || check?.label || id;
     return `<details data-promise="${esc(id)}"><summary>${esc(title)}</summary>
-      ${result(check,s.id)}</details>`;
+      ${check?.label!==title ? paragraphs([check?.label]) : ""}${result(check,s.id)}</details>`;
   }).join("");
   const rows = proof?.rows.filter(row=>matches(row,proof) &&
     (row.story===s.id || row.stories?.includes(s.id))) || [];
   const observed = rows.map(row=>`<p>${esc(row.reason)}${shot(row)}</p>`).join("");
   return `<div class="ev"><div><small>The story</small>${paragraphs([s.text])}
-    ${section("Observed on this build",observed)}${section("Checks",checks)}</div></div>`;
+    ${section("Checks",checks)}
+    ${observed ? `<details><summary>Observed on this build</summary>${observed}</details>` : ""}
+    </div></div>`;
 }
 
 function records({proof,notes}) {
   if (!proof) return "";
   const history = Object.values(proof.defects).flat().map(row=>
     `<p>${esc(row.candidate.slice(0,8))} · ${esc(row.reason)}${shot(row)}</p>`).join("");
-  const items = notes?.items.map(row=>`<p>${esc(row.section)} · ${esc(row.candidate?.slice(0,8) || "")}
+  const items = notes?.items.map(row=>`<p>${esc(row.label || row.section)}
+    ${esc(row.candidate?.slice(0,8) || "")}
     ${esc(row.text)}${shot(row)}</p>`).join("") || "";
   const checks = Object.entries(proof.checks).map(([id,row])=>
     `<details data-check="${esc(id)}"><summary>${esc(row.status)} · ${esc(row.label)}</summary>
@@ -149,7 +166,8 @@ function proofPage(m) {
   const {proof,list} = m;
   const order = ["broken","building","tried","built","planned","working"];
   const sorted = [...list].sort((a,b)=>order.indexOf(a.state)-order.indexOf(b.state));
-  const line = proof?.card?.lead[1] || (data.proof && !proof ? "Earlier evidence is not current." : "");
+  const line = proof?.card?.lead[1] ||
+    (data.proof && !proof ? "Earlier evidence is not current." : "");
   return `<section class="proof"><div class="result">${dial(list,true,"Your idea")}
     <div><h2>${headline(m)}</h2>${paragraphs([line])}</div></div>
     <div><div class="rows">${sorted.map(s=>`<details class="${s.state}" data-story="${esc(s.id)}">

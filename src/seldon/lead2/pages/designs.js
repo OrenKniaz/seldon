@@ -25,7 +25,8 @@ function mockItem(look, screen) {
   // Serialize the sandboxed element, never the planner's document at top level.
   const html = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">
     <title>${esc(name)}</title><style>body{margin:0;display:grid;place-items:center;min-height:100vh;
-    width:max-content;min-width:100%;background:#0b1018}iframe,img{display:block;border:0;object-fit:contain}</style>
+    width:max-content;min-width:100%;background:#09090b}
+    iframe,img{display:block;border:0;object-fit:contain}</style>
     ${frame.outerHTML}`;
   const link = document.createElement("a");
   link.href = URL.createObjectURL(new Blob([html], {type:"text/html;charset=utf-8"}));

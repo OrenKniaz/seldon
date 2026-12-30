@@ -1,10 +1,14 @@
-const $ = (s, r = document) => r.querySelector(s), esc = s => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+const $ = (s, r = document) => r.querySelector(s);
+const esc = s => String(s).replace(/[&<>"]/g, c => (
+  {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
 const still = matchMedia("(prefers-reduced-motion: reduce)");
 const easing = "cubic-bezier(.22,1,.36,1)";
 const tau = 2 * Math.PI;
 const stories = groups => groups.flatMap(g => g.stories);
 const count = (list, state) => list.filter(s => s.state === state).length;
-const mark = s => `<i aria-hidden="true" class="mk ${s.state}" data-dot="${esc(s.id)}">${s.state==="working"?"✓":s.state==="broken"?"!":s.state==="tried"?"●":""}</i>`;
+const marks = {working:"✓",broken:"!",tried:"●"};
+const mark = s => `<i aria-hidden="true" class="mk ${s.state}"
+  data-dot="${esc(s.id)}">${marks[s.state] || ""}</i>`;
 function tally(list) {
   const n = list.length, works = count(list,"working"), open = count(list,"tried");
   if (list.every(s => s.state==="planned")) return [n,"planned"];
@@ -16,10 +20,16 @@ function partState(list) {
   if (has("broken")) return ["broken","Needs fixing"];
   if (has("building")) return ["building","Being built"];
   const open = has("tried"), works = has("working");
-  if (open && works) return ["tried",`${works} ${works===1?"works":"work"} · ${open} ${open===1?"needs a check":"need checks"}`];
-  if (open) return ["tried",open===n?`${open} tried`:`${open} tried · ${has("built")?has("built")+" built":has("planned")+" planned"}`];
+  if (open && works) {
+    const checked = works===1 ? "1 works" : `${works} work`;
+    return ["tried",`${checked} · ${open} ${open===1?"needs a check":"need checks"}`];
+  }
+  if (open) {
+    const rest = ["built","planned"].filter(has).map(state=>`${has(state)} ${state}`);
+    return ["tried",[`${open} tried`,...rest].join(" · ")];
+  }
   if (works) return ["working",`${works} of ${n} work`];
-  return has("built") ? ["built","Built"] : ["planned",`${n} planned`];
+  return has("built") ? ["built",`${has("built")} of ${n} built`] : ["planned",`${n} planned`];
 }
 // One clockwise slot per story, shared by the project list, map and proof.
 function dial(list, large = false, seed = "") {
@@ -28,10 +38,13 @@ function dial(list, large = false, seed = "") {
   const pitch = tau / (n || 1), gap = Math.min(.04, pitch * .08);
   const arcs = list.map((s,i) => {
     const a = pitch*i+gap, b = pitch*(i+1)-gap;
-    return `<path data-arc="${esc(s.id)}" class="${s.state}" d="M${point(a,42.5)} A42.5 42.5 0 ${b-a>Math.PI?1:0} 1 ${point(b,42.5)}"/>`;
+    return `<path data-arc="${esc(s.id)}" class="${s.state}"
+      d="M${point(a,42.5)} A42.5 42.5 0 ${b-a>Math.PI?1:0} 1 ${point(b,42.5)}"/>`;
   }).join("");
+  const score = n ? `<div>${number}</div><span>stories </span>${label}` : esc(seed);
   return `<div class="dial${large?" large":""}"><svg viewBox="0 0 100 100" aria-hidden="true">
-    ${n ? `<g>${arcs}</g>` : '<circle cx="50" cy="50" r="42.5"/>'}</svg>${large ? `<div class="score">${n ? `<div>${number}</div>${["work","planned","tried"].includes(label)?"<span>stories </span>":""}${label}` : esc(seed)}</div>` : '<i class="light"></i>'}</div>`;
+    ${n ? `<g>${arcs}</g>` : '<circle cx="50" cy="50" r="42.5"/>'}</svg>
+    ${large ? `<div class="score">${score}</div>` : '<i class="light"></i>'}</div>`;
 }
 // Stars and connections are painted once per layout. Only the light moves.
 class Living {
@@ -81,7 +94,8 @@ class Living {
   }
   glow(x,y,r,alpha) {
     const g = this.ctx, f = g.createRadialGradient(x,y,0,x,y,r);
-    f.addColorStop(0,"#fff6dc"); f.addColorStop(.18,"#f5e8c8aa"); f.addColorStop(.5,"#b39a6238"); f.addColorStop(1,"#b39a6200");
+    f.addColorStop(0,"#fff6dc"); f.addColorStop(.18,"#f5e8c8aa");
+    f.addColorStop(.5,"#b39a6238"); f.addColorStop(1,"#b39a6200");
     g.globalAlpha = alpha; g.fillStyle = f; g.fillRect(x-r,y-r,2*r,2*r); g.globalAlpha = 1;
   }
   draw(now,calm=false) {
@@ -132,8 +146,10 @@ class Radiant {
     const nodes = this.host.id==="homeMap" ? [] : groups;
     this.host.innerHTML = `<canvas aria-hidden="true"></canvas>${dial(list,true,seed)}` + nodes.map(g => {
       const [state,label] = partState(g.stories);
-      const names = g.stories.map(s=>`<span class="story ${s.state}">${mark(s)}${esc(s.title)}</span>`).join("");
-      return `<button class="node ${state}" data-group="${esc(g.id)}" data-slots="${g.stories.length}" aria-haspopup="dialog"><b>${esc(g.title)}</b>
+      const names = g.stories.map(s=>
+        `<span class="story ${s.state}">${mark(s)}${esc(s.title)}</span>`).join("");
+      return `<button class="node ${state}" data-group="${esc(g.id)}"
+        data-slots="${g.stories.length}" aria-haspopup="dialog"><b>${esc(g.title)}</b>
         <span class="state">${label}</span><span class="names">${names}</span></button>`;
     }).join("");
     this.host.prepend(this.living.canvas);
@@ -186,6 +202,7 @@ class Radiant {
     this.host.style.minHeight = n ? room+"px" : "";
     const h = this.host.clientHeight;
     sides.forEach((rows,side) => {
+      if (!rows.length) return;
       const gap = pane ? 16 : Math.max(16,(h-length(rows))/rows.length+16);
       let y = pane ? 8 : gap/2;
       for (const row of rows) {
@@ -207,7 +224,8 @@ class Radiant {
     const d = Math.min(devicePixelRatio,2);
     this.canvas.width = w*d; this.canvas.height = h*d;
     this.ctx.setTransform(d,0,0,d,0,0);
-    const sky = this.living.canvas; sky.width = w*d; sky.height = h*d; this.living.ctx.setTransform(d,0,0,d,0,0);
+    const sky = this.living.canvas; sky.width = w*d; sky.height = h*d;
+    this.living.ctx.setTransform(d,0,0,d,0,0);
     const n = this.nodes.length, x=w/2, y=h/2+shift;
     Object.assign(this,{x,y,r:size*.425,height:h});
     this.dial.style.top = (y-h/2)+"px";
@@ -272,7 +290,8 @@ class Radiant {
     const cx = finish ? x : x+r*Math.cos(a);
     const cy = finish ? y : y+r*Math.sin(a);
     const radius = finish ? r+t*(Math.hypot(x,y)-r) : 12+t*125;
-    g.beginPath(); g.arc(cx,cy,radius,0,tau); g.strokeStyle=`rgba(245,232,200,${.85*(1-age)**2})`; g.stroke();
+    g.beginPath(); g.arc(cx,cy,radius,0,tau);
+    g.strokeStyle=`rgba(245,232,200,${.85*(1-age)**2})`; g.stroke();
     if (finish) {
       for(let i=0;i<72;i++) {
         const angle = i*tau/72, d = r+(radius-r)*(.66+.34*Math.sin(i*27)**2);

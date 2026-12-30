@@ -17,9 +17,15 @@ function pass(from,to) {
     $("#map canvas").animate([{opacity:0},{opacity:1}],{duration:570,easing});
   }
   const mid = {x:(from.x+end.x)/2,y:(from.y+end.y)/2-26,d:Math.min(100,Math.sqrt(from.d*end.d))};
-  flight = ray.animate([{transform:at(from),opacity:.85},{transform:at(mid),opacity:1,offset:.32},{transform:at(end),opacity:0}],{duration:590,easing});
+  flight = ray.animate([
+    {transform:at(from),opacity:.85},{transform:at(mid),opacity:1,offset:.32},{transform:at(end),opacity:0}
+  ],{duration:590,easing});
   flight.onfinish = flight.oncancel = ()=>ray.remove();
-  if (!to.matches(".dial") || from.d<=35 || pageName()!=="map") to.animate([{scale:Math.min(1.65,2*(document.documentElement.clientWidth-end.x)/end.d,Math.max(.24,from.d/end.d)),opacity:.15},{scale:1,opacity:1}],{duration:520,delay:50,easing,fill:"backwards"});
+  if (!to.matches(".dial") || from.d<=35 || pageName()!=="map") {
+    const scale = Math.min(1.65,2*(document.documentElement.clientWidth-end.x)/end.d,
+      Math.max(.24,from.d/end.d));
+    to.animate([{scale,opacity:.15},{scale:1,opacity:1}],{duration:520,delay:50,easing,fill:"backwards"});
+  }
 }
 let data, revision, model, map, replay, timer, flight;
 const pageName = () => ({"walk":"try","proof":"proof"})[location.pathname.split("/").pop()] || "map";
@@ -64,7 +70,10 @@ async function loadCard(card) {
   if (card.matches(".featured")) {
     $(".project-name",card).textContent = state.idea.label;
     $("h2",card).textContent = m.ask || (m.proof ? headline(m) : m.frame.activity);
-    if (m.ask) $(".need").textContent = "Your turn";
+    if (m.ask) {
+      $(".need").textContent = "Your turn";
+      $(".need").classList.add("yes");
+    }
     map = new Radiant($("#homeMap"));
     map.set(m,"Your idea");
   } else {
@@ -92,7 +101,8 @@ function pick(id) {
       href="proof#${encodeURIComponent(story.id)}">See on Proof →</a>` : "";
     return `<details name="stories" data-id="${esc(story.id)}"><summary>${mark(story)}
       <span><b>${esc(story.title)}</b><p>${words[story.state]}</p></span></summary>
-      <div class="in">${paragraphs([story.text])}${proof}${section("Checks and work",trace)}</div></details>`;
+      <div class="in">${paragraphs([story.text])}${proof}${section("Checks and work",trace)}</div>
+    </details>`;
   };
   sheet.innerHTML = `<button class="x" aria-label="Close">×</button>
     <small>${partState(group.stories)[1]}</small><h2 id="part">${esc(group.title)}</h2>
@@ -114,7 +124,7 @@ function historyPanel() {
     return `<button data-step="${i}">${seen.size} · ${esc(title)}</button>`;
   });
   return fold("timeline","Map history",`<div class="timeline">
-    <input type="range" aria-label="Frame" min="0" max="${data.frames.length-1}" value="${data.frames.length-1}">
+    <input type="range" aria-label="Frame" min="0" max="${data.frames.length-1}">
     <div>${stops.join("")}</div><button data-step="${data.frames.length-1}">Live</button></div>`);
 }
 
@@ -124,7 +134,8 @@ function planDetails({frame,view,list,groups,live}) {
     ${frame.demos?.includes(row.id) ? paragraphs([row.demo]) : ""}
     ${paragraphs([frame.deliveryStates?.[row.id]])}</li>`).join("");
   const priorities = list.map(s=>`<tr data-id="${esc(s.id)}"><th scope="row">${esc(s.label)}</th>
-    <td>${esc(s.priority)}${s.plannerPriority ? `<small>Planner · ${esc(s.plannerPriority)}</small>` : ""}</td>
+    <td>${esc(s.priority)}
+      ${s.plannerPriority ? `<small>Planner · ${esc(s.plannerPriority)}</small>` : ""}</td>
     <td>${esc(s.priorityReason)}</td></tr>`).join("");
   const catalog = groups.map(group=>section(group.title,group.stories.map(s=>{
     const wave = waves.find(row=>row.stories.includes(s.id));
@@ -134,13 +145,15 @@ function planDetails({frame,view,list,groups,live}) {
   let scope = paragraphs([data.idea.text]);
   if (view) {
     const block = (name,items)=>section(name,paragraphs(items));
-    scope += block("What we build",view.scope)+block("Outside this plan",view.uses)+
+    scope += block("Who it’s for",view.map.roles.map(r=>r.label))+
+      block("What we build",view.scope)+block("Outside this plan",view.uses)+
       block("Out of scope",view.map.outOfScope.map(s=>s.label))+
       block("Changes",view.changes)+block("Settled",view.settled)+
       block("Quality",view.quality)+block("Open risks",view.risks);
     if (!frame.plan) {
       scope += view.passage.map(([label,text])=>block(label,[text])).join("");
-      scope += view.issues.map(issue=>`<p data-issue="${esc(issue.id)}">${esc(issue.question)}</p>`).join("");
+      scope += view.issues.map(issue=>
+        `<p data-issue="${esc(issue.id)}">${esc(issue.question)}</p>`).join("");
       scope += view.map.ideas.map(i=>block(i.title,[i.status,i.story,i.why,i.cost])).join("");
     }
   }
@@ -156,9 +169,10 @@ function usage(cost) {
     build:"Build",walk:"Checks"};
   const rows = Object.entries(cost.phases).map(([key,r])=>{
     const tokens = r.fresh_input_tokens+r.output_tokens;
+    const cached = r.cached_input_tokens.toLocaleString();
     const label = r.usageMissing ? " · usage incomplete" : r.approximate ? " · estimate" : "";
     return section(phases[key],paragraphs([
-      `${Math.round(r.seconds)} s · ${tokens.toLocaleString()} tokens · ${r.cached_input_tokens} cached${label}`,
+      `${Math.round(r.seconds)} s · ${tokens.toLocaleString()} tokens · ${cached} cached${label}`,
       ...(r.calls || [])]));
   }).join("");
   return fold("usage","Time and usage",rows+section("Last reported",paragraphs(
@@ -184,7 +198,8 @@ function drawFrame(index,playing=false) {
   const focused = document.activeElement.matches("[data-watch]");
   const watch = live ? "▷ Watch it grow" : !playing || still.matches ? "Next frame →" : "Skip to end";
   const line = ask || frame.activity;
-  const detail = !live ? `Replay · ${index+1} of ${data.frames.length}` :
+  const replayLabel = `Replay · ${index+1} of ${data.frames.length}`;
+  const detail = !live ? [replayLabel,frame.detail || frame.chunk].filter(Boolean).join(" · ") :
     ask ? "Answer in chat" : frame.detail || frame.chunk;
   $("aside").innerHTML = `<div class="now${ask?" ask":""}"><b>${esc(line)}</b>
     ${detail ? `<span>${esc(detail)}</span>` : ""}
@@ -219,6 +234,7 @@ function render() {
     else a.removeAttribute("aria-current");
   }
   clearTimeout(timer);
+  timer = null;
   map?.destroy();
   map = null;
   replay = null;
@@ -239,9 +255,13 @@ function render() {
   } else {
     model = project(data);
     $(".progress").innerHTML = steps(model.frame.stage);
-    $(".need").textContent = model.ask ? "Your turn" : model.complete ? "" : "Checks open";
+    $(".need").classList.toggle("yes",!!model.ask);
+    $(".need").textContent = model.ask ? "Your turn" : model.proof && !model.complete ? "Checks open" : "";
     body.innerHTML = page==="proof" ? proofPage(model) : tryPage(model);
-    if (page==="proof") wireProof(decodeURIComponent(location.hash.slice(1)));
+    if (page==="proof") {
+      const selected = model.list.find(s=>encodeURIComponent(s.id)===location.hash.slice(1));
+      wireProof(selected?.id);
+    }
   }
 }
 
@@ -257,9 +277,9 @@ document.addEventListener("click",e=>{
   const el = e.target.closest("button,a");
   if (!el) return;
   const d = el.dataset;
-  if (d.page && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey) {
+  if (data && d.page && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey) {
     e.preventDefault();
-    const source = box(anchor(d.proof));
+    const source = box(sheet.open ? $("details[open] .mk",sheet) : anchor(d.proof));
     flight?.cancel();
     sheet.close();
     history.pushState(null,"",el.href);
@@ -304,13 +324,14 @@ async function poll() {
   if (sheet.open || replay!=null) return;
   $("#error").textContent = "";
   const first = !data;
-  const open = [...document.querySelectorAll("#body details[open][id]")].map(el=>el.id);
+  const open = [...document.querySelectorAll("#body details[open]")].map(el=>el.id
+    ? "#"+CSS.escape(el.id) : el.dataset.story ? `[data-story="${CSS.escape(el.dataset.story)}"]` : null);
   const focused = document.activeElement.closest("[data-group],[data-story],details[id]");
   data = next;
   revision = response.headers.get("X-Seldon-Revision") || version;
   render();
-  for (const id of open) {
-    const el = document.getElementById(id);
+  for (const selector of open.filter(Boolean)) {
+    const el = $(selector);
     if (el) el.open = true;
   }
   if (first) {
