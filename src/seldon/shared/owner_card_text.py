@@ -10,13 +10,22 @@ LITERAL = {"owner", "words", "brief", "picks", "retained", inbox.HEADING}
 
 def clean(text, store):
     """Keep prose, stripping local addresses and status-page credentials."""
-    if isinstance(text, dict):
-        return {key: value if key in LITERAL else clean(value, store) for key, value in text.items()}
-    if isinstance(text, list):
-        return [clean(value, store) for value in text]
-    if not isinstance(text, str):
-        return text
-    return clean_text(text, store.project, store.cursor().scratch)
+    # Replay repeats most labels. Reuse redactions only within this payload.
+    scratch = store.cursor().scratch
+    cleaned = {}
+
+    def redact(item):
+        if isinstance(item, dict):
+            return {key: value if key in LITERAL else redact(value) for key, value in item.items()}
+        if isinstance(item, list):
+            return [redact(value) for value in item]
+        if not isinstance(item, str):
+            return item
+        if item not in cleaned:
+            cleaned[item] = clean_text(item, store.project, scratch)
+        return cleaned[item]
+
+    return redact(text)
 
 
 def clean_text(text, project, scratch):

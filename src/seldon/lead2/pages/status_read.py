@@ -35,14 +35,14 @@ def _views(store, frames):
         turn = view["turn"]
         issues = [dict(id=g["id"], question=g["question"],
                        assumption=g["options"][0]["label"] if g.get("assumed") else "") for g in turn["issues"]]
-        views[key] = clean({
+        views[key] = {
             "map": view["mapView"], "stage": STAGES[turn["stage"]], "owner": owner_line(turn["owner"]),
             "passage": [list(line) for line in passage(turn)], "ambition": turn["ambition"],
             "focus": [ref for move in turn["moves"] for ref in move["focus"]],
             "issues": issues, "settled": turn["settled"], "changes": turn["changes"],
             "quality": turn["quality"], "risks": turn["risks"], "scope": turn["inScope"], "uses": turn["uses"],
-        }, store)
-    return titled(views, store) if views else views
+        }
+    return titled(clean(views, store), store) if views else views
 
 
 def status(store, *, overview=False):
