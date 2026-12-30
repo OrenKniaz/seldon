@@ -19,6 +19,9 @@ from .timing import time_and_cost
 from seldon.lead2.walk.walk_record import current_walk, matches_offer
 from seldon.lead2.common import chat
 
+ALIGN_ACTION = {"understand": "Confirm the understanding", "expand": "Review expansion ideas",
+                "lock": "Review the vision for lock", "reopen": "Keep or revise the understanding"}
+
 
 def _views(store, frames):
     """One reading per displayed offer, with delivery only on that plan's revisions."""
@@ -52,6 +55,17 @@ def _views(store, frames):
     return views
 
 
+def waiting_title(store, decision):
+    subject = decision["subject"]
+    if "alignment" not in subject:
+        return decision["ask"]["delta"]
+    turn = store.read(subject["alignment"])
+    summary = (turn.get("noteEffect") or {}).get("why") or turn["reason"]
+    action = next((g["question"] for g in decision["ask"]["groups"] if g["id"] not in {"size", "round"}),
+                  ALIGN_ACTION[subject["alignStage"]] + ".")
+    return " ".join([*idea_sentences(summary)[:1], action])
+
+
 def status(store, *, overview=False):
     spec = SpecStore(store, readonly=True)
     revisions = spec.revisions()
@@ -67,8 +81,7 @@ def status(store, *, overview=False):
         live = {**latest, "revision": revision}
     else:
         stage = decision.get("subject", {}).get("alignStage")
-        detail = {"understand": "Confirm the understanding", "expand": "Review expansion ideas",
-                  "lock": "Review the vision for lock"}.get(stage, "")
+        detail = ALIGN_ACTION.get(stage, "")
         live = _frame(phase, revision, latest["rounds"], latest["reviews"], decision.get("gate", ""), detail)
         live.update({key: latest[key] for key in ("request", "alignment", "plan", "demos") if key in latest})
         if live["stage"] <= 1:
@@ -90,7 +103,7 @@ def status(store, *, overview=False):
     idea["line"] = _idea_line(words, answer)
     idea["agreed"] = bool(cursor.A)
     waiting = (
-        {"gate": decision["gate"], "title": decision["ask"]["delta"]}
+        {"gate": decision["gate"], "title": waiting_title(store, decision)}
         if current and live["activity"] == "Waiting on you"
         else None
     )

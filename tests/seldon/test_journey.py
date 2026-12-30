@@ -6738,6 +6738,8 @@ def test_fresh_lead_card_correction_survives_loss_and_follows_the_approved_story
         assert view["counts"]["later"] == 1
         assert any(row["label"] == "Archive afterwards." and row["why"] for row in view["unplaced"])
         assert turn["noteEffect"]["why"] == "Audit now included."
+        banner = status(run.store)["waiting"]["title"]
+        assert banner == " ".join([turn["noteEffect"]["why"], corrected["groups"][0]["question"]])
         assert {g["id"] for g in turn["issues"]} == {"q1", "q2", "q3", "q4", "q5"}
         assert view["gaps"][0]["receipt"] == turn["owner"]["receipt"] and not view["gaps"][0]["group"]
         shown = asyncio.run(app.call_tool("state", dict(run=str(product), request=turn["request"], full_spec=True)))

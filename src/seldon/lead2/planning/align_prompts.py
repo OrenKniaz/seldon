@@ -36,6 +36,8 @@ DIALOGUE = dict(
                          confidence=choice("asked for", "assumed", "unresolved", "decided"), decision=TITLE, why=TEXT)),
 )
 READ = CONTINUITY + """Distil one living synthesis from the brief, documents, roadmap and whole conversation.
+Lead reason and each note_effect.why with one short sentence for the owner: what their answer changed
+in use, or the main outcome on the first turn. Leave planning bookkeeping out.
 From round one keep two short lists in the owner's terms, with names, never IDs:
 in_scope — the product and capabilities to build, each naming its users (people, agents or both).
 uses — team activities and separate later projects outside this plan. For each, name the enabling capability
