@@ -97,7 +97,8 @@ def journey(tmp_path, monkeypatch, *, pages=False):
             for name, content in DOCS.items():
                 blob = gitwork.git(project, "rev-parse", f"{base}:{name}")
                 assert blob in prompt and name in prompt
-                assert facts["Existing project source documents (macro input)"][name]["content"] == content
+                doc = facts["Existing project source documents (macro input)"][name]
+                assert Path(doc["read_only_file"]).read_bytes() == content.encode() and content not in prompt
             assert reading in prompt
         if kind == "LEAD2-ALIGN":
             if expanding(question):
@@ -302,7 +303,8 @@ def cited_revision(tmp_path, monkeypatch):
                 assert index.name in prompt and "docs/open.md" in json.loads(index.read_text())
                 guide = root / "docs/open.md"
                 assert not guide.stat().st_mode & stat.S_IWUSR
-                assert "See docs/open.md" in prompt
+                plan = facts["Existing project source documents (macro input)"]["PLAN.md"]
+                assert Path(plan["read_only_file"]).read_bytes() == (root / "PLAN.md").read_bytes()
                 story, = facts["Proposed build order"][0]["stories"]
                 assert "docs/verify.cjs" in render_question(q, "copilot")[0]
                 paths = facts["Project inspection"]["Current tracked paths"]

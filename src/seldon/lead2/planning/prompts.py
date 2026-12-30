@@ -309,7 +309,9 @@ def render(question):
         return prompt + "\n\n" + facts, "Read the supplied facts and return one typed decision."
     facts = {**question["facts"]}
     opening = facts.pop("Owner's words")
-    if question["renderContext"].get("brownfieldDirection"):
+    if "Macro dream" in facts:
+        opening = "Owner's words (verbatim)\n" + opening
+    elif question["renderContext"].get("brownfieldDirection"):
         opening = "Owner direction for this run (context)\n" + opening
     prompt = "\n\n".join((opening, question["prompt"], labelled(facts)))
     instructions = "Plan in the typed answer. Do not write product code or open desktop windows."

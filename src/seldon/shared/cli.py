@@ -10,6 +10,7 @@ from pathlib import Path
 
 from .frontdoor import (Refusal, display, drive, models_run, opened, relay_answer, resume_run, running,
                         server, start_run, state)
+from .handoff import Handoff
 from .states import TERMINAL
 
 
@@ -114,6 +115,10 @@ def main():
     start = commands.add_parser("start")
     start.add_argument("dream", nargs="?", default="", help="Dream, or optional direction for an existing project")
     start.add_argument("--folder", required=True)
+    start.add_argument("--handoff", type=Path, help=(
+        'Instead of a bare dream, give a UTF-8 JSON file with dream (chat summary), quotes (exact owner '
+        'passages) and optional sources [{"path":"local copy","why":"one line","url":"public link if any"}]. '
+        'Use absolute paths or paths relative to this file. Exclude secrets.'))
     start.add_argument("--existing", action="store_true",
                        help="Use the existing Git tree. Build captures nonignored changes on its current branch.")
     answer = commands.add_parser("answer")
@@ -151,7 +156,17 @@ def main():
     elif args.command in {"start", "state", "answer", "models", "resume"}:
         try:
             if args.command == "start":
-                value = start_run(args.dream, args.folder, existing=args.existing, plan_transport="cli")
+                handoff = None
+                if args.handoff:
+                    try:
+                        handoff = Handoff.model_validate_json(args.handoff.read_bytes())
+                    except OSError as error:
+                        parser.error(str(error))
+                    for source in handoff.sources:
+                        if source.path.strip():
+                            source.path = str(args.handoff.absolute().parent / source.path)
+                value = start_run(args.dream, args.folder, existing=args.existing, handoff=handoff,
+                                  plan_transport="cli")
             elif args.command == "state":
                 value = display(args.run)
             elif args.command == "resume":

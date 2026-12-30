@@ -208,11 +208,11 @@ def existing_journey(tmp_path):
 def test_ordinary_turns_keep_pinned_source_access(tmp_path):
     """The small fixture misses drift, excluded inputs and large files repeated for a short reply."""
     questions, source, direction, blob = existing_journey(tmp_path)
-    assert source.strip().splitlines()[0] in render_question(questions[1])[0]
     assert "counter-evidence" in render_question(questions[1])[0]
-    for question in questions[2:]:
+    assert all(direction in render_question(q)[0] for q in questions[2:])
+    for question in questions[1:]:
         prompt = render_question(question)[0]
-        assert direction in prompt and blob in prompt and "Choices are stored." in prompt
+        assert blob in prompt and "Choices are stored." in prompt
         assert source.strip().splitlines()[0] not in prompt
         directory = Path(question["execution"]["inspectProject"])
         plan = directory / "PLAN.md"

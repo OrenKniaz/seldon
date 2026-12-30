@@ -226,6 +226,8 @@ def _plan(store, spec, provider, cursor):
                 "Redraw the looks using the owner's reply. Keep the agreed work and feature IDs. "
                 "Return replacement mockups and their drawings, even when only one screen changes.\n"
                 + prompts.LOOK_GUIDE)
+    if opening := initial.get("handoff"):
+        brownfield.attach_handoff(store, opening, question)
     cycle = correction.scope(store)
     pending = correction.pending(store, cycle)
     if pending.get("draft"):

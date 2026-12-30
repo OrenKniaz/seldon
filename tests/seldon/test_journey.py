@@ -121,6 +121,88 @@ def test_fresh_lead_replay_process_journey(tmp_path, monkeypatch):
 
 
 @pytest.mark.fast
+def test_chat_handoff_keeps_owner_choices_when_an_example_disagrees(tmp_path, monkeypatch):
+    """An old form must not replace the owner's answers or be reread from a changing folder."""
+    import asyncio
+    from shared.brownfield_journey import fixture
+    from seldon.shared import frontdoor
+    from seldon.shared.providers import render_question
+
+    project = tmp_path / "board"
+    fixture(project)
+    example = tmp_path / "example"
+    example.mkdir()
+    form = example / "old.json"
+    form.write_text(json.dumps(dict(count=14, format="PDF", destination=None)))
+    for name in (".env.local", "id_ed25519", "logins.csv"):
+        (example / name).write_text("private")
+    guide = tmp_path / "destinations.txt"
+    guide.write_text("Clipboard\nDownload")
+    quotes = ["count = 15", "format = CSV"]
+    handoff = dict(dream="Keep the shift board count and export it at closing.", quotes=quotes,
+                   sources=[dict(path=str(example), why="Previous form"),
+                            dict(path=str(guide), why="Destinations", url="https://example.org/help")])
+    server = frontdoor.server(lambda: {})
+    monkeypatch.setattr(frontdoor, "spawn", frontdoor.state)
+    args = dict(folder=str(project), existing=True, handoff=handoff)
+    started = asyncio.run(server.call_tool("start", args))
+    assert not started.is_error, started
+    form.unlink()
+    guide.write_text("New destinations")
+
+    def planner(question):
+        facts = question["facts"]
+        prompt = render_question(question)[0]
+        assert facts["Macro dream"] == handoff["dream"] and handoff["dream"] in prompt
+        assert all(quote in prompt for quote in quotes)
+        old, choices = facts["Sources"]
+        root = Path(question["execution"]["inspectProject"])
+        assert (root / "board.cjs").is_file()
+        for item, source in zip((old, choices), handoff["sources"], strict=True):
+            assert item["why"] == source["why"] and item["why"] in prompt
+            assert Path(item["path"]).is_relative_to(root)
+        path, = Path(old["path"]).iterdir()
+        assert path.read_text() not in prompt
+        fields = json.loads(path.read_text())
+        options = Path(choices["path"]).read_text().splitlines()
+        assert choices["url"] == handoff["sources"][1]["url"] and options[0] not in prompt
+        if question["kind"] == "LEAD2-EXISTING-PROJECT":
+            return json.dumps(dict(macro_paths=["PLAN.md"], working=["Board"], in_progress=[], decisions=[]))
+        for line in facts["Owner's words"].splitlines():
+            if line:
+                field, value = line.split(" = ")
+                fields[field] = value
+        questions = [dict(id=key, question=key, recommended=options[0], recommended_means="Copy",
+                          alternative=options[1], alternative_means="Save")
+                     for key in fields if not fields[key]]
+        return json.dumps(understanding(dict(reason=fields["format"], product_name="Board", size="small",
+                                             size_reason="One export", questions=questions)))
+
+    with closing(Run.reopen(project, planner, None)) as run:
+        run.step()
+        run.step()
+        assert not run.store.cursor().A
+    ask = frontdoor.state(project, full_spec=True)["waitingFor"]["ask"]
+    assert [issue["id"] for issue in ask["turn"]["issues"]] == ["q-destination"]
+    response = asyncio.run(server.call_tool("state", dict(run=str(project))))
+    card = response.structured_content["waitingFor"]["ask"]
+    assert quotes[1].split(" = ")[1] in card["notices"]
+    assert ask["turn"]["owner"]["words"].splitlines() == quotes
+
+    bare = tmp_path / "bare"
+    asyncio.run(server.call_tool("start", dict(folder=str(bare), dream=quotes[0])))
+
+    def single(question):
+        assert question["facts"]["Owner's words"] == quotes[0]
+        assert not {"Sources", "Macro dream"}.intersection(question["facts"])
+        return json.dumps(understanding(dict(reason=quotes[0], product_name="Board",
+                                             size="small", size_reason="One count")))
+    with closing(Run.reopen(bare, single, None)) as run:
+        run.step()
+    assert frontdoor.state(bare)["waitingFor"]
+
+
+@pytest.mark.fast
 @pytest.mark.parametrize("pages", [False, True, "edited", "private"])
 def test_fresh_lead_brownfield_keeps_project_sources_and_reaches_c(tmp_path, monkeypatch, pages):
     """A repository's original docs drive planning, and its working behavior survives a delivery."""

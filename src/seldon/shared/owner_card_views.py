@@ -125,7 +125,11 @@ def offer(store, run, request, item, *, detail=True, planned=None):
                  else align_turn.read(store, request, offer=item))
         value.update(clean(frame, store))
         value["overview"] = scope_text(value["turn"])
-        value["passage"] = passage(value["turn"])
+        turn = value["turn"]
+        opening = not turn["previous"] and "handoff" in store.read(store.cursor().kickoff)
+        if opening:
+            value.setdefault("notices", []).insert(0, turn["reason"])
+        value["passage"] = passage(turn, include_reason=not opening)
         value.pop("proposal")
         value.pop("delta")
     if kind == "mockups":
@@ -192,7 +196,7 @@ def offer(store, run, request, item, *, detail=True, planned=None):
 STAGES = {"understand": "Understand", "expand": "Expand", "lock": "Align", "reopen": "Revisit Understand"}
 
 
-def passage(turn):
+def passage(turn, *, include_reason=True):
     lines = []
     for move in turn["moves"]:
         kind = move["kind"]
@@ -207,7 +211,8 @@ def passage(turn):
             lines.extend([("Evidence", move["evidence"]), ("Instead", move["alternative"]), ("Cost", move["cost"])])
     if turn.get("noteEffect"):
         lines.append(("Your note", turn["noteEffect"]["why"]))
-    lines.append(("Why" if lines else STAGES[turn["stage"]], turn["reason"]))
+    if include_reason:
+        lines.append(("Why" if lines else STAGES[turn["stage"]], turn["reason"]))
     return [(label, text) for label, text in lines if text]
 
 

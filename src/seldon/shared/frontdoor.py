@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Literal, NotRequired, TypedDict
 
 from . import decisions, gitwork, providers
+from .handoff import Handoff, pin
 from .decisions import Waiting
 from seldon.lead2.common import chat, inbox
 from seldon.lead2.store import SpecStore
@@ -25,12 +26,24 @@ from .version import code_version
 
 WAIT_HINT = ("Whenever Seldon is working with no open question, run seldon wait <run> in the background "
              "using the command in next. Keep one wait per run and call state on exit.")
-RELAY = ("Show the question and options as written, recommendation first, using your own ask-user tool "
+RELAY = (
+         "Before start, think with the owner as long as they like. Don't call or pitch Seldon. "
+         "When they ask to start, show the macro dream and call start in that same turn without "
+         "another approval. For a lone sentence just pass dream verbatim. Otherwise send handoff once. "
+         "Write handoff.dream in their language as free prose, as long as needed. Tell the story of "
+         "who uses what on a real day and what exceptional looks like. Keep decisions, what was ruled "
+         "out and why, and what remains open. Label your unconfirmed suggestions as ideas. "
+         "Put their decisive passages verbatim in quotes, preserving corrections. Attach sources as "
+         "path and one line on why each file, folder, example or document matters. For a link include "
+         "its public url and a local snapshot as path. Only supply material checked for secrets, never "
+         "credentials, private keys, logins or .env files. Use existing=true for their chosen Git project. "
+         "Seldon takes over alignment, expansion and planning. Starting approves nothing. "
+         "Show the question and options as written, recommendation first, using your own ask-user tool "
          "when you have one. Relay ideas, corrections and requests to show another story through note, "
          "even while working. "
          "Use now only when the owner wants to replan immediately. "
          "Relay the picked label or the user's own words through answer; "
-         "never pick for the user. For a conversation, relay the passage first. Use structured IDs for "
+         "never pick for the user. Send later passages verbatim through note. Use structured IDs for "
          "explicit picks and Lock, preserve exact words and reuse the same replyId on retry. "
          "Relay a card code verbatim as words with its displayed request. If unsure, ask again. "
          "Use state with full_spec=true for the map, earlier answers or detailed choices.")
@@ -284,9 +297,14 @@ def display(run, value=None):
     return value
 
 
-def start_run(dream: str, folder: str, *, existing=False, setup=None, cards=False, plan_transport=None):
+def start_run(dream: str, folder: str, *, existing=False, handoff=None, setup=None, cards=False,
+              plan_transport=None):
     """Start a dream in a new folder or an explicitly selected Git working tree."""
     project = Path(folder).resolve()
+    if handoff:
+        if dream:
+            raise Refusal("Send either a bare dream or a handoff.")
+        dream = "\n".join(handoff.quotes)
     candidate = None
     if existing:
         if state_path(project).is_file():
@@ -312,7 +330,12 @@ def start_run(dream: str, folder: str, *, existing=False, setup=None, cards=Fals
         facts["planTransport"] = plan_transport
     if cards:
         facts.update(ownerCards=True, ownerCardsStartedAt=time.time())
-    loop = Run(project, root / "workers", dream, facts, None, None, existing_candidate=candidate)
+    try:
+        opening = pin(handoff, root) if handoff else None
+    except (OSError, ValueError) as error:
+        raise Refusal(f"Check the handoff sources: {error}") from error
+    loop = Run(project, root / "workers", dream, facts, None, None, existing_candidate=candidate,
+               handoff=opening)
     ready = True
     try:
         if setup is None or facts.get("providerCatalog") is not None:
@@ -504,7 +527,7 @@ def server(setup=None, *, paths=None):
 
     cards_enabled = owner_cards.enabled()
     app = MCPServer("seldon", instructions=(
-        "Relay the user's dream through start. " + RELAY + " " + WAIT_HINT +
+        RELAY + " " + WAIT_HINT +
         " Show statusPage, statusHome and the On your phone link (onYourPhone) when returned."
         " Show state and its next sentence; all decisions happen in this chat." +
         (" Show state to open the living run card. In four-card layout open state as a new tool result "
@@ -711,12 +734,13 @@ def server(setup=None, *, paths=None):
         return result(saved, saved["message"])
 
     @tool
-    def start(folder: str, dream: str = "", existing: bool = False):
-        """Start in a new folder. Set existing only when the owner chooses an existing Git project.
+    def start(folder: str, dream: str = "", existing: bool = False, handoff: Handoff | None = None):
+        """On the owner's start request, send handoff (chat dream, exact quotes, sources) or a bare dream.
+        Choose a new folder or set existing for the owner's Git project. No additional approval.
         Build captures the working tree, including any nonignored changes, on the current branch.
         Returns immediately with the current step. While working, run seldon wait in the background.
         """
-        return start_run(dream, folder, existing=existing, setup=setup, cards=bool(views))
+        return start_run(dream, folder, existing=existing, handoff=handoff, setup=setup, cards=bool(views))
 
     @tool
     def answer(run: str, request: str, words: str | None = None,

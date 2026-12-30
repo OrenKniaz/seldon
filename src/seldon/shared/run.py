@@ -15,7 +15,8 @@ class Run:
             return object.__new__(FreshRun)
         return object.__new__(cls)
 
-    def __init__(self, project, scratch, dream, setup, provider, user, *, existing_candidate=None):
+    def __init__(self, project, scratch, dream, setup, provider, user, *,
+                 existing_candidate=None, handoff=None):
         self.project = Path(project)
         if existing_candidate is None:
             self.project.mkdir()
@@ -26,6 +27,8 @@ class Run:
         candidate = existing_candidate or gitwork.init(self.project)
         with self.store.transaction():
             facts = {"words": dream, "setup": setup, "mode": LEAD2_MODE}
+            if handoff:
+                facts["handoff"] = handoff
             if existing_candidate:
                 facts["existingBase"] = existing_candidate
             kickoff = self.store.record("kickoff", facts)
