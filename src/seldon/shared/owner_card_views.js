@@ -68,7 +68,7 @@ function drawHeader(view, archived, preview) {
   repair.hidden = archived || !view.repairDetails;
   if (repair.hidden) repair.open = false;
   repair.querySelector("pre").textContent = view.repairDetails || "";
-  for (const [label, path] of [["Try this build", preview], ["Wave evidence", view.evidenceIndex]]) {
+  for (const [label, path] of [["Try this build", preview], ["Build checks", view.evidenceIndex]]) {
     if (archived || !path) continue;
     button(label, get("now"), async () => {
       try {
@@ -77,7 +77,7 @@ function drawHeader(view, archived, preview) {
         const result = await call("ui/open-link", {url});
         if (!result?.isError) return;
       } catch { /* The host may disable widget calls. */ }
-      status.textContent = "Open the Walk tab of the status page.";
+      status.textContent = "Open the Try tab of the status page.";
     });
   }
   const rail = document.querySelector(".rail");

@@ -1937,6 +1937,7 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer):
             shown = state["card"]
             assert shown["request"] == waiting["request"] and shown["subject"]["plan"] == waiting["subject"]["plan"]
             assert shown["proposal"] == plan_offer["ask"]["proposal"]
+            assert plain.content[1].text == shown["outline"]
             assert waiting["ask"]["proposal"] in shown["overview"]
             assert shown["prices"][0]["estimated"] and shown["prices"][0]["text"] == "One local restart check"
             assert [[o["id"] for o in g["options"]] for g in shown["groups"]] == [
@@ -2957,6 +2958,12 @@ def test_fresh_lead_big_plan_radiant_journey(tmp_path, caplog):
                  evidence="", owner_try="")]
         assert run.step() == run.step() == "B"
         payload = status(run.store)
+        import asyncio
+        answer = asyncio.run(frontdoor.server().call_tool("state", {"run": str(product)}))
+        assert not answer.is_error
+        tree = [line for line in answer.content[-1].text.splitlines() if "─ " in line]
+        assert len(tree) == len(capabilities) + 1
+        assert all(any(label in line for line in tree) for label in capabilities)
     finally:
         run.close()
 
@@ -2996,14 +3003,35 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
     await page.locator('#scope > summary').click();
     assert.deepEqual(await page.locator('#scope [data-issue]').evaluateAll(rows=>rows.map(r=>r.dataset.issue)),
       issues);
-    assert.deepEqual(await page.locator('#map path').evaluateAll(rows=>rows.map(r=>r.dataset.arc).sort()), ids);
+    assert.deepEqual(await page.locator('#map [data-arc]').evaluateAll(rows=>rows.map(r=>r.dataset.arc).sort()), ids);
+    assert.ok(await page.locator('#map .limb').count());
   }
   await page.goto(process.argv[2]);
+  await page.locator('[data-sk="depth:1"]').press("Enter");
+  const limbs = page.locator('.limb');
+  const open = page.locator('.limb[aria-expanded=true]');
+  assert.equal(await open.count(),0);
+  await limbs.first().press("Enter");
+  await limbs.nth(1).press("Enter");
+  assert.equal(await open.count(),1);
+  assert.equal(await limbs.first().getAttribute("aria-expanded"),"false");
+  const find = page.locator('input[type=search]');
+  await find.pressSequentially("print");
+  assert.deepEqual(await page.locator('.leaf[data-kind=story]').evaluateAll(rows=>rows.map(r=>r.dataset.id)),
+    [expected.guide]);
+  await find.fill("");
+  await page.locator('[data-sk="depth:2"]').press("Enter");
+  assert.equal(await open.count(),await limbs.count());
+  await limbs.first().press("Enter");
+  assert.equal(await open.count(),await limbs.count()-1);
+  await page.locator('[data-map=ring]').press("Enter");
   await page.locator('#map .node').first().waitFor();
   assert.equal(await page.locator('#scope [data-issue]').count(),0);
   for (const width of [430,1024,1440]) {
     await page.setViewportSize({width,height:900});
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    // Measure the responsive layout after the browser has delivered its resize observation.
+    await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
     const groups = page.locator('#map .node');
     const boxes = await groups.evaluateAll(nodes=>nodes.map(el=>el.getBoundingClientRect()));
     assert.ok(!boxes.some((a,i)=>boxes.slice(i+1).some(b=>
@@ -5518,6 +5546,10 @@ def test_fresh_lead_chat_codes_when_widget_calls_are_refused(tmp_path, monkeypat
   assert.equal(await page.evaluate(() => window.requestedMode), "fullscreen");
   await text("Say 1A").waitFor();
   await text("Say 1 + words").waitFor();
+  await card.locator("#outline[open] pre").waitFor();
+  assert.ok(await card.locator("#elapsed").isHidden());
+  await card.locator("#run-details summary").press("Enter");
+  assert.ok(await card.locator("#elapsed").isVisible());
   await text("How should shift 2 close?").click();
   await text("Say 2B").waitFor();
   assert.equal(await card.getByRole("button").count(), 0);
@@ -6086,6 +6118,9 @@ def test_fresh_lead_card_correction_survives_loss_and_follows_the_approved_story
         _card_browser(tmp_path, call("state", request=first["request"]), lose_response, """
   await text("What we build").waitFor();
   await text("Review staffing using the queue").waitFor();
+  await card.locator("#outline[open] pre").waitFor();
+  await card.locator("#outline summary").press("Enter");
+  assert.ok(await card.locator("#outline pre").isHidden());
   await text("How should shift 1 close?").waitFor();
   await text("Map and ideas").click();
   await text("Reviewer").waitFor();
@@ -6139,6 +6174,7 @@ def test_fresh_lead_card_correction_survives_loss_and_follows_the_approved_story
             assert plain_state.structured_content["thread"][0]["words"] == note
             text = plain_state.content[0].text
             assert text == shown.content[0].text and note in text and "Audit now included." in text
+            assert shown.structured_content["card"]["outline"] in text
             assert text.index(advice) < text.index("Audit now included.")
         card = shown.structured_content["card"]
         assert card["mapView"]["gaps"][0]["receipt"] == turn["owner"]["receipt"]
@@ -6245,9 +6281,9 @@ require(process.argv[1])(process.argv[2], async ({page, errors}) => {
   const verify = async () => {
     const frame = live.frames[Number(await slider.inputValue())];
     const ids = live.stories[frame.revision].map(s=>s.id).sort();
-    assert.deepEqual(await page.locator("#map path").evaluateAll(rows=>rows.map(p=>p.dataset.arc).sort()),ids);
+    assert.deepEqual(await page.locator("#map [data-arc]").evaluateAll(rows=>rows.map(p=>p.dataset.arc).sort()),ids);
     assert.equal(await page.locator("#wavePlan li").count(),live.planWork[frame.plan]?.length || 0);
-    assert.equal(await page.locator('form,input:not([type=range]),textarea').count(),0);
+    assert.equal(await page.locator('form,input:not([type=range],[type=search]),textarea').count(),0);
     const view = live.views[frame.view];
     if (view) {
       const scope = await page.locator("#scope").textContent();
@@ -6255,17 +6291,45 @@ require(process.argv[1])(process.argv[2], async ({page, errors}) => {
     }
   };
   await verify();
+  const outline = process.argv[3].split("\\n").slice(1).map(line=>
+    line.split(/(?:├|└)─ /).at(-1).split("  (")[0]);
+  const labels = await page.locator(".area b,.limb b,.leaf b").allTextContents();
+  assert.deepEqual(labels,outline);
+  let gap = false, idea = false;
   for (const step of await page.locator("#timeline [data-step]").all()) {
     await step.press("Enter");
     await verify();
+    const jump = async kind=>{
+      await page.locator('[data-sk="depth:1"]').press("Enter");
+      const button = page.locator('[data-sk="jump:'+kind+'"]');
+      await button.press("Enter");
+      assert.equal(await page.locator(".limb[aria-expanded=true]").count(),1);
+      return page.locator("#map :focus");
+    };
+    if (!gap && await page.locator('[data-sk="jump:you"]').count()) {
+      const target = await jump("you");
+      assert.ok(await target.locator(".gap").isVisible());
+      assert.equal(await target.getAttribute("data-id"),"lead");
+      assert.ok(await page.locator('[data-kind=tile]').count());
+      gap = true;
+    }
+    if (!idea && await page.locator('[data-sk="jump:ideas"]').count()) {
+      assert.equal(await page.locator('.gap').count(),0);
+      const target = await jump("ideas");
+      assert.equal(await target.getAttribute("data-kind"),"idea");
+      await jump("ideas");
+      assert.equal(await target.getAttribute("data-kind"),"what-if");
+      idea = true;
+    }
   }
+  assert.ok(gap && idea);
   for (const width of [390,1440]) {
     await page.setViewportSize({width,height:960});
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   }
   assert.deepEqual(errors, []);
 }).catch(error => {console.error(error); process.exitCode=1;});
-""", str(browser), url], check=True, timeout=90)
+""", str(browser), url, one["living"]["outline"]], check=True, timeout=90)
         assert run.store.records() == before
     finally:
         run.close()

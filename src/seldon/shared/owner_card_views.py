@@ -9,7 +9,7 @@ from seldon.lead2.common import chat, inbox
 from seldon.lead2.common.priorities import overrides, story_codes
 from seldon.lead2.common.views import SPEC_COMPARISON, decision_view, scope_text
 from seldon.lead2.pages.walk_page import shot
-from seldon.lead2.planning import align_turn
+from seldon.lead2.planning import align_turn, skeleton
 from seldon.lead2.store import SpecStore
 from seldon.lead2.walk.engine import release_summary
 
@@ -20,6 +20,7 @@ from .owner_cards import bound, coded_groups, mock, receipt, release, submission
 
 URI = "ui://seldon/owner-card-v1"
 MIME = "text/html;profile=mcp-app"
+PLAN_GATES = {"Stack", "Review choices", "B", "scope"}
 PREVIEW = "seldon-preview://mock"
 FRAME = "seldon-preview://walk"
 BOTH = {"ui": {"visibility": ["model", "app"]}}
@@ -27,7 +28,35 @@ MODEL = {"ui": {"visibility": ["model"]}}
 PRESENTER = {"ui": {**BOTH["ui"], "resourceUri": URI}}
 
 
-def offer(store, run, request, item, *, detail=True):
+def plan_map(store, subject):
+    spec = SpecStore(store, readonly=True)
+    if pin := spec.pins().get("A"):
+        request = store.read(spec.decision("A", pin))["request"]
+        if "alignment" in store.read(request)["subject"]:
+            revision = subject.get("lead2_revision") or spec.snapshot().revision
+            plan = subject.get("plan") or store.cursor().leadPlan
+            return align_turn.read(store, request, plan=plan, revision=revision)["mapView"]
+
+
+def add_outline(store, value, mapped):
+    if not mapped or not mapped["tree"]:
+        return
+    vision = store.cursor().vision
+    name = store.read(vision)["answer"].get("product_name") if vision else None
+    title = clean(name or "Your idea", store)
+    tree = mapped["tree"]
+    value["outline"] = skeleton.outline(title, tree)
+    if len(value["outline"].splitlines()) > 40:
+        value["shortOutline"] = skeleton.outline(title, tree, fold=True)
+
+
+def plan_outline(store, subject):
+    value = {}
+    add_outline(store, value, titled(clean(plan_map(store, subject), store), store))
+    return value.get("shortOutline") or value.get("outline")
+
+
+def offer(store, run, request, item, *, detail=True, planned=None):
     ask, subject, gate = item["ask"], item["subject"], item["gate"]
     kinds = {"B": "plan", "C": "release", "Walk decision": "release", "Mockups": "mockups"}
     kind = ("models" if ask.get("modelSetup") else
@@ -110,12 +139,16 @@ def offer(store, run, request, item, *, detail=True):
         value["modelSetup"] = ask["modelSetup"]
         # Custom choices already have a picker and a chat tool. A generic note cannot configure roles.
         groups[0]["options"] = [o for o in groups[0]["options"] if o["id"] != "other"]
-    if gate in {"A", "Stack", "scope", "B", "Review choices"}:
+    if gate == "A" or gate in PLAN_GATES:
         value = titled(value, store, subject.get("lead2_revision"))
         if pages := ask.get("projectPages"):
             value.setdefault("changes", {})["Project pages to commit on approval"] = [
                 dict(title=path, summary="View Markdown", text=clean(text, store), markdown=True)
                 for path, text in pages.items()]
+    mapped = value.get("mapView") or planned
+    if not mapped and gate in PLAN_GATES:
+        mapped = titled(clean(plan_map(store, subject), store), store)
+    add_outline(store, value, mapped)
     return value
 
 
@@ -217,6 +250,8 @@ def compact(card):
     fields = ("run", "request", "gate", "kind", "fixable", "notices", "priorityGuide", "preview")
     result = {k: card[k] for k in fields if k in card}
     result["compact"] = True
+    if "outline" in card:
+        result["outline"] = card.get("shortOutline", card["outline"])
     if card.get("changes"):
         result["changes"] = {title: [dict(title=r["title"], summary=r["summary"]) for r in rows]
                              for title, rows in card["changes"].items() if title != SPEC_COMPARISON}
@@ -266,7 +301,8 @@ def short_description(card):
 
 
 def describe(card):
-    return _description(card) + "\n" + inbox.HINT
+    tree = card.get("shortOutline", card.get("outline", ""))
+    return "\n\n".join(filter(None, (_description(card), tree, inbox.HINT)))
 
 
 def _description(card):
@@ -344,6 +380,7 @@ class Views:
             entry = submission(store, target, reply_id) if target else None
             result = {"state": cursor.state, "currentRequest": current}
             fresh = store.read(cursor.kickoff).get("mode") == chat.MODE
+            planned = None
             if fresh:
                 offers = [(ref, row) for ref, _, row in store.records("decision_request")]
                 item = store.read(current) if current else {}
@@ -360,24 +397,23 @@ class Views:
                     for row in thread:
                         row["passage"] = passage(row)
                     glance["thread"] = clean(thread, store)
-                if detail and glance["stage"] == 1 and cursor.leadPlan:
-                    spec = SpecStore(store, readonly=True)
-                    if pin := spec.pins().get("A"):
-                        ref = store.read(spec.decision("A", pin))["request"]
-                        if "alignment" in store.read(ref)["subject"]:
-                            revision = item.get("subject", {}).get("lead2_revision") or spec.snapshot().revision
-                            frame = align_turn.read(store, ref, plan=cursor.leadPlan, revision=revision)
-                            glance["planMap"] = clean(frame["mapView"], store)
+                if detail and glance["stage"] >= 1:
+                    planned = clean(plan_map(store, item.get("subject", {})), store)
+                    if planned and glance["stage"] == 1 and cursor.leadPlan:
+                        glance["planMap"] = planned
                 if not detail:
                     glance.pop("features")
                 result["living"] = titled(glance, store) if glance["stage"] <= 1 else glance
+                planned = result["living"].get("planMap") or planned
             if entry:
                 result["receipt"] = clean(receipt(store, entry), store)
             if target and (target == current or target in background):
                 item = background.get(target) or owner_cards.read_offer(store, target)
                 if fresh and "groups" in item.get("ask", {}) and bound(store, item):
-                    card = offer(store, handle, target, item, detail=detail)
+                    card = offer(store, handle, target, item, detail=detail, planned=planned)
                     result["card"] = card if detail else compact(card)
+            if planned and "card" not in result:
+                add_outline(store, result["living"], planned)
             if request and "card" not in result and not entry:
                 result["status"] = "stale"
         return result

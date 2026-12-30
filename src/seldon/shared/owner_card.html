@@ -15,6 +15,10 @@ h1,h2,h3{line-height:1.18;letter-spacing:-.03em;text-wrap:balance}
 h1{font-size:28px}
 h2,h3,legend{font-size:15px;letter-spacing:-.02em}
 pre{white-space:pre-wrap;font:inherit}
+#outline,#run-details{margin:0 var(--pad)}
+#outline pre{margin:0 0 12px;padding:14px;border:1px solid var(--sd-control-line);border-radius:10px;
+  background:#0e0f14;color:var(--sd-secondary);font:13px/1.55 Consolas,"Cascadia Mono",Menlo,monospace;
+  overflow-wrap:anywhere;max-height:45vh;overflow-y:auto}
 small{font-size:var(--sd-label)}
 button,input,textarea,select{font:inherit;color:inherit}
 button,select,summary,.choice{cursor:pointer;touch-action:manipulation}
@@ -199,7 +203,7 @@ details.proposal ul,.changes{padding-left:20px}
             <circle cx="217" cy="80" r="3"/><circle cx="143" cy="103" r="3"/><circle cx="273" cy="88" r="3"/></g>
         </svg>
         <div class="hero-copy"><div class="kicker">Seldon · Prime Radiant</div><h1 id="title">Seldon</h1></div>
-        <div class="hero-meta"><span class="badge" id="badge"></span><span class="meta" id="elapsed"></span>
+        <div class="hero-meta"><span class="badge" id="badge"></span>
           <div id="layout" class="segment" role="group" aria-label="Card layout"></div>
         </div>
       </div>
@@ -213,6 +217,10 @@ details.proposal ul,.changes{padding-left:20px}
     </header>
     <p id="moved" class="notice"></p>
     <div id="body" class="body"></div>
+    <details id="outline" hidden><summary>See it broken down</summary>
+      <pre tabindex="0" aria-label="Your dream, broken down"></pre>
+    </details>
+    <details id="run-details"><summary>Details</summary><p class="meta" id="elapsed"></p></details>
     <p class="note">Add a note any time: say 'note: ...'</p>
     <div id="model-controls" class="body"></div>
     <div id="status" class="notice" role="status" aria-live="polite">Reading Seldon’s state…</div>
@@ -477,7 +485,7 @@ details.proposal ul,.changes{padding-left:20px}
     body.replaceChildren();
     body.after(status, recovery);
     if (!card) {
-      heading(view.planMap ? "Proposed plan" : view.slots[view.slot], view.planMap ? "Waves show delivery order." : "");
+      heading(view.planMap ? "Proposed plan" : view.slots[view.slot], view.planMap ? "See what comes first." : "");
       for (const feature of view.features) {
         const row = node("div", "", body, "plan-row");
         node("span", feature.title, row);
@@ -497,9 +505,9 @@ details.proposal ul,.changes{padding-left:20px}
     }
     const titles = {plan:"Approve the plan", release:"Review the release", mockups:"Choose a look",
       models:"Choose your models",
-      questions:"Owner questions"};
+      questions:"Your choices"};
     const {lead2_revision: revision, candidate} = card.subject;
-    const detail = [card.gate, revision != null ? "Spec revision " + revision : "",
+    const detail = [card.gate, revision != null ? "Plan version " + revision : "",
       candidate ? "Build " + candidate.slice(0, 12) : ""].filter(Boolean).join(" · ");
     const release = card.kind === "release";
     heading(release ? "Try this build" : card.gate === "scope" ? card.delta : titles[card.kind],
@@ -579,8 +587,18 @@ details.proposal ul,.changes{padding-left:20px}
     const archived = pinned !== null && pinned !== view.slot;
     if (value.receipt?.status === "recorded") lastReceipt = value.receipt;
     living = view;
-    if (!archived) pinnedView = view;
+    if (!archived) pinnedView = {...view, outline:value.card?.outline || view.outline};
     drawHeader(archived ? pinnedView : view, archived, value.card?.preview);
+    const outline = get("outline");
+    const tree = pinnedView.outline;
+    outline.hidden = !tree;
+    const planning = !archived && view.stage <= 1;
+    if (tree && (outline.querySelector("pre").textContent !== tree ||
+        outline.dataset.planning !== String(planning))) {
+      outline.querySelector("pre").textContent = tree;
+      outline.open = planning;
+      outline.dataset.planning = planning;
+    }
     recovery.replaceChildren();
     hostReady = false;
     if (archived) {

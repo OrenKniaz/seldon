@@ -560,6 +560,14 @@ def server(setup=None, *, paths=None):
                         with opened(value["run"], readonly=True) as store:
                             card = owner_card_views.offer(store, value["run"], waiting["request"], waiting)
                         return result(value, owner_card_views.describe(card))
+                    if name == "state" and waiting.get("gate") in owner_card_views.PLAN_GATES:
+                        # Plain state readers parse the first block as JSON. Relay the tree separately.
+                        with opened(value["run"], readonly=True) as store:
+                            tree = owner_card_views.plan_outline(store, waiting["subject"])
+                        if tree:
+                            return CallToolResult(structuredContent=value, content=[
+                                TextContent(type="text", text=json.dumps(value, ensure_ascii=False)),
+                                TextContent(type="text", text=tree)])
                     # Plain file submissions keep their JSON wire format.
                     receipt = value.get("receipt") or value.get("backgroundReply")
                     if receipt and "id" in receipt:
