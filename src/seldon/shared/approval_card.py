@@ -2,7 +2,7 @@
 
 import re
 
-from seldon.lead2.common.views import reviewed_plan
+from seldon.lead2.common.views import feature_order, reviewed_plan, sentence
 from seldon.lead2.planning.align_turn import approval_label
 from seldon.lead2.store import SpecStore
 from seldon.lead2.store.contracts import TIMING
@@ -11,14 +11,10 @@ from seldon.lead2.store.graph import PROOF
 from .owner_card_text import clean, titled
 
 
-def _sentence(text):
-    return re.split(r"(?<=[.!?])\s+", text.strip(), 1)[0]
-
-
 def _access(row):
     supplier = row.get("supplier", "")
     text = " · ".join(filter(None, (supplier, row["need"])))
-    summary = row.get("owner_line") or _sentence(text)
+    summary = row.get("owner_line") or sentence(text)
     if row.get("deferred"):
         summary = "After delivery · " + summary
     return dict(summary=summary, text=text)
@@ -66,12 +62,12 @@ def _changes(before, graph, agreed, filling, warnings):
             warnings.append("Removed · " + old[field])
             continue
         if old.get("timing") != new.get("timing"):
-            warnings.append(TIMING[new.get("timing", "resume")] + " · " + _sentence(new[field]))
+            warnings.append(TIMING[new.get("timing", "resume")] + " · " + sentence(new[field]))
         for key in (field, "not_met_if", "action", "words"):
             if old.get(key) == new.get(key) or not new.get(key):
                 continue
             if ref not in parents:
-                warnings.append(_sentence(new[key]))
+                warnings.append(sentence(new[key]))
             for story in parents.get(ref, []):
                 changed.add(story)
                 if story not in agreed:
@@ -170,6 +166,9 @@ def summary(store, request, item, mapped, turn):
     elif scope.get("inScope"):
         lead = scope["inScope"][0]
     rows = list(_features(mapped, before, changed, warnings))
+    if not turn and len(mapped["stories"]) <= 10:
+        order = {ref: i for i, ref in enumerate(feature_order(store, subject, scope))}
+        rows.sort(key=lambda row: order.get(row["id"], len(order)))
     data = dict(title="Did I understand you?" if turn else "Shall I build this?",
                 revision=revision, summary=lead, features=rows, risks=list(dict.fromkeys(warnings)),
                 excluded=list(dict.fromkeys(out)), checks=checks, more=ask.get("moreQuestions", 0),

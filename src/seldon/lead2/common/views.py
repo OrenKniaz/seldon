@@ -1,5 +1,7 @@
 """C9/C19: person-facing and planner-facing views of the same spec."""
 
+import re
+
 from seldon.shared.store import encode
 from seldon.lead2.store.contracts import NODE_BODIES, TIMING
 from .delivery_plan import ACCEPTANCE, delivery_name, demonstrations, wave_label, wave_number
@@ -195,6 +197,20 @@ def reviewed_plan(store, subject):
     return plan
 
 
+def sentence(text):
+    return re.split(r"(?<=[.!?])\s+", text.strip(), 1)[0]
+
+
+def feature_order(store, subject, plan):
+    from seldon.lead2.planning.preview_job import saved
+
+    preview = saved(store).get((subject["lead2_revision"], subject["plan"]), {})
+    walk = next(iter(preview.get("walks", [])), {})
+    played = (ref for step in walk.get("steps", []) for ref in step["uses"])
+    staged = (ref for wave in plan["build_order"] for ref in wave["stories"])
+    return list(dict.fromkeys([*played, *staged]))
+
+
 def decision_view(store, item):
     """Read the requested revision, never the live head. Keep the complete offer for Details."""
     subject, ask = item["subject"], item["ask"]
@@ -204,31 +220,14 @@ def decision_view(store, item):
     if item["gate"] == "B":
         plan = reviewed_plan(store, subject)
         picked = {row["group"]: row for row in ask["retained"]}
-        return b_summary(graph, plan, ask["groups"], picked, brief=True)
+        return b_summary(graph, plan, ask["groups"], picked, features=feature_order(store, subject, plan))
     if notices := ask.get("notices"):
         return "\n".join(f"- {line}" for line in notices)
     return ask["proposal"]
 
 
-def b_summary(graph, plan, groups, picked, *, brief=False):
+def b_summary(graph, plan, groups, picked, *, features=None):
     order = plan["build_order"]
-    results = {ref: node for ref, node in graph.nodes.items() if node["kind"] == "promise"}
-    promises = []
-    for story, _, children in (*_stories(graph), ("Promises without a feature", [], results.keys())):
-        if refs := children & results.keys():
-            if not brief:
-                promises += ["", f"#### {story}"]
-            for ref in sorted(refs):
-                node = results.pop(ref)
-                reason = plan.get("investigations", {}).get(ref)
-                rule = f"Investigation · a negative finding is allowed · {reason}" if reason else "Must work"
-                if brief:
-                    timing = TIMING.get(node.get("timing"), "")
-                    parts = ["- " + node["result"], timing, reason and rule]
-                    promises.append(" · ".join(filter(None, parts)))
-                    continue
-                promises.append(f"- **{node['action']}** → {node['result']} · {rule}. "
-                                f"Fail if {node['not_met_if']}")
     selected = set(demonstrations(plan, groups, picked))
     demos = [f"- Wave {wave_number(i, item)} · {item.get('demo') or delivery_name(item)}"
              for i, item in enumerate(order, 1) if f"delivery-{i}" in selected]
@@ -247,11 +246,29 @@ def b_summary(graph, plan, groups, picked, *, brief=False):
         access.append(f"- {ref}: {row['need']} — {when} · {supplier}. Local only: {local}")
     gaps = review_issues(graph, planner=False)
     issues = [f"- {issue}" for issue in plan.get("delivery_issues", [])]
-    if brief:
-        sections = [("What changed", plan.get("updates", {})), ("What you get", promises), ("Demonstrations", demos),
+    if features is not None:
+        lines = []
+        for ref in features:
+            node = graph.nodes[ref]
+            text = sentence(node["story"])
+            title = node.get("title")
+            lines.append(f"- {title} · {text}" if title and title != text else "- " + text)
+        issues.extend("Investigation only · " + why for why in plan.get("investigations", {}).values())
+        sections = [("What changed", plan.get("updates", {})), ("What you get", lines), ("Demonstrations", demos),
                     ("Still open", [*issues, *plan.get("open", [])]), ("Access needs", access),
                     ("Your choices", choices), ("Trace gaps", gaps)]
         return "\n".join(line for title, rows in sections if rows for line in (f"### {title}", *rows))
+    results = {ref: node for ref, node in graph.nodes.items() if node["kind"] == "promise"}
+    promises = []
+    for story, _, children in (*_stories(graph), ("Promises without a feature", [], results.keys())):
+        if refs := children & results.keys():
+            promises += ["", f"#### {story}"]
+            for ref in sorted(refs):
+                node = results.pop(ref)
+                reason = plan.get("investigations", {}).get(ref)
+                rule = f"Investigation · a negative finding is allowed · {reason}" if reason else "Must work"
+                promises.append(f"- **{node['action']}** → {node['result']} · {rule}. "
+                                f"Fail if {node['not_met_if']}")
     checks = [f"- {_details(n)}" for n in graph.nodes.values() if n["kind"] == "check"]
     stages = []
     for i, row in enumerate(order, 1):

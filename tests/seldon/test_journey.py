@@ -2950,7 +2950,7 @@ def test_play_the_plan_before_approval(tmp_path, monkeypatch, status_process, lo
                         ifs=[dict(q="Another week?", answer="", gap="renew")], **{"from": who})
             cast = [dict(id=who, name="Jo", role="Librarian")]
             stories = facts["Features by ID (users, part, scope, behaviour)"]
-            opening = dict(step, chapter="Review", uses=list(stories)[:2])
+            opening = dict(step, chapter="Review", uses=list(stories)[:2][::-1])
             closing_step = dict(step, chapter="Close", uses=["missing"],
                                 set=[dict(hold="queue", value="3 waiting")])
             returning = dict(step, say="Jo finds a late return.", chapter="Return", uses=list(stories)[1:2],
@@ -3128,12 +3128,16 @@ require(process.argv[1])(process.argv[2], async ({page, errors}) => {
             assert waiting()["gate"] == "B" and preview["state"] == "ready"
             assert any(h.get("open") and h["name"] in h["open"] for h in preview["holds"])
             walk = preview["walks"][0]
+            brief = waiting()["ask"]["proposal"]
+            labels = [page()["stories"][ref]["label"] for ref in walk["steps"][0]["uses"]]
+            assert brief.index(labels[0]) < brief.index(labels[1])
             assert len(remaining) == 2 and len(walk["missing"]) == 1
             assert len(walk["moments"]) == size - 3
             missing = page()["stories"][walk["missing"][0]]["label"]
             subprocess.run(["node", "-e", """
 const assert = require("node:assert/strict");
 require(process.argv[1])(process.argv[2], async ({page}) => {
+  await page.locator("[data-map=walk]").press("Enter");
   await page.locator(".missing summary").press("Enter");
   assert.deepEqual(await page.locator(".missing p").allTextContents(),[process.argv[3]]);
   await page.locator("[data-map=holds]").press("Enter");
