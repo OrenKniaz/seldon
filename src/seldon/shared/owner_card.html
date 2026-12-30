@@ -354,6 +354,16 @@ details.proposal ul,.changes{padding-left:20px}
         });
       }
       field.append(other);
+      if (group.id.startsWith("day:")) {
+        const clear = button("Leave open", field, () => {
+          field.querySelector("input:checked").checked = false;
+          selected.delete(group.id);
+          other.hidden = clear.hidden = true;
+          field.dispatchEvent(new Event("change", {bubbles:true}));
+        });
+        clear.hidden = true;
+        field.onchange = () => { clear.hidden = !selected.has(group.id); };
+      }
     }
     return () => [...selected.values()].flatMap(({ read, note, ...pick }) => {
       const text = read();
@@ -398,6 +408,10 @@ details.proposal ul,.changes{padding-left:20px}
         change: "Change the app", stop: "Stop", other: "Other" }[option.id] || option.label;
       const action = button(label, row, () => {
         editor.replaceChildren();
+        if (option.id === "approve" && extras().some(p => p.groupId.startsWith("day:"))) {
+          submit(extras());
+          return;
+        }
         const send = words => submit([...extras(), explicit(group, option, words)],
           option.id === "other" ? undefined : words);
         if (release && option.id === "revise") {
@@ -406,6 +420,11 @@ details.proposal ul,.changes{padding-left:20px}
           editorFor(editor, option.means || "Describe what should change.", send);
         } else send();
       }, option.id === group.recommended);
+      if (card.kind === "plan" && option.id === "approve") {
+        parent.onchange = () => {
+          action.textContent = parent.querySelector('input[name^="day:"]:checked') ? "Send for revision" : label;
+        };
+      }
       action.title = price(option);
     }
   }
@@ -480,6 +499,7 @@ details.proposal ul,.changes{padding-left:20px}
     sent = undefined;
     retry = false;
     draftWords = appendQuestions = undefined;
+    body.onchange = null;
     marked = new Map();
     locks.clear();
     body.replaceChildren();
@@ -561,11 +581,6 @@ details.proposal ul,.changes{padding-left:20px}
       const selected = new Map();
       const read = picks(extras, details, selected);
       appendQuestions = groups => picks(groups, details, selected);
-      if (card.kind === "plan" && card.storyState) {
-        button("Send choices for revision", details, () => {
-          if (read().length) submit(read());
-        });
-      }
       actions(card.groups.find(g => g.id === "round"), body, read);
     } else {
       const selected = picks(card.groups, body);

@@ -201,7 +201,7 @@ def conversation(card):
     lines.extend(" · ".join(filter(None, pair)) for pair in card["passage"])
     if turn["owner"]["words"]:
         lines.append("You · " + turn["owner"]["words"])
-    lines.append(f"Round {turn['round']} · {len(turn['issues'])} open · {len(turn['settled'])} settled")
+    lines.append(f"Vision · Round {turn['round']} · {len(turn['issues'])} open · {len(turn['settled'])} settled")
     lines.append(" · ".join(f"{k.title()} ({len(turn[k])})" for k in ("agreed", "deferred", "open")))
     if not turn["previous"]:
         for role in mapped["roles"]:
@@ -276,7 +276,7 @@ def short_description(card):
     lines = [card["gate"] + " · " + card["request"]]
     lines.extend(card.get("notices", []))
     if "stage" in card:
-        lines.append(f"{STAGES[card['stage']]} · {card['open']} open · {card['settled']} settled")
+        lines.append(f"{STAGES[card['stage']]} · {card['open']} open in the vision · {card['settled']} settled")
     for key, title in (("inScope", "What we build"), ("uses", "What you'll do with it (outside this plan)")):
         if card.get(key):
             lines.append(title + " · " + card[key][0])

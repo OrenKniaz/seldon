@@ -2858,7 +2858,7 @@ def test_fresh_lead_provider_check_answer_from_call_directory(tmp_path):
 
 
 @pytest.mark.fast
-def test_play_the_plan_before_approval(tmp_path, monkeypatch):
+def test_play_the_plan_before_approval(tmp_path, monkeypatch, status_process):
     """A stalled drawing must leave the same card answerable. Late answers belong to that revision."""
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
@@ -2957,12 +2957,35 @@ def test_play_the_plan_before_approval(tmp_path, monkeypatch):
     walk = mapped["preview"]["walks"][0]
     assert walk["people"][0]["person"] in {r["id"] for r in mapped["roles"]}
     assert walk["steps"][0]["story"] in mapped["stories"] and walk["steps"][1]["story"] is None
+    browser = Path(frontdoor.__file__).with_name("kit") / "browser.cjs"
+    subprocess.run(["node", "-e", """
+const assert = require("node:assert/strict");
+require(process.argv[1])(process.argv[2], async ({page, errors}) => {
+  await page.emulateMedia({reducedMotion:"reduce"});
+  const press = selector => page.locator(selector).first().press("Enter");
+  await press(".mapHead [data-map=ring]");
+  assert.equal(await page.locator("#map .node").count(),2);
+  await press(".mapHead [data-map=skeleton]");
+  await press('[data-sk="depth:2"]');
+  await press(".leafPlay");
+  await press('[data-w="step:1"]');
+  await press('[data-w="if:0"]');
+  assert.ok((await page.locator(".wAnswer").innerText()).includes(process.argv[3]));
+  await press(".mapHead [data-map=holds]");
+  await press("[data-h]");
+  assert.ok((await page.locator(".hMore").innerText()).includes(process.argv[4]));
+  assert.deepEqual(errors,[]);
+}).catch(error => { console.error(error); process.exitCode = 1; });
+""", str(browser), frontdoor.display(product)["statusPage"], renew, walk["title"]], check=True, timeout=60)
     question, = [g for g in waiting()["ask"]["groups"] if g["question"] == renew]
     mode = "hang"
     with ThreadPoolExecutor(1) as worker:
         blocked = worker.submit(reply, question["default"], question["id"])
         try:
-            assert ready.wait(15), blocked.exception() if blocked.done() else "Drawing never began"
+            blocked.add_done_callback(lambda _: ready.set())
+            ready.wait()
+            if blocked.done():
+                blocked.result()
             assert page()["preview"]["state"] == "drawing"
             assert any(by_phone in row for row in waiting()["ask"]["turn"]["settled"])
             mode = "ready"

@@ -280,7 +280,7 @@ function chatTiles(offer) {
     const turn = offer.turn || offer;
     const material = offer.turn ? turn.issues.filter(g => g.material).length : turn.material;
     const open = offer.turn ? turn.issues.length : turn.open;
-    node("p", (offer.turn ? turn.settled.length : turn.settled) + " settled · " + open + " open" +
+    node("p", (offer.turn ? turn.settled.length : turn.settled) + " settled · " + open + " open in the vision" +
       (material ? " · " + material + " material" : ""), thread, "note");
     const more = scopeTile(thread, offer);
     if (offer.turn) {
@@ -317,7 +317,7 @@ function conversation(view) {
   const panes = node("div", "", body, "conversation");
   const thread = node("section", "", panes, "exchange");
   for (const line of card.notices || []) node("p", line, thread, "note");
-  node("div", "Round " + turn.round + " · " + turn.issues.length + " open · " +
+  node("div", "Vision · Round " + turn.round + " · " + turn.issues.length + " open · " +
     turn.settled.length + " settled", thread, "note");
   if (turn.owner.receipt) node("div", "You · Recorded", thread, "speaker");
   const more = scopeTile(thread, card);
@@ -446,6 +446,7 @@ function conversation(view) {
     for (const o of byId.get("round").options) {
       if (["other","confirm-note"].includes(o.id) || pending && o.id === "confirm") continue;
       if (turn.stage === "understand" && o.id === "revise") continue;
+      if (["approve", "approve-note"].includes(o.id) && picks.some(p => p.groupId.startsWith("day:"))) continue;
       if (o.id === "approve" && words || o.id === "approve-note" && !words) continue;
       const id = o.id === "confirm" && words ? "confirm-note" : o.id;
       const adding = picks.some(p => ideas.has(p.groupId) && p.optionId === "accept");
