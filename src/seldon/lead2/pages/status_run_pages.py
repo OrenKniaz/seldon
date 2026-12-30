@@ -2,6 +2,7 @@
 
 import os
 from collections import OrderedDict
+from contextlib import closing
 from dataclasses import dataclass
 from secrets import token_urlsafe
 
@@ -78,6 +79,13 @@ class RunPages:
             ).lastrowid
             self.home.save(run, plan)
         return run
+
+    @staticmethod
+    def overview(project):
+        # Merely visiting Home must not pin every listed project open on Windows.
+        with closing(Store(project, readonly=True)) as store, store.db:
+            store.db.execute("BEGIN")
+            return encode(status(store, overview=True)).encode()
 
     def projection(self, run, project):
         info = state_path(project).stat()

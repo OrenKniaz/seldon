@@ -45,7 +45,7 @@ def _views(store, frames):
     return titled(views, store) if views else views
 
 
-def status(store):
+def status(store, *, overview=False):
     spec = SpecStore(store, readonly=True)
     revisions = spec.revisions()
     state, frames = _timeline(store, spec, revisions)
@@ -94,6 +94,11 @@ def status(store):
             and matches_offer(run, proof["notes"], decision["subject"])):
         item = owner_cards.read_offer(store, cursor.decision)
         proof["choice"] = chat.visible_request(cursor.decision, item)["ask"]["groups"][0]
+    waiting = titled(waiting, store, revision) if waiting else None
+    if overview:
+        views = _views(store, [live])
+        trace = _rows(spec, revision, cursor.candidate)
+        return home_view(idea, live, waiting, views, story_cards(spec.snapshot(revision).graph), trace, proof)
     current = alignment.state(store)
     expanded = clean(dream_map.latest(store), store) if "map" not in current else None
     # Keep the compact current walk for state.json readers. Replay always selects a bound view.
@@ -114,7 +119,7 @@ def status(store):
     return {
         "idea": idea,
         "frames": frames,
-        "waiting": titled(waiting, store, revision) if waiting else None,
+        "waiting": waiting,
         "timeCost": time_and_cost(store),
         "mockups": read_look(store, cursor, decision),
         "releaseNotes": proof["notes"] if proof and run else None,
@@ -131,6 +136,29 @@ def status(store):
         "trace": {ref: _rows(spec, ref, cursor.candidate, {key: row["status"] for key, row in proof["notes"].get("requiredPromises", {}).items()}
                              if ref == revision and run and proof else None)
                   for ref in frame_revisions},
+    }
+
+
+def home_view(idea, frame, waiting, views, stories, trace, proof):
+    """Only send what the same story dial needs. No replay, designs, guides or evidence files."""
+    revision = frame["revision"]
+    notes = proof.get("notes") if proof and proof["current"] else None
+    if notes:
+        notes = {key: notes.get(key) for key in (
+            "candidate", "revision", "recommendAccept", "gaps", "ownerFieldChecks", "deliveryExclusions"
+        )}
+        notes["requiredPromises"] = dict.fromkeys(proof["notes"].get("requiredPromises", {}))
+    if proof:
+        checks = {ref: dict(status=row["status"], receipt=row["receipt"])
+                  for ref, row in proof["checks"].items()}
+        proof = {key: proof[key] for key in ("candidate", "revision", "current", "stories", "gaps", "choice")
+                 if key in proof}
+        proof["checks"] = checks
+    return {
+        "idea": idea, "frames": [frame], "waiting": waiting, "proof": proof, "releaseNotes": notes,
+        "views": {ref: {"map": {"surfaces": view["map"]["surfaces"]}} for ref, view in views.items()},
+        "stories": {revision: stories},
+        "trace": {revision: [dict(promise=row["promise"], stories=row["stories"]) for row in trace]},
     }
 
 

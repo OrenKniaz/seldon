@@ -72,6 +72,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_body("text/html", body.encode())
         if row:
             try:
+                if name == "overview.json":
+                    return self.send_body("application/json", pages.overview(Path(row[0])))
                 if name in ("state.json", "revision"):
                     return self.send_body(
                         *pages.projection(int(run), Path(row[0])).read(name == "state.json")
