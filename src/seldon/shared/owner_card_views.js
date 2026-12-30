@@ -56,14 +56,15 @@ function modelChoices(setup, defaults, parent) {
   return () => Object.fromEntries(Object.entries(values).map(([role, get]) => [role, get()]));
 }
 
-function drawHeader(view, archived, preview) {
+function drawHeader(view, archived, preview, approval) {
   get("title").textContent = view.title;
   get("badge").textContent = archived ? "Read-only" : view.terminal ? "Recorded state" :
     view.needsOwner ? "Needs you" : view.stages[view.stage];
   const seconds = view.elapsedSeconds;
-  get("elapsed").textContent = (seconds < 60 ? seconds + " sec" : Math.floor(seconds / 60) + " min") + " elapsed"
-    + (view.disk ? " · " + view.disk : "");
+  const elapsed = (seconds < 60 ? seconds + " sec" : Math.floor(seconds / 60) + " min") + " elapsed";
+  get("elapsed").textContent = elapsed + (view.disk ? " · " + view.disk : "");
   get("now").textContent = archived ? view.slots[pinned] + " · Earlier card" : view.now;
+  if (approval && !archived) get("now").append(" · Revision " + approval.revision + " · " + elapsed);
   const repair = get("repair");
   repair.hidden = archived || !view.repairDetails;
   if (repair.hidden) repair.open = false;
@@ -230,6 +231,10 @@ function showChanges(parent, offer) {
   for (const [title, rows] of Object.entries(offer.changes || {})) {
     const section = node("details", "", parent, "proposal");
     node("summary", title + " (" + rows.length + ")", section);
+    if (offer.approval && !offer.compact) {
+      changeList(section, title, rows);
+      continue;
+    }
     for (const row of rows) {
       if (row.markdown) {
         const page = node("details", "", section);
@@ -241,6 +246,7 @@ function showChanges(parent, offer) {
 }
 
 function decisionTile(parent, group, open, choose, issue) {
+  const day = group.id.startsWith("day:");
   const tile = node("details", "", parent, "decision");
   tile.open = open;
   const title = node("summary", "", tile);
@@ -256,7 +262,13 @@ function decisionTile(parent, group, open, choose, issue) {
     else node("span", "Say " + o.code + (o.note ? " + words" : ""), row, "say");
     node("strong", o.label, row, "choice-name");
     if (o.id === group.recommended) row.append(" "), node("span", "Recommended", row, "speaker");
-    if (o.means && (o.id === group.recommended || !choose)) node("small", price(o), row, "glimpse");
+    if (day) row.title = price(o);
+    else if (o.means && (o.id === group.recommended || !choose)) node("small", price(o), row, "glimpse");
+  }
+  if (day) {
+    const pick = group.options.find(o => o.id === group.recommended);
+    node("p", price(pick), field, "why");
+    return tile;
   }
   const more = node("details", "", field);
   node("summary", "More about these choices", more);
@@ -269,10 +281,111 @@ function decisionTile(parent, group, open, choose, issue) {
   return tile;
 }
 
+function mapLink(parent, label) {
+  const link = button(label, parent, async () => {
+    if (mapUrl) {
+      try {
+        const result = await call("ui/open-link", {url:mapUrl});
+        if (!result?.isError) return;
+      } catch { /* Some hosts only support links in chat. */ }
+    }
+    link.textContent = "Ask in chat for the Map link";
+  });
+  link.className = "map-link";
+}
+
+function fold(parent, label, lines) {
+  const box = node("details", "", parent, "proposal");
+  node("summary", label, box);
+  for (const line of lines) node("p", line, box);
+  return box;
+}
+
+function approvalHead(parent, offer) {
+  const brief = offer.approval;
+  node("h2", brief.title, parent, "ask");
+  node("p", brief.summary, parent, "lead");
+  if (brief.features.length) {
+    node("h3", "You will be able to", parent);
+    const list = node("ul", "", parent, "features");
+    for (const row of brief.features) {
+      const line = node("li", "", list);
+      node("span", row.label, line);
+      if (row.count) line.dataset.count = row.count;
+      const mark = row.count ? row.count + (row.count === 1 ? " feature" : " features")
+        : [row.scope, row.change].filter(Boolean).join(" · ");
+      if (mark) node("small", mark, line);
+    }
+  }
+  for (const line of brief.risks) node("p", line, parent, "risk");
+  const notices = offer.notices || [];
+  for (const line of offer.storyState ? notices.slice(0,-1) : notices) node("p", line, parent, "risk");
+  const questions = node("section", "", parent, "optional");
+  node("h3", "Optional questions · My pick comes first", questions);
+  const foot = node("div", "", parent, "story-foot");
+  function update(value) {
+    questions.hidden = !value.groups.some(g => g.id.startsWith("day:"));
+    foot.replaceChildren();
+    if (value.approval.more) mapLink(foot, "+" + value.approval.more + " more on Map");
+    if (value.storyState && value.storyState !== "ready") node("p", value.notices.at(-1), foot, "note");
+  }
+  update(offer);
+  return {questions, update};
+}
+
+function approvalDetails(parent, offer) {
+  const {excluded, checks} = offer.approval;
+  fold(parent, "What I left out", excluded.length ? excluded : ["No exclusions listed."]);
+  fold(parent, "How I will check it", checks.length ? checks : ["No checks listed yet."]);
+  const all = fold(parent, "Everything in this plan", []);
+  all.classList.add("full-plan");
+  mapLink(all, "Open Map");
+  const details = get("run-details");
+  details.append(get("layout"), get("chat-actions"));
+  all.append(get("outline"), details);
+  return all;
+}
+
+function approvalView(offer) {
+  const {questions, update} = approvalHead(body, offer);
+  const selected = new Map();
+  const round = offer.groups.find(g => g.id === "round");
+  const extras = offer.groups.filter(g => g !== round && !g.id.startsWith("day:"));
+  const draw = groups => {
+    if (interactive) return picks(groups, questions, selected);
+    for (const group of groups) decisionTile(questions, group, true);
+  };
+  const read = draw(offer.groups.filter(g => g.id.startsWith("day:")));
+  if (interactive) {
+    appendQuestions = (rows, incoming) => { draw(rows); update(incoming); };
+    actions(round, body, read);
+  } else {
+    node("p", "Reply in chat with a code or your own words.", body, "note");
+    const row = node("div", "", body, "codes");
+    for (const action of offer.approval.actions) node("span", action, row);
+  }
+  const all = approvalDetails(body, offer);
+  for (const g of extras) {
+    const target = g.id === "acceptance" ? body.insertBefore(node("div"), questions) : all;
+    if (interactive) picks([g], target, selected);
+    else decisionTile(target, g, g.id === "acceptance");
+  }
+  if (!interactive) {
+    decisionTile(all, round, false);
+    for (const line of offer.priorityGuide || []) node("p", line, all, "note");
+  }
+  for (const pick of offer.retained || []) node("p", pick.text || pick.label || pick.optionId, all);
+  if (offer.overview) showText(all, offer.overview);
+  if (offer.proposal) showText(all, offer.proposal);
+  if (offer.prices) showPrices(offer.prices, all);
+  showChanges(all, offer);
+  if (offer.turn) review(all, offer.turn);
+}
+
 function chatTiles(offer) {
-  body.replaceChildren();
-  body.after(status, recovery);
+  clearBody();
   if (!offer) return;
+  if (offer.approval) return approvalView(offer);
   const thread = node("section", "", body, "exchange");
   const release = offer.kind === "release";
   for (const text of offer.notices || []) node("p", text, thread, release ? "" : "note");
@@ -316,12 +429,13 @@ function conversation(view) {
   const selected = new Map(), drafts = new Map();
   const panes = node("div", "", body, "conversation");
   const thread = node("section", "", panes, "exchange");
-  for (const line of card.notices || []) node("p", line, thread, "note");
+  const approval = card.approval && approvalHead(thread, card);
+  if (!approval) for (const line of card.notices || []) node("p", line, thread, "note");
   node("div", "Vision · Round " + turn.round + " · " + turn.issues.length + " open · " +
     turn.settled.length + " settled", thread, "note");
-  if (turn.owner.receipt) node("div", "You · Recorded", thread, "speaker");
-  const more = scopeTile(thread, card);
-  showChanges(thread, card);
+  if (turn.owner.receipt && !approval) node("div", "You · Recorded", thread, "speaker");
+  const more = approval ? fold(thread, "More", []) : scopeTile(thread, card);
+  showChanges(approval ? more : thread, card);
   ownerBubble(more, turn.owner, turn.owner.receipt ? "Your reply" : "You said");
   for (const [label, text] of card.passage) {
     const line = node("p", "", more);
@@ -333,15 +447,7 @@ function conversation(view) {
     for (const text of rows) node("p", text, more);
   }
   const lock = node("div", "", thread, "reply-actions");
-  if (turn.stage === "lock") {
-    const vision = node("details", "", thread);
-    node("summary", "Review vision and open items", vision);
-    review(vision, turn);
-    const material = turn.issues.filter(g => g.material);
-    if (material.length) node("p", material.length + " material questions will stay open unless answered.",
-      thread, "note");
-    if (!turn.readiness?.ready) node("p", turn.outstanding.at(-1), thread, "note");
-  }
+  if (approval) review(more, turn);
   const earlier = earlierTurns(more, view.thread);
   const questions = node("div", "", thread, "questions");
   const settings = node("div", "", thread);
@@ -354,6 +460,17 @@ function conversation(view) {
   caption.htmlFor = input.id;
   input.placeholder = "Add a note or tell me what to change…";
   const actions = node("div", "", reply, "reply-actions");
+  if (approval) {
+    const row = node("div", "", thread, "reply-actions");
+    reply.before(row);
+    row.append(lock);
+    reply.hidden = true;
+    button("Change something", row, () => {
+      reply.hidden = false;
+      input.focus();
+    });
+    approvalDetails(thread, card).append(more);
+  }
   let editing = "";
   draftWords = () => [...drafts.values()].filter(Boolean).join("\n");
   function edit(key) {
@@ -365,6 +482,7 @@ function conversation(view) {
   input.oninput = () => { drafts.set(editing, input.value); update(); };
 
   function pick(group, option) {
+    reply.hidden = false;
     const key = group.id;
     if (selected.get(key) === option.id && option.id !== "other") selected.delete(key);
     else selected.set(key, option.id);
@@ -392,7 +510,9 @@ function conversation(view) {
     tile.querySelector("button").focus();
   }
   for (const id of ids) {
-    tiles.set(id, decisionTile(questions, byId.get(id), !tiles.size, bind, turn.issues.find(i => i.id === id)));
+    const story = approval && id.startsWith("day:");
+    tiles.set(id, decisionTile(story ? approval.questions : questions, byId.get(id),
+      story || !approval && !tiles.size, bind, turn.issues.find(i => i.id === id)));
   }
   const size = byId.get("size");
   if (size || turn.size.chosen) {
@@ -462,19 +582,20 @@ function conversation(view) {
       button("Answer next", actions, () => browse(pending.id));
   }
   for (const tile of tiles.values()) tile.ontoggle = update;
-  appendQuestions = rows => {
+  appendQuestions = (rows, incoming) => {
+    approval?.update(incoming);
     for (const g of rows) {
       byId.set(g.id,g);
       ids.push(g.id);
-      const tile = decisionTile(questions,g,!tiles.size,bind);
+      const tile = decisionTile(approval?.questions || questions,g,true,bind);
       tiles.set(g.id,tile);
       tile.ontoggle = update;
     }
     update();
   };
-  const mapPanel = node("details", "", panes, "map-panel");
+  const mapPanel = node("details", "", approval ? more.closest(".full-plan") : panes, "map-panel");
   node("summary", "Map and ideas", mapPanel);
-  mapPanel.open = window.innerWidth >= 850;
+  mapPanel.open = !approval && window.innerWidth >= 850;
   storyMap(mapPanel, map, {focus: turn.moves.flatMap(m => m.focus), choose:bind, receipt:showEarlier, question:browse,
     direction:showEarlier,
     correct(key, row) {
@@ -488,6 +609,7 @@ function conversation(view) {
       pick(byId.get(key), byId.get(key).options[0]);
     }});
   function showEarlier(ref) {
+    if (approval) more.closest(".full-plan").open = true;
     more.open = true;
     earlier(ref);
   }
@@ -556,8 +678,8 @@ function filmstrip(frames, parent) {
   }
 }
 
-function showPrices(prices) {
-  const list = node("details", "", body, "proposal");
+function showPrices(prices, parent = body) {
+  const list = node("details", "", parent, "proposal");
   node("summary", "Feature estimates and trade-offs", list);
   for (const item of prices) {
     const row = node("div", "", list, "plan-row");

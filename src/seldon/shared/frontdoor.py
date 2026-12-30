@@ -597,9 +597,13 @@ def server(setup=None, *, paths=None):
                             card = owner_card_views.offer(store, value["run"], waiting["request"], waiting)
                         return result(value, owner_card_views.describe(card))
                     if name == "state" and waiting.get("gate") in owner_card_views.PLAN_GATES:
-                        # Plain state readers parse the first block as JSON. Relay the tree separately.
+                        # Keep the first JSON block for state readers. Chat relays the second block.
                         with opened(value["run"], readonly=True) as store:
-                            tree = owner_card_views.plan_outline(store, waiting["subject"])
+                            if waiting["gate"] == "B" and not chat.legacy_b(waiting):
+                                card = owner_card_views.offer(store, value["run"], waiting["request"], waiting)
+                                tree = owner_card_views.describe(card)
+                            else:
+                                tree = owner_card_views.plan_outline(store, waiting["subject"])
                         if tree:
                             return CallToolResult(structuredContent=value, content=[
                                 TextContent(type="text", text=json.dumps(value, ensure_ascii=False)),

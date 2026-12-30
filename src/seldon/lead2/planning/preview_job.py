@@ -108,4 +108,5 @@ def include_questions(store, item):
     else:
         notice = "The story couldn't be drawn. You can still decide."
     ask["storyState"] = row["state"]
+    ask["moreQuestions"] = row.get("more", 0)
     ask["notices"] = [*ask.get("notices", []), notice]

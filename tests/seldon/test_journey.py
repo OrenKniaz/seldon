@@ -1875,6 +1875,21 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer):
             assert gap in checks and summary.count(gap) == 1
             assert limit["reason"] in checks and note not in summary
             assert all(point in revised["ask"]["proposal"] for point in checks)
+            # Undo conflicts with the owner's correction rule. Both review limits must precede consent.
+            with monkeypatch.context() as cards:
+                cards.setenv("SELDON_ON", "cards")
+                result = asyncio.run(frontdoor.server().call_tool("state", {"run": str(product)}))
+                shown = result.structured_content
+                assert all(point in result.content[0].text for point in checks)
+                _card_browser(tmp_path, shown, lambda *a, **kw: None, """
+  const body = card.locator("#body");
+  await body.locator("details").first().waitFor({state:"attached"});
+  for (const point of """ + json.dumps(checks) + """) {
+    const warning = body.getByText(point, {exact:false}).filter({visible:true});
+    assert.ok(await warning.count());
+    assert.equal(await warning.first().locator("xpath=ancestor::details").count(), 0);
+  }
+""", advertise_tools=False)
             assert not revised["ask"]["changes"]
             assert any(node.get("words") == qualification for node in spec.snapshot().graph.nodes.values())
             assert "The CSV omits any correction reason" in summary
@@ -1927,12 +1942,15 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer):
                 assert not result.is_error
                 return result.structured_content
 
-            # The B overview must surface the split even with the proposal collapsed.
-            state = call("state", run=str(product), full_spec=True)
+            # Scope boundaries and priority edits stay reachable from the same approval.
+            response = asyncio.run(app.call_tool("state", {"run": str(product), "full_spec": True}))
+            state, state_text = response.structured_content, response.content[0].text
             _card_browser(tmp_path, state, call, """
-  await text("Volunteers share a live list").waitFor();
-  await text("What you'll do with it (outside this plan)").waitFor();
-  await text("Plan desk shifts using the live list").waitFor();
+  await card.locator(".actions button").first().waitFor();
+  await card.locator(".full-plan > summary").press("Enter");
+  await text("Volunteers share a live list").first().waitFor();
+  await text("What you'll do with it (outside this plan)").first().waitFor();
+  await text("Plan desk shifts using the live list").first().waitFor();
   assert.ok(await card.locator(".priority-list table").isHidden());
   await card.locator(".priority-list > summary").press("Enter");
   const table = card.getByRole("table", {name:"Feature priorities"});
@@ -1941,7 +1959,8 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer):
             shown = state["card"]
             assert shown["request"] == waiting["request"] and shown["subject"]["plan"] == waiting["subject"]["plan"]
             assert shown["proposal"] == plan_offer["ask"]["proposal"]
-            assert plain.content[1].text == shown["outline"]
+            assert state_text.startswith(plain.content[1].text)
+            assert all(row["story"] in state_text for row in shown["priorities"])
             assert waiting["ask"]["proposal"] in shown["overview"]
             assert shown["prices"][0]["estimated"] and shown["prices"][0]["text"] == "One local restart check"
             assert [[o["id"] for o in g["options"]] for g in shown["groups"]] == [
@@ -1979,6 +1998,8 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer):
         run.close()
         assert cursor.state == "L2-READY"
         receipt = run.store.read(cursor.B)
+        assert receipt["subject"]["lead2_revision"] == plan_offer["subject"]["lead2_revision"]
+        assert receipt["subject"]["plan"] == plan_offer["subject"]["plan"]
         assert receipt["demonstrations"] == demos
         assert receipt["scripted"] is True and receipt["request"] == waiting["request"]
         assert spec.pins()["B"] > b["subject"]["lead2_revision"] > spec.pins()["A"]
@@ -2865,6 +2886,7 @@ def test_fresh_lead_provider_check_answer_from_call_directory(tmp_path):
 @pytest.mark.parametrize("losses", [1, 2])
 def test_play_the_plan_before_approval(tmp_path, monkeypatch, status_process, losses):
     """A stalled drawing must leave the same card answerable. Late answers belong to that revision."""
+    import asyncio
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
 
@@ -3128,6 +3150,26 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
     assert len(page()["preview"]["walks"]) == 3
     changed = waiting()
     optional, = [g for g in changed["ask"]["groups"] if g["id"].startswith("day:")]
+    with monkeypatch.context() as cards:
+        cards.setenv("SELDON_ON", "cards")
+        response = asyncio.run(frontdoor.server().call_tool("state", {"run": str(product)}))
+        frame = response.structured_content
+        assert frame["currentRequest"] == changed["request"]
+        assert frame["statusPage"] == frontdoor.display(product)["statusPage"]
+        _card_browser(tmp_path, frame, lambda *a, **kw: None, """
+  const parts = card.locator("#body li[data-count]");
+  await parts.first().waitFor();
+  const total = await parts.evaluateAll(rows => rows.reduce((n,r) => n + Number(r.dataset.count), 0));
+  assert.equal(total, """ + str(size) + """);
+  await card.locator(".story-foot .map-link").press("Enter");
+  await page.waitForFunction(() => window.openedLink);
+  assert.equal(await page.evaluate(() => window.openedLink), """ + json.dumps(frame["statusPage"]) + """);
+  await page.goto(await page.evaluate(() => window.openedLink));
+  await page.locator("#catalog > summary").press("Enter");
+  const entries = page.locator("#catalog [data-id]");
+  const found = await entries.evaluateAll(rows => rows.map(row => row.dataset.id));
+  assert.deepEqual(found.sort(), """ + json.dumps(sorted(page()["stories"])) + """);
+""", advertise_tools=False)
     assert optional["question"] != renew and optional["options"][-1]["id"] == "other"
     mode = "empty"
     reply("skip", "delivery-1")
@@ -5777,6 +5819,10 @@ require(process.argv[1])('about:blank', async ({page, errors}) => {
       if (data.method === 'ui/initialize') send({id:data.id, result:{
         hostCapabilities: advertise ? {serverTools:{}} : undefined, hostContext:{
         theme:"dark", displayMode:"inline", availableDisplayModes:["inline", "fullscreen"]}}});
+      if (data.method === 'ui/open-link') {
+        window.openedLink = data.params.url;
+        send({id:data.id, result:{}});
+      }
       if (data.method === 'ui/request-display-mode') {
         window.requestedMode = data.params.mode;
         send({id:data.id, error:{message:"Stay inline"}});
@@ -6605,6 +6651,8 @@ def test_fresh_lead_card_correction_survives_loss_and_follows_the_approved_story
   await button("Add").first().click();
   await text("In 1").waitFor();
   await button("Review the vision").click();
+  await card.locator(".full-plan > summary").press("Enter");
+  await text("Map and ideas").click();
   await text("In 2").waitFor();
   assert.match(await steps.first().innerText(), /Keep a shared queue/);
   await button("Lock this vision at A").waitFor();

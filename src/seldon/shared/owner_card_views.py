@@ -9,12 +9,12 @@ from seldon.lead2.common import chat, inbox
 from seldon.lead2.common.priorities import overrides, story_codes
 from seldon.lead2.common.views import SPEC_COMPARISON, decision_view, scope_text
 from seldon.lead2.pages.walk_page import shot
-from seldon.lead2.planning import align_turn, skeleton
+from seldon.lead2.planning import align_turn, revisions, skeleton
 from seldon.lead2.store import SpecStore
 from seldon.lead2.walk.engine import release_summary
 
 from .store import state_path
-from . import card_run, model_settings, owner_cards
+from . import approval_card, card_run, model_settings, owner_cards
 from .owner_card_text import clean, titled
 from .owner_cards import bound, coded_groups, mock, receipt, release, submission
 
@@ -149,6 +149,23 @@ def offer(store, run, request, item, *, detail=True, planned=None):
     if not mapped and gate in PLAN_GATES:
         mapped = titled(clean(plan_map(store, subject), store), store)
     add_outline(store, value, mapped)
+    if mapped and (gate == "B" and not chat.legacy_b(item) or subject.get("alignStage") == "lock"):
+        brief = approval_card.summary(store, request, item, mapped, value.get("turn"))
+        if value.get("priorities") and not any("count" in row for row in brief["features"]):
+            guide = {row["id"]: line for row, line in zip(value["priorities"], value["priorityGuide"][1:], strict=True)}
+            for row in brief["features"]:
+                if row["id"] in guide:
+                    row["chat"] = guide[row["id"]]
+        actions = next(g["options"] for g in value["groups"] if g["id"] == "round")
+        brief["actions"] = [
+            o["code"] + (" " + (o["label"] if gate == "A" else "Approve")
+                         if o["id"] == "approve" else " + words Change something")
+            for o in actions if o["id"] in {"approve", "revise"}]
+        for title in (inbox.HEADING, revisions.HEADING,
+                      "Earlier acceptance changes — decide separately"):
+            for row in value.get("changes", {}).get(title, []):
+                brief["risks"].append(row["title"] + " · " + row["summary"])
+        value["approval"] = brief
     return value
 
 
@@ -250,6 +267,8 @@ def compact(card):
     fields = ("run", "request", "gate", "kind", "fixable", "notices", "priorityGuide", "preview", "storyState")
     result = {k: card[k] for k in fields if k in card}
     result["compact"] = True
+    if "approval" in card:
+        result["approval"] = card["approval"]
     if "outline" in card:
         result["outline"] = card.get("shortOutline", card["outline"])
     if card.get("changes"):
@@ -273,6 +292,8 @@ def compact(card):
 
 
 def short_description(card):
+    if "approval" in card:
+        return approval_card.describe(card)
     lines = [card["gate"] + " · " + card["request"]]
     lines.extend(card.get("notices", []))
     if "stage" in card:
@@ -301,6 +322,8 @@ def short_description(card):
 
 
 def describe(card):
+    if "approval" in card:
+        return approval_card.describe(card)
     tree = card.get("shortOutline", card.get("outline", ""))
     return "\n\n".join(filter(None, (_description(card), tree, inbox.HINT)))
 
@@ -345,8 +368,8 @@ class Views:
     def html():
         root = Path(__file__).parent
         html = (root / "owner_card.html").read_text(encoding="utf-8")
-        for marker, name in (("tokens", "owner_card_tokens.css"), ("map", "story_map.js"),
-                             ("views", "owner_card_views.js")):
+        for marker, name in (("tokens", "owner_card_tokens.css"), ("approval", "approval_card.css"),
+                             ("map", "story_map.js"), ("views", "owner_card_views.js")):
             html = html.replace(f"/* owner card {marker} */", (root / name).read_text(encoding="utf-8"))
         return html
 

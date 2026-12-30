@@ -176,6 +176,21 @@ def scope_text(vision):
                      for key, title in sections)
 
 
+def reviewed_plan(store, subject):
+    plan = store.read(subject["plan"])
+    if _OLD_REVIEW_LIMIT in plan.get("open", ()) and (review := subject.get("review")):
+        # Older offers replaced every local limit with the same review failure.
+        answer = store.read(review)["answer"]
+        reasons = {row["id"]: row["reason"] for row in answer.get("cannot_complete", ())}
+        if issue := answer.get("unresolved_issue"):
+            reasons[answer.get("finding_id")] = issue
+        points = (reasons.get(row["id"], row["reason"]) if row["reason"] == _OLD_REVIEW_LIMIT
+                  else row["reason"] for _, _, row in store.records("lead2_planning_note")
+                  if row["review"] == review)
+        plan = dict(plan, open=list(dict.fromkeys(points)) or plan["open"])
+    return plan
+
+
 def decision_view(store, item):
     """Read the requested revision, never the live head. Keep the complete offer for Details."""
     subject, ask = item["subject"], item["ask"]
@@ -183,17 +198,7 @@ def decision_view(store, item):
     snapshot = spec.snapshot(subject["lead2_revision"])
     graph = snapshot.graph
     if item["gate"] == "B":
-        plan = store.read(subject["plan"])
-        if _OLD_REVIEW_LIMIT in plan.get("open", ()) and (review := subject.get("review")):
-            # Older offers replaced every local limit with the same review failure.
-            answer = store.read(review)["answer"]
-            reasons = {row["id"]: row["reason"] for row in answer.get("cannot_complete", ())}
-            if issue := answer.get("unresolved_issue"):
-                reasons[answer.get("finding_id")] = issue
-            points = (reasons.get(row["id"], row["reason"]) if row["reason"] == _OLD_REVIEW_LIMIT
-                      else row["reason"] for _, _, row in store.records("lead2_planning_note")
-                      if row["review"] == review)
-            plan = dict(plan, open=list(dict.fromkeys(points)) or plan["open"])
+        plan = reviewed_plan(store, subject)
         picked = {row["group"]: row for row in ask["retained"]}
         return b_summary(graph, plan, ask["groups"], picked, brief=True)
     before = spec.snapshot(snapshot.parent).graph

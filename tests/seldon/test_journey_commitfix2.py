@@ -114,11 +114,13 @@ def test_comparison_survives_review_and_selective_demos(tmp_path):
         card = owner_card_views.offer(run.store, "archive", run.store.cursor().decision, offer)
         state = dict(card=card, living=dict(card_run.glance(run.store, "archive", offer, []), cardButtons=True))
         _card_browser(tmp_path, state, lambda *a, **kw: state, """
-  await text("Approve the plan").waitFor();
+  await card.locator(".actions button").first().waitFor();
+  await card.locator(".full-plan > summary").press("Enter");
   const first = card.getByRole("group", {name:/demo.*\\b1\\b/i});
   assert.match(await first.locator("label").first().innerText(), /Show me this working\s+Recommended/);
   assert.equal(await first.locator("input:checked").count(), 0);
   const list = card.locator("ul.changes").filter({hasText:"green,blue"});
+  await list.locator("xpath=../summary").press("Enter");
   assert.equal(await list.getByRole("listitem").count(), 1);
   const item = list.getByRole("listitem");
   assert.match(await item.innerText(), /Compare both rows/);

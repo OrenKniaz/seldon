@@ -121,6 +121,7 @@ def test_owner_keeps_control_from_long_review_to_ordered_plan(tmp_path, monkeypa
   const exchange = card.locator(".exchange");
   assert.match(await exchange.innerText(), /Round 7 · 4 open · 3 settled/);
   assert.doesNotMatch(await exchange.innerText(), /Old tour|Old answer|print view|idea:r|tile-log|\bs2\b/);
+  await card.locator(".full-plan > summary").press("Enter");
   await text("More").click();
   assert.match(await exchange.innerText(), /shift 1 close.*Save/);
   await text("Full history").click();
@@ -162,6 +163,8 @@ def test_owner_keeps_control_from_long_review_to_ordered_plan(tmp_path, monkeypa
         [ref] = view["tiles"][0]["stories"]
         assert view["stories"][ref]["label"] == "History" and view["stories"][ref]["wave"] == 3
         _card_browser(tmp_path, state, call, """
+  await card.locator(".actions button").first().waitFor();
+  await card.locator(".full-plan > summary").press("Enter");
   await text("Estimated total effort · 6–9 person-hours").waitFor();
   await text("First · Open desk").waitFor();
   await text("Wave 2 · Check entries · 3–4 person-hours").waitFor();

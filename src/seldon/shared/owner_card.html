@@ -190,6 +190,7 @@ details.proposal ul,.changes{padding-left:20px}
   .plan-row>span:last-child{text-align:left}
 }
 @container(min-width:561px){.narrow-look-nav{display:none}}
+/* owner card approval */
 </style>
 <main class="preview">
   <section id="history" aria-label="Earlier cards"></section>
@@ -232,7 +233,7 @@ details.proposal ul,.changes{padding-left:20px}
 <script>
   const get = id => document.getElementById(id);
   const body = get("body"), status = get("status"), recovery = get("recovery");
-  let appendQuestions;
+  let appendQuestions, mapUrl;
   let card, living, pinned, pinnedView, lastReceipt, refreshTimer, showingArchive;
   let serverTools = false, interactive = false, probeStarted = false;
   let hostReady = false, nextId = 0, busy = false, sent, retry = false;
@@ -336,6 +337,7 @@ details.proposal ul,.changes{padding-left:20px}
     for (const group of groups) {
       const field = node("fieldset", "", parent);
       node("legend", group.question, field);
+      const day = group.id.startsWith("day:");
       const priority = group.id === "priorities" && card.priorities;
       const readOverrides = priority && priorityTable(field);
       const other = node("div");
@@ -349,7 +351,8 @@ details.proposal ul,.changes{padding-left:20px}
         radio.name = group.id;
         label.append(" " + o.label);
         if (o.id === group.recommended) label.append(" "), node("span", "Recommended", label);
-        if (price(o)) node("small", " — " + price(o), label, "note");
+        if (day) label.title = price(o);
+        else if (price(o)) node("small", " — " + price(o), label, "note");
         if (priority && o.id === "change")
           field.querySelectorAll("select").forEach(input => input.addEventListener("change", () => radio.click()));
         radio.addEventListener("change", () => {
@@ -361,7 +364,9 @@ details.proposal ul,.changes{padding-left:20px}
         });
       }
       field.append(other);
-      if (group.id.startsWith("day:")) {
+      if (day) {
+        const recommended = group.options.find(o => o.id === group.recommended);
+        node("p", price(recommended), field, "why");
         const clear = button("Leave open", field, () => {
           field.querySelector("input:checked").checked = false;
           selected.delete(group.id);
@@ -369,7 +374,11 @@ details.proposal ul,.changes{padding-left:20px}
           field.dispatchEvent(new Event("change", {bubbles:true}));
         });
         clear.hidden = true;
-        field.onchange = () => { clear.hidden = !selected.has(group.id); };
+        field.onchange = () => {
+          const current = group.options.find(o => o.id === selected.get(group.id)?.optionId);
+          field.querySelector(".why").textContent = price(current || recommended);
+          clear.hidden = !current;
+        };
       }
     }
     return () => [...selected.values()].flatMap(({ read, note, ...pick }) => {
@@ -411,7 +420,9 @@ details.proposal ul,.changes{padding-left:20px}
     const editor = node("div", "", parent);
     for (const option of group.options) {
       if (release && option.id === "revise" && !sendFix) continue;
-      const label = { approve: release ? option.label : "Approve", revise: release ? "Fix these" : "Change",
+      if (card.approval && option.id === "other") continue;
+      const label = { approve: release ? option.label : "Approve",
+        revise: release ? "Fix these" : card.approval ? "Change something" : "Change",
         change: "Change the app", stop: "Stop", other: "Other" }[option.id] || option.label;
       const action = button(label, row, () => {
         editor.replaceChildren();
@@ -501,6 +512,25 @@ details.proposal ul,.changes{padding-left:20px}
   /* owner card map */
   /* owner card views */
 
+  function changeList(parent, title, rows) {
+    const list = node("ul", "", parent, "changes");
+    list.setAttribute("aria-label", title);
+    for (const row of rows) {
+      const detail = node("details", "", node("li", "", list));
+      node("span", row.summary, node("summary", row.title, detail), "note");
+      node(row.markdown ? "pre" : "p", row.text, detail);
+    }
+  }
+
+  function clearBody() {
+    const details = get("run-details");
+    get("badge").after(get("layout"));
+    get("repair").after(get("chat-actions"));
+    body.after(get("outline"), details);
+    body.replaceChildren();
+    body.after(status, recovery);
+  }
+
   function render(offer, view) {
     card = offer;
     sent = undefined;
@@ -509,8 +539,7 @@ details.proposal ul,.changes{padding-left:20px}
     body.onchange = null;
     marked = new Map();
     locks.clear();
-    body.replaceChildren();
-    body.after(status, recovery);
+    clearBody();
     if (!card) {
       heading(view.planMap ? "Proposed plan" : view.slots[view.slot], view.planMap ? "See what comes first." : "");
       for (const feature of view.features) {
@@ -525,6 +554,7 @@ details.proposal ul,.changes{padding-left:20px}
       get("reply").before(status, recovery);
       return;
     }
+    if (card.approval) return approvalView(card);
     if (card.modelSetup?.signIn) {
       heading("Sign in to start", card.modelSetup.signIn);
       actions(card.groups.find(g => g.id === "round"), body);
@@ -542,13 +572,7 @@ details.proposal ul,.changes{padding-left:20px}
     if (release) for (const text of card.notices) node("p", text, body);
     for (const [title, rows] of Object.entries(card.changes || {})) {
       node("h3", title, body);
-      const list = node("ul", "", body, "changes");
-      list.setAttribute("aria-label", title);
-      for (const row of rows) {
-        const detail = node("details", "", node("li", "", list));
-        node("span", row.summary, node("summary", row.title, detail), "note");
-        node(row.markdown ? "pre" : "p", row.text, detail);
-      }
+      changeList(body, title, rows);
     }
     if (!release) for (const text of card.notices || []) node("p", text, body, "note");
     if (card.overview) showText(body, card.overview);
@@ -653,6 +677,7 @@ details.proposal ul,.changes{padding-left:20px}
   function showState(value, initial = false) {
     get("moved").textContent = value.statusMoved ? "Status page moved · " + value.statusPage : "";
     const view = value.living;
+    mapUrl = value.statusPage || (view?.run === living?.run ? mapUrl : undefined);
     if (!view) {
       status.textContent = "This run uses chat answers.";
       return;
@@ -660,11 +685,12 @@ details.proposal ul,.changes{padding-left:20px}
     if (view.layout === "four") pinned ??= view.slot;
     else pinned = null;
     const archived = pinned !== null && pinned !== view.slot;
+    document.querySelector(".card").classList.toggle("brief", !archived && Boolean(value.card?.approval));
     if (value.receipt?.status === "recorded") lastReceipt = value.receipt;
     living = view;
     if (!archived) pinnedView = {...view, mapView:value.card?.mapView,
       outline:value.card?.outline || view.outline};
-    drawHeader(archived ? pinnedView : view, archived, value.card?.preview);
+    drawHeader(archived ? pinnedView : view, archived, value.card?.preview, value.card?.approval);
     showOutline(pinnedView);
     recovery.replaceChildren();
     hostReady = false;
@@ -673,8 +699,7 @@ details.proposal ul,.changes{padding-left:20px}
       if (!showingArchive || initial) {
         showingArchive = true;
         sent = undefined;
-        body.replaceChildren();
-        body.after(status, recovery);
+        clearBody();
         if (saved?.vision) {
           if (saved.look) node("p", "Chosen look · " + saved.look, body);
           review(body, saved.vision.turn);
@@ -707,7 +732,7 @@ details.proposal ul,.changes{padding-left:20px}
       const old = !recorded && value.receipt?.status !== "submitted" && draftWords?.();
       showingArchive = false;
       render(incoming, view);
-      if (view.planMap && !incoming?.turn) storyMap(body, view.planMap);
+      if (view.planMap && !incoming?.turn && !incoming?.approval) storyMap(body, view.planMap);
       if (!incoming && view.thread?.length) earlierTurns(body, view.thread);
       if (old) node("p", "Offer changed · Review your unsent words before replying.\n" + old, body, "verbatim");
       if (recorded && lastReceipt?.owner && !incoming?.turn) {
@@ -719,14 +744,18 @@ details.proposal ul,.changes{padding-left:20px}
     }
     if (incoming?.storyState && incoming.storyState !== card?.storyState) {
       // Append to the existing form so a late illustration never clears text or selections.
-      const extras = incoming.groups.filter(g => g.id.startsWith("day:"));
-      const note = [...body.querySelectorAll("p.note")].find(p => p.textContent === card.notices?.at(-1));
-      if (note && card.storyState) note.textContent = incoming.notices.at(-1);
-      else node("p", incoming.notices.at(-1), body, "note");
+      const extras = incoming.groups.filter(g =>
+        g.id.startsWith("day:") && !card.groups.some(o => o.id === g.id));
+      if (!incoming.approval) {
+        const note = [...body.querySelectorAll("p.note")].find(p => p.textContent === card.notices?.at(-1));
+        if (note && card.storyState) note.textContent = incoming.notices.at(-1);
+        else node("p", incoming.notices.at(-1), body, "note");
+      }
+      card.approval = incoming.approval;
       card.notices = incoming.notices;
       card.storyState = incoming.storyState;
       card.groups.push(...extras);
-      appendQuestions?.(extras);
+      appendQuestions?.(extras, incoming);
     }
     if (!incoming && value.receipt?.status === "submitted") {
       status.textContent = receiptLabel(value.receipt);
