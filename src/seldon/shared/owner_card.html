@@ -230,6 +230,7 @@ details.proposal ul,.changes{padding-left:20px}
 <script>
   const get = id => document.getElementById(id);
   const body = get("body"), status = get("status"), recovery = get("recovery");
+  let appendQuestions;
   let card, living, pinned, pinnedView, lastReceipt, refreshTimer, showingArchive;
   let serverTools = false, interactive = false, probeStarted = false;
   let hostReady = false, nextId = 0, busy = false, sent, retry = false;
@@ -326,8 +327,7 @@ details.proposal ul,.changes{padding-left:20px}
       .map(([id, input]) => [id, input.value])));
   }
 
-  function picks(groups, parent) {
-    const selected = new Map();
+  function picks(groups, parent, selected = new Map()) {
     for (const group of groups) {
       const field = node("fieldset", "", parent);
       node("legend", group.question, field);
@@ -479,7 +479,7 @@ details.proposal ul,.changes{padding-left:20px}
     card = offer;
     sent = undefined;
     retry = false;
-    draftWords = undefined;
+    draftWords = appendQuestions = undefined;
     marked = new Map();
     locks.clear();
     body.replaceChildren();
@@ -558,7 +558,15 @@ details.proposal ul,.changes{padding-left:20px}
       const details = extras.length ? node("details", "", body, "proposal") : body;
       if (extras.length) node("summary", "Plan choices and priorities", details);
       details.open = card.kind === "plan" && Boolean(card.priorities);
-      actions(card.groups.find(g => g.id === "round"), body, picks(extras, details));
+      const selected = new Map();
+      const read = picks(extras, details, selected);
+      appendQuestions = groups => picks(groups, details, selected);
+      if (card.kind === "plan" && card.storyState) {
+        button("Send choices for revision", details, () => {
+          if (read().length) submit(read());
+        });
+      }
+      actions(card.groups.find(g => g.id === "round"), body, read);
     } else {
       const selected = picks(card.groups, body);
       button(card.groups.length === 1 ? "Send answer" : "Send answers", body, () => submit(selected()), true);
@@ -625,7 +633,8 @@ details.proposal ul,.changes{padding-left:20px}
       const offer = receipt && receipt.request === incoming?.request && receipt.status !== "rejected" ? null : incoming;
       get("chat-models").hidden = !view.offerModels && offer?.kind !== "models";
       // Keep expanded questions and text selections across unchanged reads.
-      if (initial || showingArchive || card?.request !== offer?.request) chatTiles(offer);
+      if (initial || showingArchive || card?.request !== offer?.request ||
+          card?.storyState !== offer?.storyState) chatTiles(offer);
       showingArchive = false;
       card = offer;
       status.textContent = receipt ? receiptLabel(receipt) : "";
@@ -648,6 +657,17 @@ details.proposal ul,.changes{padding-left:20px}
       }
       body.dataset.frame = stamp;
       status.textContent = "";
+    }
+    if (incoming?.storyState && incoming.storyState !== card?.storyState) {
+      // Append to the existing form so a late illustration never clears text or selections.
+      const extras = incoming.groups.filter(g => g.id.startsWith("day:"));
+      const note = [...body.querySelectorAll("p.note")].find(p => p.textContent === card.notices?.at(-1));
+      if (note && card.storyState) note.textContent = incoming.notices.at(-1);
+      else node("p", incoming.notices.at(-1), body, "note");
+      card.notices = incoming.notices;
+      card.storyState = incoming.storyState;
+      card.groups.push(...extras);
+      appendQuestions?.(extras);
     }
     if (!incoming && value.receipt?.status === "submitted") {
       status.textContent = receiptLabel(value.receipt);

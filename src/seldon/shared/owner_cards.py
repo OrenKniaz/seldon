@@ -87,7 +87,10 @@ def read_offer(store, ref):
     """Keep previously issued Retry and Pause codes usable on the original request."""
     from seldon.lead2.common import repeated_work as loop
 
+    from seldon.lead2.planning import preview_job
+
     item = store.read(ref)
+    preview_job.include_questions(store, item)
     if item["gate"] == "C":
         for option in item["ask"]["groups"][0]["options"]:
             if option["id"] == chat.REVISE:

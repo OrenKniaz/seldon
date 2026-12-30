@@ -144,7 +144,7 @@ def state(store, cursor, run, active, full_spec=False):
         if "alignment" in subject:
             from seldon.lead2.planning import align_turn
 
-            result["waitingFor"]["ask"].update(align_turn.read(store, cursor.decision))
+            result["waitingFor"]["ask"].update(align_turn.read(store, cursor.decision, offer=item))
         if cursor.B and item["gate"] in {"C", "Walk decision"}:
             from seldon.lead2.walk.engine import release_summary
             from seldon.lead2.walk.walk_record import matches_offer

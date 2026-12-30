@@ -2858,6 +2858,135 @@ def test_fresh_lead_provider_check_answer_from_call_directory(tmp_path):
 
 
 @pytest.mark.fast
+def test_play_the_plan_before_approval(tmp_path, monkeypatch):
+    """A stalled drawing must leave the same card answerable. Late answers belong to that revision."""
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from seldon.lead2.pages.status_read import status
+    from seldon.shared import frontdoor
+    from seldon.shared.store import side
+
+    product = tmp_path / "loans"
+    root = side(product)
+    for name in ("temp", "calls"):
+        (root / name).mkdir(parents=True)
+    for key in ("TEMP", "TMP", "TMPDIR", "SELDON_EVIDENCE_DIR"):
+        monkeypatch.setenv(key, str(tmp_path))
+    ready, release = Event(), Event()
+    renew = "May a reader renew?"
+    by_phone = "Allow phone renewals"
+    parts = [dict(id=f"desk{i}", label=f"Desk {i}", outcome=f"Process loan {i}") for i in range(12)]
+    tasks = [dict(ref=f"loan{i}", title=p["label"], story=p["outcome"], surface=p["id"])
+             for i, p in enumerate(parts)]
+    first = understanding(dict(reason="Manage loans", product_name="Loan desk", size="small",
+        size_reason="Local log", person=[dict(ref="staff", role="Librarian")], story=tasks,
+        link=[dict(source=key, targets=[t["ref"] for t in tasks]) for key in ("brief", "staff")]),
+        mapped=dict(surfaces=parts, roles=[dict(id="staff", label="Librarian")],
+                    moments=[], links=[], gaps=[], outOfScope=[], tiles=[]))
+    answers = []
+    mode = "ready"
+
+    def planner(question):
+        facts, kind = question["facts"], question["kind"]
+        if kind == "LEAD2-ALIGN":
+            answer = expansion() if expanding(question) else first
+        elif kind == "LEAD2-SPEC":
+            if "B condition" in facts:
+                answers.append(facts["B condition"])
+            ids = [line[1:].split("]")[0] for line in facts["Current proposal"].splitlines()
+                   if line.startswith("[s")]
+            answer = dict(reason="Deliver lending", build_order=[dict(outcome="Replacements" if answers else "Loan desk", stories=ids)])
+        elif kind == "REVIEW":
+            answer = dict(reason="Desk covered", findings="Ready to review")
+        else:
+            assert kind == "LEAD2-PREVIEW"
+            if mode == "hang":
+                ready.set()
+                release.wait()
+                raise ProviderFailure("Closed", False, True)
+            if mode == "empty":
+                return ""
+            who = next(iter(facts["People"]))
+            ids = list(facts["Parts to group"])
+            step = dict(when="Monday", say="Jo checks 14 loans.", app="Flags 2 overdue.", to=who,
+                        tell="Two need attention.", set=[dict(hold="loan", value="2 overdue")],
+                        ifs=[dict(q="Another week?", answer="", gap="renew")], **{"from": who})
+            answer = dict(reason="Consider late returns", holds=[
+                dict(id="loan", name="Loans", remembers="Due date")], links=[],
+                walks=[dict(title="Closing time", people=[dict(id=who, name="Jo", role="Librarian")],
+                    steps=[dict(step, story=next(iter(facts["Stories by ID (users, part, scope, behaviour)"]))),
+                           dict(step, story="missing")])],
+                gaps=[dict(id="renew", question=renew, options=[
+                    dict(label=by_phone, means="No trip"), dict(label="In person", means="One visit")])],
+                areas=[dict(label="Inside", parts=ids[::2]), dict(label="Outside", parts=ids[1::2])])
+            if facts.get("builds"):
+                answer["walks"][0]["steps"][1]["ifs"] = [dict(q="Lose the ticket?", gap="lost", answer="")]
+                answer["gaps"].append(dict(answer["gaps"][0], id="lost", question="Replace a lost ticket?"))
+        return json.dumps(dict(answer=answer))
+
+    monkeypatch.setattr(frontdoor.providers, "Provider", lambda *_: planner)
+    monkeypatch.setattr(frontdoor.providers, "setup_facts", lambda: {})
+
+    def drive(run):
+        frontdoor.drive(run)
+        return frontdoor.state(run)
+
+    monkeypatch.setattr(frontdoor, "spawn", drive)
+
+    def waiting():
+        return frontdoor.state(product)["waitingFor"]
+
+    def reply(option, group="round", **extra):
+        ref = waiting()["request"]
+        frontdoor.relay_answer(product, ref, replyId=ref,
+                               selections=[dict(groupId=group, optionId=option, **extra)])
+
+    def page():
+        with frontdoor.opened(product, readonly=True) as store:
+            data = status(store)
+            return data["views"][data["frames"][-1]["view"]]["map"]
+
+    with closing(Run(product, root / "workers", "Handle book loans.", {}, planner, None)) as run:
+        run.run()
+    reply("confirm")
+    reply("review")
+    mapped = page()
+    assert len(mapped["tree"]) == 2
+    assert {p["label"] for a in mapped["tree"] for p in a["parts"]} == {p["label"] for p in parts}
+    walk = mapped["preview"]["walks"][0]
+    assert walk["people"][0]["person"] in {r["id"] for r in mapped["roles"]}
+    assert walk["steps"][0]["story"] in mapped["stories"] and walk["steps"][1]["story"] is None
+    question, = [g for g in waiting()["ask"]["groups"] if g["question"] == renew]
+    mode = "hang"
+    with ThreadPoolExecutor(1) as worker:
+        blocked = worker.submit(reply, question["default"], question["id"])
+        try:
+            assert ready.wait(15), blocked.exception() if blocked.done() else "Drawing never began"
+            assert page()["preview"]["state"] == "drawing"
+            assert any(by_phone in row for row in waiting()["ask"]["turn"]["settled"])
+            mode = "ready"
+            reply("approve")
+            assert waiting()["gate"] == "B" and page()["preview"]["state"] == "ready"
+        finally:
+            release.set()
+        blocked.result()
+
+    changed = waiting()
+    optional, = [g for g in changed["ask"]["groups"] if g["id"].startswith("day:")]
+    assert optional["question"] != renew and optional["options"][-1]["id"] == "other"
+    mode = "empty"
+    reply("skip", "delivery-1")
+    assert page()["preview"]["state"] == "ready"
+    direction = "Print a replacement at the desk"
+    reply("other", optional["id"], text=direction)
+    assert any(direction in words for words in answers)
+    assert waiting()["gate"] == "B" and page()["preview"]["state"] == "failed"
+    with closing(Run.reopen(product, planner, None)) as run:
+        assert _align3_reply(run, ("round", "approve")) == "L2-READY"
+
+
+@pytest.mark.fast
 def test_fresh_lead_big_plan_radiant_journey(tmp_path, caplog):
     """The saved plan keeps each story and its check reachable through a compact Plan."""
     import subprocess
@@ -3104,8 +3233,11 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
   assert.equal(await nodes.count(),4);
   assert.equal(await page.locator('#map [data-arc]').count(),expected.ids.length);
   await page.goto(process.argv[2]+"wide/");
-  await page.locator('#map .limb').first().waitFor();
-  assert.ok(await page.locator('[data-map=ring]').isHidden());
+  await nodes.first().waitFor();
+  assert.equal(await nodes.count(),2);
+  await nodes.first().press("Enter");
+  assert.equal(await nodes.count(),7);
+  assert.equal(await page.locator('#map [data-arc]').count(),21);
 }).catch(error => { console.error(error); process.exitCode = 1; });
 """, str(browser), f"http://127.0.0.1:{server.server_port}/",
                 json.dumps(dict(

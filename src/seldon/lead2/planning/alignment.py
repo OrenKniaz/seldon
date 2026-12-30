@@ -368,7 +368,9 @@ def reply(store, spec, cursor, item, envelope, words, picked):
     action = picked.get(chat.ROUND, {}).get("optionId")
     corrections = {key: row["text"] for key, row in picked.items() if key in item["ask"].get("corrections", {})}
     current["corrections"] = corrections
-    choices = {key: row for key, row in picked.items() if key.startswith(("q", "gap:"))}
+    day = [g for g in item["ask"]["groups"] if g["id"].startswith("day:") and g["id"] in picked]
+    current["issues"].extend(dict(g, issueId=f"{ref}/{g['id']}") for g in day)
+    choices = {key: row for key, row in picked.items() if key.startswith(("q", "gap:", "day:"))}
     notes = [envelope.get("words"), *corrections.values(), picked.get(chat.ROUND, {}).get("text")]
     notes.extend(row["text"] for key, row in picked.items()
                  if key.startswith("idea:") and row["optionId"] != "other")
@@ -383,7 +385,7 @@ def reply(store, spec, cursor, item, envelope, words, picked):
     notes.extend(row["text"] for row in choices.values() if row["optionId"] != "other" and row["text"])
     ideas = current.get("ideas", [])
     editing = any(picked.get(row["id"], {}).get("optionId") == "other" for row in ideas)
-    explicit = stage == "lock" and action in {chat.APPROVE, APPROVE_NOTE} and not editing
+    explicit = stage == "lock" and action in {chat.APPROVE, APPROVE_NOTE} and not editing and not day
     revision = subject["lead2_revision"]
     with store.transaction():
         if store.cursor().decision != ref or spec.snapshot().revision != revision:

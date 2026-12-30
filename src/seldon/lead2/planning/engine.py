@@ -40,7 +40,7 @@ def step(store, provider, user):
             handler(store, spec, user, cursor.decision, item)
         else:
             try:
-                _answer(store, spec, user, cursor, provider)
+                _answer(store, spec, user, cursor, provider, item)
             except Waiting:
                 if chat.legacy_b(item):
                     reconcile_call(store)

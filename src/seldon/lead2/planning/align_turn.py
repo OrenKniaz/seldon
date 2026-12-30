@@ -140,9 +140,9 @@ def progress(current, stage, reason, attention):
     return "\n".join(lines)
 
 
-def read(store, request, *, plan=None, revision=None):
+def read(store, request, *, plan=None, revision=None, offer=None):
     """Read within this run. Only the approved offer can be overlaid with a selected plan frame."""
-    item = store.read(request)
+    item = offer or store.read(request)
     subject, ask = item["subject"], item["ask"]
     current = store.read(subject["alignment"])
     spec = SpecStore(store, readonly=True)
@@ -199,6 +199,8 @@ def read(store, request, *, plan=None, revision=None):
                 open=[*open_items(current).values(), *risks],
                 later=later,
                 visible=groups[:shown], remaining=groups[shown:])
+    turn["visible"].extend(key for key in turn["remaining"] if key.startswith("day:"))
+    turn["remaining"] = [key for key in turn["remaining"] if not key.startswith("day:")]
     turn["outstanding"] = []
     if turn["stage"] == "lock":
         turn["outstanding"] = [

@@ -16,11 +16,14 @@ from seldon.shared.states import advance
 from seldon.lead2.common.views import b_summary, planning_facts, scope_review
 
 
-def _answer(store, spec, user, cursor, provider):
+def _answer(store, spec, user, cursor, provider, item):
     ref = cursor.decision
-    item = store.read(ref)
     reply, words, choices = chat.read_reply(store, user, ref, item)
     subject, gate, ask = item["subject"], item["gate"], item["ask"]
+    day = [align_questions.receipt(c) for c in choices if c["group"].startswith("day:")]
+    if day:
+        words = "\n".join(filter(None, [reply.get("words"), *day, *(
+            c["text"] for c in choices if not c["group"].startswith("day:"))]))
     revision = subject["lead2_revision"]
     picked = {c["group"]: c for c in [*ask["retained"], *choices]}
     if gate == "scope" and "change" in subject:
@@ -30,9 +33,9 @@ def _answer(store, spec, user, cursor, provider):
     explicit = picked.get(chat.ROUND, {}).get("optionId") == chat.APPROVE
     review = gate == "Review choices"
     notes = _reply_notes(gate, ask, reply, choices, picked)
-    split = gate == "B" and not notes and any(
+    split = gate == "B" and not day and not notes and any(
         picked.get(group, {}).get("optionId") == "split" for group in ("waves", "delivery-1"))
-    changes = bool(notes) or split
+    changes = bool(day or notes) or split
     needs_choice = (gate == "B" and any(g["id"] == "acceptance" for g in ask["groups"])
                     and picked.get("acceptance", {}).get("optionId") != "keep")
     approve = explicit and not changes and not needs_choice
@@ -68,7 +71,8 @@ def _answer(store, spec, user, cursor, provider):
                 graph = spec.snapshot(revision).graph
                 plan = store.read(subject["plan"])
                 ask = {**ask, "proposal": b_summary(graph, plan, ask["groups"], picked)}
-            decisions.request(store, gate, subject, ask={**ask, "retained": list(picked.values())})
+            decisions.request(store, gate, subject, ask={**store.read(ref)["ask"], "proposal": ask["proposal"],
+                                                             "retained": list(picked.values())})
             return
         receipt = {
             "request": ref,

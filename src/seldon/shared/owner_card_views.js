@@ -461,6 +461,16 @@ function conversation(view) {
       button("Answer next", actions, () => browse(pending.id));
   }
   for (const tile of tiles.values()) tile.ontoggle = update;
+  appendQuestions = rows => {
+    for (const g of rows) {
+      byId.set(g.id,g);
+      ids.push(g.id);
+      const tile = decisionTile(questions,g,!tiles.size,bind);
+      tiles.set(g.id,tile);
+      tile.ontoggle = update;
+    }
+    update();
+  };
   const mapPanel = node("details", "", panes, "map-panel");
   node("summary", "Map and ideas", mapPanel);
   mapPanel.open = window.innerWidth >= 850;

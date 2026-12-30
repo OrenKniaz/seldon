@@ -89,7 +89,7 @@ def offer(store, run, request, item, *, detail=True, planned=None):
                             "citation": clean(citations.get(row["observation"], row["observation"]), store),
                             "uri": f"{FRAME}/{run}/{request}/{quote(row['id'], safe='')}"}
                            for row in frames]
-    for key in ("overview", "priorities", "changes", "notices"):
+    for key in ("overview", "priorities", "changes", "notices", "storyState"):
         if key not in value and ask.get(key):
             value[key] = clean(ask[key], store)
     if gate == "scope" or gate == "B" and not chat.legacy_b(item):
@@ -118,7 +118,7 @@ def offer(store, run, request, item, *, detail=True, planned=None):
                            if ref in prices and ref in graph.nodes]
     if kind == "map":
         frame = ({key: ask[key] for key in ("turn", "mapView")} if "turn" in ask
-                 else align_turn.read(store, request))
+                 else align_turn.read(store, request, offer=item))
         value.update(clean(frame, store))
         value["overview"] = scope_text(value["turn"])
         value["passage"] = passage(value["turn"])
@@ -247,7 +247,7 @@ def model_overview(card):
 
 def compact(card):
     """Only the current choices. The widget requests the map and history after connecting."""
-    fields = ("run", "request", "gate", "kind", "fixable", "notices", "priorityGuide", "preview")
+    fields = ("run", "request", "gate", "kind", "fixable", "notices", "priorityGuide", "preview", "storyState")
     result = {k: card[k] for k in fields if k in card}
     result["compact"] = True
     if "outline" in card:
