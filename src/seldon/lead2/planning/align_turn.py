@@ -2,7 +2,7 @@
 
 from seldon.lead2.store import SpecStore
 from seldon.lead2.common.views import scope_text
-from . import align_expansion, align_questions, dream_map, map_view, revisions
+from . import align_expansion, align_questions, dream_map, map_view, revisions, skeleton
 
 
 def settled(current):
@@ -163,6 +163,7 @@ def read(store, request, *, plan=None, revision=None):
         plan, revision = None, pin if locked else displayed
     nodes = spec.snapshot(revision or displayed).graph.nodes
     view = map_view.project(current, nodes, previous, old_nodes, store.read(plan) if plan else {})
+    view["tree"] = skeleton.breakdown(view, current.get("moves", []))
     raw = current.get("trigger")
     reply = store.read(raw) if raw else {}
     owner = dict(receipt=raw, words=reply.get("ownerWords", ""), picks=reply.get("picks", []),
