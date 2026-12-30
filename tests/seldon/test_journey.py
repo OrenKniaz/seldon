@@ -3356,6 +3356,8 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
     assert.deepEqual(await page.locator('#scope [data-issue]').evaluateAll(rows=>rows.map(r=>r.dataset.issue)),
       issues);
     assert.deepEqual(await page.locator('#map [data-arc]').evaluateAll(rows=>rows.map(r=>r.dataset.arc).sort()), ids);
+    if (path==="understand") assert.ok(await page.locator('#map .node').count());
+    await page.locator('[data-map=skeleton]').press("Enter");
     assert.ok(await page.locator('#map .limb').count());
     if (path==="understand") {
       const data = await page.request.get(page.url()+"state.json").then(r=>r.json());
@@ -6878,6 +6880,7 @@ require(process.argv[1])(process.argv[2], async ({page, errors}) => {
     }
   };
   await verify();
+  await page.locator('[data-map=skeleton]').press("Enter");
   const outline = process.argv[3].split("\\n").slice(1).map(line=>
     line.split(/(?:├|└)─ /).at(-1).split("  (")[0]);
   const labels = await page.locator(".area b,.limb b,.leaf b").allTextContents();

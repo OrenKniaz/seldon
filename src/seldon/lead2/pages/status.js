@@ -238,7 +238,7 @@ function drawFrame(index,playing=false,start) {
   if (complete) played.add(proof.candidate);
   const areas = mapAreas(model), groups = areas.flatMap(a=>a.parts);
   const large = groups.length>6;
-  const preferred = mapChoice || (frame.stage<6 ? "skeleton" : "ring");
+  const preferred = mapChoice || (frame.stage>=6 || frame.stage<=1 && list.length ? "ring" : "skeleton");
   const preview = model.view?.map.preview;
   const note = $(".previewNote");
   note.textContent = preview?.state==="drawing" ? "Drawing your story…" :
