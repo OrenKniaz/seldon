@@ -68,15 +68,10 @@ def _offer_b(store, spec, cursor, provider, *, refresh=False):
         groups.append(chat.group("priorities", QUESTION, [accept, {**change, "note": True}]))
     offers = reversed(store.records("decision_request"))
     prior = next((r["subject"] for _, _, r in offers if r["gate"] == "B"), None)
-    consent = spec.scope_revision() or 0
-    sections = {}
-    if prior and prior["lead2_revision"] >= consent:
-        before = spec.snapshot(prior["lead2_revision"]).graph
-        sections["Changes since the last offer"] = list(
-            b_changes(before, snapshot.graph, store.read(prior["plan"]), plan))
-    elif consent:
-        sections[SPEC_COMPARISON] = list(
-            change_rows(spec.snapshot(consent).graph, snapshot.graph, complete=True))
+    before = spec.snapshot(prior["lead2_revision"] if prior else spec.pins()["A"]).graph
+    comparison = (b_changes(before, snapshot.graph, store.read(prior["plan"]), plan) if prior
+                  else change_rows(before, snapshot.graph, complete=True))
+    sections = {SPEC_COMPARISON: list(comparison)}
     if base:
         sections["Earlier acceptance changes — decide separately"] = list(
             change_rows(spec.snapshot(base).graph, snapshot.graph))

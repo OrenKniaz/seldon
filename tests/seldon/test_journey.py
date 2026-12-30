@@ -1856,16 +1856,12 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer):
             original_graph = spec.snapshot().graph
             original = reply("condition", ("round", "approve", {}), words=qualification)
             assert run.step() == "L2-SPEC" and "B" not in spec.pins()
-            assert run.step() == "L2-SPEC"
-            scope = frontdoor.state(product)["waitingFor"]
-            assert scope["gate"] == "scope" and "The CSV omits any correction reason" in scope["ask"]["proposal"]
-            assert spec.snapshot().graph == original_graph
-            reply("confirm acceptance", ("round", "approve", {}))
             assert run.step() == "L2-REVIEW" and "B" not in spec.pins()
             assert run.step() == "B" and run.step() == "B"
             revised = frontdoor.state(product)["waitingFor"]
             assert revised["gate"] == "B" and revised["request"] != original["request"]
-            assert revised["subject"]["lead2_revision"] == scope["subject"]["lead2_revision"]
+            assert revised["subject"]["lead2_revision"] == spec.snapshot().revision
+            assert spec.snapshot().graph != original_graph
             assert revised["subject"]["review"] != original["subject"]["review"]
             review = run.store.read(revised["subject"]["review"])
             assert review["kind"] == "REVIEW" and review["answer"]["findings"] == amended_review
@@ -1892,7 +1888,7 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer):
     assert.equal(await warning.first().locator("xpath=ancestor::details").count(), 0);
   }
 """, advertise_tools=False)
-            assert not revised["ask"]["changes"]
+            assert "The CSV omits any correction reason" in str(run.store.read(revised["request"])["ask"]["changes"])
             assert any(node.get("words") == qualification for node in spec.snapshot().graph.nodes.values())
             assert "The CSV omits any correction reason" in summary
             assert "Desk tablet — Needed for this check · Volunteer lead" in summary
@@ -7456,7 +7452,7 @@ def test_fresh_lead_reviews_owner_words_until_success(tmp_path, monkeypatch, leg
                 proposal = facts["Current proposal"].splitlines()
                 story, promise = [next(line[1:].split("]")[0] for line in proposal if text in line)
                                   for text in (download, saved)]
-                assert correction in facts["Scope already accepted"]
+                assert correction in str(facts["Earlier replies"])
                 return json.dumps(dict(reason="Cover the download", findings="Include a check",
                     story_edits=[dict(ref=story, acceptance=[promise],
                                       decision="Include downloads at launch")],
@@ -7522,34 +7518,26 @@ def test_fresh_lead_reviews_owner_words_until_success(tmp_path, monkeypatch, leg
         spec = SpecStore(run.store)
         before = spec.snapshot()
         assert _align3_reply(run, words=correction) == "L2-SPEC"
-        run.step()
-        scope = _align3_offer(run)
-        assert scope["gate"] == "scope" and spec.snapshot() == before
-        from seldon.shared import owner_card_views
-
-        shown = owner_card_views.offer(run.store, "journal", run.store.cursor().decision, scope)
-        short = owner_card_views.describe(owner_card_views.compact(shown))
-        assert shown["notices"][0] == correction and correction in short
-        assert int(shown["notices"][-1].split()[0]) == 1  # The reply itself, regardless of links.
-        assert ("Keep all characters" in short) == (not legacy)
-        proposed = spec.snapshot(scope["subject"]["lead2_revision"]).graph
+        assert run.step() == "L2-REVIEW"
+        assert "B" not in spec.pins() and spec.snapshot().revision > before.revision
+        proposed = spec.snapshot().graph
         story, = [k for k, node in proposed.nodes.items() if download in node.get("story", "")]
         assert "Include the original spacing" in proposed.nodes[story]["story"]
         promise, = [k for k, node in proposed.nodes.items() if node.get("result") == saved]
         assert proposed.nodes[story]["priority"] == "should" and (story, promise) in proposed.links
         origins = proposed.follow(promise, upstream=True)
         assert correction in {proposed.nodes[key].get("words") for key in origins}
-        if legacy:
-            _align3_reply(run, ("round", "approve"))
-            assert spec.snapshot().graph == proposed
-            assert run.step() == "B"
-            run.step()
-            plan = _align3_offer(run)
-            assert plan["gate"] == "B" and "B" not in spec.pins()
-            assert "Include downloads at launch" in str(plan["ask"]["changes"])
-            graph = spec.snapshot().graph
-            assert any(graph.nodes[k].get("expected") == saved for k in graph.follow(promise))
-        else:
+        assert run.step() == "B"
+        run.step()
+        plan = _align3_offer(run)
+        assert plan["gate"] == "B" and "B" not in spec.pins()
+        from seldon.shared import frontdoor
+        summary = frontdoor.state(product)["waitingFor"]["ask"]["proposal"]
+        assert correction in summary
+        assert "Include downloads at launch" in str(plan["ask"]["changes"])
+        graph = spec.snapshot().graph
+        assert any(graph.nodes[k].get("expected") == saved for k in graph.follow(promise))
+        if not legacy:
             from seldon.shared import owner_cards
 
             text = "Include the dates in the download."
@@ -7560,4 +7548,4 @@ def test_fresh_lead_reviews_owner_words_until_success(tmp_path, monkeypatch, leg
             assert run.step() == "L2-SPEC"
             change = run.store.read(run.store.cursor().requestedChange)
             assert run.store.read(change["userWords"])["words"] == text
-            assert not spec.snapshot(scope["subject"]["lead2_revision"]).accepted
+            assert "B" not in spec.pins()

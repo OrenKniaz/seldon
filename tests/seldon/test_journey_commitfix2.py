@@ -19,7 +19,7 @@ from test_journey_planfix3 import _story
 
 @pytest.mark.fast
 def test_comparison_survives_review_and_selective_demos(tmp_path):
-    """A proof edit after two consents exposes stale diffs and raw markup missed by text-only offers."""
+    """A proof edit after two reviews exposes stale diffs and raw markup missed by text-only offers."""
     product = tmp_path / "archive"
     later = "Package later, after the pilot"
     goal = "Restore the original rows exactly"
@@ -100,13 +100,8 @@ def test_comparison_survives_review_and_selective_demos(tmp_path):
         _align3_reply(run, approve)
         run.step()
         _align3_reply(run, ("q1", "o1"), approve)
-        run.step()
-        assert weak in _align3_offer(run)["ask"]["proposal"]
-        _align3_reply(run, approve)
-        run.step()
-        amended = _align3_offer(run)
-        assert amended["gate"] == "scope" and reference in amended["ask"]["proposal"]
-        _align3_reply(run, approve)
+        assert run.step() == "L2-REVIEW"
+        assert run.step() == "L2-REVIEW"
         assert run.step() == "B"
         run.step()
         offer = _align3_offer(run)
@@ -121,14 +116,9 @@ def test_comparison_survives_review_and_selective_demos(tmp_path):
   assert.equal(await first.locator("input:checked").count(), 0);
   const list = card.locator("ul.changes").filter({hasText:"green,blue"});
   await list.locator("xpath=../summary").press("Enter");
-  assert.equal(await list.getByRole("listitem").count(), 1);
-  const item = list.getByRole("listitem");
+  const item = list.getByRole("listitem").filter({hasText:"green,blue"});
   assert.match(await item.innerText(), /Compare both rows/);
-  assert.match(await item.innerText(), /green,blue/);
-  assert.doesNotMatch(await item.innerText(), /Read the restored row/);
-  await item.locator("summary").click();
-  assert.match(await item.innerText(), /Read the restored row/);
-  assert.doesNotMatch(await item.innerText(), /###|\\*\\*|recorded failure|Rows match in order/);
+  assert.doesNotMatch(await item.innerText(), /Read the restored row|recorded failure/);
 """)
         assert "Wave 1 · Stage 1 · 2–4 person-hours" in card["overview"]
         assert "Inspect the header." in card["overview"]

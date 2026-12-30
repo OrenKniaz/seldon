@@ -79,7 +79,7 @@ def _changes(before, graph, agreed, filling, warnings):
                     agreed[story] = next((s for s in sentences if s not in old.get(key, "")), sentences[0])
             break
     for ref, text in agreed.items():
-        if ref in changed:
+        if text and ref in changed:
             node = graph.nodes[ref]
             warnings.append((node.get("title") or node["story"]) + " · " + text)
     return changed
@@ -113,16 +113,20 @@ def summary(store, request, item, mapped, turn):
     prior = next((row for ref, _, row in reversed(store.records("decision_request"))
                   if int(ref[1:]) < int(request[1:]) and row["gate"] in {"A", "B"}), None)
     before, changed, warnings, access = None, set(), [], []
+    scope = turn or reviewed_plan(store, subject)
     if prior:
         start = prior["subject"]["lead2_revision"]
         before = spec.snapshot(start).graph
         filling = item["gate"] == "B" and prior["gate"] == "A"
-        agreed = {} if filling else _agreed_changes(store, spec, start, revision, graph)
+        updates = scope.get("updates", {})
+        warnings.extend(updates)
+        agreed = {ref: "" for refs in updates.values() for ref in refs}
+        if not filling and not updates:
+            agreed = _agreed_changes(store, spec, start, revision, graph)
         changed = _changes(before, graph, agreed, filling, warnings)
     out = [r["label"] for r in mapped["outOfScope"]]
     out.extend(t["label"] for t in mapped["tiles"] if t["scope"] in {"out", "later"})
     if turn:
-        scope = turn
         checks = turn["quality"]
         out.extend(turn["deferred"])
         warnings.extend(turn["ownerItems"])
@@ -136,7 +140,6 @@ def summary(store, request, item, mapped, turn):
             if move["kind"] in {"answer", "challenge"}:
                 warnings.append(move["text"])
     else:
-        scope = reviewed_plan(store, subject)
         warnings.extend(scope.get("open", []))
         warnings.extend(scope.get("delivery_issues", []))
         for ref, (why, start) in scope.get("first", {}).items():

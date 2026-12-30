@@ -13,7 +13,7 @@ from .planning_look import prepare_screens, resolve_look
 from .planning_review import _finish_review
 from seldon.shared.states import advance
 from .prices import for_plan
-from seldon.lead2.common.views import scope_review
+from seldon.lead2.common.views import explanations
 
 
 def _add_words(spec, revision, words, reason):
@@ -63,11 +63,6 @@ def _propose(store, spec, snapshot, answer_ref, answer, size, context, look, ali
         nonlocal updated
         qualification = cursor.state == "L2-SPEC" and cursor.requestedChange
         words = context["requests"][cursor.requestedChange] if qualification else None
-        # The owner can revise the first B draft before any scope decision exists.
-        first_revision = qualification and not spec.scope_revision() and any(
-            e.get("node", {}).get("kind") == "promise"
-            or e["op"] == "retire" and snapshot.graph.nodes.get(e["id"], {}).get("kind") == "promise"
-            for e in edits)
         if not words:
             source = align.get("replySource") if cursor.state == "ALIGN" else None
             targets = [e.get("name") or e.get("id") for e in edits
@@ -75,7 +70,7 @@ def _propose(store, spec, snapshot, answer_ref, answer, size, context, look, ali
             edits = [*edits, *(dict(op="link", source=source or context["references"]["brief"], target=ref)
                                for ref in targets)]
         batch = dict(revision=snapshot.revision, reason=answer["reason"].strip() or "Plan the product",
-                     mode="scope-proposal" if first_revision else "substantive", edits=edits)
+                     mode="substantive", edits=edits)
         result = spec.apply(batch, author="reviewer" if reviewing else "planner",
                             owner_answer=owner_answer, reply=words)
         updated = spec.snapshot(result.revision)
@@ -104,6 +99,8 @@ def _propose(store, spec, snapshot, answer_ref, answer, size, context, look, ali
         "build_order": previous.get("build_order", []),
         "access": plan_access(previous, answer, references, errors),
     }
+    updates = {} if "required_proof_revision" in previous else previous.get("updates", {})
+    plan["updates"] = {**updates, **explanations(snapshot.graph, updated.graph, answer["scope_changes"], references)}
     if answer.get("beads"):
         plan["beads"] = beads.resolve(answer["beads"], references)
     elif "beads" in previous and "beads" not in answer:
@@ -134,20 +131,8 @@ def _propose(store, spec, snapshot, answer_ref, answer, size, context, look, ali
     inference.correct(store, answer_ref, answer, errors)
     if plan["build_order"] and any(value != previous.get(key) for key, value in plan.items()):
         plan_ref = store.record("lead2_plan", {**plan, "source": answer_ref})
-    store.cursor(replace(cursor, leadPlan=plan_ref if updated.accepted else cursor.leadPlan, failure=""))
-    if not updated.accepted:
-        pending = ({"review": answer_ref, "review_groups": groups} if reviewing else
-                   {"plan_answer": answer_ref, "mock_screens": screens})
-        chat.request(
-            store,
-            "scope",
-            updated.revision,
-            [chat.gate_group("scope")],
-            **scope_review(snapshot.graph, updated.graph, answer["scope_changes"], references),
-            summary="Changes to the agreed scope",
-            proposed_plan=plan_ref, **pending,
-        )
-    elif reviewing:
+    store.cursor(replace(cursor, leadPlan=plan_ref, failure=""))
+    if reviewing:
         _finish_review(store, updated.revision, answer_ref, groups)
     else:
         _finish_plan(store, updated.revision, answer_ref, screens=screens)

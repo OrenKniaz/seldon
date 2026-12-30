@@ -44,16 +44,10 @@ def apply(spec, revision, approval, groups, picked, words):
     selected = [option for group in groups for option in group["options"]
                 if option["id"] == picked.get(group["id"], {}).get("optionId") and option["edits"]]
     if not selected:
-        return spec.snapshot(revision), []
+        return revision
     edits = [edit for option in selected for edit in option["edits"]]
     edits.sort(key=lambda edit: edit["op"] == "retire")
     result = spec.apply(dict(revision=revision, mode="substantive", edits=edits,
                              reason=f"Apply the owner's review choices ({approval})"),
                         author="owner", reply=words)
-    changes = []
-    for option in selected:
-        refs = [result.names.get(edit[key], edit[key]) for edit in option["edits"]
-                for key in ("name", "id", "source", "target") if edit.get(key)]
-        consequence = option["means"].partition("\n- ")[0].strip() or option["label"]
-        changes.append(dict(sentence=consequence, refs=refs))
-    return spec.snapshot(result.revision), changes
+    return result.revision

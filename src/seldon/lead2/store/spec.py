@@ -269,14 +269,11 @@ class SpecStore:
 
     def _needs_scope(self, delta: Delta) -> bool:
         pins = self.pins()
-        if "A" not in pins:
+        if "B" not in pins:
             return False
-        consent = max(self.scope_revision() or 0, pins.get("B", 0))
-        locked = self.snapshot(consent or pins["A"]).graph.nodes
-        # Initial drafting creates promises for B. Owner revisions and agreed scope need consent.
-        promises = promise_changes(delta)
-        if promises and (consent or promises & locked.keys()):
+        if promise_changes(delta):
             return True
+        locked = self.snapshot(max(pins["B"], self.scope_revision() or 0)).graph.nodes
         for ref in delta.nodes & locked.keys():
             if locked[ref]["kind"] == "story":
                 old = delta.before.nodes[ref]["story"]

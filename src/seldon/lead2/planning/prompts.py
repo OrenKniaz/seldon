@@ -108,8 +108,9 @@ EDIT_GUIDE = f"""{REF_GUIDE} Locked choices are design:
 {LINKS}
 Return only changed records and links. The array name supplies the node kind shown in Current proposal.
 For each check, include action and expected. Leave evidence empty if there are no citations. Leave unchanged arrays empty.
-Keep every agreed behavior through edits, including side jobs and recovery. If you recommend dropping or
-narrowing one, keep it in the plan and ask a specific review question with keep and change options. Attach the
+Apply explicit owner corrections directly. Keep every other agreed behavior, including side jobs and recovery.
+If you propose dropping or reversing one, preserve it through drafting. In REVIEW ask a specific
+question with keep as the recommended option and change as the alternative. Attach the
 change only to its option. General plan approval is not a choice to remove a particular behavior.
 Keep a promise's ID when revising it. If reissuing under new IDs, retire the old ID once and
 declare replaces: {{"source":"v1","targets":["v2"]}}. This carries its proof links.

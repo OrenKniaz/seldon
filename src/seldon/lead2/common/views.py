@@ -100,17 +100,24 @@ def _changes(delta, *, complete=False):
                         text=text)
 
 
-def scope_review(prior, current, changes, references):
-    """Bind the planner's sentences to this proposal. Code owns every row and every removal."""
+def explanations(prior, current, changes, references):
     delta = Delta(prior, current)
     touched = delta.nodes | {ref for link in delta.links for ref in link}
-    covered, notices, rows = set(), [], []
+    updates = {}
     for change in changes or ():
         labels = (label.strip().lstrip("$") for label in change["refs"])
         refs = {references.get(label, label) for label in labels} & touched
         if refs and (sentence := change["sentence"].strip()):
-            notices.append(sentence)
-            covered.update(refs)
+            updates[sentence] = sorted(refs)
+    return updates
+
+
+def scope_review(prior, current, changes, references):
+    """Bind the planner's sentences to this proposal. Code owns every row and every removal."""
+    delta = Delta(prior, current)
+    updates = explanations(prior, current, changes, references)
+    covered = {ref for refs in updates.values() for ref in refs}
+    notices, rows = list(updates), []
     other, obligations = 0, []
     for ref, row in _changes(delta, complete=True):
         rows.append(f"- {row['title']} · {row['text']}")
@@ -119,7 +126,7 @@ def scope_review(prior, current, changes, references):
                            "Retired · " + (row["summary"] or row["text"]))
         elif ref not in covered:
             other += 1
-            if not covered and current.nodes[ref]["kind"] in {"promise", "story"}:
+            if current.nodes[ref]["kind"] in {"promise", "story"}:
                 obligations.append(f"{row['title']} · {row['summary']}")
     if delta.links:
         rows.extend(("", "### Links"))
@@ -159,10 +166,7 @@ def promise_sections(promises, *, kept=False):
 
 
 def b_changes(before, after, prior, current):
-    yield from change_rows(before, after)
-    for ref, node in after.nodes.items():
-        if node.get("owner_choice") and node != before.nodes.get(ref):
-            yield dict(title="Updated choice", summary=node["decision"], text=_details(node))
+    yield from change_rows(before, after, complete=True)
     labels = {"build_order": "Build order", "build_work": "Development work",
               "access": "Access needs", "investigations": "Investigation terms"}
     for field, label in labels.items():
@@ -201,28 +205,9 @@ def decision_view(store, item):
         plan = reviewed_plan(store, subject)
         picked = {row["group"]: row for row in ask["retained"]}
         return b_summary(graph, plan, ask["groups"], picked, brief=True)
-    before = spec.snapshot(snapshot.parent).graph
-    delta = Delta(before, graph)
-    lines = []
-    for ref, row in _changes(delta, complete=True):
-        old, node = before.nodes.get(ref), graph.nodes.get(ref)
-        if not node:
-            continue  # Retirements and replacements are always in notices.
-        if node["kind"] == "promise":
-            lines.append(f"- {row['title']} · " + row["text" if old else "summary"])
-        elif node["kind"] == "story":
-            changes = [f"{key.capitalize()} {old.get(key, '—')} → {node.get(key, '—')}"
-                       for key in ("priority", "wave") if old and old.get(key) != node.get(key)]
-            lines.append(" · ".join([f"- {row['title']}", row["summary"], *changes]))
-        elif node.get("owner_choice"):
-            lines.append("- " + node["decision"])
-        elif node.get("owner_try"):
-            lines.append("- For you to try · " + node["owner_try"])
-    if subject.get("change"):
-        kept = delta.promises()["kept"]
-        if kept:
-            lines.extend(["### What must still work", *("- " + n["result"] for n in kept.values())])
-    return "\n".join(lines)
+    if notices := ask.get("notices"):
+        return "\n".join(f"- {line}" for line in notices)
+    return ask["proposal"]
 
 
 def b_summary(graph, plan, groups, picked, *, brief=False):
@@ -260,7 +245,7 @@ def b_summary(graph, plan, groups, picked, *, brief=False):
     gaps = review_issues(graph, planner=False)
     issues = [f"- {issue}" for issue in plan.get("delivery_issues", [])]
     if brief:
-        sections = [("What you get", promises), ("Demonstrations", demos),
+        sections = [("What changed", plan.get("updates", {})), ("What you get", promises), ("Demonstrations", demos),
                     ("Still open", [*issues, *plan.get("open", [])]), ("Access needs", access),
                     ("Your choices", choices), ("Trace gaps", gaps)]
         return "\n".join(line for title, rows in sections if rows for line in (f"### {title}", *rows))
