@@ -76,7 +76,9 @@ EXPAND = dict(ghosts=array(obj(id=TEXT, idea=TEXT, role=TEXT, moment=TEXT, label
 STATE_BACK = """Order development and verification of in_scope in build_work initially or on change,
 else []. Link each person to their stories. Size by builder effort. In impossible_sizes
 list estimates clearly ruled out by the work, leaving plausible alternatives. Put exclusions
-in map.outOfScope. Map each surface, including specialist tools, to an outcome. Give each human or agent
+in map.outOfScope. Map each surface, including specialist tools, to an outcome.
+For over six parts, use up to six surfaces as areas. Place each part as a named feature under one.
+Give each human or agent
 one person ref across roles and tiles and a walk per relevant surface. Use owner_person only for a named
 owner using the product. Order actions and results within moments. Use map.links for handoffs. Show
 controls, trade-offs, difficult conditions and recovery. Return changed graph and map rows only, local

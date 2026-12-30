@@ -258,6 +258,10 @@ def drive(run):
             time.sleep(.02)
     try:
         loop.run()
+        # This detached process may keep drawing after run() releases the controller lease.
+        from seldon.lead2.planning import preview_job
+
+        preview_job.draw(loop.store, provider)
     finally:
         loop.close()
 

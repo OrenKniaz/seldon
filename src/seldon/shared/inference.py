@@ -121,7 +121,8 @@ def call(store, provider, question, check=lambda answer: None, retries=2, bindin
             def started(folder, attempt_ref=attempt):
                 nonlocal native_folder
                 native_folder = folder
-                store.record("call_started", {"attempt": attempt_ref, "folder": str(folder)})
+                store.record("call_started", {"attempt": attempt_ref, "folder": str(folder),
+                                              **({"background": True} if kind == "LEAD2-PREVIEW" else {})})
 
             try:
                 if hasattr(provider, "invoke"):
@@ -169,7 +170,7 @@ def call(store, provider, question, check=lambda answer: None, retries=2, bindin
                                 rule = "provider-deadline"
                     # Verified planner silence extends the next wait without spending transport retries.
                     charged = recovery - silences if planner else recovery
-                    if action and charged < recoveries:
+                    if action and charged < recoveries and kind != "LEAD2-PREVIEW":
                         rule_hits.hit(store, rule, attempt, recovery + 1, action, failure)
                         previous = attempt
                         continue

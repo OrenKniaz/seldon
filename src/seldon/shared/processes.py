@@ -22,7 +22,7 @@ class UncertainCleanup(RuntimeError):
 def reconcile_call(store, attempt=None):
     """Check ownership of a provider call left by a previous controller."""
     started = [row for row in store.records("call_started")
-               if attempt is None or row[2]["attempt"] == attempt]
+               if (not row[2].get("background") if attempt is None else row[2]["attempt"] == attempt)]
     if not started:
         return
     _, _, call = started[-1]

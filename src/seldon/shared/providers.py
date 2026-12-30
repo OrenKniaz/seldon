@@ -358,7 +358,7 @@ def _render_question(question, provider="codex", images=()):
 
 
 def call_timeout(provider, question):
-    if lead2_call(question) and question["kind"] != "LEAD2-W3":
+    if lead2_call(question) and question["kind"] not in {"LEAD2-W3", "LEAD2-PREVIEW"}:
         return None
     if hasattr(provider, "timeout_for"):
         return provider.timeout_for(question["kind"], question["execution"])
@@ -478,7 +478,7 @@ class Provider:
             return execute(command, invocation["cwd"], invocation["timeout"], folder / "prompt.txt",
                            env=desktop.environment(temp), output_dir=folder,
                            # The independent walk can stream partial lines, stderr or ledger rows.
-                           silence_window=silence, native_events=question["kind"] != "LEAD2-W3", **watch)
+                           silence_window=silence, native_events=question["kind"] not in {"LEAD2-W3", "LEAD2-PREVIEW"}, **watch)
 
         command = invocation["command"]
         result = launch(command)

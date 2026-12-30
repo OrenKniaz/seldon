@@ -42,7 +42,12 @@ def _views(store, frames):
             "issues": issues, "settled": turn["settled"], "changes": turn["changes"],
             "quality": turn["quality"], "risks": turn["risks"], "scope": turn["inScope"], "uses": turn["uses"],
         }
-    return titled(clean(views, store), store) if views else views
+    if views:
+        from seldon.lead2.planning import preview_job
+
+        views = titled(clean(views, store), store)
+        preview_job.attach(store, views)
+    return views
 
 
 def status(store, *, overview=False):
