@@ -82,13 +82,14 @@ def _plan(store, spec, provider, cursor):
     change = release_change.direction(store, requested)
     if requested:
         kind = "LEAD2-SPEC"
+    accepted_revision = snapshot.revision
     pending_scope = {}
     notes = inbox.unread(store)
     directions = notes.values() if cursor.state == LEAD2_READY else ()
     for note in [change] if change else directions:
         if note.get("refine"):
             draft = spec.snapshot(note["refine"])
-            if draft.parent == snapshot.revision and not draft.accepted:
+            if draft.parent == accepted_revision and not draft.accepted:
                 snapshot = draft
                 pending_scope = change or store.read(note["request"])["subject"]
                 break
@@ -282,7 +283,7 @@ def _plan(store, spec, provider, cursor):
         draft, field = failure["answer"], failure["field"]
         reason, attempt = failure["reason"], failure["attempt"]
         if rejected:
-            correction.failed(store, cycle, rejected, reason, previous, snapshot.revision)
+            correction.failed(store, cycle, rejected, reason, previous, accepted_revision)
         elif pending.get("reason") and pending["reason"] != reason:
             reason += "\n" + pending["reason"]
         if field in {"screens", "drawings"}:
