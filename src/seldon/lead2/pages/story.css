@@ -28,11 +28,11 @@
 .thing{row-gap:0;padding-block:7px;min-height:50px}
 .thing small{width:100%}
 .thing b{font-weight:400}
-.thing s{margin-left:auto;color:var(--soft);font-size:var(--small)}
+.thing .prior{margin-left:auto;color:var(--soft);font-size:var(--small)}
 .thing.changed{background:var(--chosen);border-color:var(--gold)}
 .thing.empty{border-style:dashed;background:transparent;color:var(--soft)}
 .uncertain .dial{filter:grayscale(1);opacity:.5}
-.uncertain :is(.keep,.out,.changed b,.changed s,.hears q){opacity:.18}
+.uncertain :is(.keep,.out,.changed b,.changed .prior,.hears q){opacity:.18}
 .uncertain .wApp{color:var(--soft)}
 .wSay{font-size:23px;line-height:1.3;letter-spacing:-.02em;text-align:center;color:var(--ink);
   text-wrap:balance;margin:14px 0;min-height:30px}
@@ -81,7 +81,7 @@
   .who q{padding:4px 6px;font-size:12px;margin:3px 0 0;line-height:1.25}
   .wApp .dial{width:84px}
   .wApp b{min-height:0}
-  .thing s{margin-left:0;flex-basis:100%}
+  .thing .prior{margin-left:0;flex-basis:100%}
   .wSay{font-size:19px;min-height:50px}
   .hMap{gap:26px}
   .hMap button{padding:9px 7px}

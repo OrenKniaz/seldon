@@ -118,7 +118,7 @@ class StoryPlayer {
       const prior = before.get(id), value = changed ? s.set[id] : prior;
       return `<div class="thing ${changed?"changed":value?"":"empty"}"><small>${esc(name)}</small>
         <b>${esc(value || "Not shown yet")}</b>
-        ${changed && prior && value!==prior ? `<s>${esc(prior)}</s>` : ""}</div>`;
+        ${changed && prior && value!==prior ? `<span class="prior">Last shown · ${esc(prior)}</span>` : ""}</div>`;
     }).join("");
     this.stage.innerHTML = `<svg aria-hidden="true"></svg>
       <div class="wPeople">${people ? "<small>People</small>"+people : ""}</div>
@@ -193,20 +193,29 @@ function unresolved(items) {
     <p>Tell Seldon in chat.</p>`;
 }
 
-// Place parents first. A cycle has no root, so start it in the order supplied by the plan.
+// Keep neighbours in adjacent columns so a connection never passes behind a middle card.
 function holdColumns({holds,links}) {
-  const left = new Set(holds.map(h=>h.id)), columns = [];
-  while (left.size) {
-    const children = new Set(links.filter(l=>left.has(l.from)).map(l=>l.to));
-    const layer = [...left].filter(id=>!children.has(id));
-    if (!layer.length) layer.push(left.values().next().value);
-    layer.forEach(id=>left.delete(id));
-    columns.push(layer);
+  const neighbours = new Map(holds.map(h=>[h.id,new Set()]));
+  for (const {from,to} of links) {
+    neighbours.get(from).add(to);
+    neighbours.get(to).add(from);
   }
-  // Leave room to read labels at phone width even along a long chain.
-  const visible = Array.from({length:Math.min(3,columns.length)},()=>[]);
-  columns.forEach((layer,i)=>visible[i%visible.length].push(...layer));
-  return visible;
+  const columns = [[],[],[]], seen = new Set();
+  for (const id of neighbours.keys()) {
+    if (seen.has(id)) continue;
+    let layer = [id], depth = 0;
+    while (layer.length) {
+      const next = new Set();
+      for (const item of layer) {
+        seen.add(item);
+        columns[depth===0 ? 0 : depth%2 ? 1 : 2].push(item);
+        for (const other of neighbours.get(item)) next.add(other);
+      }
+      layer = [...next].filter(other=>!seen.has(other));
+      depth++;
+    }
+  }
+  return columns.filter(col=>col.length);
 }
 
 class Holds {
@@ -252,14 +261,16 @@ class Holds {
     const at = id=>shapeBox(this.grid,this.nodes.get(id));
     svg.innerHTML = this.preview.links.map(({from,to,many,open},i)=>{
       const a = at(from), b = at(to);
-      const x = b.left-(many ? 8 : 0);
+      const forward = a.right<b.left, reverse = a.left>b.right;
+      const offset = reverse ? -8 : 8;
+      const x = (reverse ? b.right : b.left)-(many ? offset : 0);
       let d;
-      if (a.right<b.left) d = pathBetween(a,{left:x,y:b.y});
-      else if (a.left>b.right) d = pathBetween({right:a.left,y:a.y},{left:b.right,y:b.y});
+      if (forward || reverse)
+        d = pathBetween({right:forward ? a.right : a.left,y:a.y},{left:x,y:b.y});
       else d = `M${a.left} ${a.y-6}c-18 0 -18 ${b.y-a.y+12} 0 ${b.y-a.y+12}`;
       const grow = animate && !still.matches && !open;
-      const fork = many && a.right<b.left ?
-        `<path d="M${x} ${b.y}l8 -6M${x} ${b.y}h8M${x} ${b.y}l8 6"/>` : "";
+      const fork = many && (forward || reverse) ?
+        `<path d="M${x} ${b.y}l${offset} -6M${x} ${b.y}h${offset}M${x} ${b.y}l${offset} 6"/>` : "";
       return `<g class="${open?"open":""}"><path class="${grow?"grows":""}" pathLength="1"
         style="animation-delay:${i*60}ms" d="${d}"/>${fork}</g>`;
     }).join("");
