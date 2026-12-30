@@ -17,26 +17,41 @@ STEP = obj(when=TEXT, chapter=STRING, uses=REFS, say=TEXT, app=TEXT, to=STRING, 
 LINK = obj(to=TEXT, many={"type": "boolean"}, says=TEXT, open=STRING, **{"from": TEXT})
 CAST = array(obj(id=TEXT, name=TEXT, role=TEXT))
 STORY = obj(people=CAST, steps=array(STEP, 1))
+MOMENTS = array(obj(feature=TEXT, chapter=STRING, person=TEXT, say=TEXT))
 EXTRAS = array(obj(note=TEXT, title=TEXT, people=CAST, steps=array(STEP, 1)))
 GAPS = array(obj(id=TEXT, quote=TEXT, question=TEXT, options=array(OPTION)))
-PREVIEW = obj(reason=TEXT, holds=array(obj(id=TEXT, name=TEXT, remembers=TEXT, belongs=STRING)),
-              links=array(LINK), a_to_z=STORY, joining_later=STORY, extras=EXTRAS, gaps=GAPS,
-              areas=array(obj(label=TEXT, parts=REFS)))
+FEATURES = "Features by ID (users, part, scope, behaviour)"
+
+
+def preview_schema(large):
+    first = STORY if large else obj(**STORY["properties"], moments=MOMENTS)
+    return obj(reason=TEXT, holds=array(obj(id=TEXT, name=TEXT, remembers=TEXT, belongs=STRING)),
+               links=array(LINK), a_to_z=first, joining_later=STORY, extras=EXTRAS, gaps=GAPS,
+               areas=array(obj(label=TEXT, parts=REFS)))
+
+
+MOMENT_GUIDE = """For each remaining feature, give one moment in its natural A to Z chapter.
+Use the exact chapter title and person ID. In say, use the person's name and at most 11 plain
+words for a concrete action. Use each remaining feature ID exactly once."""
 
 PAIR = """Show how the plan works, without screens. Include everyone in these two stories:
 A to Z: start empty and reach the real goal, however many steps it takes.
+Play the main line only. Include everyone in A to Z. Give each chapter a distinct title.
 Joining later: open or import that same work months later. Find one item among many, handle
 changes and parallel edits where relevant. For solo use, return after a long break or on a new device.
 Name what the app keeps in plain words, explaining unfamiliar terms in remembers. Aim for 8 holds.
+Include indirect ownership through parents. Name both things in each link sentence.
 belongs = parent ID, "alone" if independent, "" if unknown. Links mean used to make (many for plural).
 Group supplied part IDs once each into up to six areas, otherwise []."""
 
 GUIDE = """Extras: one per owner note explicitly asking to see another story. Cite its note ID.
 Show only planned behaviour. Keep illustrative details distinct from decisions.
 Use short chapters of 2–3 steps for long stories. Give people names and supplied IDs. Use realistic
-counts and physical actions. Set opening values then changes only. List the small story IDs used
+counts and physical actions. Set opening values, then update every affected value, including parent
+totals and pending actions when completed. List the feature IDs used
 per step. Empty string for no person, notification, chapter or reference.
 Try two what-ifs at tricky moments. Check decisions, exclusions and tests. Answer settled cases.
+Leave delegated choices with the person responsible.
 For each genuinely open choice quote the closest plan text verbatim and ask only what it leaves
 undecided. Reference its gap ID in gap (answer empty) or link open. Skip earlier questions.
 Rank gaps, giving the first three two options with consequences, recommended first, then [].
@@ -88,11 +103,12 @@ def brief(store, request, revision, plan, notes, prior):
         "Purpose": turn["ambition"], "Scope": turn["inScope"], "Settled": turn["agreed"],
         "Outside scope": view["outOfScope"], "Deferred": turn["deferred"], "Quality": turn["quality"],
         "People": {key: graph.nodes[ref]["role"] for key, ref in people.items()},
-        "Stories by ID (users, part, scope, behaviour)": {
+        FEATURES: {
             key: [actors[ref], homes.get(ref, ""), s["scope"], s["story"]]
             for key, ref in stories.items() if (s := view["stories"][ref])},
         "Owner directions": [n["words"] for n in graph.nodes.values() if n["kind"] == "dream"],
-        "Agreements": [n["decision"] for n in graph.nodes.values() if n["kind"] == "design"],
+        "Agreements": [dict(decision=n["decision"], words=n.get("words", ""))
+                       for n in graph.nodes.values() if n["kind"] == "design"],
         "Required outcomes": [[n["action"], n["result"], n["not_met_if"]]
                               for n in graph.nodes.values() if n["kind"] == "promise"],
         "Checks": [[n["action"], n["expected"]] for n in graph.nodes.values() if n["kind"] == "check"],
@@ -105,9 +121,13 @@ def brief(store, request, revision, plan, notes, prior):
     evidence = tuple(plan_text(facts))
     facts["Earlier questions, do not repeat"] = list(dict.fromkeys(asked))
     facts[inbox.INPUT] = notes
-    prompt, schema = PAIR, PREVIEW
+    large = len(stories) > 24
+    prompt, schema = PAIR, preview_schema(large)
+    if not large:
+        prompt += "\nRemaining features are those not used in A to Z steps. " + MOMENT_GUIDE
     if prior:
         facts["Existing holds"] = prior["holds"]
+        facts["Examples so far"] = [s["say"] for s in prior["walks"][0]["steps"]]
         prompt = "Use existing holds for extras. Return empty lists if none requested."
         schema = obj(reason=TEXT, extras=EXTRAS, gaps=GAPS)
     question = dict(kind="LEAD2-PREVIEW", prompt=prompt + "\n" + GUIDE,
@@ -115,6 +135,36 @@ def brief(store, request, revision, plan, notes, prior):
                     execution={}, renderContext={}, examples=[dict(when="Closing", say="Jo checks 18 returns.",
                     app="Flags two overdue loans", set=[dict(hold="loans", value="2 late")])])
     return question, (people, stories, homes, tree, asked, evidence, notes, prior)
+
+
+def remaining(question, walk):
+    played = {key for step in walk["steps"] for key in step["uses"]}
+    features = {k: v for k, v in question["facts"][FEATURES].items() if k not in played}
+    if not features:
+        return
+    facts = {"A to Z": [[step["chapter"], step["say"]] for step in walk["steps"]],
+             "People": walk["people"], "Remaining features": features}
+    return dict(kind="LEAD2-PREVIEW", prompt=MOMENT_GUIDE, facts=facts, execution={}, renderContext={},
+                schema=obj(answer=obj(reason=TEXT, moments=MOMENTS)),
+                examples=[dict(feature="s2", chapter="Closing", person="p0", say="Jo renews a loan.")])
+
+
+def place_moments(walk, rows, stories):
+    cast = {p["id"] for p in walk["people"]}
+    chapters = {}
+    available = set(stories.values())
+    for index, step in enumerate(walk["steps"]):
+        chapters.setdefault(step["chapter"], index)
+        available.difference_update(step["uses"])
+    moments = []
+    for row in rows:
+        ref = stories.get(row["feature"])
+        chapter = chapters.get(row["chapter"])
+        if (ref in available and chapter is not None and row["person"] in cast
+                and 0 < len(row["say"].split()) <= 11):
+            moments.append(dict(row, feature=ref, chapter=chapter))
+            available.remove(ref)
+    walk.update(moments=moments, missing=sorted(available))
 
 
 def plan_text(value):
@@ -184,6 +234,8 @@ def bind(answer, people, stories, homes, tree, asked, evidence, notes, prior):
             part = next((homes[ref] for ref in uses if ref in homes), "")
             steps.append(dict(step, **actors, uses=uses, part=part, set=changes, ifs=cases))
         walks.append(dict(title=title, people=list(cast.values()), steps=steps))
+    if not prior:
+        place_moments(walks[0], answer["a_to_z"].get("moments", []), stories)
     groups = list(prior["groups"]) if prior else []
     count = len(groups) + prior["more"] if prior else 0
     for h in unplaced(answer) if not prior else []:

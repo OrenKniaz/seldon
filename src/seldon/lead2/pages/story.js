@@ -46,8 +46,6 @@ class StoryPlayer {
     this.view = view;
     this.found = new Map();
     this.titles = new Map(list.map(s=>[s.id,s.title]));
-    const used = new Set(preview.walks.flatMap(w=>w.steps.flatMap(stepStories)));
-    const missing = list.filter(s=>!used.has(s.id)).length;
     const choices = preview.walks.map((w,i)=>
       `<button data-w="story:${i}">${esc(w.title)}</button>`).join("");
     this.host.innerHTML = `<div class="wTop"><div class="seg" role="group" aria-label="Stories">
@@ -56,11 +54,10 @@ class StoryPlayer {
       <div class="wStage"></div><p class="wSay" aria-live="polite"></p>
       <div class="wBar"><button class="btn playBtn" data-w="play"></button>
         <div class="ticks"></div><span></span></div>
-      <details class="wUses"></details>
+      <details class="wUses"></details><div class="moments"></div>
       <div class="wIf"></div><div class="wAnswer" aria-live="polite"></div>
       <details class="wFound" hidden><summary></summary><div></div></details>
-      <p class="dayCount">These examples leave out ${missing} of ${list.length} small stories.
-        Ask in chat for another story.</p>`;
+      ${coverage(preview.walks[0],list)}<p>Ask in chat for another story.</p>`;
     this.resize.disconnect();
     this.stage = $(".wStage",this.host);
     this.resize.observe(this.stage);
@@ -116,6 +113,14 @@ class StoryPlayer {
     if (this.start!==start) {
       this.start = start;
       const steps = this.walk.steps.slice(start,this.chapters[chapter+1]);
+      const moments = (this.walk.moments || []).filter(m=>m.chapter===start);
+      const rows = moments.map(m=>{
+        const name = this.walk.people.find(p=>p.id===m.person).name;
+        return `<p><i title="${esc(name)}">${esc([...name][0])}</i>${esc(m.say)}
+          <small>${esc(this.titles.get(m.feature))}</small></p>`;
+      }).join("");
+      $(".moments",this.host).innerHTML = rows ? `<details class="wMore">
+        <summary>${amount(moments.length,"more moment")} in this chapter</summary>${rows}</details>` : "";
       this.size = steps.length;
       this.people = this.walk.people.filter(p=>steps.some(t=>t.from===p.id || t.to===p.id));
       this.changed = new Set(steps.flatMap(t=>Object.keys(t.set)));
@@ -126,7 +131,7 @@ class StoryPlayer {
     }
     const uses = $(".wUses",this.host), ids = stepStories(s);
     uses.hidden = !ids.length;
-    uses.innerHTML = `<summary>Uses ${amount(ids.length,"small story","small stories")}</summary>`+
+    uses.innerHTML = `<summary>Uses ${amount(ids.length,"feature")}</summary>`+
       paragraphs(ids.map(id=>this.titles.get(id)).filter(Boolean));
     $(".wBar span",this.host).textContent = `${index-start+1} of ${this.size}`;
     this.host.querySelectorAll(".ticks button").forEach((b,n)=>{
@@ -145,19 +150,19 @@ class StoryPlayer {
     // Rewind by folding only changes before this step. The prior value is never guessed.
     const before = new Map(this.walk.steps.slice(0,index).flatMap(x=>Object.entries(x.set)));
     const rest = this.preview.holds.filter(h=>!this.changed.has(h.id) && before.has(h.id))
-      .map(h=>esc(h.name)+" · "+esc(before.get(h.id)));
+      .map(h=>esc(h.name));
     const holds = this.preview.holds.filter(h=>this.changed.has(h.id)).map(({id,name})=>{
       const changed = Object.hasOwn(s.set,id);
-      const prior = before.get(id), value = changed ? s.set[id] : prior;
-      return `<div class="thing ${changed?"changed":value?"":"empty"}"><small>${esc(name)}</small>
-        <b>${esc(value || "Not shown yet")}</b>
+      const prior = before.get(id), value = s.set[id];
+      return `<div class="thing ${changed?"changed":prior?"":"empty"}"><small>${esc(name)}</small>
+        <b>${esc(value || (prior ? "Last shown · "+prior : "Not shown yet"))}</b>
         ${changed && prior && value!==prior ? `<span class="prior">Last shown · ${esc(prior)}</span>` : ""}</div>`;
     }).join("");
     this.stage.innerHTML = `<svg aria-hidden="true"></svg>
       <div class="wPeople">${people ? "<small>People</small>"+people : ""}</div>
       <div class="wApp">${dial([])}<b>${esc(s.app)}</b>${s.from ? "" : "<small>By itself</small>"}</div>
       <div class="wThings">${holds ? "<small>What the app keeps</small>"+holds : ""}
-        ${rest.length ? `<small class="kept">Also kept · ${rest.join(" · ")}</small>` : ""}</div>`;
+        ${rest.length ? `<small class="kept">Also seen · ${rest.join(" · ")}</small>` : ""}</div>`;
     const options = s.ifs.map((q,i)=>`<button data-w="if:${i}">${esc(q.q)}</button>`).join("");
     $(".wIf",this.host).innerHTML = options ? `<h3>What if…</h3><div>${options}</div>` : "";
     this.ask(null);
@@ -275,22 +280,40 @@ class Holds {
     this.view = view;
     this.holds = new Map(preview.holds.map(h=>[h.id,h]));
     const {holds,links} = preview;
-    const root = holds.length>1 && holds.find(parent=>
-      holds.every(h=>h===parent || h.belongs===parent.id));
-    const nodes = holds.filter(h=>h!==root);
-    this.edges = root ? links.filter(l=>l.from!==root.id && l.to!==root.id) : links;
+    // Follow only ownership edges. Independent records stay outside the enclosing box.
+    const children = new Map(holds.map(h=>[h.id,[]]));
+    for (const h of holds) children.get(h.belongs)?.push(h);
+    const roots = holds.filter(h=>children.get(h.id).length && !this.holds.has(h.belongs));
+    const independent = new Set(holds);
     const item = id=>{
       const h = this.holds.get(id);
       const parent = this.holds.get(h.belongs);
-      const part = !root && parent && parent!==h ? `<small>Part of ${esc(parent.name)}</small>` : "";
+      const part = parent && parent!==h && !roots.includes(parent) ?
+        `<small class="parent">Part of ${esc(parent.name)}</small>` : "";
       return `<button data-h="${esc(id)}"><b>${esc(h.name)}</b><small>${esc(h.remembers)}</small>${part}</button>`;
     };
-    const cols = holdColumns({holds:nodes,links:this.edges}).map(layer=>`<div>${layer.map(item).join("")}</div>`).join("");
-    this.host.innerHTML = `<p>${root ? "Everything inside belongs to "+esc(root.name)+". " : ""}
-      ${this.edges.length && "belongs" in holds[0] ? "Lines show what is used to make what." : ""}
+    const group = nodes=>{
+      if (!nodes.length) return "";
+      const ids = new Set(nodes.map(h=>h.id));
+      const links = this.preview.links.filter(l=>ids.has(l.from) && ids.has(l.to));
+      const cols = holdColumns({holds:nodes,links}).map(layer=>
+        `<div>${layer.map(item).join("")}</div>`).join("");
+      return `<div class="hCols">${cols}</div>`;
+    };
+    const boxes = roots.map(root=>{
+      independent.delete(root);
+      const nested = children.get(root.id);
+      for (const h of nested) {
+        independent.delete(h);
+        nested.push(...children.get(h.id));
+      }
+      return `<div class="ownerBox"><button data-h="${esc(root.id)}"><b>${esc(root.name)}</b>
+        ${esc(root.remembers)}</button>${group(nested)}</div>`;
+    });
+    this.host.innerHTML = `<p>${boxes.length ? "Each box holds what belongs to it. " : ""}
+      ${links.length && "belongs" in holds[0] ? "Lines show what is used to make what." : ""}
       Pick one to see its connections.</p>
-      ${root ? `<div class="ownerBox"><b>${esc(root.name)}</b> ${esc(root.remembers)}` : ""}
-      <div class="hMap"><svg aria-hidden="true"></svg>${cols}</div>${root ? "</div>" : ""}
+      <div class="hMap"><svg aria-hidden="true"></svg>${boxes.join("")}${group([...independent])}</div>
       <div class="hMore" aria-live="polite"></div>`;
     this.grid = $(".hMap",this.host);
     this.nodes = new Map([...this.grid.querySelectorAll("button")].map(b=>[b.dataset.h,b]));
@@ -303,13 +326,18 @@ class Holds {
   lines(animate=false) {
     const svg = $("svg",this.grid);
     const at = id=>shapeBox(this.grid,this.nodes.get(id));
-    svg.innerHTML = this.edges.map(({from,to,many,open},i)=>{
+    svg.innerHTML = this.preview.links.map(({from,to,many,open},i)=>{
       const a = at(from), b = at(to);
-      const forward = a.right<b.left, reverse = a.left>b.right;
+      const group = this.nodes.get(from).closest(".hCols");
+      const same = group && group===this.nodes.get(to).closest(".hCols");
+      const forward = same && a.right<b.left, reverse = same && a.left>b.right;
       const offset = reverse ? -8 : 8;
       const x = (reverse ? b.right : b.left)-(many ? offset : 0);
       let d;
-      if (forward || reverse)
+      if (!same) {
+        const lane = -4-(i%3)*3;
+        d = `M${a.left} ${a.y}H${lane}V${b.y}H${b.left}`;
+      } else if (forward || reverse)
         d = pathBetween({right:forward ? a.right : a.left,y:a.y},{left:x,y:b.y});
       else d = `M${a.left} ${a.y-6}c-18 0 -18 ${b.y-a.y+12} 0 ${b.y-a.y+12}`;
       const grow = animate && !still.matches && !open;
@@ -322,7 +350,7 @@ class Holds {
   }
 
   highlight() {
-    const links = this.edges;
+    const links = this.preview.links;
     this.grid.querySelectorAll("g").forEach((el,i)=>
       el.classList.toggle("dim",!!this.chosen && !this.near.includes(links[i])));
   }
@@ -332,6 +360,10 @@ class Holds {
     this.near = this.preview.links.filter(l=>!id || l.from===id || l.to===id);
     this.highlight();
     const related = new Set(this.near.flatMap(l=>[l.from,l.to]));
+    for (const h of this.holds.values()) {
+      if (h.id===id) related.add(h.belongs);
+      if (h.belongs===id) related.add(h.id);
+    }
     for (const [key,el] of this.nodes) {
       el.setAttribute("aria-pressed",id===key);
       el.classList.toggle("dim",!!id && id!==key && !related.has(key));
@@ -342,7 +374,8 @@ class Holds {
     const gaps = [...new Set([...this.near.map(l=>l.open),...unresolvedHolds].filter(Boolean))];
     const info = chosen ? [chosen.remembers,...uses.map(w=>"In “"+w.title+"”")] : [];
     $(".hMore",this.host).innerHTML = `<div><h3>${esc(chosen?.name || "In words")}</h3>
-      ${paragraphs([...info,...this.near.map(l=>l.says)])}</div>
+      ${paragraphs(info)}${this.near.map(l=>`<p><small>${esc(this.holds.get(l.from).name)} →
+        ${esc(this.holds.get(l.to).name)}</small>${esc(l.says)}</p>`).join("")}</div>
       ${gaps.length ? `<div class="wAnswer open">${unresolved(gaps)}</div>` : ""}`;
   }
 }

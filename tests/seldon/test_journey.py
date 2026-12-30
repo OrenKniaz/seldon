@@ -2883,8 +2883,10 @@ def test_play_the_plan_before_approval(tmp_path, monkeypatch, status_process, lo
     extra = "Show me the day the van breaks."
     by_phone = "Allow phone renewals"
     parts = [dict(id=f"desk{i}", label=f"Desk {i}", outcome=f"Process loan {i}") for i in range(12)]
-    tasks = [dict(ref=f"loan{i}", title=p["label"], story=p["outcome"], surface=p["id"])
-             for i, p in enumerate(parts)]
+    size = 145 if losses == 1 else 12
+    tasks = [dict(ref=f"loan{i}", title=f"Loan {i}", story=f"Process loan {i}",
+                  surface=parts[i % len(parts)]["id"]) for i in range(size)]
+    remaining = []
     first = understanding(dict(reason="Manage loans", product_name="Loan desk", size="small",
         size_reason="Local log", person=[dict(ref="staff", role="Librarian")], story=tasks,
         link=[dict(source=key, targets=[t["ref"] for t in tasks]) for key in ("brief", "staff")]),
@@ -2913,13 +2915,20 @@ def test_play_the_plan_before_approval(tmp_path, monkeypatch, status_process, lo
                 raise ProviderFailure("Closed", False, True)
             if mode == "empty":
                 return ""
+            if "Remaining features" in facts:
+                remaining.append(list(facts["Remaining features"]))
+                rows = [dict(feature=key, person="p0", chapter="Close", say="Jo files the receipt.")
+                        for key in remaining[-1]]
+                if len(remaining) > 1:
+                    rows[-1] = rows[0]
+                return json.dumps(dict(answer=dict(reason="Closing time", moments=rows)))
             who = next(iter(facts["People"]))
             ids = list(facts["Parts to group"])
             step = dict(when="Monday", say="Jo checks 14 loans.", app="Flags 2 overdue.", to=who,
                         tell="Two need attention.", set=[dict(hold="loan", value="2 overdue")],
                         ifs=[dict(q="Another week?", answer="", gap="renew")], **{"from": who})
             cast = [dict(id=who, name="Jo", role="Librarian")]
-            stories = facts["Stories by ID (users, part, scope, behaviour)"]
+            stories = facts["Features by ID (users, part, scope, behaviour)"]
             opening = dict(step, chapter="Review", uses=list(stories)[:2])
             closing_step = dict(step, chapter="Close", uses=["missing"],
                                 set=[dict(hold="queue", value="3 waiting")])
@@ -2928,19 +2937,26 @@ def test_play_the_plan_before_approval(tmp_path, monkeypatch, status_process, lo
             answer = dict(reason="Consider late returns", holds=[
                 dict(id="desk", name="Desk", remembers="Location", belongs="alone"),
                 dict(id="loan", name="Loans", remembers="Due date", belongs="desk"),
-                dict(id="queue", name="Queue", remembers="Next reader", belongs="desk")], links=[],
+                dict(id="queue", name="Queue", remembers="Next reader", belongs="loan")], links=[],
                 a_to_z=dict(people=cast, steps=[opening, closing_step]),
                 joining_later=dict(people=cast, steps=[returning]), extras=[],
                 gaps=[dict(id="fee", question="Charge overdue fees?", quote="Invented source", options=[]),
                       dict(id="renew", question=renew, quote="Handle book loans.", options=[
                     dict(label=by_phone, means="No trip"), dict(label="In person", means="One visit")])],
                 areas=[dict(label="Inside", parts=ids[::2]), dict(label="Outside", parts=ids[1::2])])
+            if size == 12:
+                answer["a_to_z"]["moments"] = [
+                    dict(feature=key, chapter="Review", person=who, say="Jo checks another loan.")
+                    for key in list(stories)[2:]]
             for note, words in facts.get("Owner notes", {}).items():
                 if words == extra:
                     answer["extras"].append(dict(note=note, title="Van trouble", people=cast,
                         steps=[dict(opening, say="Jo calls the stranded driver.")]))
             if facts.get("builds"):
-                answer["holds"].append(dict(id="receipt", name="Receipt", remembers="Number", belongs=""))
+                answer["holds"].extend([
+                    dict(id="receipt", name="Receipt", remembers="Number", belongs=""),
+                    dict(id="file", name="Backup", remembers="File", belongs="alone"),
+                    dict(id="approval", name="Confirmation", remembers="Choice", belongs="file")])
                 closing_step["ifs"] = [dict(q="Lose the ticket?", gap="lost", answer="")]
                 answer["gaps"].append(dict(answer["gaps"][1], id="lost", question="Replace a lost ticket?"))
         return json.dumps(dict(answer=answer))
@@ -2998,6 +3014,7 @@ frontdoor.drive(sys.argv[1])
         assert mapped["preview"]["state"] == "failed"
         reply("approve")
         assert waiting()["gate"] == "B"
+        assert len(page()["preview"]["walks"][0]["moments"]) == size - 2 and not remaining
         return
     assert [w["title"] for w in mapped["preview"]["walks"]] == ["A to Z", "Joining later"]
     assert not mapped["preview"]["walks"][1]["steps"][0]["ifs"]
@@ -3005,7 +3022,10 @@ frontdoor.drive(sys.argv[1])
     assert {p["label"] for a in mapped["tree"] for p in a["parts"]} == {p["label"] for p in parts}
     walk = mapped["preview"]["walks"][0]
     assert walk["people"][0]["person"] in {r["id"] for r in mapped["roles"]}
-    assert set(walk["steps"][0]["uses"]) <= mapped["stories"].keys() and not walk["steps"][1]["uses"]
+    played = set(walk["steps"][0]["uses"])
+    moments = [m["feature"] for m in walk["moments"]]
+    assert len(remaining) == 1 and len(moments) == size - 2
+    assert set(moments) == mapped["stories"].keys() - played and not walk["steps"][1]["uses"]
     browser = Path(frontdoor.__file__).with_name("kit") / "browser.cjs"
     subprocess.run(["node", "-e", """
 const assert = require("node:assert/strict");
@@ -3049,11 +3069,18 @@ require(process.argv[1])(process.argv[2], async ({page, errors}) => {
   assert.equal(await page.locator(".wUses p").count(),2);
   await press('[data-w="chapter:1"]');
   assert.ok(await page.locator(".kept").isVisible());
+  assert.ok(!(await page.locator(".kept").innerText()).includes("2 overdue"));
+  assert.ok(await page.locator(".wMore p").first().isHidden());
+  await press(".wMore summary");
+  assert.equal(await page.locator(".wMore p:visible").count(),143);
   await press('[data-w="if:0"]');
   assert.ok((await page.locator(".wAnswer").innerText()).includes(process.argv[3]));
   await press(".mapHead [data-map=holds]");
-  assert.equal(await page.locator(".ownerBox [data-h]").count(),2);
-  await press("[data-h]");
+  assert.equal(await page.locator(".ownerBox .hCols [data-h]").count(),2);
+  await page.setViewportSize({width:430,height:900});
+  assert.ok(await page.locator(".ownerBox .parent").isVisible());
+  assert.ok((await page.locator(".ownerBox .parent").innerText()).includes("Loans"));
+  await press(".hCols [data-h]");
   assert.ok((await page.locator(".hMore").innerText()).includes(process.argv[4]));
   assert.deepEqual(errors,[]);
 }).catch(error => { console.error(error); process.exitCode = 1; });
@@ -3079,6 +3106,21 @@ require(process.argv[1])(process.argv[2], async ({page, errors}) => {
             preview = page()["preview"]
             assert waiting()["gate"] == "B" and preview["state"] == "ready"
             assert any(h.get("open") and h["name"] in h["open"] for h in preview["holds"])
+            walk = preview["walks"][0]
+            assert len(remaining) == 2 and len(walk["missing"]) == 1
+            assert len(walk["moments"]) == size - 3
+            missing = page()["stories"][walk["missing"][0]]["label"]
+            subprocess.run(["node", "-e", """
+const assert = require("node:assert/strict");
+require(process.argv[1])(process.argv[2], async ({page}) => {
+  await page.locator(".missing summary").press("Enter");
+  assert.deepEqual(await page.locator(".missing p").allTextContents(),[process.argv[3]]);
+  await page.locator("[data-map=holds]").press("Enter");
+  assert.equal(await page.locator(".ownerBox").count(),2);
+  assert.equal(await page.locator(".ownerBox [data-h=receipt]").count(),0);
+  assert.ok(await page.locator(".ownerBox:has([data-h=file]) [data-h=approval]").isVisible());
+}).catch(error => { console.error(error); process.exitCode = 1; });
+""", str(browser), frontdoor.display(product)["statusPage"], missing], check=True, timeout=60)
         finally:
             release.set()
         blocked.result()

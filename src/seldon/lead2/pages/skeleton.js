@@ -7,6 +7,20 @@ const questions = row => row.gaps.map(label=>
 
 const stepStories = step => step.uses || (step.story ? [step.story] : []);
 
+function coverage(walk,list) {
+  const used = new Set(walk.steps.flatMap(stepStories));
+  const moments = new Set(walk.moments?.map(m=>m.feature));
+  const played = list.filter(s=>used.has(s.id)).length;
+  const count = list.filter(s=>moments.has(s.id)).length;
+  const missing = walk.missing ? list.filter(s=>walk.missing.includes(s.id)) :
+    list.filter(s=>!used.has(s.id));
+  const note = missing.length ? `<details class="missing">
+    <summary>${amount(missing.length,"feature")} still missing from A to Z</summary>
+    ${paragraphs(missing.map(s=>s.title))}</details>` : "";
+  return `<p class="dayCount">A to Z · ${amount(list.length,"feature")} · ${played} played ·
+    ${amount(count,"moment")}</p>${note}`;
+}
+
 class Skeleton {
   constructor(host) {
     this.host = host;
@@ -56,7 +70,10 @@ class Skeleton {
     this.list = list;
     const map = view?.map;
     this.playable = new Set(map?.preview?.walks?.flatMap(w=>w.steps.flatMap(stepStories)));
-    this.coverage = map?.preview?.walks ? list.filter(s=>this.playable.has(s.id)).length : null;
+    const first = map?.preview?.walks?.[0];
+    this.coverage = first ? coverage(first,list) : "";
+    const played = new Set(first?.steps.flatMap(stepStories));
+    const moments = new Set(first?.moments?.map(m=>m.feature));
     const states = new Map(list.map(s=>[s.id,s]));
     const tiles = new Map(map?.tiles.map(t=>[t.id,t]));
     this.roles = new Map(map?.roles.filter(r=>map.tiles.some(t=>t.role===r.id)).map(r=>[r.id,r.label]));
@@ -89,9 +106,10 @@ class Skeleton {
         return row;
       });
       const stories = rows.filter(r=>r.kind==="story");
-      const used = stories.filter(r=>this.playable.has(r.id)).length;
-      const coverage = this.coverage===null || !stories.length ? "" :
-        `<small class="coverage">${used} of ${stories.length} in a story</small>`;
+      const used = stories.filter(r=>played.has(r.id)).length;
+      const more = stories.filter(r=>moments.has(r.id)).length;
+      const coverage = !this.coverage || !stories.length ? "" :
+        `<small class="coverage">${used} of ${stories.length} played · ${amount(more,"moment")}</small>`;
       return {...part,key,rows,coverage};
     })})) || [];
     const parts = this.areas.flatMap(a=>a.parts);
@@ -248,8 +266,7 @@ class Skeleton {
     const dropped = this.dropped.map(c=>`<p>Dropped · <s>${esc(c.label)}</s></p>`).join("");
     const count = this.list.length ? amount(this.list.length,"feature") : "";
     h.innerHTML = !this.n ? `<div class="seed">${dial(this.list)}<p>${esc(this.title)}</p></div>` :
-      `${this.tools()}${this.coverage===null ? "" :
-        `<p class="dayCount">The examples use ${this.coverage} of ${this.list.length} small stories.</p>`}
+      `${this.tools()}${this.coverage}
       <div class="tree${this.links?" linked":""}${this.big?" big":""}">
       <svg aria-hidden="true"></svg><div class="core">${dial(this.list)}<b>${esc(this.title)}</b>
         <small>${amount(this.n,"part")}${count ? "<span> · </span><br>"+count : ""}</small></div>

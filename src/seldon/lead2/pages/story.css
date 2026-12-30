@@ -56,7 +56,7 @@
 .wAnswer.open small{color:var(--cream)}
 .wFound p{color:var(--ink);margin-bottom:10px}
 
-.dayCount,.kept,.wUses{color:var(--soft);font-size:var(--small);margin-block:12px}
+.dayCount,.kept,.wUses,.wMore,.missing{color:var(--soft);font-size:var(--small);margin-block:12px}
 .wThings small.kept{grid-column:1/-1;display:block}
 .chapters{margin-top:12px;gap:6px;flex-wrap:wrap}
 .chapters button{border-radius:20px;display:flex;align-items:center;gap:7px;padding:6px 12px 6px 6px;
@@ -66,13 +66,16 @@
 .chapters [aria-current=true] i{background:var(--cream);color:var(--bg)}
 .ownerBox{padding:16px;border:1px solid var(--gold);border-radius:16px;margin-top:14px;
   background:linear-gradient(165deg,#b39a6214,transparent 70%);color:var(--soft)}
-.ownerBox>b{font-size:18px;color:var(--cream);margin-right:12px}
-.hMap{display:grid;position:relative;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);
+.hMap .ownerBox>button{width:100%;padding:4px 8px;background:none;border-color:transparent}
+.hMap .ownerBox>button:hover,.hMap .ownerBox>button[aria-pressed=true]{border-color:var(--gold)}
+.hMap .ownerBox>button b{font-size:18px;color:var(--cream);margin-right:12px}
+.hMap{position:relative;display:flow-root}
+.hCols{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);
   gap:6%;align-items:center;margin:20px 0 24px}
 .hMap>svg{stroke:#777788}
 .hMap .open{stroke:var(--cream)}
 .hMap .open path:first-child{stroke-dasharray:.03 .03}
-.hMap>div{display:grid;gap:16px}
+.hCols>div{display:grid;gap:16px}
 .hMap button{padding:11px 14px}
 .hMap b{font-size:16px}
 .hMap button:hover{border-color:var(--cream);opacity:1}
@@ -87,7 +90,7 @@
   .wPeople,.wThings{gap:6px}
   .wPeople{grid-template-columns:repeat(auto-fit,minmax(min(100%,76px),1fr))}
   .wThings{grid-template-columns:repeat(2,minmax(0,1fr))}
-  .wPeople>small,.wThings>small,.hMap button small{display:none}
+  .wPeople>small,.wThings>small,.hMap button small:not(.parent){display:none}
   .who{flex-direction:column;text-align:center;padding:8px 4px;gap:3px}
   .who q{padding:4px 6px;font-size:12px;margin:3px 0 0;line-height:1.25}
   .wApp .dial{width:84px}
@@ -97,9 +100,17 @@
   .chapters button:not([aria-current=true]) span{display:none}
   .chapters button:not([aria-current=true]){padding:6px}
   .ownerBox{padding:12px 8px}
-  .hMap{gap:18px}
+  .hCols{gap:18px}
   .hMap button{padding:9px 7px}
-  .hMap b{font-size:clamp(11px,3cqw,13px);overflow-wrap:normal;word-break:normal}
-  .hMap button{overflow:auto}
+  .hMap b{overflow-wrap:normal;word-break:normal}
+  .hMap .parent{font-size:12px;overflow-wrap:normal;word-break:normal}
+  .hCols{grid-auto-flow:row;padding-left:16px}
+  .hCols>div{gap:8px}
+  .hMap b{font-size:15px}
   .hMore{grid-template-columns:1fr}
 }
+
+.wMore p{display:grid;grid-template-columns:30px 1fr;gap:0 10px;align-items:center;
+  margin:9px 0;color:var(--ink)}
+.wMore i{display:grid;place-items:center;border-radius:50%;width:26px;height:26px;border:var(--row)}
+.wMore small{grid-column:2;color:var(--soft)}

@@ -6,7 +6,7 @@ from seldon.lead2.common import chat
 from seldon.shared import inference
 from seldon.shared.owner_card_text import clean
 
-from .story_preview import RECORD, bind, brief, check_ownership, regroup
+from .story_preview import RECORD, bind, brief, check_ownership, place_moments, regroup, remaining
 
 
 def target(item):
@@ -70,6 +70,12 @@ def draw(store, provider):
                 source, answer = inference.call(store, provider, question, check=check_ownership(),
                                                 binding=pin)
                 result = dict(source=source, **bind(answer, *refs))
+                first = answer.get("a_to_z")
+                if first and "moments" not in first and (more := remaining(question, first)):
+                    ref, moments = inference.call(store, provider, more, retries=0,
+                                                  binding=dict(pin, drawing=source))
+                    result["momentSource"] = ref
+                    place_moments(result["walks"][0], moments["moments"], refs[1])
             except (ValueError, RuntimeError, OSError, TimeoutExpired) as error:
                 result["error"] = str(error)
             finally:
