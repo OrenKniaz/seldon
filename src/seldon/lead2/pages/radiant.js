@@ -46,6 +46,54 @@ function dial(list, large = false, seed = "") {
     ${n ? `<g>${arcs}</g>` : '<circle cx="50" cy="50" r="42.5"/>'}</svg>
     ${large ? `<div class="score">${score}</div>` : '<i class="light"></i>'}</div>`;
 }
+// Use the selected offer's parts, but take evidence from this frame.
+function ringView({view,list,groups},zoom) {
+  const max = 6;
+  const tree = view?.map.tree || [];
+  if (tree.length>max || tree.some(a=>a.parts.length>max)) return null;
+  const byId = new Map(list.map(s=>[s.id,s]));
+  const areas = [];
+  for (const area of tree) {
+    const parts = [];
+    for (const part of area.parts) {
+      const rows = part.children.filter(c=>c.kind==="story" && byId.has(c.id))
+        .map(c=>({...byId.get(c.id),waiting:!!c.gaps.length}));
+      if (rows.length) parts.push({id:JSON.stringify(part.id),title:part.label,stories:rows,
+        waiting:!!part.gaps.length || rows.some(s=>s.waiting)});
+    }
+    if (parts.length) areas.push({id:area.id,title:area.label,parts,stories:stories(parts),
+      waiting:parts.some(p=>p.waiting)});
+  }
+  // During planning a new revision can precede its first saved offer.
+  if (stories(areas).length!==list.length) return groups.length<=max ? groups : null;
+  const parts = areas.flatMap(a=>a.parts);
+  if (parts.length<=max) return parts;
+  if (areas.some(a=>!a.title || !a.id)) return null;
+  return areas.find(a=>a.id===zoom)?.parts || areas;
+}
+
+function ringState(group) {
+  const [state,label] = partState(group.stories);
+  return group.waiting && state!=="broken" ? ["question","Needs your answer"] : [state,label];
+}
+
+function ringBox(group) {
+  const [state,label] = ringState(group);
+  const action = group.parts ? `data-zoom="${esc(group.id)}"` : 'aria-haspopup="dialog"';
+  const urgent = s=>s.waiting || s.state==="broken";
+  const rows = group.parts || [...group.stories].sort((a,b)=>urgent(b)-urgent(a));
+  const shown = !group.parts && rows.length>5 ? rows.slice(0,3) : rows;
+  const names = shown.map(row=>{
+    const waiting = row.waiting && row.state!=="broken";
+    const state = group.parts ? ringState(row)[0] : waiting ? "question" : row.state;
+    return `<span class="story ${state}">${mark({id:row.id,state})}${esc(row.title)}</span>`;
+  }).join("");
+  const more = rows.length>shown.length ? `<span class="more">+ ${rows.length-shown.length} more</span>` : "";
+  return `<button class="node ${state}" data-group="${esc(group.id)}" ${action}
+    data-slots="${group.stories.length}"><b>${esc(group.title)}</b>
+    <span class="state">${label}</span><span class="names">${names}${more}</span></button>`;
+}
+
 // Stars and connections are painted once per layout. Only the light moves.
 class Living {
   constructor(map) {
@@ -144,14 +192,9 @@ class Radiant {
   set({groups,complete}, seed, event) {
     const list = stories(groups);
     const nodes = this.host.id==="homeMap" ? [] : groups;
-    this.host.innerHTML = `<canvas aria-hidden="true"></canvas>${dial(list,true,seed)}` + nodes.map(g => {
-      const [state,label] = partState(g.stories);
-      const names = g.stories.map(s=>
-        `<span class="story ${s.state}">${mark(s)}${esc(s.title)}</span>`).join("");
-      return `<button class="node ${state}" data-group="${esc(g.id)}"
-        data-slots="${g.stories.length}" aria-haspopup="dialog"><b>${esc(g.title)}</b>
-        <span class="state">${label}</span><span class="names">${names}</span></button>`;
-    }).join("");
+    this.groups = groups;
+    this.host.innerHTML = `<canvas aria-hidden="true"></canvas>${dial(list,true,seed)}` +
+      nodes.map(ringBox).join("");
     this.host.prepend(this.living.canvas);
     this.won = list.map(s => s.state==="working");
     const light = this.won.filter(Boolean).length + .75*count(list,"tried");
@@ -169,6 +212,7 @@ class Radiant {
     this.node = this.nodes.find(b => groups.some(g => g.id===b.dataset.group &&
       g.stories.some(s => s.id===event)));
     this.arc = list.findIndex(s=>s.id===event);
+    if (!finish && this.arc<0) { this.event = null; return; }
     const target = finish ? this.dial : this.dial.querySelectorAll("path")[this.arc];
     if (finish) target.animate([{transform:"scale(1)"},{transform:"scale(1.065)",offset:.32},
       {transform:"scale(1)"}],{duration:2200,easing});

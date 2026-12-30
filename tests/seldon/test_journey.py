@@ -2861,11 +2861,13 @@ def test_fresh_lead_provider_check_answer_from_call_directory(tmp_path):
 def test_fresh_lead_big_plan_radiant_journey(tmp_path, caplog):
     """The saved plan keeps each story and its check reachable through a compact Plan."""
     import subprocess
+    from copy import deepcopy
     from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
     from threading import Thread
 
     from seldon.lead2.pages.status_home import status_template
     from seldon.lead2.pages.status_read import status
+    from seldon.lead2.planning.skeleton import breakdown
     from seldon.shared import frontdoor
 
     product = tmp_path / "seed-library"
@@ -2978,7 +2980,20 @@ def test_fresh_lead_big_plan_radiant_journey(tmp_path, caplog):
 
     web = tmp_path / "web"
     template = status_template("status_page.html")
-    for name, snapshot in {"": payload, **align_offers}.items():
+    # Spread the same catalog across branches, including a build too wide for the ring.
+    def branches(per_area):
+        snapshot = deepcopy(payload)
+        frame = snapshot["frames"][-1]
+        frame["stage"] = 6
+        mapped = snapshot["views"][frame["view"]]["map"]
+        refs = list(mapped["stories"])
+        mapped["features"] = [
+            dict(id=f"desk-{i}", label=f"Desk {i}", surface=f"cap-{i // per_area}",
+                 stories=refs[3*i:3*i+3]) for i in range(8)]
+        mapped["tree"] = breakdown(mapped, [])
+        return snapshot
+
+    for name, snapshot in {"": payload, **align_offers, "areas": branches(2), "wide": branches(7)}.items():
         folder = web / name
         folder.mkdir(parents=True, exist_ok=True)
         (folder / "index.html").write_text(template, encoding="utf-8")
@@ -3035,6 +3050,9 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
   assert.equal(await open.count(),await limbs.count()-1);
   await page.locator('[data-map=ring]').press("Enter");
   await page.locator('#map .node').first().waitFor();
+  const returns = page.locator('#map .node').filter({hasText:"Returns"});
+  assert.equal(await returns.locator('.story').count(),3);
+  assert.equal(await page.locator('#map .node').first().locator('.story').count(),5);
   assert.equal(await page.locator('#scope [data-issue]').count(),0);
   for (const width of [430,1024,1440]) {
     await page.setViewportSize({width,height:900});
@@ -3046,6 +3064,7 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
     assert.ok(!boxes.some((a,i)=>boxes.slice(i+1).some(b=>
       a.left<b.right && b.left<a.right && a.top<b.bottom && b.top<a.bottom)));
   }
+  assert.match(await returns.innerText(),/\\+\\s*3/);
   const found = [];
   for (const group of await page.locator('#map .node').all()) {
     await group.press('Enter');
@@ -3068,6 +3087,25 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
   assert.equal(await page.locator('#timeline input').inputValue(),'1');
   assert.equal(await page.locator('[data-proof]').count(),0);
   assert.deepEqual(await page.evaluate(()=>document.getAnimations().map(a=>a.playState)),[]);
+  await page.goto(process.argv[2]+"areas/");
+  const nodes = page.locator('#map .node');
+  await nodes.first().waitFor();
+  assert.equal(await nodes.count(),4);
+  assert.match(await nodes.first().innerText(),/Desk 1/);
+  await nodes.first().press("Enter");
+  assert.equal(await nodes.count(),2);
+  assert.equal(await page.locator('#map [data-arc]').count(),6);
+  const back = page.locator(".mapHead [data-zoom]");
+  assert.ok(await back.evaluate(el=>el===document.activeElement));
+  await nodes.first().press("Enter");
+  assert.equal(await page.locator("dialog [data-id]").count(),3);
+  await page.keyboard.press("Escape");
+  await back.press("Enter");
+  assert.equal(await nodes.count(),4);
+  assert.equal(await page.locator('#map [data-arc]').count(),expected.ids.length);
+  await page.goto(process.argv[2]+"wide/");
+  await page.locator('#map .limb').first().waitFor();
+  assert.ok(await page.locator('[data-map=ring]').isHidden());
 }).catch(error => { console.error(error); process.exitCode = 1; });
 """, str(browser), f"http://127.0.0.1:{server.server_port}/",
                 json.dumps(dict(

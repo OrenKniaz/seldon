@@ -122,7 +122,8 @@
   .find{flex:1 1 140px;width:auto}
 }
 
-.mapHead{justify-self:end;align-self:start;height:fit-content}
+.mapHead{display:flex;justify-content:end;align-items:center;gap:8px;flex-wrap:wrap}
+.crumb{margin-right:auto}
 .skeleton :is(.limb,.leaf,.area){scroll-margin-top:var(--tools)}
 .branches,.branch,.branch>*,.branch li,.leaf>*{min-width:0}
 .gap,.explain{grid-column:1/-1;color:var(--gold);font-size:var(--small);white-space:pre-line}
@@ -133,7 +134,7 @@
 .jumps:empty{display:none}
 .jumps .broken,.limb.broken{border-color:var(--rose)}
 @media(min-width:960px){
-  .mapHead:has(+.skeleton){margin-bottom:-54px;position:relative;z-index:4}
-  .skTools{padding-right:142px}
+  .mapHead:has(+.skeleton){justify-self:end;margin-bottom:-54px;position:relative;z-index:4}
+  .mapHead:not([hidden])+.skeleton .skTools{padding-right:142px}
 }
 @media(prefers-reduced-motion:reduce){.grows{animation:none}}

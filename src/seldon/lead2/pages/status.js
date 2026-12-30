@@ -91,7 +91,7 @@ function steps(stage) {
 }
 
 function pick(id) {
-  const group = model.groups.find(g=>g.id===id);
+  const group = map.groups.find(g=>g.id===id);
   const detail = story=>{
     const trace = story.rows.map(row=>{
       const content = [row.feature,...row.checks,...row.walks,...row.modules].map(item=>item.text);
@@ -105,7 +105,7 @@ function pick(id) {
     </details>`;
   };
   sheet.innerHTML = `<button class="x" aria-label="Close">×</button>
-    <small>${partState(group.stories)[1]}</small><h2 id="part">${esc(group.title)}</h2>
+    <small>${ringState(group)[1]}</small><h2 id="part">${esc(group.title)}</h2>
     ${group.stories.map(detail).join("")}`;
   $(".x",sheet).onclick = ()=>sheet.close();
   sheet.showModal();
@@ -179,11 +179,14 @@ function usage(cost) {
     Object.entries(cost.routes).map(([key,value])=>key+" · "+value))));
 }
 
-let mapChoice;
+let mapChoice, zoom;
 function planPage() {
   return `<div class="plan"><aside aria-live="polite"></aside>
-    <div class="mapHead seg">
-      <button data-map="skeleton">Skeleton</button><button data-map="ring">Ring</button>
+    <div class="mapHead">
+      <button class="link crumb" data-zoom="" hidden></button>
+      <div class="seg" role="group" aria-label="Shape of the map">
+        <button data-map="skeleton">Skeleton</button><button data-map="ring">Ring</button>
+      </div>
     </div>
     <section id="map" aria-label="Map of your app"></section></div>
     <p class="key">Inner rings merge when every story passes Seldon’s checks.</p>
@@ -213,7 +216,14 @@ function drawFrame(index,playing=false) {
     prior.list.some(old=>old.id===s.id && old.state!=="working"));
   const event = complete && !played.has(proof.candidate) ? "finish" : changed?.id;
   if (complete) played.add(proof.candidate);
-  const mode = mapChoice || (frame.stage<6 ? "skeleton" : "ring");
+  if (prior?.frame.view!==frame.view || prior?.frame.revision!==frame.revision) zoom = null;
+  const groups = ringView(model,zoom);
+  const preferred = mapChoice || (frame.stage<6 ? "skeleton" : "ring");
+  const mode = groups ? preferred : "skeleton";
+  $(".mapHead").hidden = !groups;
+  const back = $(".crumb");
+  back.hidden = !zoom || mode!=="ring";
+  back.textContent = "← "+data.idea.label;
   const host = $("#map");
   if (!map || host.className!==mode) {
     map?.destroy();
@@ -223,7 +233,8 @@ function drawFrame(index,playing=false) {
     for (const button of document.querySelectorAll("[data-map]"))
       button.setAttribute("aria-pressed",button.dataset.map===mode);
   }
-  map.set(model,mode==="ring" ? "Your idea" : data.idea.label,event);
+  if (mode==="ring") map.set({groups,complete},"Your idea",event);
+  else map.set(model,data.idea.label);
   $("#map").inert = playing && !live && !still.matches;
   $(".key").hidden = mode!=="ring" || !list.length;
   const slider = $("#timeline input");
@@ -309,8 +320,15 @@ document.addEventListener("click",e=>{
     render();
     pass(source,anchor(d.proof));
   } else if (d.map) {
+    zoom = null;
     mapChoice = d.map;
     drawFrame(replay ?? data.frames.length-1);
+  } else if ("zoom" in d) {
+    const previous = zoom;
+    zoom = d.zoom;
+    drawFrame(replay ?? data.frames.length-1);
+    const target = zoom ? $(".crumb") : $(`#map [data-zoom="${CSS.escape(previous)}"]`);
+    target.focus();
   } else if ("group" in d) pick(d.group);
   else if ("step" in d) drawFrame(+d.step);
   else if ("watch" in d) {
