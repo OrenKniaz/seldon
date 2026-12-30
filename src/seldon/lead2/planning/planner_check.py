@@ -236,7 +236,8 @@ def check(draft, question):
     if answer.get("topics") and not (answer["reopenUnderstanding"].strip()
                                      and (align.get("newChoices") or align.get("newDirection"))):
         ideas = align_expansion.known_ideas(align)
-        ideas.update({row["id"]: row["id"] for row in align_expansion.proposals(answer, align) if row["id"]})
+        rows = align_expansion.proposals(answer, align, references, snapshot["nodes"])
+        ideas.update({row["id"]: row["id"] for row in rows if row["id"]})
         issues.extend(align_expansion.feedback(align_expansion.coverage(answer["topics"], ideas)))
     return issues
 

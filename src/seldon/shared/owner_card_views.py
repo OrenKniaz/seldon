@@ -297,9 +297,11 @@ def compact(card):
     if card["kind"] == "models":
         result["overview"] = model_overview(card)
     consequences = card["gate"] == "Repeated work"
+    ideas = {i["id"]: i["story"] for i in card.get("mapView", {}).get("ideas", [])}
     result["groups"] = [
         {**group, "options": [{k: o[k] for k in ("id", "label", "code", "note") if k in o} |
-                              ({"means": o["means"]} if consequences or o["id"] == group["recommended"] else {})
+                              ({"means": ideas.get(group["id"], o["means"])}
+                               if consequences or o["id"] == group["recommended"] else {})
                               for o in group["options"]]} for group in card["groups"]
         if not group["id"].startswith("frame:")]
     if turn := card.get("turn"):
@@ -330,7 +332,8 @@ def short_description(card):
             lines.extend(card.get("priorityGuide", []))
         lines.append(" · ".join(o["code"] + (" + words" if o.get("note") else "") + " " + o["label"]
                                 + (" (recommended)" if o["id"] == group["recommended"] else "")
-                                + (" — " + o["means"] if card["gate"] == "Repeated work" and o.get("means") else "")
+                                + (" — " + o["means"] if o.get("means") and
+                                   (card["gate"] == "Repeated work" or group["id"].startswith("idea:")) else "")
                                 for o in group["options"]))
     if card["kind"] == "release":
         lines.append("Ask for the guide, all checks and fixes in Details (full_spec=true).")

@@ -98,11 +98,12 @@ then supporting workflows across surfaces. Respect requested focus. Offer one ex
 In step_coverage give every named user, topic and step. Put its unique ID in step, the existing
 features that cover it in features, or [] if missing. For an item the owner set aside cite the
 recorded decision ID in decision, otherwise "". Keep optional ideas separate.
-Cover core and requested topics with idea links or reasons to defer. Each idea delivers a capability
-the builder can prove independently of the team's results. In story show actor, control and observable
-result. Give title, measurable gain, trade-off, estimate, local name and primary surface or "". Place in
-ghosts by role, moment and tranche until accepted. Reuse equivalent handles. Use revises only for edits
-or revived passes. Respect rejections and accepted features. Put planning risks in thin.
+Cover core and requested topics with idea links or reasons to defer. Offer the most useful improvement.
+Every optional proposal, even a refinement of an existing feature, needs its own entry in ideas for
+the owner's yes or no. In story use one plain sentence showing who does what and the visible result.
+Give title, measurable gain, trade-off, estimate, local name and primary surface or "". Place in ghosts
+by role, moment and tranche until accepted. Use revises "" unless editing or reviving a previous IDEA
+by its idea ID, never a feature ID. Respect rejections and accepted features. Put planning risks in thin.
 In owner_alerts give only other missing outcomes or risks the owner must know now, one plain line each.
 Use [] if none. Avoid process terms, stage numbers and references to earlier rounds."""
 

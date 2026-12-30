@@ -265,7 +265,8 @@ function decisionTile(parent, group, open, choose, issue) {
     row.classList.toggle("suggested", o.id === group.recommended);
     if (!day && o.id === group.recommended) row.append(" "), node("span", "Recommended", row, "speaker");
     if (day) row.title = price(o);
-    else if (o.means && (o.id === group.recommended || !choose)) node("small", price(o), row, "glimpse");
+    else if (o.means && (o.id === group.recommended || !choose))
+      node("small", o.id === "accept" && issue?.story || price(o), row, "glimpse");
   }
   if (day) {
     const pick = group.options.find(o => o.id === group.recommended);
@@ -441,7 +442,7 @@ function chatTiles(offer) {
 function conversation(view) {
   const {turn, mapView:map, groups} = card;
   const byId = new Map(groups.map(g => [g.id, g]));
-  const ideas = new Set(map.ideas.map(i => i.id));
+  const ideas = new Map(map.ideas.map(i => [i.id, i]));
   const ids = [...turn.visible, ...turn.remaining];
   const selected = new Map(), drafts = new Map();
   const panes = node("div", "", body, "conversation");
@@ -530,7 +531,7 @@ function conversation(view) {
   for (const id of ids) {
     const story = approval && id.startsWith("day:");
     tiles.set(id, decisionTile(story ? approval.questions : questions, byId.get(id),
-      story || !approval && !tiles.size, bind, turn.issues.find(i => i.id === id)));
+      story || !approval && !tiles.size, bind, ideas.get(id) || turn.issues.find(i => i.id === id)));
   }
   const size = byId.get("size");
   if (size || turn.size.chosen) {

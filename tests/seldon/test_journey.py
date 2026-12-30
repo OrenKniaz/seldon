@@ -4179,11 +4179,13 @@ def test_fresh_lead_align3_pass_disposes_only_displayed_unticked_ideas(tmp_path,
     def grow(question):
         prior = question["facts"].get("Expansion ideas and dispositions")
         if not prior:
-            return {**expansion(), "ideas": [_align3_idea(key) for key in ("handoff", "backup", "notes", "history")]}
+            return {**expansion(), "ideas": [_align3_idea("handoff", revises="s1"),
+                                             *(_align3_idea(key) for key in ("backup", "notes", "history"))]}
         passed = next(row for row in prior if row["title"] == "Review backup")
         return {**expansion(), "ideas": [_align3_idea("backup", revises=passed["id"])]}
 
-    run = _align3_run(tmp_path, _align3_understanding(), grow)
+    initial = _align3_understanding(story=[dict(ref="queue", story="Read the queue.", surface="main")])
+    run = _align3_run(tmp_path, initial, grow)
     try:
         _align3_enter_expand(run)
 

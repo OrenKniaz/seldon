@@ -289,7 +289,7 @@ def _plan(store, spec, provider, cursor):
         if not rejected:
             request["facts"]["Current proposal"] = proposal
         if field == "topics":
-            rows = align_expansion.proposals(draft, align)
+            rows = align_expansion.proposals(draft, align, refs, snapshot.graph.nodes)
             ids = align_expansion.known_ideas(align) | {row["id"]: row["id"] for row in rows if row["id"]}
             issues = align_expansion.missing(align_expansion.coverage(draft["topics"], ids))
             if issues:

@@ -7,13 +7,16 @@ from seldon.shared import rule_hits
 LOG = logging.getLogger(__name__)
 
 
-def proposals(answer, current):
+def proposals(answer, current, references, nodes):
     existing = {ref: row for row in current.get("ideas", [])
                 for ref in (row["id"], *row.get("aliases", []))}
     seen = set()
     for row in answer.get("ideas", []):
         handle = row["id"].strip().lstrip("$")
         ref = row["revises"].strip().lstrip("$")
+        if ref not in existing and nodes.get(references.get(ref), {}).get("kind") == "story":
+            # An addition to a feature is a new idea, never an edit to the agreed feature.
+            ref = ""
         prior = existing.get(ref or handle)
         if ref and (not prior or handle in existing and existing[handle] != prior):
             continue
@@ -32,7 +35,7 @@ def proposals(answer, current):
 
 def expand(current, answer, source, references, nodes):
     ideas = {row["id"]: row for row in current.get("ideas", [])}
-    for number, idea in enumerate(proposals(answer, current), 1):
+    for number, idea in enumerate(proposals(answer, current, references, nodes), 1):
         previous = idea.pop("revises")
         key = previous or f"idea:{source}-{number}"
         status = "later" if current.get("lockIntent") and not previous else "proposed"
