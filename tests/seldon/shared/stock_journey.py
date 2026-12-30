@@ -101,7 +101,9 @@ def plan(q):
         if facts["Release change"] == EMPTY:
             return dict(reason=CLARIFY, build_action="answer")
         assert facts["Release change"] == CHANGE
-        assert "Discard negative intake" in str(facts["Owner decisions"])
+        assert "Discard negative intake" in facts["Current proposal"]
+        assert any(isinstance(row, dict) and row.get("approved") is True and row["answer"] == QUALIFIED
+                   for row in facts["Owner decisions"].values())
         packing = facts["Proposed build order"][-1]["stories"][0]
         return dict(reason="Show weight", promise=[
             dict(ref="weight", action="Pack", result="Weight per carton", not_met_if="Unknown weight")],
