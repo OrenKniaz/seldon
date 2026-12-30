@@ -114,23 +114,34 @@ def explanations(prior, current, changes, references):
     return updates
 
 
-def scope_review(prior, current, changes, references, *, release=False):
+def scope_review(prior, current, changes, references, *, release=False, draft=None, previous=None):
     """Bind the planner's sentences to this proposal. Code owns every row and every removal."""
     delta = Delta(prior, current)
-    updates = explanations(prior, current, changes, references)
+    updates, removed = {}, []
+    if draft:
+        edited = Delta(draft.graph, current).nodes
+        updates = {line: refs for line, refs in (previous or {}).items() if edited.isdisjoint(refs)}
+        # Withdrawn draft additions and reverted edits disappear from the accepted-plan comparison.
+        for ref in sorted(edited - delta.nodes):
+            node = draft.graph.nodes.get(ref, {})
+            if text := node.get("result") or node.get("story") or node.get("expected"):
+                removed.append("Removed · " + text)
+    updates.update(explanations(prior, current, changes, references))
     covered = {ref for refs in updates.values() for ref in refs}
-    notices, rows = list(updates), []
+    notices, rows = [*updates, *removed], []
     other, obligations = 0, []
     for ref, row in _changes(delta, complete=True):
         rows.append(f"- {row['title']} · {row['text']}")
         if ref not in current.nodes:
             notices.append(row["summary"] if ref in current.replacements else
-                           "Retired · " + (row["summary"] or row["text"]))
+                           ("Removed · " if release else "Retired · ") + (row["summary"] or row["text"]))
         elif ref not in covered:
             other += 1
             kind = current.nodes[ref]["kind"]
             if kind == "story" or kind == "promise" and not release:
                 obligations.append(f"{row['title']} · {row['summary']}")
+            elif release and kind == "check":
+                obligations.append(sentence(row["summary"]))
     if delta.links:
         rows.extend(("", "### Links"))
     for link, text in delta.link_rows():
@@ -143,7 +154,7 @@ def scope_review(prior, current, changes, references, *, release=False):
         notices.append(f"{other} {qualifier}{noun} to review")
         notices.extend(obligations)
     return dict(proposal="\n".join(rows), details={"notices": list(dict.fromkeys(notices))},
-                summarized=covered)
+                summarized=covered, scope_updates=updates)
 
 
 def changed_promises(prior, current, *, detailed=False):

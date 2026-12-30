@@ -96,10 +96,11 @@ def covered(record):
     return set(_pending(record.get("through", 0), (), record.get("on_hold", {})))
 
 
-def mission(store, snapshot, change=None):
+def mission(store, snapshot, change=None, *, plan_ref=None):
     cursor = store.cursor()
     approval = store.read(cursor.B)
-    plan, order, selected = _deliveries(store, approval, cursor.leadPlan)
+    plan_ref = plan_ref or cursor.leadPlan
+    plan, order, selected = _deliveries(store, approval, plan_ref)
     previous = store.read(cursor.checkin) if cursor.checkin else {}
     closed = covered(previous)
     point = store.read(previous["point"]) if previous else {}
@@ -129,7 +130,7 @@ def mission(store, snapshot, change=None):
     demo = waves[end - 1].get("demo") or delivery_name(waves[end - 1])
     return dict(acceptance=ACCEPTANCE, investigations=plan.get("investigations", {}),
                 choices=plan.get("choices", []), approval=cursor.B, revision=snapshot.revision,
-                plan=cursor.leadPlan,
+                plan=plan_ref,
                 base=cursor.candidate, previous=cursor.checkin, destination=destination,
                 through=end, final=not future, build=[waves[i - 1] for i in build],
                 preserve=preserve,

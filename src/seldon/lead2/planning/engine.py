@@ -82,14 +82,17 @@ def _plan(store, spec, provider, cursor):
     change = release_change.direction(store, requested)
     if requested:
         kind = "LEAD2-SPEC"
-    # A narrow correction edits the proposal the owner saw, including its other pending edits.
-    if cursor.state == LEAD2_READY and beads.capacity():
-        for note in inbox.unread(store).values():
-            if note.get("refine"):
-                draft = spec.snapshot(note["refine"])
-                if draft.parent == snapshot.revision and not draft.accepted:
-                    snapshot = draft
-                    break
+    pending_scope = {}
+    notes = inbox.unread(store)
+    directions = notes.values() if cursor.state == LEAD2_READY else ()
+    for note in [change] if change else directions:
+        if note.get("refine"):
+            draft = spec.snapshot(note["refine"])
+            if draft.parent == snapshot.revision and not draft.accepted:
+                snapshot = draft
+                pending_scope = change or store.read(note["request"])["subject"]
+                break
+    plan_ref = pending_scope.get("proposed_plan") or cursor.leadPlan
     proposal, quoted_replies, refs = planning_facts(snapshot.graph, kickoff)
     align = alignment.state(store)
     size = align.get("size") if align.get("sizeChosen") else None
@@ -121,7 +124,7 @@ def _plan(store, spec, provider, cursor):
         facts["Product surfaces"] = align.get("map", {}).get("surfaces")
     if cursor.leadPlan and kind != "LEAD2-ALIGN":
         # The plan has absorbed the initial synthesis. Later turns use the current decisions.
-        plan = store.read(cursor.leadPlan)
+        plan = store.read(plan_ref)
         facts["Owner-settled choices"] = plan.get("choices", [])
         if not cursor.B:
             facts["Later ideas"] = plan.get("later_ideas")
@@ -136,7 +139,7 @@ def _plan(store, spec, provider, cursor):
             for row in plan["build_order"]
         ]
         if cursor.B:
-            job = mission(store, snapshot)
+            job = mission(store, snapshot, plan_ref=plan_ref)
             closed = covered(store.read(cursor.checkin)) if cursor.checkin else set()
             following = next(iter(job["build"]), None)
             for number, row in enumerate(facts["Proposed build order"], 1):
@@ -181,7 +184,7 @@ def _plan(store, spec, provider, cursor):
                 facts["Bead feedback"] = last.get("beadFeedback")
         context = check_context(spec, snapshot, refs, requested, align)
         context["mode"] = "scope-proposal"
-        consume = partial(release_change.propose, store, spec, snapshot, context=context)
+        consume = partial(release_change.propose, store, spec, snapshot, context=context, pending=pending_scope)
     else:
         look = _prompt_facts(store, cursor, kind, facts)
         context = check_context(spec, snapshot, refs, requested, align if kind == "LEAD2-ALIGN" else
@@ -191,6 +194,10 @@ def _plan(store, spec, provider, cursor):
                                 nodes=snapshot.graph.nodes, references=refs,
                                 align_phase=phase,
                                 **{k: v for k, v in facts.items() if v})
+    if not snapshot.accepted:
+        question["prompt"] += ("\nCurrent proposal is the draft the owner saw. Edit it in place. "
+                               "Keep earlier requests unless the owner changes them. Explicitly remove "
+                               "anything they withdraw and say what was removed in scope_changes.")
     if existing or cursor.leadReturn:
         question["facts"]["Owner's words"] = initial["words"]
         brownfield.attach_sources(store, existing, question)
@@ -232,7 +239,6 @@ def _plan(store, spec, provider, cursor):
                             for i, wave in enumerate(plan["build_order"], 1)]
         context["start"] = store.read(cursor.checkin)["through"] + 1 if cursor.checkin else 1
     question["renderContext"]["answerCheck"] = context
-    notes = inbox.unread(store)
     if kind == "REVIEW":
         pending_notes = inbox.unreviewed(store)
         context["previously_read"] = sorted(pending_notes.keys() - notes.keys())

@@ -273,7 +273,7 @@ def step(store, spec, provider, user):
         facts["Granted checks"] = grants
     # A later note can supplement the release request before either reaches WORK.
     if change := next((row["change"] for _, row in directions if row.get("change")), None):
-        facts["Owner's change"] = owner_words(store, store.read(change))[-1]
+        facts["Owner's change"] = "\n".join(owner_words(store, store.read(change)))
         facts["Planner direction"] = "\n".join(row["words"] for _, row in directions if row.get("planner"))
     elif direction.get("words"):
         facts["Planner direction" if direction.get("planner") else "Owner's direction"] = direction["words"]
@@ -285,6 +285,7 @@ def step(store, spec, provider, user):
     concurrent = limit and proposal and not grants and not repairs and facts["Remaining outcomes"]
     runtime = desktop.DESKTOP_CHECK if concurrent else RUNNABLE
     finish = (f"Approved revision {revision}. Current assignment · {assignment}\n"
+              "Owner's change is oldest first. Later requests override earlier ones. "
               "Work only on Remaining outcomes and current repairs. Approved changes supersede earlier "
               "instructions. Later waves are out of scope until the current wave closes, even if mentioned "
               "in owner decisions or project documents. Finish each assigned wave in order.\n" + runtime + "\n\n" + outcomes.GUIDE)

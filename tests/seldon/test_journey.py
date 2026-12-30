@@ -261,6 +261,10 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None, fix=Non
     direction = "Just explain the number. Put Count above it and leave the date alone."
     selected = {"words": {"label"}, "checkbox": {"date"}}.get(fix, set(faults))
     change = "Center the count and show an export button beside it."
+    refine = not (pages or with_access or origin or fix)
+    extra = "Keep both and add a Count label."
+    withdraw = "Drop Export. Keep the count centered."
+    layout, label_result = "The count is centered", "Count appears above the number"
     amend = "Put Export next to the count and center them. Fix what the tester found too."
     labelled = "Count 15"
     mixed = "Center the heading and add export beside the existing count."
@@ -328,14 +332,27 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None, fix=Non
                                 story_edits=[dict(ref=count, result=centered,
                                                   not_met_if="Count is missing or off center")],
                                 scope_changes=[dict(sentence=mixed, refs=[count])])
-                assert facts["Release change"] == change
-                return dict(reason=mixed, build_action="build",
-                            promise=[dict(ref="export", action="Open the board", result=changed_result,
-                                          not_met_if="There is no Export button")],
-                            walk=[dict(ref="view-export", scenario="Open the board to export",
-                                       interruption="Reopen the board")],
-                            story_edits=[dict(ref="s1", acceptance=["export"])],
-                            link=[dict(source="export", targets=["view-export"])])
+                if request == withdraw:
+                    export, = [ref for ref, body in re.findall(r"^\[(v[^\]]+)\] (.+)$", facts["Current proposal"], re.M)
+                               if json.loads(body)["result"] == changed_result]
+                    return dict(reason=withdraw, retire=[export], build_action="build")
+                if request == extra:
+                    assert layout in facts["Current proposal"] and changed_result in facts["Current proposal"]
+                    additions = {"label": label_result}
+                else:
+                    assert request == change
+                    additions = {"export": changed_result}
+                    if refine:
+                        additions["center"] = layout
+                return dict(reason=label_result if request == extra else mixed, build_action="build",
+                            promise=[dict(ref=k, action="Open the board", result=v, not_met_if=f"Missing {k}")
+                                     for k, v in additions.items()],
+                            walk=[dict(ref="view-" + k, scenario=v, interruption="Reopen the board")
+                                  for k, v in additions.items()],
+                            story_edits=[dict(ref="s1", acceptance=list(additions))],
+                            link=[dict(source=k, targets=["view-" + k]) for k in additions],
+                            scope_changes=[dict(sentence=mixed, refs=list(additions))]
+                            if refine and request == change else [])
             return dict(reason="Make the count visible",
                         promise=[dict(ref="count", action="Open the board", result=retained_result,
                                       not_met_if="The display changes from 15")],
@@ -368,7 +385,8 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None, fix=Non
             for ref, row in walker.checklist["nodes"].items():
                 if row["kind"] != "promise":
                     continue
-                expected = "<h1>15</h1>" if row["result"] == retained_result else "<button>Export</button>"
+                expected = {retained_result: "<h1>15</h1>", changed_result: "<button>Export</button>",
+                            layout: "text-align: center", label_result: "Count<h1>"}[row["result"]]
                 walker.record(ref, walker.scenarios(ref), observed=expected if expected in board else board,
                               expected=expected, failure=failure)
                 if expected in board:
@@ -477,8 +495,12 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None, fix=Non
                     assert not frontdoor.state(product)["pendingRequests"]
             if len(builds) == 2:
                 assert (workspace / "board.html").read_text() == "<h1>15</h1>"
-                assert facts["Owner's change"] == change
-                assert facts["Planner direction"] == mixed
+                if refine:
+                    assert {layout, changed_result, label_result} <= set(facts["Remaining outcomes"].values())
+                    assert facts["Owner's change"].splitlines() == [change, extra]
+                else:
+                    assert facts["Owner's change"] == change
+                    assert facts["Planner direction"] == mixed
                 from seldon.shared.providers import render_question
 
                 assert execution["session"] is None and retained_result in render_question(question)[0]
@@ -490,6 +512,8 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None, fix=Non
             (workspace / "TRY.md").write_text("Open board.html and check the count.")
             board = "<h1>14</h1>" if len(builds) == 2 and not with_access else "<h1>15</h1>"
             if len(builds) > 1:
+                if refine:
+                    board = "Count" + board
                 board += "<style>h1 { text-align: center }</style>"
             if len(builds) == 3 or (len(builds) == 2 and not with_access):
                 board += "<button>Export</button>"
@@ -715,6 +739,7 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None, fix=Non
             assert note["title"] == amend and mixed in ask["notices"]
             for result in (retained_result, centered):
                 assert result in ask["proposal"] and result not in note["summary"]
+            assert labelled in ask["proposal"]
             assert labelled in frontdoor.state(product, full_spec=True)["waitingFor"]["ask"]["proposal"]
         send(proposed["request"], "keep-card", option="keep")
         assert drive().state == "C"
@@ -737,6 +762,17 @@ print(json.dumps(state(sys.argv[1])))
     send(address, "keep-trial", words=change)
     assert drive().state == "L2-SPEC"
     discarded = frontdoor.state(str(product))["waitingFor"]["request"]
+    if refine:
+        send(discarded, "drop-export", option="revise", words=withdraw)
+        assert drive().state == "L2-SPEC"
+        reduced = frontdoor.state(product)["waitingFor"]
+        assert any(changed_result in line for line in reduced["ask"]["notices"])
+        assert mixed not in reduced["ask"]["notices"]
+        send(reduced["request"], "style-only", option="revise", words=next(iter(polish)))
+        assert drive().state == "L2-SPEC"
+        reduced = frontdoor.state(product)["waitingFor"]
+        assert layout in reduced["ask"]["proposal"] and changed_result not in reduced["ask"]["proposal"]
+        discarded = reduced["request"]
     send(discarded, "keep-v1", option="keep")
     assert drive().state == "ACCEPTED"
     assert frontdoor.state(str(product))["releaseApproval"] == address
@@ -757,7 +793,14 @@ print(json.dumps(state(sys.argv[1])))
         spec = SpecStore(run.store)
         assert spec.snapshot().revision == first["subject"]["lead2_revision"]
         assert run.store.cursor().candidate == first["subject"]["candidate"]
-        assert len(spec.proposals()) == (2 if with_access else 3)
+        assert len(spec.proposals()) == (5 if refine else 2 if with_access else 3)
+    if refine:
+        send(offer["request"], "add-label", option="revise", words=extra)
+        assert drive().state == "L2-SPEC"
+        offer = frontdoor.state(product)["waitingFor"]
+        assert mixed in offer["ask"]["notices"]
+        for result in (layout, changed_result, label_result):
+            assert result in offer["ask"]["proposal"]
     if with_access:
         gitwork.git(product, "switch", "seldon/wave-1")
     send(offer["request"], "approve-change", option="approve")
@@ -791,6 +834,10 @@ print(json.dumps(state(sys.argv[1])))
     with closing(Run.reopen(product, None, None)) as run:
         assert not run.store.records("lead2_replay")
         assert SpecStore(run.store).pins() == initial_pins
+        if refine:
+            nodes = SpecStore(run.store).snapshot().graph.nodes.values()
+            assert {layout, changed_result, label_result} <= {n["result"] for n in nodes if n["kind"] == "promise"}
+            assert {change, extra} <= {n["words"] for n in nodes if n["kind"] == "dream"}
     if with_access:
         assert gitwork.git(product, "rev-parse", "HEAD") == builds[1]
         assert (product / "board.html").read_text() == "<h1>15</h1>"
@@ -808,10 +855,10 @@ print(json.dumps(state(sys.argv[1])))
                         [access["request"], changed["request"]] if with_access is True else [access["request"]])
     else:
         assert final["releaseNotes"]["recommendAccept"]
-    assert {row["label"] for row in final["releaseNotes"]["requiredPromises"].values()} == {
-        retained_result, changed_result}
-    assert {row["label"]: row["status"] for row in final["releaseNotes"]["requiredPromises"].values()} == {
-        retained_result: initial_status, changed_result: "passed"}
+    expected = {retained_result: initial_status, changed_result: "passed"}
+    if refine:
+        expected.update({layout: "passed", label_result: "passed"})
+    assert {row["label"]: row["status"] for row in final["releaseNotes"]["requiredPromises"].values()} == expected
 
 
 @pytest.mark.fast
@@ -5157,6 +5204,8 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
         if parked and kind == "LEAD2-SPEC" and "Proposed build order" in facts:
             request = facts.get("Owner answer ID") or next(iter(facts["Owner notes"]))
             held = results if parked == "all" else labels["Print" if parked == "dependent" else parked]
+            if parked == "all" and (words := facts.get("Owner notes", {}).get(request, "")):
+                held = labels["Print"] if words == "Hold Print" else set(results) - labels["Print"]
             timing = "hold" if facts.get("Owner notes", {}).get(request, "").startswith("Hold ") else "resume"
             if "Release change" in facts:
                 assert not facts["Proposed build order"][0]["delivered"]
@@ -5365,6 +5414,9 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
                 dict(groupId=g["id"], optionId="show" if g["id"].startswith("delivery-") else g["default"])
                 for g in item["ask"]["groups"] if item["gate"] != "A" or g["id"] == "round"])
         if option := replies.get(item["request"]):
+            if option == "revise":
+                return dict(request=item["request"], replyId=option, words="Hold the rest too",
+                            selections=[dict(groupId="round", optionId=option)])
             return dict(request=item["request"], replyId=item["request"],
                         **({"words": layout if setup else "Resume Print"} if option == "change" else {}),
                         selections=[dict(groupId="round", optionId=option)])
@@ -5390,11 +5442,14 @@ def test_fresh_lead_scope_between_demos(tmp_path, monkeypatch, blocked):
         if parked:
             while run.step() != "L2-READY":
                 pass
-            note_args = dict(run=str(product), words="Hold " + parked)
+            note_args = dict(run=str(product), words="Hold " + ("Print" if parked == "all" else parked))
             response = asyncio.run(frontdoor.server().call_tool("note", note_args))
             assert response.structured_content["saved"]
             offer = card(run)
             assert offer["gate"] == "scope"
+            if parked == "all":
+                replies[offer["request"]] = "revise"
+                offer = card(run)
             replies[offer["request"]] = "approve"
             demo = card(run)
             if parked == "all":

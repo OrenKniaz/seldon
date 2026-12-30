@@ -7,7 +7,7 @@ from seldon.lead2.common import beads, chat, owner_decisions
 from seldon.lead2.common.views import scope_review
 
 
-def _scope_question(store, spec, proposal=None, proposed_plan=None, changes=None, refs=None):
+def _scope_question(store, spec, proposal=None, proposed_plan=None, review=None):
     head = spec.snapshot()
     if proposal is None:
         declined = {row["proposal"] for _, _, row in store.records("lead2_scope_declined")}
@@ -16,7 +16,7 @@ def _scope_question(store, spec, proposal=None, proposed_plan=None, changes=None
     if proposal:
         chat.request(store, "scope", proposal.revision, [chat.gate_group("scope")],
                      summary="Change the agreed scope during the build", proposed_plan=proposed_plan,
-                     **scope_review(head.graph, proposal.graph, changes, refs))
+                     **(review or scope_review(head.graph, proposal.graph, [], {})))
     return proposal is not None
 
 
@@ -59,6 +59,6 @@ def _answer(store, spec, user, ref, provider):
             store.record("lead2_scope_declined", {"proposal": revision, "reply": raw})
         if text:
             note = dict(words=text, now=True)
-            if beads.capacity():
-                note.update(request=ref, refine=revision if not approve and item["gate"] == "scope" else None)
+            if not approve and item["gate"] == "scope":
+                note.update(request=ref, refine=revision)
             store.record("owner_note", note)

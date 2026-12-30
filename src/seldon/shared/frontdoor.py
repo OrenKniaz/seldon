@@ -15,7 +15,7 @@ from typing import Literal, NotRequired, TypedDict
 
 from . import decisions, gitwork, providers
 from .decisions import Waiting
-from seldon.lead2.common import beads, chat, inbox
+from seldon.lead2.common import chat, inbox
 from seldon.lead2.store import SpecStore
 from .run import Run
 from .states import TERMINAL
@@ -447,11 +447,8 @@ def save_note(path, words, now=False):
         if cursor.state in TERMINAL or store.read(cursor.kickoff).get("mode") != chat.MODE:
             raise Refusal("Open an ongoing run to add a note.")
         entry = dict(words=words, now=now)
-        if beads.capacity() and cursor.decision:
-            entry["request"] = cursor.decision
-            item = store.read(cursor.decision)
-            if item["gate"] == "scope":
-                entry["refine"] = item["subject"]["lead2_revision"]
+        if cursor.decision and (item := store.read(cursor.decision))["gate"] == "scope":
+            entry.update(request=cursor.decision, refine=item["subject"]["lead2_revision"])
         ref = store.record("owner_note", entry)
         message = "Saved. " + inbox.timing(cursor)
         preview = cursor.decision and preview_job.target(store.read(cursor.decision))

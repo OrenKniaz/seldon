@@ -117,10 +117,11 @@ class SpecStore:
             self._require_head(requested, current)
             if draft and (draft.parent != current.revision or draft.accepted or batch["mode"] != "scope-proposal"):
                 raise ValueError("Refine the displayed pending proposal against its accepted parent.")
-            graph, names = edited(draft.graph if draft else current.graph, batch)
-            if reply:
+            base = draft.graph if draft else current.graph
+            graph, names = edited(base, batch)
+            if reply and (draft or graph != current.graph or batch["mode"] != "scope-proposal"):
                 # The owner's words and the stories changed by that reply share one revision.
-                targets = Delta(current.graph, graph).affected_stories() & graph.nodes.keys()
+                targets = Delta(base, graph).affected_stories() & graph.nodes.keys()
                 words = dict(op="add", name="$reply", node=dict(kind="dream", words=reply))
                 links = [dict(op="link", source="$reply", target=ref) for ref in sorted(targets)]
                 graph, _ = edited(graph, {"edits": [words, *links]})
