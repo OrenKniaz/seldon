@@ -65,9 +65,9 @@ def _idea(store, words, graph):
 
 
 def _name(store, fallback):
-    return (
-        store.read(ref)["answer"].get("product_name", "").strip() if (ref := store.cursor().vision) else ""
-    ) or fallback
+    ref = store.cursor().vision
+    name = store.read(ref)["answer"].get("product_name") if ref else ""
+    return (name or "").strip() or fallback  # Older plans saved no name.
 
 
 def record_number(ref):
