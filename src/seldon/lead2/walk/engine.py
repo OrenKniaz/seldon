@@ -74,7 +74,7 @@ def step(store, spec, provider, user):
         wave = wave_number(position, order[position - 1])
         upcoming = job.get("following", position + 1)
         following = wave_number(upcoming, order[upcoming - 1])
-        question = (f"Close wave {wave} and start wave {following}?" if notes["recommendAccept"]
+        question = (f"Finish build {wave} and start build {following}?" if notes["recommendAccept"]
                     else f"Build {wave} still needs checks. What should we do next?")
         return _offer(store, run, notes, gate=DEMO, question=question, options=chat.options(
             ("continue", "Continue", "Keep this build and start the next agreed delivery."),

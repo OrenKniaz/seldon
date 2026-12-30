@@ -4283,8 +4283,10 @@ def _notes_delivery(tmp_path, monkeypatch, frame_fix):
     send(row.decision, "rewalk")
     with closing(Run.reopen(product, Provider(), owner)) as run:
         row = run.run()
-        assert compact(run)["groups"][0]["recommended"] == "continue"
-        assert "Close wave 1 and start wave 2?" in compact(run)["groups"][0]["question"]
+        handoff = compact(run)["groups"][0]
+        assert handoff["recommended"] == "continue"
+        assert re.findall(r"\d+", handoff["question"]) == ["1", "2"]
+        assert "wave" not in handoff["question"].lower()
         state = frontdoor.state(product, full_spec=True)
         assert state["releaseNotes"]["mainStoryProven"]
         first_card = owner_card_views.short_description(compact(run))

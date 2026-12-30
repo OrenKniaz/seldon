@@ -115,7 +115,7 @@ def test_comparison_survives_review_and_selective_demos(tmp_path):
         state = dict(card=card, living=dict(card_run.glance(run.store, "archive", offer, []), cardButtons=True))
         _card_browser(tmp_path, state, lambda *a, **kw: state, """
   await text("Approve the plan").waitFor();
-  const first = card.getByRole("group", {name:"Demonstrate wave 1?", exact:true});
+  const first = card.getByRole("group", {name:/demo.*\\b1\\b/i});
   assert.match(await first.locator("label").first().innerText(), /Show me this working\s+Recommended/);
   assert.equal(await first.locator("input:checked").count(), 0);
   const list = card.locator("ul.changes").filter({hasText:"green,blue"});
@@ -130,7 +130,8 @@ def test_comparison_survives_review_and_selective_demos(tmp_path):
 """)
         assert "Wave 1 · Stage 1 · 2–4 person-hours" in card["overview"]
         assert "Inspect the header." in card["overview"]
-        assert len([g for g in card["groups"] if g["id"].startswith("delivery-")]) == 10
+        demos = [g["question"] for g in card["groups"] if g["id"].startswith("delivery-")]
+        assert len(demos) == 10 and all("wave" not in question.lower() for question in demos)
         _align3_reply(run, ("delivery-2", "show"), ("delivery-6", "show"))
     with closing(Run.reopen(product, provider, None)) as run:
         ask = _align3_offer(run)["ask"]

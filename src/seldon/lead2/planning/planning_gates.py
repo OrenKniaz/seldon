@@ -57,7 +57,7 @@ def _offer_b(store, spec, cursor, provider, *, refresh=False):
             demos.reverse()
         if compact and len(order) == 1:
             demos.append(split)
-        groups.append(chat.group(f"delivery-{i}", f"Demonstrate wave {wave_number(i, wave)}?", demos))
+        groups.append(chat.group(f"delivery-{i}", f"Show a demo of build {wave_number(i, wave)}?", demos))
     if len(order) == 1 and not compact:
         groups.append(chat.group("waves", "How should we stage the work?", [split, single]))
     if priorities:
