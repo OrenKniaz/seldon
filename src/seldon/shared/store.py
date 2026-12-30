@@ -184,7 +184,13 @@ class Store:
         return str(path)
 
     def claim_controller(self):
-        lease = (self.root / "controller.lock").open("a+b")
+        return self._claim("controller")
+
+    def claim_preview(self, revision, plan):
+        return self._claim(f"preview-{int(revision)}-{int(plan[1:]) if plan else 0}")
+
+    def _claim(self, name):
+        lease = (self.root / (name + ".lock")).open("a+b")
         if lease.tell() == 0:
             lease.write(b"0")
             lease.flush()

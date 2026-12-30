@@ -88,7 +88,11 @@ class Skeleton {
         locate(row,"leaf:"+id);
         return row;
       });
-      return {...part,key,rows};
+      const stories = rows.filter(r=>r.kind==="story");
+      const used = stories.filter(r=>this.playable.has(r.id)).length;
+      const coverage = this.coverage===null || !stories.length ? "" :
+        `<small class="coverage">${used} of ${stories.length} in a story</small>`;
+      return {...part,key,rows,coverage};
     })})) || [];
     const parts = this.areas.flatMap(a=>a.parts);
     this.n = parts.length;
@@ -214,7 +218,7 @@ class Skeleton {
     return `<section class="branch"><button class="limb ${state}${waiting?" question":""}"
       ${key} aria-expanded="${!!open}" ${lights ? `aria-describedby="${id}"` : ""}>
       <b>${esc(part.label)}</b>${hint(part)}
-      <small>${waiting?"Needs you":summary}</small>${questions(part)}</button>
+      <small>${waiting?"Needs you":summary}</small> ${part.coverage}${questions(part)}</button>
       ${open ? `<ul>${rows.map(r=>this.leaf(r)).join("")}</ul>` : lights}</section>`;
   }
 
@@ -245,7 +249,7 @@ class Skeleton {
     const count = this.list.length ? amount(this.list.length,"story","stories") : "";
     h.innerHTML = !this.n ? `<div class="seed">${dial(this.list)}<p>${esc(this.title)}</p></div>` :
       `${this.tools()}${this.coverage===null ? "" :
-        `<p class="dayCount">${this.coverage} of ${this.list.length} stories appear in a day.</p>`}
+        `<p class="dayCount">The examples use ${this.coverage} of ${this.list.length} small stories.</p>`}
       <div class="tree${this.links?" linked":""}${this.big?" big":""}">
       <svg aria-hidden="true"></svg><div class="core">${dial(this.list)}<b>${esc(this.title)}</b>
         <small>${amount(this.n,"part")}${count ? "<span> · </span><br>"+count : ""}</small></div>

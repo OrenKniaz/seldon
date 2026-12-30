@@ -252,7 +252,7 @@ function drawFrame(index,playing=false,start) {
   }
   if (mode==="ring") map.set({groups,complete},"Your idea",event);
   else if (mode==="skeleton") map.set(model,data.idea.label);
-  else map.set(preview,JSON.stringify([frame.view,frame.revision]),start,list);
+  else map.set(preview,JSON.stringify([frame.view,frame.revision,preview.walks.length]),start,list);
   $("aside").hidden = live && (mode==="walk" || mode==="holds");
   $("#map").inert = playing && !live && !still.matches;
   $(".key").hidden = mode!=="ring" || !list.length;

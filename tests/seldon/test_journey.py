@@ -2858,7 +2858,8 @@ def test_fresh_lead_provider_check_answer_from_call_directory(tmp_path):
 
 
 @pytest.mark.fast
-def test_play_the_plan_before_approval(tmp_path, monkeypatch, status_process):
+@pytest.mark.parametrize("losses", [1, 2])
+def test_play_the_plan_before_approval(tmp_path, monkeypatch, status_process, losses):
     """A stalled drawing must leave the same card answerable. Late answers belong to that revision."""
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
@@ -2875,6 +2876,7 @@ def test_play_the_plan_before_approval(tmp_path, monkeypatch, status_process):
         monkeypatch.setenv(key, str(tmp_path))
     ready, release = Event(), Event()
     renew = "May a reader renew?"
+    extra = "Show me the day the van breaks."
     by_phone = "Allow phone renewals"
     parts = [dict(id=f"desk{i}", label=f"Desk {i}", outcome=f"Process loan {i}") for i in range(12)]
     tasks = [dict(ref=f"loan{i}", title=p["label"], story=p["outcome"], surface=p["id"])
@@ -2912,20 +2914,31 @@ def test_play_the_plan_before_approval(tmp_path, monkeypatch, status_process):
             step = dict(when="Monday", say="Jo checks 14 loans.", app="Flags 2 overdue.", to=who,
                         tell="Two need attention.", set=[dict(hold="loan", value="2 overdue")],
                         ifs=[dict(q="Another week?", answer="", gap="renew")], **{"from": who})
+            cast = [dict(id=who, name="Jo", role="Librarian")]
+            stories = facts["Stories by ID (users, part, scope, behaviour)"]
+            opening = dict(step, chapter="Review", uses=list(stories)[:2])
+            closing_step = dict(step, chapter="Close", uses=["missing"],
+                                set=[dict(hold="queue", value="3 waiting")])
+            returning = dict(step, say="Jo finds a late return.", chapter="Return", uses=list(stories)[1:2],
+                             ifs=[dict(q="A late fee?", gap="fee", answer="")])
             answer = dict(reason="Consider late returns", holds=[
                 dict(id="desk", name="Desk", remembers="Location", belongs="alone"),
                 dict(id="loan", name="Loans", remembers="Due date", belongs="desk"),
                 dict(id="queue", name="Queue", remembers="Next reader", belongs="desk")], links=[],
-                walks=[dict(title="Closing time", people=[dict(id=who, name="Jo", role="Librarian")],
-                    steps=[dict(step, chapter="Review", uses=list(facts["Stories by ID (users, part, scope, behaviour)"])[:2]),
-                           dict(step, chapter="Close", uses=["missing"], set=[dict(hold="queue", value="3 waiting")])])],
-                gaps=[dict(id="renew", question=renew, options=[
+                a_to_z=dict(people=cast, steps=[opening, closing_step]),
+                joining_later=dict(people=cast, steps=[returning]), extras=[],
+                gaps=[dict(id="fee", question="Charge overdue fees?", quote="Invented source", options=[]),
+                      dict(id="renew", question=renew, quote="Handle book loans.", options=[
                     dict(label=by_phone, means="No trip"), dict(label="In person", means="One visit")])],
                 areas=[dict(label="Inside", parts=ids[::2]), dict(label="Outside", parts=ids[1::2])])
+            for note, words in facts.get("Owner notes", {}).items():
+                if words == extra:
+                    answer["extras"].append(dict(note=note, title="Van trouble", people=cast,
+                        steps=[dict(opening, say="Jo calls the stranded driver.")]))
             if facts.get("builds"):
                 answer["holds"].append(dict(id="receipt", name="Receipt", remembers="Number", belongs=""))
-                answer["walks"][0]["steps"][1]["ifs"] = [dict(q="Lose the ticket?", gap="lost", answer="")]
-                answer["gaps"].append(dict(answer["gaps"][0], id="lost", question="Replace a lost ticket?"))
+                closing_step["ifs"] = [dict(q="Lose the ticket?", gap="lost", answer="")]
+                answer["gaps"].append(dict(answer["gaps"][1], id="lost", question="Replace a lost ticket?"))
         return json.dumps(dict(answer=answer))
 
     monkeypatch.setattr(frontdoor.providers, "Provider", lambda *_: planner)
@@ -2952,9 +2965,38 @@ def test_play_the_plan_before_approval(tmp_path, monkeypatch, status_process):
 
     with closing(Run(product, root / "workers", "Handle book loans.", {}, planner, None)) as run:
         run.run()
+    def lose_drawing(run):
+        child = subprocess.run([sys.executable, "-c", """
+import os, sys
+from seldon.shared import frontdoor
+def crash(question):
+    assert question["kind"] == "LEAD2-PREVIEW"
+    os._exit(17)
+frontdoor.providers.Provider = lambda *_: crash
+frontdoor.providers.setup_facts = lambda: {}
+frontdoor.drive(sys.argv[1])
+""", str(run)], timeout=30)
+        assert child.returncode == 17
+        return frontdoor.state(run)
+
     reply("confirm")
-    reply("review")
+    with monkeypatch.context() as lost:
+        lost.setattr(frontdoor, "spawn", lose_drawing)
+        reply("review")
+        offer = waiting()["request"]
+        assert page()["preview"]["state"] == "drawing"
+        if losses == 2:
+            frontdoor.resume_run(product)
+    frontdoor.resume_run(product)
     mapped = page()
+    assert waiting()["request"] == offer
+    if losses == 2:
+        assert mapped["preview"]["state"] == "failed"
+        reply("approve")
+        assert waiting()["gate"] == "B"
+        return
+    assert [w["title"] for w in mapped["preview"]["walks"]] == ["A to Z", "Joining later"]
+    assert not mapped["preview"]["walks"][1]["steps"][0]["ifs"]
     assert len(mapped["tree"]) == 2
     assert {p["label"] for a in mapped["tree"] for p in a["parts"]} == {p["label"] for p in parts}
     walk = mapped["preview"]["walks"][0]
@@ -2970,6 +3012,8 @@ require(process.argv[1])(process.argv[2], async ({page, errors}) => {
   assert.equal(await page.locator("#map .node").count(),2);
   await press(".mapHead [data-map=skeleton]");
   await press('[data-sk="depth:2"]');
+  const counts = await page.locator(".limb .coverage").allTextContents();
+  assert.deepEqual(counts.map(text=>parseInt(text)).sort(), [...Array(10).fill(0),1,1]);
   await press(".leafPlay");
   assert.equal(await page.locator(".wUses p").count(),2);
   await press('[data-w="chapter:1"]');
@@ -2984,6 +3028,10 @@ require(process.argv[1])(process.argv[2], async ({page, errors}) => {
 }).catch(error => { console.error(error); process.exitCode = 1; });
 """, str(browser), frontdoor.display(product)["statusPage"], renew, walk["title"]], check=True, timeout=60)
     question, = [g for g in waiting()["ask"]["groups"] if g["question"] == renew]
+    original = waiting()["request"]
+    frontdoor.save_note(product, extra)
+    assert waiting()["request"] == original and question in waiting()["ask"]["groups"]
+    assert [w["title"] for w in page()["preview"]["walks"]] == ["A to Z", "Joining later", "Van trouble"]
     mode = "hang"
     with ThreadPoolExecutor(1) as worker:
         blocked = worker.submit(reply, question["default"], question["id"])
@@ -2992,9 +3040,10 @@ require(process.argv[1])(process.argv[2], async ({page, errors}) => {
             ready.wait()
             if blocked.done():
                 blocked.result()
+            mode = "ready"
+            drive(product)
             assert page()["preview"]["state"] == "drawing"
             assert any(by_phone in row for row in waiting()["ask"]["turn"]["settled"])
-            mode = "ready"
             reply("approve")
             preview = page()["preview"]
             assert waiting()["gate"] == "B" and preview["state"] == "ready"
@@ -3003,6 +3052,7 @@ require(process.argv[1])(process.argv[2], async ({page, errors}) => {
             release.set()
         blocked.result()
 
+    assert len(page()["preview"]["walks"]) == 3
     changed = waiting()
     optional, = [g for g in changed["ask"]["groups"] if g["id"].startswith("day:")]
     assert optional["question"] != renew and optional["options"][-1]["id"] == "other"

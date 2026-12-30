@@ -26,7 +26,8 @@ from .version import code_version
 WAIT_HINT = ("Whenever Seldon is working with no open question, run seldon wait <run> in the background "
              "using the command in next. Keep one wait per run and call state on exit.")
 RELAY = ("Show the question and options as written, recommendation first, using your own ask-user tool "
-         "when you have one. Relay independent ideas and corrections through note, even while working. "
+         "when you have one. Relay ideas, corrections and requests to show another story through note, "
+         "even while working. "
          "Use now only when the owner wants to replan immediately. "
          "Relay the picked label or the user's own words through answer; "
          "never pick for the user. For a conversation, relay the passage first. Use structured IDs for "
@@ -424,7 +425,8 @@ def resume_run(run: str, cards=False):
     _pause(run)
     value = available(run)
     waiting = value["waitingFor"]
-    if waiting and not (alignment.legacy_offer(waiting) or chat.legacy_b(waiting)):
+    if waiting and not (alignment.legacy_offer(waiting) or chat.legacy_b(waiting)
+                        or waiting["ask"].get("storyState") == "drawing"):
         response = read_answer(side(run) / "answer.json")
         with opened(run) as store:
             if not owner_cards.pending(store, waiting["request"]) and (
@@ -433,6 +435,36 @@ def resume_run(run: str, cards=False):
                         "replyId" not in response or acknowledged(store, response)))):
                 raise Refusal("Use answer request " + waiting["request"])
     return compact_progress(spawn(run))
+
+
+def save_note(path, words, now=False):
+    from seldon.lead2.planning import preview_job
+
+    if not words.strip():
+        raise Refusal("Give the idea or correction in the owner's words.")
+    with opened(path) as store, store.transaction():
+        cursor = store.cursor()
+        if cursor.state in TERMINAL or store.read(cursor.kickoff).get("mode") != chat.MODE:
+            raise Refusal("Open an ongoing run to add a note.")
+        entry = dict(words=words, now=now)
+        if beads.capacity() and cursor.decision:
+            entry["request"] = cursor.decision
+            item = store.read(cursor.decision)
+            if item["gate"] == "scope":
+                entry["refine"] = item["subject"]["lead2_revision"]
+        ref = store.record("owner_note", entry)
+        message = "Saved. " + inbox.timing(cursor)
+        preview = cursor.decision and preview_job.target(store.read(cursor.decision))
+        refresh = (preview and not cursor.failure and not chat.manually_paused(store)
+                   and preview_job.saved(store).get(preview, {}).get("state") in {"ready", "drawing"}
+                   and not running(store))
+    saved = dict(note=ref, now=now, saved=True, request=cursor.decision, words=words, message=message)
+    progress = spawn(path) if refresh else state(path)
+    if not progress["waitingFor"] and progress["status"] == "RUNNING":
+        saved["next"] = progress["next"]
+        saved["message"] += " " + progress["next"]
+    return saved
+
 
 def models_run(run: str, choices=None):
     from . import model_settings
@@ -674,27 +706,8 @@ def server(setup=None, *, paths=None):
     @tool
     def note(run: str, words: str, now: bool = False):
         """Save the owner's exact words without answering a card. Set now to replan at the next safe point."""
-        if not words.strip():
-            raise Refusal("Give the idea or correction in the owner's words.")
-        path = views.path(run) if views else run
-        with opened(path) as store, store.transaction():
-            cursor = store.cursor()
-            if cursor.state in TERMINAL or store.read(cursor.kickoff).get("mode") != chat.MODE:
-                raise Refusal("Open an ongoing run to add a note.")
-            entry = dict(words=words, now=now)
-            if beads.capacity() and cursor.decision:
-                entry["request"] = cursor.decision
-                item = store.read(cursor.decision)
-                if item["gate"] == "scope":
-                    entry["refine"] = item["subject"]["lead2_revision"]
-            ref = store.record("owner_note", entry)
-            message = "Saved. " + inbox.timing(cursor)
-        saved = dict(note=ref, now=now, saved=True, request=cursor.decision, words=words, message=message)
-        progress = state(path)
-        if not progress["waitingFor"] and progress["status"] == "RUNNING":
-            saved["next"] = progress["next"]
-            message += " " + progress["next"]
-        return result(saved, message)
+        saved = save_note(views.path(run) if views else run, words, now)
+        return result(saved, saved["message"])
 
     @tool
     def start(folder: str, dream: str = "", existing: bool = False):

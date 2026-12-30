@@ -1,8 +1,8 @@
-"""C6/C9/C20. Draw an example day against one offered revision. Never edit the plan."""
+"""C6/C9/C20. Draw stories against one offered revision. Never edit the plan."""
 
 from collections import defaultdict
 
-from seldon.lead2.common import chat
+from seldon.lead2.common import chat, inbox
 from seldon.lead2.store import SpecStore
 from seldon.shared.answers import Mismatch
 from seldon.shared.schema import OPTION, REFS, TEXT, array, obj
@@ -15,34 +15,33 @@ STEP = obj(when=TEXT, chapter=STRING, uses=REFS, say=TEXT, app=TEXT, to=STRING, 
            set=array(obj(hold=TEXT, value=TEXT)), ifs=array(obj(q=TEXT, answer=STRING, gap=STRING)),
            **{"from": STRING})
 LINK = obj(to=TEXT, many={"type": "boolean"}, says=TEXT, open=STRING, **{"from": TEXT})
-DAY = obj(reason=TEXT, holds=array(obj(id=TEXT, name=TEXT, remembers=TEXT, belongs=STRING)), links=array(LINK),
-          walks=array(obj(title=TEXT, people=array(obj(id=TEXT, name=TEXT, role=TEXT)),
-                          steps=array(STEP, 1)), 1),
-          gaps=array(obj(id=TEXT, question=TEXT, options=array(OPTION))),
-          areas=array(obj(label=TEXT, parts=REFS)))
+CAST = array(obj(id=TEXT, name=TEXT, role=TEXT))
+STORY = obj(people=CAST, steps=array(STEP, 1))
+EXTRAS = array(obj(note=TEXT, title=TEXT, people=CAST, steps=array(STEP, 1)))
+GAPS = array(obj(id=TEXT, quote=TEXT, question=TEXT, options=array(OPTION)))
+PREVIEW = obj(reason=TEXT, holds=array(obj(id=TEXT, name=TEXT, remembers=TEXT, belongs=STRING)),
+              links=array(LINK), a_to_z=STORY, joining_later=STORY, extras=EXTRAS, gaps=GAPS,
+              areas=array(obj(label=TEXT, parts=REFS)))
 
-GUIDE = """What would an ordinary busy day with this plan be like? Show behaviour, no screens.
-Write a walk for each main user after months of use. Give people example names and their supplied
-IDs. Follow a goal end to end, including the first use and returning to existing work. Show others
-joining or working in parallel where relevant. Aim for 5–8 steps, with plausible counts, a backlog
-and repeated work. Cover a longer goal in chapters.
-For a long day, give each stretch a short chapter name. Otherwise use an empty chapter.
-List all supplied small story handles each step uses, or [] if none. From and to are people IDs. Empty string means no match,
-an automatic action or no notification. Show opening values, then only what changes. Keep totals
-consistent and identify the item in each value. Include the physical work around each action.
-Aim for 8 holds or fewer. Use the owner's terms or explain unfamiliar names in remembers.
-Set belongs to the ID of the containing thing, "alone" if independent, or "" if undecided.
-Use links for what is used to make what, not ownership. Set many for a plural target.
-Try two what-ifs per step. Explore doing it by hand, choosing among many, interruptions and tomorrow.
-Answer only from an actual decision. Otherwise leave answer empty and reference a gap ID. Question
-assumed quantities too, using open on links. Leave unused references empty. Keep examples distinct
-from commitments. Never reopen settled choices or repeat earlier questions even in different words.
-Before listing a gap, check scope, owner words, agreements and outcomes. If decided, answer it.
-List distinct new gaps once in importance order, reusing IDs across steps and links. For the top
-three give two concrete options each, recommendation first with consequences. Use [] for the rest.
-Aim for short plain words. Title 5 words, when 3, role 2, say 12, app 7, value 4, tell 6, q 10,
-answer or question 12, remembers 8. Explain in reason why these are the important choices.
-If parts to group are supplied, place each part ID once in up to six named areas. Otherwise areas []."""
+PAIR = """Show how the plan works, without screens. Include everyone in these two stories:
+A to Z: start empty and reach the real goal, however many steps it takes.
+Joining later: open or import that same work months later. Find one item among many, handle
+changes and parallel edits where relevant. For solo use, return after a long break or on a new device.
+Name what the app keeps in plain words, explaining unfamiliar terms in remembers. Aim for 8 holds.
+belongs = parent ID, "alone" if independent, "" if unknown. Links mean used to make (many for plural).
+Group supplied part IDs once each into up to six areas, otherwise []."""
+
+GUIDE = """Extras: one per owner note explicitly asking to see another story. Cite its note ID.
+Show only planned behaviour. Keep illustrative details distinct from decisions.
+Use short chapters of 2–3 steps for long stories. Give people names and supplied IDs. Use realistic
+counts and physical actions. Set opening values then changes only. List the small story IDs used
+per step. Empty string for no person, notification, chapter or reference.
+Try two what-ifs at tricky moments. Check decisions, exclusions and tests. Answer settled cases.
+For each genuinely open choice quote the closest plan text verbatim and ask only what it leaves
+undecided. Reference its gap ID in gap (answer empty) or link open. Skip earlier questions.
+Rank gaps, giving the first three two options with consequences, recommended first, then [].
+Aim for plain words: title 5, chapter/when 3, role 2, say 12, app 7, value 4, tell 6, q 10,
+answer/question 12, remembers 8. Explain your choices in reason."""
 
 
 def parts(tree):
@@ -60,7 +59,7 @@ def regroup(tree, areas):
             for i, a in enumerate(areas) if a["parts"]]
 
 
-def brief(store, request, revision, plan):
+def brief(store, request, revision, plan, notes, prior):
     mapped = align_turn.read(store, request, plan=plan, revision=revision)
     turn, view = mapped["turn"], mapped["mapView"]
     graph = SpecStore(store, readonly=True).snapshot(revision).graph
@@ -87,23 +86,43 @@ def brief(store, request, revision, plan):
                      for case in step["ifs"] if case["gap"])
     facts = {
         "Purpose": turn["ambition"], "Scope": turn["inScope"], "Settled": turn["agreed"],
-        "Earlier questions, do not repeat": list(dict.fromkeys(asked)),
+        "Outside scope": view["outOfScope"], "Deferred": turn["deferred"], "Quality": turn["quality"],
         "People": {key: graph.nodes[ref]["role"] for key, ref in people.items()},
         "Stories by ID (users, part, scope, behaviour)": {
             key: [actors[ref], homes.get(ref, ""), s["scope"], s["story"]]
             for key, ref in stories.items() if (s := view["stories"][ref])},
         "Owner directions": [n["words"] for n in graph.nodes.values() if n["kind"] == "dream"],
         "Agreements": [n["decision"] for n in graph.nodes.values() if n["kind"] == "design"],
-        "Required outcomes": [n["result"] for n in graph.nodes.values() if n["kind"] == "promise"],
+        "Required outcomes": [[n["action"], n["result"], n["not_met_if"]]
+                              for n in graph.nodes.values() if n["kind"] == "promise"],
+        "Checks": [[n["action"], n["expected"]] for n in graph.nodes.values() if n["kind"] == "check"],
+        "Contracts": [n["contract"] for n in graph.nodes.values() if n["kind"] == "interface"],
         "Parts to group": groups,
     }
     if plan:
         row = store.read(plan)
         facts.update(choices=row.get("choices", []), builds=[w["outcome"] for w in row["build_order"]])
-    question = dict(kind="LEAD2-PREVIEW", prompt=GUIDE, facts=facts, schema=obj(answer=DAY),
+    evidence = tuple(plan_text(facts))
+    facts["Earlier questions, do not repeat"] = list(dict.fromkeys(asked))
+    facts[inbox.INPUT] = notes
+    prompt, schema = PAIR, PREVIEW
+    if prior:
+        facts["Existing holds"] = prior["holds"]
+        prompt = "Use existing holds for extras. Return empty lists if none requested."
+        schema = obj(reason=TEXT, extras=EXTRAS, gaps=GAPS)
+    question = dict(kind="LEAD2-PREVIEW", prompt=prompt + "\n" + GUIDE,
+                    facts=facts, schema=obj(answer=schema),
                     execution={}, renderContext={}, examples=[dict(when="Closing", say="Jo checks 18 returns.",
                     app="Flags two overdue loans", set=[dict(hold="loans", value="2 late")])])
-    return question, (people, stories, homes, tree, asked)
+    return question, (people, stories, homes, tree, asked, evidence, notes, prior)
+
+
+def plan_text(value):
+    if isinstance(value, str):
+        yield " ".join(value.split())
+    elif isinstance(value, (dict, list)):
+        for item in value.values() if isinstance(value, dict) else value:
+            yield from plan_text(item)
 
 
 def unplaced(answer):
@@ -119,7 +138,7 @@ def check_ownership():
 
     def check(answer):
         nonlocal asked
-        if not asked and (missing := unplaced(answer)):
+        if "holds" in answer and not asked and (missing := unplaced(answer)):
             asked = True
             names = ", ".join(h["name"] for h in missing)
             raise Mismatch("holds", f"What owns these, or does each stand alone? {names}. "
@@ -128,10 +147,11 @@ def check_ownership():
     return check
 
 
-def bind(answer, people, stories, homes, tree, asked):
-    holds = {h["id"]: dict(h) for h in answer["holds"]}
+def bind(answer, people, stories, homes, tree, asked, evidence, notes, prior):
+    holds = {h["id"]: dict(h) for h in (prior or answer)["holds"]}
     seen = {q.strip().casefold() for q in asked}
-    gaps = {g["id"]: g for g in answer["gaps"] if g["question"].strip().casefold() not in seen}
+    gaps = {g["id"]: g for g in answer["gaps"] if g["question"].strip().casefold() not in seen
+            and (quote := " ".join(g["quote"].split())) and any(quote in text for text in evidence)}
     used = set()
 
     def gap(key):
@@ -139,10 +159,17 @@ def bind(answer, people, stories, homes, tree, asked):
             used.add(key)
             return gaps[key]["question"]
 
-    links = [{**link, "open": gap(link["open"])} for link in answer["links"]
-             if link["from"] in holds and link["to"] in holds]
-    walks = []
-    for walk in answer["walks"]:
+    links = prior["links"] if prior else [
+        {**link, "open": gap(link["open"])} for link in answer["links"]
+        if link["from"] in holds and link["to"] in holds]
+    walks = list(prior["walks"]) if prior else []
+    incoming = [] if prior else [("A to Z", answer["a_to_z"]), ("Joining later", answer["joining_later"])]
+    requested = set(notes)
+    for extra in answer["extras"]:
+        if extra["note"] in requested:
+            requested.remove(extra["note"])
+            incoming.append((extra["title"], extra))
+    for title, walk in incoming:
         cast = {p["id"]: {**p, "person": people.get(p["id"])} for p in walk["people"]}
         steps = []
         for step in walk["steps"]:
@@ -156,10 +183,10 @@ def bind(answer, people, stories, homes, tree, asked):
             actors = {key: step[key] if step[key] in cast else None for key in ("from", "to")}
             part = next((homes[ref] for ref in uses if ref in homes), "")
             steps.append(dict(step, **actors, uses=uses, part=part, set=changes, ifs=cases))
-        walks.append(dict(title=walk["title"], people=list(cast.values()), steps=steps))
-    groups = []
-    count = 0
-    for h in unplaced(answer):
+        walks.append(dict(title=title, people=list(cast.values()), steps=steps))
+    groups = list(prior["groups"]) if prior else []
+    count = len(groups) + prior["more"] if prior else 0
+    for h in unplaced(answer) if not prior else []:
         title = f"What does {h['name']} belong to?"
         if title.casefold() not in seen:
             seen.add(title.casefold())
@@ -173,8 +200,9 @@ def bind(answer, people, stories, homes, tree, asked):
         count += 1
         options = [dict(id=f"o{i}", **o) for i, o in enumerate(row["options"], 1)]
         if len(options) >= 2 and len(groups) < 3:
-            groups.append(chat.group(f"day:{key}", title, options))
-    areas = answer["areas"] if len(parts(tree)) > 6 else []
+            group = f"day:{next(iter(notes))}:{key}" if prior else f"day:{key}"
+            groups.append(chat.group(group, title, options))
+    areas = (prior or answer)["areas"] if len(parts(tree)) > 6 else []
     return dict(state="ready", holds=list(holds.values()), links=links, walks=walks,
                 areas=areas if regroup(tree, areas) is not tree else [], groups=groups,
                 more=count - len(groups))

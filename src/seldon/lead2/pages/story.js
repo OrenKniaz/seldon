@@ -59,8 +59,8 @@ class StoryPlayer {
       <details class="wUses"></details>
       <div class="wIf"></div><div class="wAnswer" aria-live="polite"></div>
       <details class="wFound" hidden><summary></summary><div></div></details>
-      <p class="dayCount">Each play follows a day across small stories. ${missing} of ${list.length} are in no day yet.
-        Ask in chat for another day.</p>`;
+      <p class="dayCount">These examples leave out ${missing} of ${list.length} small stories.
+        Ask in chat for another story.</p>`;
     this.resize.disconnect();
     this.stage = $(".wStage",this.host);
     this.resize.observe(this.stage);

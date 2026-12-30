@@ -19,31 +19,61 @@ def saved(store):
     return {(row["revision"], row["plan"]): row for _, _, row in store.records(RECORD)}
 
 
+def _begin(store, key):
+    cursor = store.cursor()
+    if cursor.failure or chat.manually_paused(store) or not cursor.decision:
+        return
+    if target(store.read(cursor.decision)) != key:
+        return
+    revision, plan = key
+    request = store.read(cursor.A)["request"] if plan else cursor.decision
+    if "alignment" not in store.read(request)["subject"]:
+        return
+    last = saved(store).get(key, {})
+    retry = last.get("state") == "drawing"
+    notes = {ref: row["words"] for ref, _, row in store.records("owner_note")}
+    if retry and last.get("retry"):
+        store.record(RECORD, dict(last, state="failed", seen=list(notes),
+                                  error="Drawing interrupted twice"))
+        return
+    prior = last if last.get("walks") else {}
+    pending = {ref: words for ref, words in notes.items() if ref not in last.get("seen", [])}
+    if last and not retry and (not prior or not pending):
+        return
+    pin = dict(revision=revision, plan=plan, request=request, offer=cursor.decision, retry=retry)
+    store.record(RECORD, {**prior, **pin, "state": "drawing"})
+    return pin, notes, pending, prior
+
+
 def draw(store, provider):
-    # The gateway has already returned control to the owner. Never write the cursor here.
-    with store.transaction():
-        cursor = store.cursor()
-        if not cursor.decision or cursor.failure or chat.manually_paused(store):
-            return
-        item = store.read(cursor.decision)
-        key = target(item)
-        if not key or key in saved(store):
-            return
-        revision, plan = key
-        request = store.read(cursor.A)["request"] if plan else cursor.decision
-        if "alignment" not in store.read(request)["subject"]:
-            return
-        pin = dict(revision=revision, plan=plan, request=request, offer=cursor.decision)
-        store.record(RECORD, dict(pin, state="drawing"))
-    result = dict(state="failed")
+    # A new controller can start while a previous offer is still being drawn.
+    decision = store.cursor().decision
+    if not decision or not (key := target(store.read(decision))):
+        return
     try:
-        question, refs = brief(store, request, revision, plan)
-        source, answer = inference.call(store, provider, question, check=check_ownership(), binding=pin)
-        result = dict(source=source, **bind(answer, *refs))
-    except (ValueError, RuntimeError, OSError, TimeoutExpired) as error:
-        result["error"] = str(error)
-    finally:
-        store.record(RECORD, dict(pin, **result))
+        lease = store.claim_preview(*key)
+    except ValueError:
+        return
+    with lease:
+        # Also pick up notes arriving during a call without redrawing the existing stories.
+        while True:
+            with store.transaction():
+                job = _begin(store, key)
+                if not job:
+                    # Release before the next note can be saved.
+                    lease.close()
+                    return
+                pin, notes, pending, prior = job
+            result = dict(state="failed")
+            try:
+                question, refs = brief(store, pin["request"], *key, pending, prior)
+                source, answer = inference.call(store, provider, question, check=check_ownership(),
+                                                binding=pin)
+                result = dict(source=source, **bind(answer, *refs))
+            except (ValueError, RuntimeError, OSError, TimeoutExpired) as error:
+                result["error"] = str(error)
+            finally:
+                store.record(RECORD, {**prior, **pin, **result, "seen": list(notes)})
 
 
 def attach(store, views, locks):
@@ -62,10 +92,10 @@ def include_questions(store, item):
     if not (key := target(item)) or not (row := saved(store).get(key)):
         return
     ask = item["ask"]
+    ask["groups"].extend(row.get("groups", []))
     if row["state"] == "drawing":
         notice = "Drawing a story on the Map page. You can decide now or check back for questions."
     elif row["state"] == "ready":
-        ask["groups"].extend(row["groups"])
         notice = "Play a story on the Map page. Story questions are optional."
         if row["more"]:
             notice += f" + {row['more']} more on the page."
