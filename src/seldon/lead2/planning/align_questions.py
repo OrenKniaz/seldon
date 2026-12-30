@@ -46,15 +46,17 @@ def open_groups(current):
     return [*current.get("questions", []), *dream_map.groups(current.get("map", {"gaps": []}))]
 
 
+def save(current, ref, pick, raw, revision, issue):
+    saved = current.setdefault("choices", {})
+    saved[ref] = {**pick, "revision": revision, "receipt": raw, "issueId": issue.get("issueId"),
+                  "handle": f"d{len(saved) + 1}", "supersedes": issue.get("supersedes")}
+    current.setdefault("newChoices", []).append(ref)
+
+
 def record(current, choices, request, raw, revision):
     groups = {row["id"]: row for row in open_groups(current)}
-    saved = current.setdefault("choices", {})
     for key, pick in choices.items():
-        group = groups[key]
-        ref = f"{request}/{key}"
-        saved[ref] = {**pick, "revision": revision, "receipt": raw, "issueId": group.get("issueId"),
-                      "handle": f"d{len(saved) + 1}", "supersedes": group.get("supersedes")}
-        current.setdefault("newChoices", []).append(ref)
+        save(current, f"{request}/{key}", pick, raw, revision, groups[key])
     current["issues"] = [row for key, row in groups.items() if key not in choices]
 
 

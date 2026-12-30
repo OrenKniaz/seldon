@@ -1791,6 +1791,7 @@ def test_fresh_lead_reviewed_spec_journey(tmp_path, monkeypatch, loose_answer):
             stack = reply("stack", ("round", "approve", {}))
             assert stack["gate"] == "Stack" and "Reopen claims without internet" in stack["ask"]["proposal"]
             assert "PostgreSQL" in str(stack["ask"]["changes"])
+            assert [g["id"] for g in stack["ask"]["groups"]] == ["round"]
             assert run.step() == "L2-SPEC"
         assert run.step() == "L2-SPEC"
         mockup = reply("visual", ("mockup", "choose", {}))
@@ -5867,6 +5868,11 @@ def test_fresh_lead_qualified_pick_and_proposed_reversal(tmp_path):
         if "Product understanding" not in facts:
             return json.dumps(initial)
         [(handle, saved)] = facts["Recorded product answers"].items()
+        if "Use the shift log" in facts["Earlier replies"]:
+            return json.dumps(dict(initial, questions=[], map=dict(initial["map"], gaps=[], roles=[], tiles=[]),
+                                   in_scope=["Leads use the shift log"],
+                                   revisions=[dict(before=handle, after="Shift log", why="Owner correction",
+                                                   needs_choice=False)]))
         assert "Save" in saved and "Keep a record." in saved and note in saved
         assert not facts["Product understanding"]["walks"]["gaps"]
         return json.dumps(dict(reason="Review storage", product_name="Shift queue", size="small",
@@ -5898,7 +5904,13 @@ def test_fresh_lead_qualified_pick_and_proposed_reversal(tmp_path):
             assert text in str(card["changes"]) and text in str(card["passage"])
         assert any(note in line for line in card["turn"]["settled"])
         assert card["turn"]["inScope"] == ["Leads save handoffs"]
-        assert _align3_reply(run, (choice["id"], "o1"), ("size", "medium"), ("round", "confirm")) == "ALIGN"
+        assert _align3_reply(run, (choice["id"], "o1"), ("size", "medium"),
+                             words="Use the shift log") == "ALIGN"
+        assert run.step() == "A"
+        card = owner_card_views.offer(run.store, "desk", run.store.cursor().decision, _align3_offer(run))
+        assert [g["id"] for g in card["groups"]] == ["round"]
+        assert [d["text"] for d in card["turn"]["decisions"] if d["status"] == "answered"] == ["Shift log"]
+        assert _align3_reply(run, ("round", "confirm")) == "ALIGN"
         assert run.step() == "A"
         assert _align3_reply(run, ("round", "review")) == "A"
         assert _align3_reply(run, ("round", "approve")) == "L2-STACK"

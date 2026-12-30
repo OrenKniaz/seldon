@@ -24,11 +24,11 @@ def _add_words(spec, revision, words, reason):
 def _propose(store, spec, snapshot, answer_ref, answer, size, context, look, align):
     cursor = store.cursor()
     if cursor.state == "L2-STACK":
-        rows, choices, _ = revisions.present(answer, align, answer_ref)
+        rows, choices, _ = revisions.present(answer, align, answer_ref, stack=True)
         prior = revisions.previous_stack(store)
         stack_ref = prior if prior and choices else answer_ref
         stack = store.read(stack_ref)["answer"]["stack"]
-        if prior:
+        if prior and not rows:
             rows += revisions.comparison("Stack", [r["decision"] for r in store.read(prior)["answer"]["stack"]],
                                         [r["decision"] for r in stack])
         proposal = "\n".join(f"- {row['decision']} — {row['reason']}" for row in stack)
@@ -81,7 +81,7 @@ def _propose(store, spec, snapshot, answer_ref, answer, size, context, look, ali
         updated = spec.snapshot(result.revision)
         return updated.graph, result.names
 
-    if cursor.state == "ALIGN" and align.get("previous") and any(r["needs_choice"] for r in answer["revisions"]):
+    if cursor.state == "ALIGN" and align.get("previous") and revisions.ballots(answer, align):
         inbox.record(store, answer_ref, context, {}, {}, snapshot.revision)
         return alignment.offer(store, snapshot, answer_ref, answer, context["references"], size, align)
     references, groups, order, errors = validate(answer, context, apply)

@@ -9,13 +9,15 @@ QUESTIONS = array(obj(id=TITLE, question=TEXT, recommended=TEXT, recommended_mea
 NAMED = array(obj(id=TEXT, kind=choice("user", "topic", "step", "question"),
                   quote=TEXT, person=TITLE, reason=TITLE, source=TITLE))
 REVISIONS = array(obj(before=TEXT, after=TEXT, why=TEXT, needs_choice={"type": "boolean"}))
-CONTINUITY = """Later answers add to earlier ones unless the owner explicitly redirects. Compare with the
-previous offer. Use revisions only for a proposed reversal that requires a choice. Give the recorded
-decision ID in before, the alternative in after, explain why, set needs_choice true and keep the original.
-The card will ask for you. Keep that turn to the decision, with no parallel edits or duplicate questions.
-Use [] when nothing changed.
-Make decisions self-contained. Lead with the lightest design that meets the owner's words.
-Offer heavier measures only as options with their cost. Keep the reason to what's new.\n"""
+CONTINUITY = """Keep earlier owner decisions unless the owner explicitly redirects.
+Apply the owner's request now, including all dependent changes, even when phrased as a question.
+Your previous offer is not an owner decision. Never ask them to choose their request again.
+In revisions show each update with needs_choice false, before (recorded decision ID if any,
+otherwise the old choice in plain words), after and why. Use [] for no change.
+Only when YOU propose reversing an owner decision, keep it intact and set needs_choice true
+with its decision ID and your alternative. The card asks for you. Give that reversal its own turn
+without other edits, after applying any owner requests.
+Lead with the lightest design that works. Explain heavier options and their cost.\n"""
 DIALOGUE = dict(
     revisions=REVISIONS,
     lock_intent=choice("stated", "withdrawn", "unchanged"),

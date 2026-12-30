@@ -152,7 +152,7 @@ def offer(store, snapshot, source, answer, references, chosen_size, current):
     if (pending and effects and all(row["effect"] == "handoff" for row in effects)
             and intent != "withdrawn" and all(row["ready"] for row in readiness)
             and not answer["reopenUnderstanding"] and not answer["questions"]
-            and not any(row["needs_choice"] for row in answer["revisions"])
+            and not answer["revisions"]
             and not answer.get("owner_alerts")
             and all(row["features"] for row in answer.get("step_coverage", []))
             and not set(answer["thin"]).difference(current.get("plannerRisks", []))):
