@@ -255,7 +255,7 @@ function decisionTile(parent, group, open, choose, issue) {
     if (choose) choose(row, group.id, o.id);
     else node("span", "Say " + o.code + (o.note ? " + words" : ""), row, "say");
     node("strong", o.label, row, "choice-name");
-    if (o.id === group.recommended) node("span", " · Recommended", row, "speaker");
+    if (o.id === group.recommended) row.append(" "), node("span", "Recommended", row, "speaker");
     if (o.means && (o.id === group.recommended || !choose)) node("small", price(o), row, "glimpse");
   }
   const more = node("details", "", field);
