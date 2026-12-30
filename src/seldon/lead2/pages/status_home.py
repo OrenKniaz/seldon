@@ -7,7 +7,6 @@ from dataclasses import asdict, replace
 from datetime import datetime
 from html import escape
 from pathlib import Path
-from string import Template
 from time import time
 
 from seldon.shared.store import Store, state_path, encode
@@ -16,19 +15,17 @@ from .status_plan import interruption
 from .status_summary import HomeSummary, last_activity, summary
 
 PAGE_SIZE = 20
-TONES = {"Waiting on you": "wait", "Building": "build", "Walking": "build", "Fixing": "fix", "Review failed": "fix",
-         "Done": "done", "Built": "done", "Stopped": "stop", "Missing": "stop", "Paused": "stop"}
 
 
 def status_template(name):
     folder = Path(__file__).parent
-    theme = folder.joinpath("status_theme.js").read_text("utf-8")
-    template = folder.joinpath(name).read_text("utf-8")
-    if "<!-- story map -->" in template:
-        renderer = folder.parents[1].joinpath("shared/story_map.js").read_text("utf-8")
-        template = template.replace("<!-- story map -->", f"<script>{renderer}</script>")
-    shared = folder.joinpath("status_shell.css").read_text("utf-8")
-    return template.replace("<!-- theme script -->", f"<script>{theme}</script>").replace("</head>", f"<style>{shared}</style></head>")
+    tokens = folder.parents[1] / "shared" / "owner_card_tokens.css"
+    styles = tokens.read_text("utf-8") + folder.joinpath("status_shell.css").read_text("utf-8")
+    scripts = ("radiant.js", "designs.js", "evidence.js", "status.js")
+    script = "\n".join(folder.joinpath(path).read_text("utf-8") for path in scripts)
+    return folder.joinpath(name).read_text("utf-8").replace("/* styles */", styles).replace(
+        "/* scripts */", script
+    )
 
 
 def read_summary(project):
@@ -55,36 +52,28 @@ def _time(when, now):
     return f'<time datetime="{local.isoformat(timespec="seconds")}" title="{exact}">{relative}</time>'
 
 
-def _ladder(plan, tone):
-    completed = plan.stage + (plan.chip in ("Built", "Done"))
-    current = plan.stage if plan.chip != "Missing" else -1
-    marker = "bad" if tone == "fix" else "cur"
-    return "".join(
-        f'<span class="seg {"done" if i < completed else marker if i == current else ""}" '
-        f'title="{escape(stage)}"></span>'
-        for i, stage in enumerate(HOME_STAGES)
-    )
-
-
-def _card(run, plan, now):
+def _card(run, plan, now, featured=False):
     tag = "article" if plan.chip == "Missing" else "a"
-    href = f' href="{run}/"' if tag == "a" else ""
-    tone = TONES.get(plan.chip, "")
-    waiting = tone == "wait"
-    pulse = '<span class="pulse" aria-hidden="true"></span>' if waiting else ""
-    return (f'<li><{tag} class="card{" waiting" if waiting else ""}"{href}>'
-            f'<div class="top"><h3 class="title">{escape(plan.name)}</h3>'
-            f'<span class="chip {tone}">{pulse}{escape(plan.chip)}</span></div>'
-            f'<p class="idea" title="{escape(plan.idea)}">{escape(plan.idea)}</p>'
-            f'<div class="strip" aria-hidden="true">{_ladder(plan, tone)}</div>'
-            f'<div class="stage"><b>{escape(plan.label)}</b></div>'
-            f'<div class="owner"><span>{escape(plan.owner)}</span>{_time(plan.when, now)}</div></{tag}></li>')
+    link = f' href="{run}/"' if tag == "a" else ""
+    meta = f'<small><span>{escape(plan.owner)}</span> · {escape(plan.chip)} {_time(plan.when, now)}</small>'
+    name, idea = escape(plan.name), escape(plan.idea)
+    if featured:
+        return (
+            f'<a class="featured" href="{run}/"><div id="homeMap"></div>'
+            f'<div><small class="project-name">{name}</small><h2>{escape(plan.label)}</h2>'
+            f'<p>{idea}</p>{meta}<span class="btn">See the map →</span></div></a>'
+        )
+    arrow = "<span>→</span>" if link else ""
+    return (
+        f'<{tag} class="project"{link}><div class="mini"></div><div><h3>{name}</h3>'
+        f'<p>{idea}</p><small class="count">{escape(plan.label)}</small>{meta}</div>{arrow}</{tag}>'
+    )
 
 
 class Home:
     def __init__(self, db):
         self.db = db
-        self.template = Template(status_template("status_home.html"))
+        self.template = status_template("status_page.html")
         db.executescript("""
             CREATE TABLE IF NOT EXISTS home (run INTEGER PRIMARY KEY, earlier INTEGER NOT NULL,
                                               activity REAL NOT NULL, summary TEXT NOT NULL);
@@ -135,15 +124,13 @@ class Home:
             css = "plan active" if active else "plan"
             name, state = escape(plan.name), escape(plan.chip)
             label = f"{name} · {state}"
-            ladder = _ladder(plan, TONES.get(plan.chip))
-            content = (f'<span class="pdot {TONES.get(plan.chip, "")}" aria-hidden="true"></span>'
-                       f'<span><span class="plan-name">{name}</span>'
-                       f'<span class="plan-sub">{escape(plan.label)}</span>'
-                       f'<span class="plan-ladder" aria-hidden="true">{ladder}</span></span>')
-            tag = "div" if plan.chip == "Missing" else "a"
-            attrs = f' href="../{run}/" aria-label="{label}"{active}' if tag == "a" else ""
-            links.append(f'<{tag} class="{css}" title="{label}"{attrs}>{content}</{tag}>')
-        return "".join(links)
+            if plan.chip != "Missing":
+                links.append(
+                    f'<a class="{css}" href="../{run}/" aria-label="{label}"{active}>{label}</a>'
+                )
+        if len(links) < 2:
+            return ""
+        return '<details id="recent"><summary>Recent projects</summary>' + "".join(links) + "</details>"
 
     @staticmethod
     def _saved_summary(folder, body):
@@ -166,27 +153,29 @@ class Home:
             ORDER BY activity DESC, home.run DESC LIMIT ? OFFSET ?
         """, (PAGE_SIZE + 1, (page - 1) * PAGE_SIZE)).fetchall()
         now = time()
-        history = (_card(run, self._saved_summary(folder, body), now)
-                   for run, folder, body in earlier[:PAGE_SIZE])
+        history = [(run, self._saved_summary(folder, body)) for run, folder, body in earlier[:PAGE_SIZE]]
+        featured = ""
+        if active:
+            featured = _card(*active.pop(0), now, featured=True)
+        elif page == 1:
+            for index, (_, plan) in enumerate(history):
+                if plan.chip != "Missing":
+                    featured = _card(*history.pop(index), now, featured=True)
+                    break
         prev = f'<a href="?page={page - 1}#earlier" rel="prev">← Previous</a>' if page > 1 else ""
         more = (f'<a href="?page={page + 1}#earlier" rel="next">Show {PAGE_SIZE} more</a>'
                 if len(earlier) > PAGE_SIZE else "")
-        if active or earlier or page > 1:
-            content = ('<section id="now" aria-labelledby="now-heading"><h2 id="now-heading">Now</h2>'
-                       + self._grid(_card(run, plan, now) for run, plan in active)
-                       + '</section><section id="earlier" aria-labelledby="earlier-heading">'
-                         '<h2 id="earlier-heading">Earlier</h2>' + self._grid(history)
-                       + (f'<nav class="more" aria-label="Earlier plans">{prev}{more}</nav>'
-                          if prev or more else "") + "</section>")
-        else:
-            content = ('<div class="empty"><h2>No plans yet.</h2>'
-                       '<p>Start one in chat: tell Seldon your idea.</p></div>')
-        waiting = sum(plan.chip == "Waiting on you" for _, plan in active)
-        pulse = '<span class="pulse" aria-hidden="true"></span>' if waiting else ""
-        badge = f'<span class="need{" quiet" if not waiting else ""}">{pulse}{waiting} waiting on you</span>'
-        return self.template.substitute(content=content, waiting=badge).encode()
+        content = featured or ("" if history else "<h2>No projects yet</h2>")
+        if active:
+            content += self._grid(active, now)
+        if history or prev or more:
+            content += '<section id="earlier"><h3>Earlier</h3>' + self._grid(history, now)
+            content += f'<nav class="more" aria-label="Earlier projects">{prev}{more}</nav></section>'
+        body = f'<div id="now">{content}</div>'
+        return self.template.replace('href="../"', 'href="./"', 1).replace(
+            "<!-- projects -->", body
+        ).encode()
 
     @staticmethod
-    def _grid(cards):
-        content = "".join(cards)
-        return f'<ul class="grid">{content}</ul>' if content else '<p class="quiet">No plans here.</p>'
+    def _grid(rows, now):
+        return '<div class="projects">' + "".join(_card(*row, now) for row in rows) + "</div>"

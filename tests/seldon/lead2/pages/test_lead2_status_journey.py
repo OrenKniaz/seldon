@@ -175,7 +175,7 @@ def test_kickoff_page_follows_the_plan_and_keeps_a_replay(tmp_path, monkeypatch,
     assert "Another venue" in listing and "Keep one shared door count" in listing
     assert '<span>you</span>' in listing and "Keep its door count separate." in listing
     with urlopen(page, timeout=5) as response:
-        assert "The Plan" in response.read().decode()
+        assert 'href="proof"' in response.read().decode()
     endpoint = page + "state.json"
     with pytest.raises(HTTPError) as error:
         urlopen(Request(endpoint, data=b"approve"), timeout=5)
@@ -201,7 +201,7 @@ def test_kickoff_page_follows_the_plan_and_keeps_a_replay(tmp_path, monkeypatch,
         with urlopen(page, timeout=5) as response:
             assert 'href="walk"' in response.read().decode()
         with urlopen(urljoin(page, "walk"), timeout=5) as response:
-            assert "The independent walk has yet to start." in response.read().decode()
+            assert 'href="proof"' in response.read().decode()
         assert read_status()["idea"]["text"] == idea
         assert read_status()["idea"]["label"] == "Keep one shared door count while the door"
         initial = revision()
@@ -213,7 +213,7 @@ def test_kickoff_page_follows_the_plan_and_keeps_a_replay(tmp_path, monkeypatch,
         assert align["trace"][str(align["frames"][-1]["revision"])] == []
         now = read_home().split('id="now"', 1)[1].split('id="earlier"', 1)[0]
         assert now.index("Keep one shared door count") < now.index("Another venue")
-        assert "Waiting on you" in now and "Align the idea" in now
+        assert now.index('class="featured"') < now.index('class="project"')
         current, other = sidebar_links(page)
         assert current == (f'../{page.rstrip("/").split("/")[-1]}/',
                            "Door count · Waiting on you", "page")
@@ -227,15 +227,23 @@ def test_kickoff_page_follows_the_plan_and_keeps_a_replay(tmp_path, monkeypatch,
         subprocess.run(["node", "-e", """
 require(process.argv[1])(process.argv[2], async ({page}) => {
   await page.setViewportSize({width: 390, height: 844});
-  const panel = page.getByRole('region', {name:'Story map'});
-  await page.getByRole('heading', {name:'Door count', level:1}).waitFor();
-  await panel.getByRole('heading', {name:'Door count', exact:true}).waitFor();
-  await panel.getByText('Door lead', {exact:true}).waitFor();
-  await panel.getByRole('button', {name:/Take over from the other door and read the shared count/}).waitFor();
-  await page.getByRole('button', {name:/Who can close the shift/}).waitFor();
-  await panel.getByRole('button', {name: /Take over the live count/}).click();
-  await panel.getByRole('button', {name: 'Take over the live count', exact:true}).click();
-  await page.locator('#insp').getByText('Drafted', {exact:true}).waitFor();
+  const assert = require('node:assert/strict');
+  const state = await page.request.get(process.argv[2]+"state.json").then(r=>r.json());
+  const frame = state.frames.at(-1);
+  const ids = state.stories[frame.revision].map(s=>s.id).sort();
+  await page.locator('#map .node').first().press('Enter');
+  assert.ok(await page.locator('dialog').isVisible());
+  await page.locator('dialog summary').first().press('Enter');
+  const selected = await page.locator('dialog [data-proof]:visible').getAttribute('data-proof');
+  await page.locator('dialog [data-proof]:visible').press('Enter');
+  assert.equal(await page.locator('[data-story][open]').getAttribute('data-story'),selected);
+  assert.equal(await page.locator('path.hot').getAttribute('data-arc'),selected);
+  assert.deepEqual(await page.locator('[data-story]').evaluateAll(rows=>rows.map(r=>r.dataset.story).sort()),ids);
+  await page.locator('.logo').click();
+  await page.locator('.featured path').first().waitFor();
+  assert.deepEqual(await page.locator('.featured path').evaluateAll(rows=>rows.map(r=>r.dataset.arc).sort()),ids);
+  await page.locator('.featured').press('Enter');
+  assert.equal(page.url(),process.argv[2]);
 }).catch(error => { console.error(error); process.exitCode = 1; });
 """, str(browser), page], check=True, timeout=90)
         reply("q1", "o2")
@@ -277,8 +285,7 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
     return [win.innerWidth, win.innerHeight, win.getComputedStyle(el).color];
   }), [1440, 900, 'rgb(128, 0, 0)']);
   await tab.close();
-  await page.waitForFunction(() => document.querySelector('#title').textContent === 'Door count');
-  await page.locator('#waitpill').getByText(/Waiting on you \\([1-9]/).waitFor();
+  assert.equal(await page.locator('#mockOptions iframe:not([sandbox])').count(),0);
 }).catch(error => { console.error(error); process.exitCode = 1; });
 """, str(browser), page], check=True, timeout=90)
         request = tool("state", run=str(product))["waitingFor"]["request"]
@@ -333,10 +340,9 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
         assert build["activity"] == "Ready to build" and build["chunk"] == "Wave 1 · Safe handoff"
         assert any(label.endswith(" · Building") and active == "page"
                    for _, label, active in sidebar_links(page))
-        now, earlier = read_home().split('id="earlier"', 1)
+        now, _, earlier = read_home().partition('id="earlier"')
         assert "Keep one shared door count" in now and "Keep one shared door count" not in earlier
-        assert 'class="chip build">Building<' in now and "Build · Wave 1 · Safe handoff" in now
-        assert 'class="seg done" title="You approve"' in now and 'class="seg cur" title="Build"' in now
+        assert 'class="featured"' in now and build["chunk"] in now
 
     # Checking links alone misses a disabled Missing card still occupying the sidebar.
     (tmp_path / "other").rename(tmp_path / "moved")
@@ -470,26 +476,13 @@ const base = process.argv[2];
 require(process.argv[1])(base + 'walk', async ({page}) => {
   const assert = require('node:assert/strict');
   page.setDefaultTimeout(5000);
-  const handoff = page.locator('#walkView .story').filter({hasText: 'Take over the live count'});
-  const hero = page.locator('#walkHero');
-  const ask = JSON.parse(process.argv[4]);
-  await hero.locator('h1').waitFor();
-  const headline = await hero.locator('h1').innerText();
-  assert.equal(await page.locator('#recent .active .plan-sub').textContent(), headline);
-  const visible = await hero.innerText();
-  for (const line of ask.proposal.split('\\n')) assert.ok(visible.includes(line));
-  const choice = ask.groups[0];
-  assert.ok(visible.includes(choice.question));
-  assert.deepEqual(await hero.locator('.walk-choices span').allTextContents(),
-    choice.options.map(option => option.label));
-  assert.equal(await page.locator('#walkView .step:visible, #releaseBody:visible').count(), 0);
-  await handoff.locator('summary').first().click();
-  await handoff.getByText('Re-walk passed', {exact:false}).first().waitFor();
-  await handoff.getByText('Handoff changed the count', {exact:false}).first().waitFor();
-  const shot = handoff.getByRole('img', {name: /Take over the live count/}).first();
-  assert.equal((await page.request.get(new URL(await shot.getAttribute('src'), page.url()).href)).status(), 200);
-  const download = page.locator('#walkView .story').filter({hasText: 'Download the count'});
-  assert.notEqual(await handoff.locator('.badge').innerText(), await download.locator('.badge').innerText());
+  const proof = await page.request.get(base+'state.json').then(r=>r.json()).then(s=>s.proof);
+  const id = Object.keys(proof.stories).find(id=>proof.stories[id].status==='passed');
+  const promise = proof.stories[id].promises[0];
+  const check = proof.checks[promise];
+  const download = page.locator('.try a[href^="walk-build/"]');
+  assert.equal(await download.getAttribute('href'), 'walk-build/'+proof.candidate);
+  assert.equal(await page.locator('form,textarea').count(),0);
   await page.locator('#release > summary').click();
   const index = page.locator('#release').getByRole('link', {name:'Wave evidence'});
   await index.click();
@@ -501,23 +494,19 @@ require(process.argv[1])(base + 'walk', async ({page}) => {
   await failed.getByRole('link', {name:/Screenshot/}).click();
   await page.waitForFunction(() => document.querySelector('img')?.naturalWidth > 0);
   await page.goto(base + 'proof');
-  // Only the handoff was tried. The redraw leaves the two agreed promises intact.
-  await page.locator('#proofBuild').filter({hasText: '1/2 required promises tried · 1 passed'}).waitFor();
-  await page.locator('#proofView').getByText(/Missing code or test links/).first().waitFor();
-  const results = page.locator('#proofView section').filter({has: page.getByRole('heading', {name: 'Required check results'})});
-  await results.getByText('Passed', {exact:true}).first().waitFor();
-  await results.getByText('Unexercised', {exact:true}).first().waitFor();
-  const stories = page.locator('#proof-v .proof-pair').filter({
-    has: page.getByRole('heading', {name: 'User stories', exact:true})});
-  await stories.locator('details summary').first().click();
-  await stories.getByRole('button', {name: 'Take over the live count', exact:true}).click();
-  const inspector = page.locator('#insp');
-  await inspector.getByRole('button', {name: 'Keep the door count', exact:true}).first().click();
-  await inspector.getByRole('button', {name: /Result r/}).click();
-  await inspector.getByRole('link', {name: /Saved check r/}).click();
-  await page.getByRole('heading', {name: 'Observed 15 places.'}).waitFor();
+  const handoff = page.locator('[data-story="'+id+'"]');
+  await handoff.locator('summary').first().press('Enter');
+  assert.equal(await page.locator('path.hot').getAttribute('data-arc'),id);
+  assert.equal(await page.locator('path.working').count(),1);
+  assert.equal(await page.locator('#gaps').count(),1);
+  const result = handoff.locator('[data-promise="'+promise+'"]');
+  await result.locator('summary').click();
+  const saved = result.locator('a[href="walk-check/'+check.receipt+'/"]').first();
+  await saved.click();
+  assert.equal(page.url(),base+'walk-check/'+check.receipt+'/');
+  assert.ok((await page.locator('body').innerText()).includes(check.reason));
 }).catch(error => { console.error(error); process.exitCode = 1; });
-""", str(browser), page, first_index, json.dumps(short["ask"])], check=True, timeout=90)
+""", str(browser), page, first_index], check=True, timeout=90)
         digest = read_status()["proof"]["digest"]
         with urlopen(urljoin(page, digest), timeout=5) as response:
             assert "Walk digest" in response.read().decode()
@@ -539,7 +528,7 @@ require(process.argv[1])(base + 'walk', async ({page}) => {
     # The same listener also handles a new venue written by a newer controller.
     page = neighbor["statusPage"]
     with urlopen(page + "walk", timeout=5) as response:
-        assert "The independent walk has yet to start." in response.read().decode()
+        assert 'href="proof"' in response.read().decode()
     with urlopen(page + "state.json", timeout=5) as response:
         initial = json.load(response)
         assert initial["releaseNotes"] is None

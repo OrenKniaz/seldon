@@ -2134,7 +2134,8 @@ def test_fresh_lead_b23_wave_and_priority_journey(tmp_path):
         web = tmp_path / "web"
         web.mkdir()
         (web / "index.html").write_text(status_template("status_page.html"), encoding="utf-8")
-        (web / "state.json").write_text(json.dumps(status(run.store)), encoding="utf-8")
+        payload = status(run.store)
+        (web / "state.json").write_text(json.dumps(payload), encoding="utf-8")
         (web / "revision").write_text("fixture", encoding="utf-8")
         browser = Path(frontdoor.__file__).with_name("kit") / "browser.cjs"
         with ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=web)) as server:
@@ -2145,19 +2146,24 @@ def test_fresh_lead_b23_wave_and_priority_journey(tmp_path):
 const assert = require('node:assert/strict');
 require(process.argv[1])(process.argv[2], async ({page}) => {
   await page.setViewportSize({width: 375, height: 812});
-  await page.getByText('Build waves', {exact:true}).click();
-  await page.getByText('Demo · Review the submitted draft.', {exact:true}).waitFor();
-  assert.deepEqual(await page.locator('#wavePlan li strong').allTextContents(),
-    ['Wave 1 · Draft handoff', 'Wave 2 · Shared review', 'Wave 3 · Confirmed delivery']);
-  await page.getByText('Story priorities (42)', {exact:true}).click();
-  const table = page.getByRole('table', {name:'Story priorities'});
+  await page.locator('#wavePlan > summary').click();
+  const waves = page.locator('#wavePlan li');
+  const expected = JSON.parse(process.argv[3]);
+  assert.deepEqual(await waves.evaluateAll(rows=>rows.map(row=>row.dataset.wave)), expected.demos);
+  assert.deepEqual(await waves.locator('strong').allTextContents(), expected.labels);
+  await page.locator('#priorities > summary').click();
+  const table = page.getByRole('table');
   assert.equal(await table.getByRole('row').count(), 43);
-  await table.getByText('Submission task 42', {exact:true}).waitFor();
-  const revised = table.getByRole('rowheader', {name:'Submission task 1', exact:true}).locator('..');
-  assert.match(await revised.textContent(), /Should\s+Planner · Must/);
-  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375);
+  const revised = table.locator(`[data-id="${expected.changed}"]`);
+  assert.ok(await revised.locator('small').isVisible());
+  assert.notEqual(await revised.locator('td').first().evaluate(el=>el.firstChild.textContent),
+    await revised.locator('small').evaluate(el=>el.textContent.split(' · ').pop()));
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
 }).catch(error => { console.error(error); process.exitCode = 1; });
-""", str(browser), f"http://127.0.0.1:{server.server_port}/"], check=True, timeout=90)
+""", str(browser), f"http://127.0.0.1:{server.server_port}/",
+                    json.dumps(dict(changed=changed, demos=approved["demonstrations"],
+                                    labels=[row["label"] for row in payload["planWork"][
+                                        payload["frames"][-1]["plan"]]]))], check=True, timeout=90)
             finally:
                 server.shutdown()
                 thread.join()
@@ -2983,93 +2989,59 @@ const assert = require('node:assert/strict');
 require(process.argv[1])(process.argv[2], async ({page}) => {
   page.setDefaultTimeout(5000);
   const expected = JSON.parse(process.argv[3]);
-  const journey = page.getByRole('region', {name: 'Journey'});
-  await page.setViewportSize({width: 375, height: 812});
-  for (const [path, current, subtitle] of [
-    ['understand', 'Understand', 'what you want'],
-    ['expand', 'Expand', 'ideas to add'],
-    ['lock', 'Align', 'agree the dream'],
-  ]) {
+  await page.emulateMedia({reducedMotion:"reduce"});
+  await page.setViewportSize({width:430,height:900});
+  for (const [path,ids,issues] of expected.offers) {
     await page.goto(process.argv[2] + path + '/');
-    const steps = journey.getByRole('group', {name: 'Understand sub-steps'});
-    const lit = steps.locator('[aria-current="step"]');
-    await lit.filter({hasText: new RegExp('^' + current + '$')}).waitFor();
-    assert.equal(await lit.count(), 1);
-    assert.ok(await lit.evaluate(node => Number(getComputedStyle(node).fontWeight) >= 700));
-    await journey.getByText(subtitle, {exact:true}).waitFor();
-    for (const later of ['Shape', 'Build', 'Prove']) await journey.getByText(later, {exact:true}).waitFor();
+    await page.locator('#scope > summary').click();
+    assert.deepEqual(await page.locator('#scope [data-issue]').evaluateAll(rows=>rows.map(r=>r.dataset.issue)),
+      issues);
+    assert.deepEqual(await page.locator('#map path').evaluateAll(rows=>rows.map(r=>r.dataset.arc).sort()), ids);
   }
-  await page.goto(process.argv[2] + 'understand/');
-  await page.setViewportSize({width: 1280, height: 800});
-  const map = page.locator('#body');
-  const groups = map.getByRole('list', {name: 'Capabilities and open questions'});
-  await groups.waitFor();
-  const visibleNodes = await map.locator('[data-node]:visible').count();
-  assert.equal(visibleNodes, 8);  // Idea, five capabilities and two issues.
-  const questions = groups.getByRole('button', {name: /Waiting on you/});
-  assert.equal(await questions.count(), 2);
-  assert.equal(await questions.first().evaluate(node => getComputedStyle(node).borderStyle), 'dashed');
-  await questions.first().click();
-  await page.locator('#insp').getByText('Answer in chat.', {exact:true}).waitFor();
-  await page.keyboard.press('Escape');
   await page.goto(process.argv[2]);
-  await groups.waitFor();
-  // A questions stay inspectable at their turn. They must not be asked again at B.
-  assert.equal(await questions.count(), 0);
-  assert.equal(await map.locator('[data-node]:visible').count(), 7);  // Idea and six trace groups at B.
-  const panel = page.getByRole('region', {name:'Story map'});
-  await panel.getByRole('button', {name:/Out · Postal delivery/}).waitFor();
-  await panel.getByRole('button', {name:/Record step 8 for returns in the branch log/}).waitFor();
-  await page.getByRole('navigation', {name:'Map growth'}).getByRole('button', {name:/Plan/}).first().click();
-  await panel.getByRole('button', {name:/Find a returned packet.*W1/}).waitFor();
-  await panel.getByRole('button', {name:/Ask for help.*W1/}).waitFor();
-  await page.getByRole('button', {name:'Live', exact:true}).click();
-  await page.setViewportSize({width: 375, height: 812});
-  const boxes = await groups.locator('li').evaluateAll(items => items.map(item => item.getBoundingClientRect().x));
-  assert.equal(new Set(boxes).size, 1);
-  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375);
-  await page.setViewportSize({width: 1280, height: 800});
-  const found = [];
-  for (const [label, titles, planned, drafted = 0] of expected) {
-    const expand = page.getByRole('button', {name: new RegExp('(?:story|stories) · ' + label + '$', 'i')});
-    const card = groups.locator('li').filter({has: expand});
-    const counts = await card.locator('.radiant-rung').evaluateAll(rows => Object.fromEntries(
-      rows.map(row => [row.lastChild.textContent, Number(row.querySelector('b').textContent)])));
-    assert.deepEqual(Object.values(counts).sort(), [titles.length - planned - drafted, planned, drafted]
-      .filter(Boolean).sort());
-    await expand.click();
-    const stories = map.getByRole('list', {name: 'Stories', exact:true});
-    assert.equal(await stories.locator('[data-node]').count(), titles.length);
-    const states = await stories.locator('.radiant-status').allTextContents();
-    for (const [state, count] of Object.entries(counts)) {
-      assert.equal(states.filter(value => value === state).length, count);
-    }
-    for (const title of titles) {
-      const story = stories.getByRole('button', {name: new RegExp('^' + title + ' (Drafted|Agreed|Planned)$')});
-      found.push(await story.getAttribute('data-node'));
-    }
-    if (label === 'Returns') {
-      await stories.getByRole('button', {name: 'View checks and work · Print a desk guide'}).click();
-      await map.getByRole('button', {name: /Run the seed library/}).waitFor();
-      await map.getByRole('button', {name: /Open the printed guide/}).click();
-      await page.locator('#insp').getByText('The steps are readable', {exact:false}).waitFor();
-      await page.locator('#insp').getByRole('button', {name: /Desk guide is printable/}).waitFor();
-      await page.keyboard.press('Escape');
-    }
-    await map.getByRole('button', {name: '← Capabilities'}).click();
+  await page.locator('#map .node').first().waitFor();
+  assert.equal(await page.locator('#scope [data-issue]').count(),0);
+  for (const width of [430,1024,1440]) {
+    await page.setViewportSize({width,height:900});
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    const groups = page.locator('#map .node');
+    const boxes = await groups.evaluateAll(nodes=>nodes.map(el=>el.getBoundingClientRect()));
+    assert.ok(!boxes.some((a,i)=>boxes.slice(i+1).some(b=>
+      a.left<b.right && b.left<a.right && a.top<b.bottom && b.top<a.bottom)));
   }
-  assert.equal(new Set(found).size, 24);
+  const found = [];
+  for (const group of await page.locator('#map .node').all()) {
+    await group.press('Enter');
+    const stories = page.locator('dialog [data-id]');
+    const ids = await stories.evaluateAll(rows=>rows.map(row=>row.dataset.id));
+    found.push(...ids);
+    if (ids.includes(expected.guide)) {
+      const detail = stories.nth(ids.indexOf(expected.guide));
+      await detail.locator('summary').press('Enter');
+      assert.deepEqual(await detail.locator('[data-promise]').evaluateAll(rows=>rows.map(r=>r.dataset.promise)),
+        expected.promises);
+    }
+    await page.keyboard.press('Escape');
+    assert.ok(await group.evaluate(el=>el===document.activeElement));
+  }
+  assert.deepEqual(found.sort(),expected.ids);
+  await page.locator('[data-watch]').press('Enter');
+  assert.equal(await page.locator('#map path').count(),0);
+  await page.locator('[data-watch]').press('Enter');
+  assert.equal(await page.locator('#timeline input').inputValue(),'1');
+  assert.equal(await page.locator('[data-proof]').count(),0);
+  assert.deepEqual(await page.evaluate(()=>document.getAnimations().map(a=>a.playState)),[]);
 }).catch(error => { console.error(error); process.exitCode = 1; });
 """, str(browser), f"http://127.0.0.1:{server.server_port}/",
-                json.dumps([
-                    ["Catalog", [idea["title"] for idea in ideas[:4]] + ["Browse the catalog"], 0],
-                    ["Loan desk", [idea["title"] for idea in ideas[4:8]] + ["Lend a seed packet"], 0],
-                    ["Returns", [idea["title"] for idea in ideas[8:12]]
-                     + ["Print a desk guide", "Find a returned packet"], 1, 1],
-                    ["Inventory", [idea["title"] for idea in ideas[12:16]], 0],
-                    ["Reports", [idea["title"] for idea in ideas[16:]], 0],
-                    ["Not yet placed", ["Ask for help"], 0, 1],
-                ])], check=True, timeout=90)
+                json.dumps(dict(
+                    offers=[(name, sorted(s["id"] for s in item["stories"][item["frames"][-1]["revision"]]),
+                             [q["id"] for q in item["views"][item["frames"][-1]["view"]]["issues"]])
+                            for name, item in align_offers.items()],
+                    guide=original_guide,
+                    ids=sorted(s["id"] for s in payload["stories"][payload["frames"][-1]["revision"]]),
+                    promises=[row["promise"] for row in payload["trace"][payload["frames"][-1]["revision"]]
+                              if any(s["id"] == original_guide for s in row["stories"])],
+                ))], check=True, timeout=90)
         finally:
             server.shutdown()
             thread.join()
@@ -3874,7 +3846,7 @@ require(process.argv[1])('about:blank', async ({page}) => {
       await stock.getByText('Reserve stock').waitFor();
     }
     assert.equal(await gallery.getByText('Screen not drawn').count(), 2);
-    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   }
 
   const opened = page.waitForEvent('popup');
@@ -6267,56 +6239,33 @@ def test_fresh_lead_card_correction_survives_loss_and_follows_the_approved_story
 const assert = require("node:assert/strict");
 require(process.argv[1])(process.argv[2], async ({page, errors}) => {
   page.setDefaultTimeout(5000);
-  const growth = page.getByRole("navigation", {name:"Map growth"});
-  const map = page.getByRole("region", {name:"Story map"});
-  const inspect = map.getByRole("button", {name:/Inspect history/});
-  async function capture(name) {
-    for (const width of [390, 1440]) {
-      await page.setViewportSize({width, height:960});
-      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
-      assert.ok(await map.evaluate(el => el.scrollWidth <= el.clientWidth));
-      await page.evaluate(() => scrollTo(0, 0));
-      await page.screenshot({path:process.argv[3] + name + width + ".png", fullPage:true, animations:"disabled"});
+  await page.locator("#timeline > summary").click();
+  const live = await page.request.get(process.argv[2]+"state.json").then(r=>r.json());
+  const slider = page.locator("#timeline input");
+  const verify = async () => {
+    const frame = live.frames[Number(await slider.inputValue())];
+    const ids = live.stories[frame.revision].map(s=>s.id).sort();
+    assert.deepEqual(await page.locator("#map path").evaluateAll(rows=>rows.map(p=>p.dataset.arc).sort()),ids);
+    assert.equal(await page.locator("#wavePlan li").count(),live.planWork[frame.plan]?.length || 0);
+    assert.equal(await page.locator('form,input:not([type=range]),textarea').count(),0);
+    const view = live.views[frame.view];
+    if (view) {
+      const scope = await page.locator("#scope").textContent();
+      for (const text of [...view.scope,...view.changes,...view.settled]) assert.ok(scope.includes(text));
     }
+  };
+  await verify();
+  for (const step of await page.locator("#timeline [data-step]").all()) {
+    await step.press("Enter");
+    await verify();
   }
-  await page.locator("#reading").getByText("What we build", {exact:true}).waitFor();
-  await page.locator("#reading").getByText(/Review staffing using the queue/).waitFor();
-  await map.getByText("In 2").waitFor();
-  assert.equal(await inspect.filter({hasText:"W1"}).count(), 2);
-  await capture("plan");
-  await inspect.first().click();
-  await map.locator(".sm-detail button").click();
-  await page.locator("#insp").getByRole("button", {name:/Delivery.*Inspect history/}).waitFor();
-  await page.keyboard.press("Escape");
-  await growth.getByRole("button", {name:/Expand/}).first().click();
-  await map.getByText("In 1").waitFor();
-  assert.equal(await inspect.filter({hasText:"+ Idea"}).count(), 2);
-  assert.equal(await map.getByRole("button", {name:/^(Add|Pass|Other|Correct this step)$/}).count(), 0);
-  await growth.getByRole("button", {name:/Align/}).first().click();
-  await map.getByText("In 2").waitFor();
-  assert.equal(await map.getByText("W1").count(), 0);
-  await growth.getByRole("button", {name:/Understand/}).first().click();
-  await page.locator("#reading").getByText(/Review staffing using the queue/).waitFor();
-  await growth.getByRole("button", {name:/Understand/}).nth(1).click();
-  await page.getByText(/Audit now included/).first().waitFor();
-  await map.getByRole("button", {name:/Read queue/}).waitFor();
-  assert.deepEqual(await map.locator("s").allTextContents(), ["Audit"]);
-  assert.equal(await map.getByText("W1").count(), 0);
-  assert.equal(await page.getByText(/Answer in chat/i).filter({visible:true}).count(), 0);
-  await page.getByText("Keep shifts accurate.", {exact:true}).waitFor();
-  assert.doesNotMatch(await page.locator("#say").innerText(), /Waiting on you/);
-  await capture("correction");
-  await page.getByText("Scope and decisions").click();
-  await page.getByText(/Who reads history/).first().waitFor();
-  await page.getByText(/How should shift 1 close.*Save/).first().waitFor();
-  await growth.getByRole("button", {name:/Understand/}).first().click();
-  await map.getByRole("button", {name:/Out · Audit/}).waitFor();
-  await growth.getByRole("button", {name:/First words/}).click();
-  await page.getByText("Keep shifts accurate.", {exact:true}).waitFor();
-  assert.equal(await map.count(), 0);
+  for (const width of [390,1440]) {
+    await page.setViewportSize({width,height:960});
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  }
   assert.deepEqual(errors, []);
 }).catch(error => {console.error(error); process.exitCode=1;});
-""", str(browser), url, str(tmp_path / "status-")], check=True, timeout=90)
+""", str(browser), url], check=True, timeout=90)
         assert run.store.records() == before
     finally:
         run.close()
