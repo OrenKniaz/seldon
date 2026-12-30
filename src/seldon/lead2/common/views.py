@@ -254,10 +254,10 @@ def b_summary(graph, plan, groups, picked, *, features=None):
             text = sentence(node["story"])
             title = node.get("title")
             lines.append(f"- {title} · {text}" if title and title != text else "- " + text)
-        issues.extend("Investigation only · " + why for why in plan.get("investigations", {}).values())
-        sections = [("What changed", plan.get("updates", {})), ("What you get", lines), ("Demonstrations", demos),
+        issues.extend("- Investigation only · " + why for why in plan.get("investigations", {}).values())
+        sections = [("What changed", [f"- {line}" for line in plan.get("updates", {})]), ("What you get", lines), ("Demonstrations", demos),
                     ("Still open", [*issues, *plan.get("open", [])]), ("Access needs", access),
-                    ("Later ideas", later), ("Your choices", choices), ("Trace gaps", gaps)]
+                    ("Later ideas", later), ("Your choices", [f"- {line}" for line in choices]), ("Trace gaps", gaps)]
         return "\n".join(line for title, rows in sections if rows for line in (f"### {title}", *rows))
     results = {ref: node for ref, node in graph.nodes.items() if node["kind"] == "promise"}
     promises = []
