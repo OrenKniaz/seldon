@@ -529,9 +529,13 @@ def _reply(store, spec, provider, user, ref):
     if frames and picked != chat.REVISE:
         picked, text = chat.REVISE, ""
     instruction = {}
-    if bound and not accepted and item["gate"] in (DEMO, "C") and text and picked in ("other", "rewalk"):
-        # A plain chat answer can also name a displayed demo action such as Continue.
-        choices = item["ask"]["groups"][0]["options"] if item["gate"] == DEMO and not reply.get("selections") else ()
+    final = item["gate"] == "C"
+    if bound and not accepted and text and (
+            item["gate"] in (DEMO, "C") and picked in ("other", "rewalk") or final and picked == chat.APPROVE):
+        # Words can name a displayed action such as Continue, or accept with a remark at C.
+        choices = item["ask"]["groups"][0]["options"] if final or not reply.get("selections") else ()
+        if final:
+            choices = [*choices, *chat.options(("rewalk", "Check again", "Have the reviewer check this build again."))]
         instruction = w3.direction(store, provider, notes, text, choices)
         picked = instruction["option"]
     elif bound and item["gate"] == DEMO and text and picked not in (chat.REVISE, "rewalk"):
@@ -549,8 +553,8 @@ def _reply(store, spec, provider, user, ref):
         reason = ""
         if bound and picked == chat.REVISE and not repairs:
             reason = "Which listed faults should I fix? Describe them or choose Fix without a note for all."
-        elif bound and item["gate"] == DEMO and (picked == "clarify" or picked == chat.CHANGE and not text):
-            reason = ("Choose an option or describe what should change." if "holds" in subject
+        elif bound and (picked == "clarify" or item["gate"] == DEMO and picked == chat.CHANGE and not text):
+            reason = ("Choose an option or describe what should change." if final or "holds" in subject
                       else "Choose Continue or describe what should change.")
         if reason:
             store.record("user_words", {**reply, "words": words, "origin": item["origin"],
@@ -600,7 +604,7 @@ def _reply(store, spec, provider, user, ref):
                 advance(store, "repair", raw)
             store.record("lead2_walk_target", dict(store.read(run["target"]), prior=run["ref"],
                                                    instruction=instruction, words=text))
-        elif picked == chat.APPROVE and item["gate"] == "C" and not text:
+        elif picked == chat.APPROVE and final and (not text or instruction):
             scripted = store.read(store.cursor().kickoff)["setup"].get("scriptedUser", False)
             approval = store.record("approval", {"request": ref, "subject": subject,
                 "userWords": raw, "effect": "approve", "scripted": scripted})

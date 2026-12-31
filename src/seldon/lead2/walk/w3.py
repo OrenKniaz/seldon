@@ -136,10 +136,13 @@ def _inputs(store, graph, plan, stories, runnable, dispositions, last, guide, pr
 
 def direction(store, provider, notes, words, actions):
     options = [row["id"] for row in actions] + ["clarify"] if actions else ["rewalk", "change"]
+    # At C the owner decides. Postponing or unclear words leave the card open instead of spending a walk.
+    default = "clarify, which leaves the card open for a later decision" if "approve" in options else "rewalk"
     question = build_brief.question(
         "LEAD2-WALK-DIRECTION", obj(option=choice(*options), only=REFS, holdOnly=REFS),
-        "Default to rewalk. Use a displayed action only if explicitly requested. "
+        f"Default to {default}. Use a displayed action only if explicitly requested. "
         "Choose change only for a clear request to change the product. "
+        "Approve explicit acceptance now, also when they add what they tried or will still try themselves. "
         "Instructions about checks or access are walk directions. If the owner limits this walk "
         "to specific checks, list their promise IDs in only. If they explicitly narrow existing "
         "holds, list the remaining access IDs in holdOnly. Otherwise use empty arrays. "

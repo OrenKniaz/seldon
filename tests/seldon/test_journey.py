@@ -409,6 +409,8 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None, fix=Non
     withdraw = "Drop Export. Keep the count centered."
     layout, label_result = "The count is centered", "Count appears above the number"
     amend = "Put Export next to the count and center them. Fix what the tester found too."
+    later = "I'll decide once I have seen it at the desk."
+    remark = "Accepted. I tried the count and will check the desk myself."
     labelled = "Count 15"
     mixed = "Center the heading and add export beside the existing count."
     centered = "Always shows a centered count of 15 beside Export"
@@ -455,6 +457,10 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None, fix=Non
                         person=[dict(ref="staff", role="Staff"), dict(ref="manager", role="Manager")],
                         story=[dict(ref="board", story="See the current count", title="Current board")],
                         link=[dict(source=ref, targets=["board"]) for ref in ("brief", "staff", "manager")]))
+        if kind == "LEAD2-WALK-DIRECTION":
+            option = {later: "clarify", remark: "approve"}[facts["Owner's words"]]
+            assert {"approve", "rewalk"} <= {row["id"] for row in facts["Displayed actions"]}
+            return dict(option=option, only=[], holdOnly=[])
         if kind == "LEAD2-SCOPE-DIRECTION":
             assert facts["Owner's words"] == rule
             return dict(option="approve", reason="Approved with test instructions.")
@@ -903,8 +909,20 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None, fix=Non
         send(proposed["request"], "keep-card", option="keep")
         assert drive().state == "C"
         address = frontdoor.state(product)["waitingFor"]["request"]
-    send(address, "accepted-v1", option="approve")
+    if refine:
+        # Postponing keeps the card open. Accepting with a remark is neither a change nor another walk.
+        tested = len(walked)
+        send(address, "decide-later", words=later)
+        with closing(Run.reopen(product, provider, queued)) as run:
+            assert run.run().state == "C"
+        open_card = frontdoor.state(product)
+        assert open_card["waitingFor"]["gate"] == "C"
+        address = open_card["waitingFor"]["request"]
+        send(address, "accepted-v1", words=remark)
+    else:
+        send(address, "accepted-v1", option="approve", words=remark if pages else None)
     assert drive().state == "ACCEPTED"
+    assert not refine or len(walked) == tested
     fresh = subprocess.check_output([sys.executable, "-c", """
 from contextlib import closing
 import json
@@ -7374,7 +7392,8 @@ def test_fresh_lead_stock_delivery(tmp_path, monkeypatch):
         assert "Rejected draft addresses" not in facts, q["prompt"]
         handles = facts["Spec ID by displayed handle"]
         walk = next(k for k in handles if k.startswith("w"))
-        promise = next(k for k in handles if k.startswith("v"))
+        # IDs are random. The displayed draft may list its own new promise first.
+        promise = next(k for k in handles if k.startswith("v") and handles[k] in original.graph.nodes)
         packing = facts["Proposed build order"][-1]["stories"][0]
         weight = dict(ref=walk, action="Pack", result="Weight after calibration", not_met_if="Uncalibrated")
         revised = dict(ref=promise, action="Check quantity", result="Count before packing", not_met_if="Missing")
