@@ -1,10 +1,1 @@
-# Lead product journeys and shared runtime contracts.
-tests/seldon/shared/test_browser_kit_journey.py
-tests/seldon/shared/test_front_door.py
-tests/seldon/test_journey.py::test_provider_works_without_disturbing_desktop
-tests/seldon/test_journey_planfix2.py
-tests/seldon/test_journey_planfix1.py
-tests/seldon/test_journey_planfix3.py
-tests/seldon/test_journey_replayfix4.py
-tests/seldon/test_journey_commitfix2.py
-tests/seldon/test_journey_outcomefix2.py
+tests/seldon

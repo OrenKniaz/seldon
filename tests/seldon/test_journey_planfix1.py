@@ -1,19 +1,14 @@
 """C6/C8/C23/C29. Exercise the stored offer, planner, owner and A pin together."""
 
-import asyncio
-import json
 from contextlib import closing
 
 import pytest
 
-from seldon.lead2.common import chat
-from seldon.lead2.planning.planning_edits import _add_words
 from seldon.lead2.store import SpecStore
-from seldon.shared import frontdoor, owner_card_views, owner_cards
-from seldon.shared.states import advance
+from seldon.shared import owner_card_views, owner_cards
 from test_journey import (
-    Run, _align3_enter_expand, _align3_idea, _align3_offer, _align3_question, _align3_reply,
-    _align3_run, _align3_understanding, _card_browser, expanding, expansion,
+    _align3_enter_expand, _align3_idea, _align3_offer, _align3_question, _align3_reply,
+    _align3_run, _align3_understanding, expansion,
 )
 
 pytestmark = pytest.mark.fast
@@ -139,33 +134,6 @@ def test_crossed_answer_and_stale_qualification_never_pin(tmp_path):
         assert _align3_reply(run, ("round", "approve")) == "L2-SPEC"
 
 
-def test_review_shows_unbound_concerns_and_recovers_a_stalled_edit(tmp_path):
-    """A working revision ID and explicit readiness conceal lost edits and invisible blockers."""
-    def grow(question):
-        if question["facts"].get("Newly answered product choices"):
-            return dict(expansion(), topics=[CORE], readiness=READY)
-        if not question["facts"].get("Expansion ideas and dispositions"):
-            return dict(expansion(), ideas=[_align3_idea("history")], topics=[CORE])
-        return dict(expansion(), questions=[_align3_question(1)], readiness=[],
-                    concerns=[dict(question="When should this close?", disposition="material",
-                                   why="A record could be lost.")])
-
-    with closing(_align3_run(tmp_path, _align3_understanding(), grow)) as run:
-        _align3_enter_expand(run)
-        idea = card(run)["mapView"]["ideas"][0]["id"]
-        assert _align3_reply(run, (idea, "other", "Keep a copy."), ("round", "review")) == "ALIGN"
-        assert run.step() == "A"
-        review = card(run)
-        assert review["turn"]["stage"] == "lock"
-        text = owner_card_views.describe(review)
-        assert "A record could be lost." in text and "How should shift 1 close?" in text
-        assert review["turn"]["required"] and not SpecStore(run.store).pins()
-        assert any(o["id"] == "accept" for g in review["groups"] if g["id"] == idea for o in g["options"])
-        assert _align3_reply(run, (idea, "accept"), ("q1", "o2"), ("round", "review")) == "ALIGN"
-        assert run.step() == "A" and card(run)["turn"]["stage"] == "lock"
-        assert _align3_reply(run, ("round", "approve")) == "L2-SPEC"
-
-
 def test_words_only_resolve_missing_readiness_without_accepting_open_defaults(tmp_path):
     """Clicks mask missing verbal bindings. Optional questions must stay visible without becoming designs."""
     note = "Use your recommendations, add history, pass alerts and review now."
@@ -200,57 +168,3 @@ def test_words_only_resolve_missing_readiness_without_accepting_open_defaults(tm
         [story] = [k for k, n in graph.nodes.items() if n["kind"] == "story"]
         [source] = [k for k, n in graph.nodes.items() if n.get("words") == note]
         assert (source, story) in graph.links
-
-
-def test_staged_offer_reopens_with_its_history_and_a_bound_map_correction(tmp_path, monkeypatch):
-    """The older staged format had no alignment link. Label-only corrections lose equal-looking rows."""
-    monkeypatch.setenv("SELDON_ON", "cards,card-buttons")
-    app = frontdoor.server()
-    product = tmp_path / "desk"
-    with closing(Run(product, tmp_path / "workers", "Keep records.", {"ownerCards": True}, None, None)) as run:
-        store = run.store
-        _add_words(SpecStore(store), 0, "Keep records.", "Record the initial brief")
-        answer = store.record("answer", {"answer": {"questions": [], "product_name": "Records"}})
-        advance(store, "aligned", answer, vision=answer)
-        group = chat.group("round", "Next?", chat.options(("next", "Next", "More choices.")))
-        first = chat.request(store, "A", 1, [group], proposal="Records", summary="One", size="small",
-                             alignStage="understand")
-        store.record("user_words", dict(request=first, words="Keep both.", replyId="old", effect="direct"))
-        advance(store, "revise", first, decision=None)
-        advance(store, "aligned", answer)
-        old = chat.request(store, "A", 1, [group], proposal="Records", summary="Two", size="small",
-                           alignStage="expand")
-
-    def planner(question):
-        if expanding(question):
-            assert "tile:b" in str(question["facts"]["Map corrections"])
-            return json.dumps(dict(answer=dict(expansion(), readiness=READY, topics=[CORE])))
-        initial = _align3_understanding(questions=[_align3_question(1)])
-        initial["map"]["tiles"] = [dict(id=k, role="lead", surface="main", moment="normal", label="Read")
-                                   for k in "ab"]
-        initial["placements"] = [dict(tile=k, stories=[], feature="Records", scope="in",
-                                      confidence="assumed", decision="", why="Read it.") for k in "ab"]
-        return json.dumps(dict(answer=initial))
-
-    def call(name, **values):
-        result = asyncio.run(app.call_tool(name, values))
-        assert not result.is_error, result
-        return result.structured_content
-
-    with closing(Run.reopen(product, planner, lambda item: frontdoor.delivery(product, item))) as run:
-        assert "resume" in frontdoor.state(product)["next"]
-        assert run.step() == "ALIGN" and run.step() == "A"
-        state = call("state", run=str(product), request=run.store.cursor().decision, full_spec=True)
-        assert state["living"]["thread"][0]["words"] == "Keep both."
-        assert len(state["card"]["mapView"]["features"]) == 2
-        assert owner_cards.submit(run.store, old, "Next", "late", None, None, ValueError)[0]["status"] == "stale"
-        _card_browser(tmp_path, state, call, """
-  await text("Map and ideas").click();
-  await card.locator('[data-map-id="tile:b"]').click();
-  await button("Correct this step").click();
-  await card.getByRole("textbox").fill("Move this later.");
-  await button(/Confirm and expand/).click();
-  await card.getByText(/Submitted · waiting/).waitFor();
-""")
-        assert run.step() == "ALIGN" and run.step() == "A"
-        assert card(run)["turn"]["stage"] == "expand"

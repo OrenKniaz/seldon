@@ -112,7 +112,7 @@ def test_comparison_survives_review_and_selective_demos(tmp_path):
   await card.locator(".actions button").first().waitFor();
   await card.locator(".full-plan > summary").press("Enter");
   const first = card.getByRole("group", {name:/demo.*\\b1\\b/i});
-  assert.match(await first.locator("label").first().innerText(), /Show me this working\s+Recommended/);
+  assert.match(await first.locator("label").first().innerText(), /Show me this working\\s+Recommended/);
   assert.equal(await first.locator("input:checked").count(), 0);
   const list = card.locator("ul.changes").filter({hasText:"green,blue"});
   await list.locator("xpath=../summary").press("Enter");

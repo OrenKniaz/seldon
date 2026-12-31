@@ -13,8 +13,7 @@ mkdir -p "$root/temp"
 export PYTHONPATH="src${path_separator}tests/seldon"
 export TMPDIR="$root/temp" TEMP="$root/temp" TMP="$root/temp"
 export PYTHONDONTWRITEBYTECODE=1
-# Landing gate = fresh Lead + the shared pieces it uses (scripts/gate-keep.txt).
-# --all runs the full retained suite on demand.
+# Collect each journey once, including chat and preview journeys outside the old name filter.
 args=() all=
 for a in "${@:2}"; do [[ $a == --all ]] && all=1 || args+=("$a"); done
 if [[ -n $all ]]; then
@@ -23,9 +22,6 @@ else
   targets=()
   while IFS= read -r target; do targets+=("$target"); done \
     < <(tr -d '\r' < scripts/gate-keep.txt | grep -v '^#' | grep .)
-  targets+=(tests/seldon/lead2/*/test_lead2_*.py)
-  while read -r t; do targets+=("tests/seldon/test_journey.py::$t"); done \
-    < <(grep -oE '^def test_[a-z0-9_]*fresh_lead[a-z0-9_]*' tests/seldon/test_journey.py | cut -c5-)
 fi
 # Parallel journeys: the floor is the longest single journey.
 python -B -m pytest "${targets[@]}" -o 'python_files=test_*.py size_*_journey.py' -q \

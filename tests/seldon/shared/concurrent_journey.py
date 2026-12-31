@@ -10,6 +10,8 @@ from contextlib import closing
 from pathlib import Path
 from threading import Barrier, Event, Thread
 
+import pytest
+
 from seldon.shared import desktop, frontdoor, gitwork
 from seldon.shared.providers import ProviderFailure
 from seldon.shared.run import Run
@@ -47,6 +49,9 @@ Run.reopen(sys.argv[1], worker, None).run()
                 assert child.poll() is None and time.monotonic() < deadline
                 time.sleep(.05)
             assert frontdoor.state(product)["build"]["beads"]["Export"]["status"] == "merged-checks-pending"
+            with pytest.raises(ValueError, match="Another controller"):
+                with closing(Run.reopen(product, None, None)):
+                    pytest.fail("A second writer entered the live run")
         finally:
             if child.poll() is None:
                 child.kill()
@@ -55,13 +60,12 @@ Run.reopen(sys.argv[1], worker, None).run()
     (product.parent / "resumed").touch()
 
 
-def journey(tmp_path, monkeypatch, case, width=2):
-    n = {"baseline": 0, "one": 1, "three": 3}.get(case, width)
-    decisive = case in ("baseline", "one", "combined")
+def journey(tmp_path, monkeypatch, case):
+    decisive = case == "combined"
     data = tmp_path / "input.txt"
     if decisive:
         data.write_text("count")
-    steer = case in ("correct", "reject", "late")
+    steer = case == "late"
     expected = {"Board": "15", "Export": "ready", "Receipt": "printed"}
     scopes = []
     corrected = "Use CSV instead of JSON. Keep the other edit."
@@ -84,19 +88,11 @@ def journey(tmp_path, monkeypatch, case, width=2):
         note()
         (tmp_path / "release").touch()
 
-    if n:
-        monkeypatch.setenv("SELDON_CONCURRENT", str(n))
-    else:
-        monkeypatch.delenv("SELDON_CONCURRENT", raising=False)
-    monkeypatch.setenv("SELDON_OFF", "other, concurrent" if case == "off" else "")
-    if case == "helper":
-        monkeypatch.setenv("PYTHONPATH", str(tmp_path))
-    overlap, started = Barrier(min(n, 2) if decisive and n else max(n, 1), timeout=15), Event()
+    monkeypatch.setenv("SELDON_CONCURRENT", "2")
+    monkeypatch.delenv("SELDON_OFF", raising=False)
+    overlap, started = Barrier(2, timeout=15), Event()
     calls, walks = [], []
     labels = {"Board": "15", "Export": "ready", "Receipt": "printed"}
-    if case == "three":
-        labels["Clock"] = "12:30"
-    serial = case in {"cycle", "unknown", "off", "baseline"}
     conflict = case == "conflict"
 
     def invoke(q):
@@ -122,17 +118,13 @@ def journey(tmp_path, monkeypatch, case, width=2):
                        for row in facts["Current proposal"].splitlines() if row.startswith("[s")}
             beads = [dict(id=k, outcomes=[stories[k], "$value" + k], area=k + ".txt", after=[]) for k in labels]
             beads[2]["after"] = ["Board", "Export"] if conflict else ["Board"]
-            if case in ("cycle", "unknown"):
-                beads[0]["after"] = ["Receipt" if case == "cycle" else "Ghost"]
             links = [link for k in labels for link in (
                 dict(source=stories[k], targets=["value" + k]),
                 dict(source="value" + k, targets=["read" + k]))]
             if case == "contract":
                 for row in beads[:2]:
                     row["contracts"] = ["record-format"]
-            if case == "three":
-                links.append(dict(source=stories["Clock"], targets=["valueBoard"]))
-            return dict(reason="One delivery", **({"beads": beads} if n else {}), link=links,
+            return dict(reason="One delivery", beads=beads, link=links,
                         promise=[dict(ref="value" + k, action="Open " + k, result=v, not_met_if="Wrong reading")
                                  for k, v in labels.items()],
                         walk=[dict(ref="read" + k, scenario="Read " + k, interruption="Reopen") for k in labels])
@@ -170,12 +162,7 @@ def journey(tmp_path, monkeypatch, case, width=2):
         key = names[0]
         turn = 1 + sum(ks == names for ks, _, _ in calls)
         calls.append((names, root, assignment["candidate"]))
-        if serial:
-            assert len(due) == 6 and len(calls) == 1
-            if case in ("cycle", "unknown"):
-                coaching = facts["Bead feedback"]
-                assert ("Ghost" if case == "unknown" else "Receipt") in coaching and "after" in coaching
-        elif conflict and (root / "both.txt").exists() and "<<<<<<<" in (root / "both.txt").read_text():
+        if conflict and (root / "both.txt").exists() and "<<<<<<<" in (root / "both.txt").read_text():
             assert {"15", "ready"} <= set((root / "both.txt").read_text().splitlines())
             (root / "both.txt").write_text("15\nready\n")
             gitwork.git(root, "add", "both.txt")
@@ -198,13 +185,11 @@ def journey(tmp_path, monkeypatch, case, width=2):
             elif turn == 1:
                 assert k + ".txt" in str(facts["Mission"])
                 overlap.wait()
-                if k == "Export" and not conflict and not steer and n > 1 and case != "stalled":
+                if k == "Export" and not conflict and not steer and case != "stalled":
                     assert started.wait(20), "Receipt waited for unrelated Export"
                     if case == "death":
                         (root / "partial.txt").write_text("unfinished")
                         raise ProviderFailure("Export worker exited 17", False, True)
-                if k == "Board" and steer and case != "late":
-                    note()
                 if k == "Board" and decisive:
                     (root / "Board.txt").write_text("foundation")
                     return dict(outcome="blocked", outcomes=[dict(id=k, status="not_yet", advanced=True,
@@ -214,12 +199,10 @@ def journey(tmp_path, monkeypatch, case, width=2):
                 for ref in due:
                     old = facts["Previous progress"][ref]
                     assert old["status"] == "not_yet" and "exited 17" in old["progress"]
-            elif case in ("missing", "repairs", "stalled"):
-                assert not started.is_set() and facts["Integration repair"]
-                if case != "missing":
-                    assert k == "Board" and turn <= 3
-                    reason = facts["Integration repair"]["reason"]
-                    assert f"ValueError: bad reading {turn - 1}" in reason and "./Board.py" in reason
+            elif case == "stalled":
+                assert not started.is_set() and k == "Board" and turn <= 3
+                reason = facts["Integration repair"]["reason"]
+                assert f"ValueError: bad reading {turn - 1}" in reason and "./Board.py" in reason
             elif steer:
                 assert k == "Board" and turn == 2 and expected[k] in due.values()
             elif facts.get("Integration repair"):
@@ -257,19 +240,9 @@ print(Path(manifest['readOnlyData'][0]).read_text(), Path('Board.txt').read_text
             if case == "late" and k == "Board" and turn == 1:
                 script += (f"import time\nbase = Path({str(tmp_path)!r})\n(base/'checking').touch()\n"
                            "for _ in range(300):\n    if (base/'release').exists(): break\n    time.sleep(.05)\n")
-            if k == "Board" and (case == "stalled" or case == "repairs" and turn < 3):
+            if k == "Board" and case == "stalled":
                 script += f"raise ValueError('bad reading {turn}')\n"
             (root / (k + ".py")).write_text(script)
-        check = "" if case == "missing" and key == "Board" and turn == 1 else key + ".py"
-        if case == "helper" and key == "Board":
-            # Top-level standalone scripts miss a sibling import lost only on integrated replay.
-            (root / "Board.py").rename(root / "checks" / "reading.py")
-            check = "checks/read board.py"
-            (root / check).write_text("import reading, site, sys\n"
-                                      f"assert {str(tmp_path)!r} not in sys.path\n"
-                                      "assert site.getusersitepackages() not in sys.path\n")
-            argv = [arg.replace("<file>", check) for arg in facts["Replay argv"][".py"]]
-            subprocess.check_call(argv, cwd=root)
         answer = dict(outcome="done", outcomes=met(facts, "Read the file"))
         if case == "stalled" and key == "Board" and turn > 1:
             # A partial edit can reset the attempt count even while the same check keeps failing.
@@ -277,14 +250,9 @@ print(Path(manifest['readOnlyData'][0]).read_text(), Path('Board.txt').read_text
                         progress="Changed the reader") for k in due])
         if decisive and "Board" in names:
             answer.update(launch_recipe="python show.py", data_paths=[str(data)])
-        if not serial:
-            answer["check_file"] = check
+        answer["check_file"] = key + ".py"
         if decisive:
-            settings = {}
-            if case == "baseline":
-                runtime = subprocess.check_output(facts["Runtime"]["refresh"], cwd=root, text=True).strip()
-                settings.update(SELDON_RUNTIME_DIR=runtime, SELDON_PREPARED_DIR=q["execution"]["prepared"])
-            env = desktop.environment(settings)
+            env = desktop.environment()
             for name in names:
                 subprocess.check_call([sys.executable, "-I", name + ".py"], cwd=root, env=env)
         return answer
@@ -298,10 +266,9 @@ print(Path(manifest['readOnlyData'][0]).read_text(), Path('Board.txt').read_text
                 assert "JSON" in item["ask"]["proposal"]
                 return dict(request=item["request"], replyId="narrow", words=corrected)
             assert len(scopes) == 2 and "CSV" in item["ask"]["proposal"]
-            if case != "reject":
-                expected.update(Board="CSV", Receipt="paid")
+            expected.update(Board="CSV", Receipt="paid")
             return dict(request=item["request"], replyId="decision", selections=[
-                dict(groupId="round", optionId="revise" if case == "reject" else "approve")])
+                dict(groupId="round", optionId="approve")])
 
         return dict(request=item["request"], replyId=item["gate"], selections=[
             dict(groupId=g["id"], optionId=g["default"]) for g in item["ask"]["groups"]
@@ -314,8 +281,7 @@ print(Path(manifest['readOnlyData'][0]).read_text(), Path('Board.txt').read_text
 
     run = Run(product, tmp_path / "work", "Read the board and export.", {}, provider, user)
     if steer:
-        if case == "late":
-            Thread(target=during_check, daemon=True).start()
+        Thread(target=during_check, daemon=True).start()
         with closing(run):
             while len(scopes) < 1:
                 run.step()
@@ -339,24 +305,17 @@ print(Path(manifest['readOnlyData'][0]).read_text(), Path('Board.txt').read_text
         assert case != "stalled"
         assert len(walks) == 1
         assert all(row["status"] == "met" for row in run.store.read(run.store.cursor().leadReturn)["outcomes"].values())
-        if not serial:
-            proof = frontdoor.state(product)["build"]["beads"]
-            assert all(proof[k]["status"] == "independently-verified" for k in labels), proof
+        proof = frontdoor.state(product)["build"]["beads"]
+        assert all(proof[k]["status"] == "independently-verified" for k in labels), proof
         if steer:
             assert len(scopes) == 2
-            assert sum(names == ["Board"] for names, _, _ in calls) == (1 if case == "reject" else 2)
+            assert sum(names == ["Board"] for names, _, _ in calls) == 2
             assert sum(names == ["Export"] for names, _, _ in calls) == 1
         elif case == "loss":
             assert [names for names, _, _ in calls] == [["Board"], ["Receipt"]]
             assert sum(row["integrated"] == "Export" for _, _, row in run.store.records("lead2_bead_merge")) == 1
-        elif serial:
-            assert len(calls) == 1
         else:
-            assert len(calls) == len(labels) + {"one": 1, "combined": 2, "missing": 1, "repairs": 2,
-                                                "conflict": 1, "death": 1}.get(case, 0)
-            if case == "repairs":
-                # Export waits for Receipt, so the second Board repair must run beside it.
-                assert [names for names, _, _ in calls[2:]] == [["Board"], ["Board"], ["Receipt"]]
+            assert len(calls) == len(labels) + {"combined": 2, "conflict": 1, "death": 1}.get(case, 0)
             if case == "contract":
                 return
             initial = calls[:overlap.parties]

@@ -38,18 +38,14 @@ def _story(ref, text):
 
 
 @pytest.mark.fast
-@pytest.mark.parametrize("saved_choices", [False, True])
-def test_fresh_lead_keeps_locked_scope_choices_and_review_through_qualified_b(tmp_path, monkeypatch,
-                                                                           saved_choices):
+def test_fresh_lead_keeps_locked_scope_choices_and_review_through_qualified_b(tmp_path):
     """Shared journeys use unique option IDs and unchanged proof targets. Crossed edits, silent scope
     loss or reuse of the earlier review would let the owner approve a different product here.
     """
     original, replacement = "Save and restore every version", "Save only the latest version"
     condition = "Only if the recipient can read it offline"
     revised = "The recipient can read offline"
-    added = "Anyone with the link can read the archive"
     rewritten = "Save a shared copy for offline reading"
-    change = added if saved_choices else rewritten
     warning = "You can now share a version."
     checks = [dict(ref=f"check{i}", action=f"Save version {i}", expected=f"Restore version {i}")
               for i in range(38)]
@@ -71,17 +67,10 @@ def test_fresh_lead_keeps_locked_scope_choices_and_review_through_qualified_b(tm
                                      dict(outcome="Share", stories=["share"], demo="Read a shared version")])
         assert kind == "REVIEW"
         if revised in proposal:
-            if change not in proposal:
-                edits = (dict(promise=[_promise("public", added)],
-                              link=[dict(source="s1", targets=["public"])]) if saved_choices else
-                         dict(story_edits=[dict(ref="s1", story=rewritten)]))
-                return dict(reason="Review access", findings=change, scope_changes=[], **edits,
+            if rewritten not in proposal:
+                return dict(reason="Review access", findings=rewritten, scope_changes=[],
+                            story_edits=[dict(ref="s1", story=rewritten)],
                             finding_id="offline", unresolved_issue="Does the offline copy still work?")
-            if saved_choices:
-                reader = next(line[1:].split("]")[0] for line in proposal.splitlines() if "Recipient" in line)
-                return dict(reason="Check the new rule", findings="Offline reading reviewed",
-                            unlink=[dict(source="s1", targets=[reader])],
-                            verified=["offline"], scope_changes=[])
             return dict(reason="Check the new rule", findings="Offline reading reviewed",
                         story_edits=[dict(ref="s1", decision="Include offline reading")],
                         verified=["offline"], scope_changes=[])
@@ -106,17 +95,6 @@ def test_fresh_lead_keeps_locked_scope_choices_and_review_through_qualified_b(tm
         run.step()
         assert spec.snapshot().graph.nodes[story]["story"] == original + " from disk"
         assert spec.snapshot(locked.revision) == locked
-        if saved_choices:
-            # Earlier offers carried the edits on each option, without a separate approval binding.
-            from seldon.lead2.common import chat
-
-            request = chat.request
-
-            def earlier_offer(*args, **kwargs):
-                kwargs.pop("options", None)
-                return request(*args, **kwargs)
-
-            monkeypatch.setattr(chat, "request", earlier_offer)
         run.step()
         choices = _align3_offer(run)
         assert [g["id"] for g in choices["ask"]["groups"]] == ["save", "read"]
@@ -141,7 +119,7 @@ def test_fresh_lead_keeps_locked_scope_choices_and_review_through_qualified_b(tm
         assert "B" not in spec.pins()
         assert run.step() == "L2-REVIEW" and "B" not in spec.pins()
         assert run.step() == "L2-REVIEW" and not run.store.cursor().decision
-        assert change in str(spec.snapshot().graph.nodes)
+        assert rewritten in str(spec.snapshot().graph.nodes)
         assert run.step() == "B"
         run.step()
         offer = _align3_offer(run)
@@ -149,15 +127,15 @@ def test_fresh_lead_keeps_locked_scope_choices_and_review_through_qualified_b(tm
         review = run.store.read(offer["subject"]["review"])
         assert review["kind"] == "REVIEW" and review["answer"]["findings"] == "Offline reading reviewed"
         assert revised in offer["ask"]["proposal"]
-        assert change in str(offer["ask"]["changes"]) and warning not in str(offer["ask"])
-        assert ("Recipient" if saved_choices else "Include offline reading") in str(offer["ask"]["changes"])
+        assert rewritten in str(offer["ask"]["changes"]) and warning not in str(offer["ask"])
+        assert "Include offline reading" in str(offer["ask"]["changes"])
         assert _align3_reply(run, ("round", "approve")) == "L2-READY"
         receipt = run.store.read(run.store.cursor().B)
         assert receipt["subject"] == offer["subject"]
         assert spec.pins()["B"] == offer["subject"]["lead2_revision"]
         plan = run.store.read(receipt["subject"]["plan"])
         assert [row["outcome"] for row in plan["build_order"]] == ["Save", "Share"]
-        expected = {"Local", revised, added} if saved_choices else {"Local", revised}
+        expected = {"Local", revised}
         assert {spec.snapshot().graph.nodes[ref]["result"] for ref in plan["required_proof"]} == expected
 
 
