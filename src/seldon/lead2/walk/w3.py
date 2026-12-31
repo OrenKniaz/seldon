@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 from uuid import uuid4
 
-from seldon.lead2.build import build_brief, environment
+from seldon.lead2.build import build_brief, build_return, environment
 from seldon.lead2.build.build_exit import owner_items
 from seldon.lead2.common import inbox, owner_decisions, preparation, repeated_work as loop
 from seldon.lead2.planning import required_proof
@@ -14,7 +14,7 @@ from seldon.lead2.store import SpecStore
 from seldon.shared import desktop, gitwork, inference, rule_hits
 from seldon.shared.processes import UncertainCleanup, reconcile_call
 from seldon.shared.schema import REFS, array, choice, obj
-from seldon.shared.walk_activity import WalkStalled, artifact
+from seldon.shared.walk_activity import WalkStalled, artifact, step_ids
 
 from . import builder_proof, coverage, preview, stalls, walk_kit
 from .check_results import evidence_scope, record_results, step_id
@@ -24,6 +24,8 @@ from .walk_record import finish_walk
 
 KIND = "LEAD2-W3"
 PROMPT = Path(__file__).with_name("w3_prompt.md")
+GO_ON = ("These steps are still open. Try each one now. Keep the saved evidence. Leave open only what "
+         "you truly cannot run here and say what stops you.")
 SEVERITIES = {name.casefold(): name for name in ("Critical", "Major", "Standard", "Minor")}
 
 
@@ -234,6 +236,7 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
             complete([], [], [], set())
         return
     stopped = [(ref, row) for ref, _, row in store.records("lead2_w3_stall") if row["target"] == target]
+    follow = next((row for _, _, row in store.records("lead2_w3_continue") if row["target"] == target), None)
     retry, skip = stalls.retry(store, revision, target, stopped)
     if skip:
         with store.transaction():
@@ -277,7 +280,8 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
         checklist["Local runner"]["browser"] = browser
     if retry:
         context["Previous attempt"] = retry
-        remaining = stalls.outstanding(folder, runnable, _ledger(folder))
+    if retry or follow:
+        remaining = follow["steps"] if follow and not retry else stalls.outstanding(folder, runnable, _ledger(folder))
         checklist["steps"] = {key: step for key, step in runnable.items() if key in remaining}
     if claims := environment.deferred(last):
         context["External checks still owed"] = claims
@@ -302,6 +306,9 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
         Candidate=candidate, startRecipe=last.get("launch_recipe", ""))
     question["execution"] = dict(walkTarget=target, walk=str(folder), product=str(workspace), candidate=candidate,
                                  runtimeEnvironment=settings)
+    if follow:
+        question["facts"][GO_ON] = " ".join(checklist["steps"])
+        question["execution"]["session"] = build_return.returned_session(store, follow["attempt"], None)
     if last.get("builder_test") and not (request.get("fieldOnly") and last["outcome"] != "done"):
         builder = builder_proof.replay(store, request["delivery"], last)
     log, events = folder / "steps.jsonl", W3StepLog()
@@ -328,15 +335,27 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
                       "ask-owner" if progress["ask"] else "retry-walk", ref)
         events.event(log, "walker-stalled", attempt=count, reason=reason)
 
+    continuing = False
+
     def publish(source, answer):
+        nonlocal continuing
         events.event(log, "walker-returned", answer=source)
         clean = unchanged()
         ledger = _ledger(folder) if clean else {}
-        if retry and clean:
+        if retry and clean and not follow:
             missing = stalls.outstanding(folder, runnable, ledger, previous=retry["partialLedger"])
             if missing:
                 reason = f"{len(missing)} steps still need a check or an updated reason they cannot run."
                 return stopped_walk(dict(limit="incomplete", reason=reason), source, clean, ledger)
+        if not follow and ledger:
+            gaps = {key for group in ("notTried", "ownerQuestions") for row in _rows(ledger, group)
+                    for key in step_ids(row)}
+            remaining = stalls.outstanding(folder, runnable, ledger, previous=ledger)
+            if gaps & remaining:
+                store.record("lead2_w3_continue", dict(stamp, attempt=store.read(source)["attempt"],
+                                                       steps=sorted(remaining)))
+                continuing = True
+                return
         if not ledger:
             reason = ("The walker did not return an evidence ledger." if clean else
                       "The walker changed tracked product files. Its evidence was discarded.")
@@ -374,7 +393,8 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
             stopped_walk(error.diagnosis, error.diagnostics, clean, _ledger(folder) if clean else {})
     finally:
         events.flush()
-    stalls.dispose(store, workspace, target)
+    if not continuing:
+        stalls.dispose(store, workspace, target)
 
 
 def _publish(store, stamp, folder, ledger, scope, paths, commitments):

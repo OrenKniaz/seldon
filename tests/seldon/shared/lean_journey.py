@@ -276,6 +276,15 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
                 if fault:
                     return native.invoke(question, _started)
                 walker = Walker(question)
+                if case == "go-on" and len(walks) > 1:
+                    assert len(walks) == 2 and execution["session"] == "reader"
+                    walker.ledger = json.loads((walker.target / "findings/findings.json").read_bytes())
+                    assert not set(walker.ledger["positiveProofClaims"][0]["evidenceIds"]) & walker.steps.keys()
+                    step, = (s for s in walker.steps.values() if s["promise"] == required[0])
+                    walker.ledger.pop("notTried")
+                    walker.record("reopened", [step["scenario"]], phase="recovery", expected="15",
+                                  observed=(walker.product / "board.txt").read_text())
+                    return json.dumps(walker.save()), None
                 if during and len(walks) == 1:
                     import asyncio
 
@@ -366,6 +375,12 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
                     "console.log(require('node:fs').readFileSync('board.txt','utf8'));", encoding="utf-8")
                 walker.record("board-count", main, observed=board, expected="15", replay=script,
                               failure="The board displays 14 instead of 15.")
+                if case == "go-on":
+                    walker.ledger["notTried"].append(dict(evidenceIds=walker.evidence(main, "recovery"),
+                                                        reason="Not reopened yet"))
+                    walker.ledger["ownerQuestions"].append(dict(question="Which export destination?",
+                        evidenceIds=[k for k, s in walker.steps.items() if s["promise"] != promise]))
+                    return json.dumps(walker.save()), "reader"
                 if during:
                     walker.ledger["findings"][0].update(modules=["board.txt"], tests=["board.cjs"])
                 if case == "one-read":
@@ -796,6 +811,10 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
             return
         assert end.state == offer["gate"] == "C"
         notes = state["releaseNotes"]
+        if case == "go-on":
+            assert notes["requiredPromises"][required[0]]["status"] == "passed"
+            assert "Which export destination?" in offer["ask"]["proposal"]
+            return
         if printing:
             assert not state["pendingRequests"] and not notes["recommendAccept"]
             assert notes["ownerFieldChecks"][print_ids[0]]["observable"] == manual

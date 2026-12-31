@@ -41,12 +41,13 @@ if mode in {"walker-ledger", "walker-resume", "walker-edited", "walker-progress"
         counter.write_text(str(attempt))
         if mode == "walker-edited" and attempt == 1:
             (product / "board.txt").write_text("999")
-        if attempt == 1 or mode == "walker-edited":
+        if attempt == 1 or mode == "walker-edited" and attempt == 2:
             assert not ledger.exists() and not Path("findings/e1.txt").exists()
             body = {"positiveProofClaims":[]}
         else:
             body = json.loads(ledger.read_bytes())
-            assert Path("findings/e1.txt").read_text() == "15 ready"
+            first = "e2" if mode == "walker-edited" else "e1"
+            assert Path(f"findings/{first}.txt").read_text() == "15 ready"
         key = f"e{attempt}"
         witness = Path(f"findings/{key}.txt")
         observed = " ".join((product / name).read_text() for name in ("board.txt","export.txt"))
@@ -160,7 +161,7 @@ def assert_walker_fault(store, notes, offer, walks, case):
         return
     if case in {"walker-resume", "walker-edited"}:
         # A retry must finish using only new work. Repeating the whole walk hides lost evidence.
-        expected = ["e1", "e2", "e3", "e4"] if case == "walker-resume" else ["e2"]
+        expected = ["e1", "e2", "e3", "e4"] if case == "walker-resume" else ["e2", "e3"]
         assert len(stalls) == (3 if case == "walker-resume" else 1) and notes["tier"] == "w3"
         if case == "walker-resume":
             assert all(check["status"] == "passed" for check in notes["requiredPromises"].values())

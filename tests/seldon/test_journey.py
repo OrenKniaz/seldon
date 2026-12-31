@@ -288,7 +288,7 @@ def test_fresh_lead_approved_output_conflict(tmp_path, monkeypatch, choice):
 
 
 @pytest.mark.fast
-@pytest.mark.parametrize("case", ["one-read", "repeat", "tool-limit", "planned-limit",
+@pytest.mark.parametrize("case", ["one-read", "go-on", "repeat", "tool-limit", "planned-limit",
                                   "environment-across-ids", "environment-ready",
                                   "environment-partial"])
 def test_fresh_lead_w3_reaches_c_with_candidate_evidence(tmp_path, monkeypatch, case):
@@ -541,8 +541,15 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None, fix=Non
             walker = Walker(question)
             board = (walker.product / "board.html").read_text(encoding="utf-8")
             walked.append(board)
+            ledger = walker.target / "findings/findings.json"
+            continuing = origin and ledger.is_file()
+            if continuing:
+                # Only the viewing distance remains. Keep the original reopening proof.
+                walker.ledger = json.loads(ledger.read_bytes())
+                gap = walker.ledger["notTried"].pop()
+                assert set(gap["evidenceIds"]) == walker.steps.keys()
             for ref, row in walker.checklist["nodes"].items():
-                if row["kind"] != "promise":
+                if continuing or row["kind"] != "promise":
                     continue
                 expected = {retained_result: "<h1>15</h1>", changed_result: "<button>Export</button>",
                             layout: "text-align: center", label_result: "Count<h1>"}[row["result"]]
@@ -858,7 +865,8 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None, fix=Non
             assert builds[-1] == previous["candidate"] != current["subject"]["candidate"]
             assert current["subject"]["lead2_revision"] == previous["lead2_revision"]
             assert gitwork.git(product, "rev-parse", "seldon/wave-1") == first["subject"]["candidate"]
-            assert walked[-1] == walked[-2] + f"<style>{polish[request]}</style>"
+            # The desk check stays open on the second pass over the same revision.
+            assert walked[-1] == walked[-2] == walked[-3] + f"<style>{polish[request]}</style>"
             notes = current["ask"]["changes"]["Your notes since the last card"]
             note, = [row for row in notes if row["title"] == request]
             assert differences[index] in note["summary"]
@@ -876,7 +884,7 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None, fix=Non
             recovery, = [step for step in scenarios.values() if step["phase"] == "recovery"]
             assert recovery["status"] == "proven" and recovery["receipt"]
             address, previous = current["request"], current["subject"]
-        assert len(builds) == len(walked) == 3
+        assert len(builds) == 3 and len(walked) == 5
         send(address, "accept-revision", option="approve")
         assert drive().state == origin
         assert frontdoor.state(product)["outcome"]["acceptedByPerson"] == (origin == "ACCEPTED")
