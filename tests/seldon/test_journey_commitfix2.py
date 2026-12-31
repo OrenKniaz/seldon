@@ -50,7 +50,9 @@ def test_comparison_survives_review_and_selective_demos(tmp_path):
             (key, check), = walker.nodes.items()
             walker.record("restore", [key], observed=(walker.product / "restored.txt").read_text(),
                           expected=check["expected"], failure="Only a failure report was restored.")
-            return json.dumps(walker.save())
+            # The tester claims success but cites the very step that failed.
+            step = dict(action="Read the restored row", evidenceIds=walker.evidence([key]))
+            return json.dumps(walker.save() | dict(tryIt=dict(mainStory="worked", steps=[step])))
         proposal = facts["Current proposal"]
         assert later in proposal and "Run from source for now" in proposal
         if kind == "LEAD2-SPEC":
@@ -126,7 +128,12 @@ def test_comparison_survives_review_and_selective_demos(tmp_path):
         assert len(demos) == 10 and all("wave" not in question.lower() for question in demos)
         _align3_reply(run, ("delivery-2", "show"), ("delivery-6", "show"))
     with closing(Run.reopen(product, provider, None)) as run:
-        ask = _align3_offer(run)["ask"]
+        resumed = _align3_offer(run)
+        ask = resumed["ask"]
+        # A reopened card must distinguish the owner's demo picks from recommendations.
+        card = owner_card_views.offer(run.store, "archive", run.store.cursor().decision, resumed)
+        assert sorted((p["groupId"], p["optionId"]) for p in card["retained"]) == [
+            ("delivery-2", "show"), ("delivery-6", "show")]
         assert all(text in ask["proposal"] for text in (
             later, "Restore the sample", "Must work", "Any row differs", "negative finding is allowed",
             "Needed for this check", "Archive lead", "Check formatting only", "Inspect stage 6"))
@@ -150,5 +157,7 @@ def test_comparison_survives_review_and_selective_demos(tmp_path):
         assert reference in test and weak not in test
         assert run.step() == "L2-WALK"
         run.step()
-        result, = frontdoor.state(product)["releaseNotes"]["requiredPromises"].values()
+        notes = frontdoor.state(product)["releaseNotes"]
+        assert notes["mainStoryProven"] is False and not notes["recommendAccept"]
+        result, = notes["requiredPromises"].values()
         assert result["label"] == "Rows match in order" and result["status"] == "failed"

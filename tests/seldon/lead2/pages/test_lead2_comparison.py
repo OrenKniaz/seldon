@@ -41,8 +41,10 @@ def test_fresh_lead_comparison_evidence(tmp_path, status_process):
     };
     </script>"""
     replay = """
-    const [kit, url, current] = process.argv.slice(2);
-    require(kit)(url, async ({page,shot}) => {
+    const [kit, current] = process.argv.slice(2);
+    // The W3 supervisor, not a standalone deadline, governs both startup and the check.
+    const deadline = 1;
+    const compare = ({url}) => require(kit+'/browser.cjs')(url, async ({page,shot}) => {
       const read = async () => {
         await page.getByRole('button').click();
         return page.locator('section').evaluateAll(rows => rows.map(row => [
@@ -56,7 +58,8 @@ def test_fresh_lead_comparison_evidence(tmp_path, status_process):
       const visible = await page.locator('output').first().evaluate(el =>
         el.getBoundingClientRect().top < innerHeight);
       console.log(JSON.stringify([tie, results, await page.locator('[role=status]').textContent(), visible]));
-    }, {viewports:[{width:390,height:844},{width:1280,height:800}]})
+    }, {deadline, viewports:[{width:390,height:844},{width:1280,height:800}]});
+    require(kit+'/serve.cjs')(['node','server.cjs'], compare, {deadline, preview:true})
       .catch(e => {console.error(e); process.exitCode = 1});
     """
 
@@ -94,9 +97,8 @@ def test_fresh_lead_comparison_evidence(tmp_path, status_process):
         script = walk.target / "findings/compare.cjs"
         script.write_text(replay)
         tie, results, toast, visible = json.loads(subprocess.check_output([
-            desktop.NODE, str(script), str(Path(env["SELDON_WALK_KIT"]) / "browser.cjs"),
-            (walk.product / case["page"]).as_uri(), str(case["current"])],
-            env=desktop.environment(env), timeout=90))
+            desktop.NODE, str(script), env["SELDON_WALK_KIT"], str(case["current"])],
+            cwd=walk.product, env=desktop.environment(env), timeout=90))
         assert toast == "Success" and all(row[1] == 0 for row in tie)
         expected = [case["difference"], case["current"], case["previous"]]
         for name, *values in results:
@@ -110,7 +112,6 @@ def test_fresh_lead_comparison_evidence(tmp_path, status_process):
                             failure="Compare leaves the new count below the screen.",
                             screenshots=["findings/comparison-390.png"])
                 walk.ledger["findings"][-1].update(severity="Standard", mustFix=False)
-        Path(env["SELDON_PREVIEW_RECIPE"]).write_text(json.dumps(dict(argv=["node", "server.cjs"], ready="/")))
         return walk.save()
 
     def owner(item):

@@ -1510,6 +1510,7 @@ def test_play_the_plan_before_approval(tmp_path, monkeypatch, status_process, lo
         monkeypatch.setenv(key, str(tmp_path))
     ready, release = Event(), Event()
     renew = "May a reader renew?"
+    lost_ticket = "Replace a lost ticket?"
     extra = "Show me the day the van breaks."
     by_phone = "Allow phone renewals"
     parts = [dict(id=f"desk{i}", label=f"Desk {i}", outcome=f"Process loan {i}") for i in range(12)]
@@ -1517,11 +1518,20 @@ def test_play_the_plan_before_approval(tmp_path, monkeypatch, status_process, lo
     tasks = [dict(ref=f"loan{i}", title=f"Loan {i:03}", story=f"Process loan {i:03}",
                   surface=parts[i % len(parts)]["id"]) for i in range(size)]
     remaining = []
+    users = {"staff": "Librarian", "reader": "Borrower"}
+    loans = [t["ref"] for t in tasks]
+    shared = "Scan the library card"
     first = understanding(dict(reason="Manage loans", product_name="Loan desk", size="small",
-        size_reason="Local log", person=[dict(ref="staff", role="Librarian")], story=tasks,
-        link=[dict(source=key, targets=[t["ref"] for t in tasks]) for key in ("brief", "staff")]),
-        mapped=dict(surfaces=parts, roles=[dict(id="staff", label="Librarian")],
-                    moments=[], links=[], gaps=[], outOfScope=[], tiles=[]))
+        size_reason="Local log", person=[dict(ref=k, role=v) for k, v in users.items()], story=tasks,
+        link=[dict(source="brief", targets=loans), dict(source="reader", targets=loans[:1]),
+              dict(source="staff", targets=loans[1:])],
+        placements=[dict(tile=key, stories=refs, feature="", scope="in", confidence="asked for",
+                         decision="", why="Check borrowing rights.")
+                    for key, refs in [("scan", loans[:2]), ("verify", loans[1:2])]]),
+        mapped=dict(surfaces=parts, roles=[dict(id=k, label=v) for k, v in users.items()],
+                    moments=[], links=[], gaps=[], outOfScope=[], tiles=[
+                        dict(id="scan", role="staff", moment="normal", surface="desk0", label=shared),
+                        dict(id="verify", role="staff", moment="normal", surface="desk1", label="Check balance")]))
     answers = []
     mode = "ready"
 
@@ -1547,12 +1557,12 @@ def test_play_the_plan_before_approval(tmp_path, monkeypatch, status_process, lo
                 return ""
             if "Remaining features" in facts:
                 remaining.append(list(facts["Remaining features"]))
-                rows = [dict(feature=key, person="p0", chapter="Close", say="Jo files the receipt.")
+                rows = [dict(feature=key, person=facts["People"][0]["id"], chapter="Close", say="Jo files the receipt.")
                         for key in remaining[-1]]
                 if len(remaining) > 1:
                     rows[-1] = rows[0]
                 return json.dumps(dict(answer=dict(reason="Closing time", moments=rows)))
-            who = next(iter(facts["People"]))
+            who, = [key for key, role in facts["People"].items() if role == users["staff"]]
             ids = list(facts["Parts to group"])
             step = dict(when="Monday", say="Jo checks 14 loans.", app="Flags 2 overdue.", to=who,
                         tell="Two need attention.", set=[dict(hold="loan", value="2 overdue")],
@@ -1591,7 +1601,7 @@ def test_play_the_plan_before_approval(tmp_path, monkeypatch, status_process, lo
                     dict(id="file", name="Backup", remembers="File", belongs="alone"),
                     dict(id="approval", name="Confirmation", remembers="Choice", belongs="file")])
                 closing_step["ifs"] = [dict(q="Lose the ticket?", gap="lost", answer="")]
-                answer["gaps"].append(dict(answer["gaps"][1], id="lost", question="Replace a lost ticket?"))
+                answer["gaps"].append(dict(answer["gaps"][1], id="lost", question=lost_ticket))
         return json.dumps(dict(answer=answer))
 
     monkeypatch.setattr(frontdoor.providers, "Provider", lambda *_: planner)
@@ -1659,6 +1669,7 @@ frontdoor.drive(sys.argv[1])
     moments = [m["feature"] for m in walk["moments"]]
     assert len(remaining) == 1 and len(moments) == size - 2
     assert set(moments) == mapped["stories"].keys() - played and not walk["steps"][1]["uses"]
+    features = [(t["title"], t["story"], users[k]) for t, k in zip(tasks, ("reader", "staff"))]
     browser = Path(frontdoor.__file__).with_name("kit") / "browser.cjs"
     subprocess.run(["node", "-e", """
 const assert = require("node:assert/strict");
@@ -1698,6 +1709,14 @@ require(process.argv[1])(process.argv[2], async ({page, errors}) => {
   await press('[data-sk="depth:2"]');
   const counts = await page.locator(".limb .coverage").allTextContents();
   assert.deepEqual(counts.map(text=>parseInt(text)).sort(), [...Array(10).fill(0),1,1]);
+  await press('[data-sk="depth:3"]');
+  const [features, shared] = JSON.parse(process.argv[5]);
+  for (const [title, description, person] of features) {
+    const leaf = page.locator('.leaf[data-kind=story]').filter({hasText:title});
+    const people = await leaf.locator('.faces i').evaluateAll(rows=>rows.map(r=>r.ariaLabel));
+    assert.deepEqual([(await leaf.innerText()).includes(description),people], [true,[person]], title);
+  }
+  assert.equal(await page.locator('.leaf:visible').filter({hasText:shared}).count(),1);
   await press(".leafPlay");
   assert.equal(await page.locator(".wUses p").count(),2);
   await press('[data-w="chapter:1"]');
@@ -1717,7 +1736,8 @@ require(process.argv[1])(process.argv[2], async ({page, errors}) => {
   assert.ok((await page.locator(".hMore").innerText()).includes(process.argv[4]));
   assert.deepEqual(errors,[]);
 }).catch(error => { console.error(error); process.exitCode = 1; });
-""", str(browser), frontdoor.display(product)["statusPage"], renew, walk["title"]], check=True, timeout=60)
+""", str(browser), frontdoor.display(product)["statusPage"], renew, walk["title"],
+        json.dumps([features, shared])], check=True, timeout=60)
     question, = [g for g in waiting()["ask"]["groups"] if g["question"] == renew]
     original = waiting()["request"]
     frontdoor.save_note(product, extra)
@@ -1789,6 +1809,9 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
     mode = "empty"
     reply("skip", "delivery-1")
     assert page()["preview"]["state"] == "ready"
+    # A partial demo choice must leave the map's unanswered question actionable on this card.
+    assert [(g["id"], g["question"]) for g in waiting()["ask"]["groups"]
+            if g["id"].startswith("day:")] == [(optional["id"], lost_ticket)]
     direction = "Print a replacement at the desk"
     reply("other", optional["id"], text=direction)
     assert any(direction in words for words in answers)
@@ -2034,6 +2057,7 @@ def _notes_delivery(tmp_path, monkeypatch, frame_fix):
     departure = "Used a shell script in place of Python for a quicker prototype."
     unchecked = []
     confirmation = "Saving a note gives no confirmation."
+    owner_question = "Should a saved note show its author?"
     calls = []
     change = "Let me print a copy before sharing."
     condition = "Only on this computer."
@@ -2155,11 +2179,17 @@ def _notes_delivery(tmp_path, monkeypatch, frame_fix):
         if not unchecked:
             unchecked.append(facts["Candidate"])
             return dict(note="Interrupted before saving evidence.")
-        if not frame_fix and len(unchecked) == 1:
+        if len(unchecked) == 1:
             unchecked.append(facts["Candidate"])
+            if frame_fix:
+                # A tester who makes the command pass has not verified the delivered build.
+                (walker.product / "notes.py").write_text("print('Saved')")
+            else:
+                walker.ledger["ownerQuestions"].append(dict(question=owner_question))
             walker.record("confirmation", list(walker.nodes), observed=launch(walker.product, "save", "hello"),
                           expected="Saved", failure=confirmation)
-            walker.ledger["findings"][-1].update(severity="Minor", mustFix=False)
+            if not frame_fix:
+                walker.ledger["findings"][-1].update(severity="Minor", mustFix=False)
             return walker.save()
         walks.append(facts["Candidate"])
         assert facts["Candidate"] == gitwork.git(walker.product, "rev-parse", "HEAD")
@@ -2240,13 +2270,19 @@ def _notes_delivery(tmp_path, monkeypatch, frame_fix):
         assert interrupted["gate"] == "Walk decision" and interrupted["groups"][0]["recommended"] == "rewalk"
         assert "unverified" in interrupted["notices"][0] and "evidence ledger" in interrupted["notices"][0]
     send(row.decision, "rewalk")
-    if not frame_fix:
-        with closing(Run.reopen(product, Provider(), owner)) as run:
-            row = run.run()
-            faults = compact(run)
+    with closing(Run.reopen(product, Provider(), owner)) as run:
+        row = run.run()
+        faults = compact(run)
+        if frame_fix:
+            proof = status(run.store)["proof"]
+            assert proof["candidate"] == unchecked[-1] and not proof["checks"]
+            assert faults["groups"][0]["recommended"] == "rewalk"
+        else:
+            # An owner decision belongs on the card, outside the repair selection.
+            assert owner_question in owner_card_views.short_description(faults)
             assert faults["groups"][0]["recommended"] == "revise"
             assert faults["fixable"] == ["w3:confirmation"] and confirmation in owner_card_views.short_description(faults)
-        send(row.decision, "rewalk")
+    send(row.decision, "rewalk")
     with closing(Run.reopen(product, Provider(), owner)) as run:
         row = run.run()
         handoff = compact(run)["groups"][0]

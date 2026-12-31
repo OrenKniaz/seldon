@@ -302,6 +302,7 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
         run.step()
         state = tool("state", run=str(product))
         assert state["waitingFor"]["gate"] == "Review choices"
+        review_revision = read_status()["frames"][-1]["revision"]
         tool("answer", run=str(product), request=state["waitingFor"]["request"], replyId="remove-poster",
              selections=[{"groupId": "poster", "optionId": "drop"}])
         run.step()
@@ -316,6 +317,10 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
         assert len(promises) == 1  # A visual revision cannot add a second copy of the promise.
         offered = read_status()
         frames = offered["frames"]
+        # Removing the poster changes the map up for approval, without rewriting the earlier view.
+        before = {s["text"] for s in offered["stories"][str(review_revision)]}
+        after = {s["text"] for s in offered["stories"][str(frames[-1]["revision"])]}
+        assert before - after == {"Print a wall poster"} and after == {"Download the count", "Take over the live count"}
         assert {0, 1, 3, 4, 5} <= {frame["stage"] for frame in frames}
         assert frames[-1]["activity"] == "Waiting on you" and frames[-1]["detail"] == "Approve the plan at B"
         assert any("The current lead" in row for row in offered["understanding"]["settled"])
