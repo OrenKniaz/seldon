@@ -5,8 +5,9 @@ from pathlib import Path
 
 
 class WalkStalled(RuntimeError):
-    def __init__(self, result, diagnostics):
+    def __init__(self, result, diagnostics, session=None):
         self.diagnosis = result["walkStall"]
+        self.session = session
         self.diagnostics = str(diagnostics)
         self.cleanup_verified = result["cleanupVerified"]
 

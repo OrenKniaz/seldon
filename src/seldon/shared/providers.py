@@ -539,7 +539,7 @@ class Provider:
         saved = folder / "result.json"
         staging.replace(saved)
         if result.get("walkStall"):
-            raise WalkStalled(result, saved)
+            raise WalkStalled(result, saved, session or previous)
         stderr = result["stderr"].decode("utf-8", errors="replace")
         diagnostics = output + "\n" + stderr
         try:

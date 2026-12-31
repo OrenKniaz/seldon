@@ -5001,6 +5001,8 @@ def _notes_delivery(tmp_path, monkeypatch, frame_fix):
         if not unchecked:
             unchecked.append(facts["Candidate"])
             return dict(note="Interrupted before saving evidence.")
+        if (walker.target / "findings/confirmation.txt").is_file():
+            return dict(note="The confirmation is still missing.")
         if not frame_fix and len(unchecked) == 1:
             unchecked.append(facts["Candidate"])
             walker.record("confirmation", list(walker.nodes), observed=launch(walker.product, "save", "hello"),

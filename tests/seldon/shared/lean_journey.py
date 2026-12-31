@@ -278,7 +278,9 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
                 # Other scripted walks have no further observations for the same target.
                 if not fault and case != "go-on" and walks and (
                         walks[-1]["execution"]["walkTarget"] == execution["walkTarget"]):
-                    return json.dumps(self.first_guide if case == "one-read" else {}), None
+                    if printing:
+                        assert print_ids[0] not in Walker(question).nodes
+                    return json.dumps(self.first_guide if printing or case == "one-read" else {}), None
                 walks.append(question)
                 if fault:
                     return native.invoke(question, _started)
@@ -286,13 +288,15 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
                 if case == "go-on" and len(walks) > 1:
                     assert execution["session"] == "reader"
                     walker.ledger = json.loads((walker.target / "findings/findings.json").read_bytes())
-                    assert not set(walker.ledger["positiveProofClaims"][0]["evidenceIds"]) & walker.steps.keys()
                     if len(walks) == 3:
                         assert walker.steps.keys() == set(walker.ledger["ownerQuestions"][0]["evidenceIds"])
                         return json.dumps(walker.save()), None
-                    step, = (s for s in walker.steps.values() if s["scenario"] in self.board_scenarios)
-                    assert step == next(iter(walker.steps.values()))
+                    first, step, *_ = walker.steps.values()
+                    assert first["scenario"] == step["scenario"] in self.board_scenarios
+                    assert [first["phase"], step["phase"]] == ["ordinary", "recovery"]
+                    assert len(walker.steps) == 4
                     walker.ledger.pop("notTried")
+                    assert (walker.product / "board.txt").read_text() == "15"
                     walker.record("reopened", [step["scenario"]], phase="recovery", expected="15",
                                   observed=(walker.product / "board.txt").read_text())
                     return json.dumps(walker.save()), None
@@ -360,7 +364,8 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
                     printing_step = dict(action="Print the count.", evidenceIds=walker.evidence(print_ids))
                     guide = dict(mainStory="worked",
                                  owner=manual, steps=[printing_step])
-                    return json.dumps(walker.save() | dict(tryIt=guide)), None
+                    self.first_guide = walker.save() | dict(tryIt=guide)
+                    return json.dumps(self.first_guide), None
                 if mixed:
                     exported = (walker.product / "export.txt").read_text().splitlines()
                     assert exported == list("1234567"[:len(builds)])
@@ -388,8 +393,8 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
                               failure="The board displays 14 instead of 15.")
                 if case == "go-on":
                     self.board_scenarios = main
-                    walker.ledger["notTried"].append(dict(evidenceIds=walker.evidence(main, "recovery"),
-                                                        reason="Not reopened yet"))
+                    walker.ledger["notTried"].append(dict(evidenceIds=walker.evidence(main) + walker.evidence(main, "recovery"),
+                                                        reason="Still need a second reader and a restart"))
                     walker.ledger["ownerQuestions"].append(dict(question="Which export destination?",
                         evidenceIds=[k for k, s in walker.steps.items() if s["scenario"] not in main]))
                     return json.dumps(walker.save()), "reader"

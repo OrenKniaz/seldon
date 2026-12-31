@@ -259,8 +259,8 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
             complete([], [], [], set())
         return
     stopped = [(ref, row) for ref, _, row in store.records("lead2_w3_stall") if row["target"] == target]
-    follow = next((row for ref, _, row in reversed(store.records("lead2_w3_continue"))
-                   if row["target"] == target and (not stopped or int(ref[1:]) > int(stopped[-1][0][1:]))), None)
+    sent = [(ref, row) for ref, _, row in store.records("lead2_w3_continue") if row["target"] == target]
+    follow = sent[-1][1] if sent and (not stopped or int(sent[-1][0][1:]) > int(stopped[-1][0][1:])) else None
     retry, skip = stalls.retry(store, revision, target, [] if follow else stopped)
     if skip:
         with store.transaction():
@@ -382,7 +382,7 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
             pending_ids = stalls.outstanding(folder, runnable, ledger, previous=ledger)
             remaining = [key for key in assigned if key in pending_ids]
             # An owner note sends the next turn to planning. Publish this evidence first.
-            if remaining and len(remaining) < len(assigned) and not inbox.unread(store):
+            if remaining and (not sent or len(remaining) < len(assigned)) and not inbox.unread(store):
                 store.record("lead2_w3_continue", dict(stamp, attempt=store.read(source)["attempt"],
                                                        session=question["execution"].get("session"), steps=remaining))
                 continuing = True
@@ -407,8 +407,19 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
 
     try:
         recovered, completed = inference.completed_call(store, target, KIND, candidate) or (None, None)
-        inference.call(store, provider, recovered or question, completed=completed,
-                       normalise=build_brief.normalise, consume=publish)
+        try:
+            inference.call(store, provider, recovered or question, completed=completed,
+                           normalise=build_brief.normalise, consume=publish)
+        except WalkStalled as stall:
+            if not (stall.cleanup_verified and stall.session and stall.diagnosis["limit"] == "silence"
+                    and unchanged() and (ledger := _ledger(folder, copies))
+                    and not actions.keys() & stalls.outstanding(folder, runnable, ledger, previous={})):
+                raise
+            # Every action has proof or an explicit gap. The owner still needs the actual answer.
+            question["execution"]["session"] = stall.session
+            question["prompt"] = "Return just the final tryIt answer from findings/findings.json now. Do no more checks."
+            question["facts"].pop(GO_ON, None)
+            inference.call(store, provider, question, normalise=build_brief.normalise, consume=publish)
     except WalkStalled as error:
         item, count = f"w3:{target}", len(stopped) + 1
         rule = "walk-" + error.diagnosis["limit"]

@@ -19,13 +19,24 @@ ledger = Path(os.environ["SELDON_EVIDENCE_DIR"]) / "findings.json"
 steps = list(json.loads(Path(os.environ["SELDON_WALK_CHECKLIST"]).read_bytes())["steps"])
 if mode in {"walker-ledger", "walker-resume", "walker-edited", "walker-progress"}:
     product = Path(os.environ["SELDON_PRODUCT_DIR"])
-    if mode == "walker-ledger":
+    if mode == "walker-ledger" and ledger.exists():
+        assert json.loads(ledger.read_bytes())["notTried"]
+    elif mode == "walker-ledger":
         # No provider output during the browser wait. Only the same observation grows.
         for i in range(6):
             ledger.write_text(json.dumps({"activity": "Opening" + "." * i}))
             time.sleep(.43)
         ledger.write_text(json.dumps({"notTried": ["Remaining export"]}))
+    elif mode == "walker-progress" and ledger.exists():
+        assert sys.argv[sys.argv.index("--resume") + 1] == "reader"
+        claims = json.loads(ledger.read_bytes())["positiveProofClaims"]
+        assert len(claims) == len(steps)
+        first = dict(action="Read the count.", evidenceIds=claims[0]["evidenceIds"], witness=claims[0]["witness"])
+        answer = dict(tryIt=dict(mainStory="worked", steps=[first]))
+        print(json.dumps(dict(type="assistant.message", data=dict(content=json.dumps(answer)))))
+        sys.exit()
     elif mode == "walker-progress":
+        print(json.dumps({"type":"session.start","data":{"sessionId":"reader"}}), flush=True)
         body = {"positiveProofClaims":[]}
         for step in steps:
             time.sleep(1)
@@ -35,6 +46,7 @@ if mode in {"walker-ledger", "walker-resume", "walker-edited", "walker-progress"
             body["positiveProofClaims"].append(dict(claim=value, witness="findings/"+witness.name,
                                                      evidenceIds=[step]))
             ledger.write_text(json.dumps(body))
+        time.sleep(12)  # All observations are on disk, but the final answer never arrives.
     else:
         counter = Path("runtime/attempt")
         attempt = int(counter.read_text()) + 1 if counter.exists() else 1
@@ -156,7 +168,7 @@ def assert_walker_fault(store, notes, offer, walks, case):
     for hit in hits:
         assert hit["ruleId"] in offer["ask"]["proposal"]
     if case == "walker-progress":
-        assert not hits and len(walks) == 1
+        assert not hits and len(walks) == 2 and notes["mainStoryProven"]
         assert all(check["status"] == "passed" for check in notes["requiredPromises"].values())
         return
     if case in {"walker-resume", "walker-edited"}:
@@ -177,7 +189,7 @@ def assert_walker_fault(store, notes, offer, walks, case):
         assert all(prompt.startswith(submitted[0][:end]) for prompt in submitted[1:])
         return
     if case in {"walker-stream", "walker-ledger"}:
-        assert not stalls and len(walks) == 1 and "Remaining export" in offer["ask"]["proposal"]
+        assert not stalls and len(walks) == 2 and "Remaining export" in offer["ask"]["proposal"]
         return
     assert notes["tier"] == "unchecked" and not notes.get("requiredPromises")
     assert "unchecked" in offer["ask"]["proposal"]
