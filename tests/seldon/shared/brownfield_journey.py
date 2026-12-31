@@ -262,7 +262,7 @@ def cited_revision(tmp_path, monkeypatch):
             answer = expansion() if expanding(q) else understanding(dict(
                 reason="Keep the board", product_name="Board", size="small", size_reason="Two commands"))
         elif kind == "REVIEW":
-            answer = dict(reason="Review counts", findings="Ready")
+            answer = dict(findings=[]) if "Changes" in facts else dict(reason="Review counts", findings="Ready")
         elif kind == "WORK":
             builds.append(facts["Approved spec"])
             work = Path(q["execution"]["cwd"])

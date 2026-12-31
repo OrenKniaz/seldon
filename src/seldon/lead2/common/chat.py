@@ -154,7 +154,8 @@ def state(store, cursor, run, active, full_spec=False):
             if matches_offer(walk, notes, subject):
                 waiting = result["waitingFor"]
                 view = waiting["ask"]
-                view.update(release_summary(store, walk, notes, detail=full_spec))
+                view.update(release_summary(store, walk, notes, detail=full_spec,
+                                            findings=ask.get("scopeFindings", ())))
                 if full_spec:
                     waiting["recordedProposal"] = ask["proposal"]
                 else:

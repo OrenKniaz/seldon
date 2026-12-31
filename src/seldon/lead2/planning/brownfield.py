@@ -23,7 +23,7 @@ SECTIONS = {"working": "Existing behavior and evidence", "in_progress": "Work in
             "decisions": "Open decisions"}
 INSPECT = (
     "Read only. Do not modify files. This is an export without Git metadata. Do not run Git. "
-    "Resolve paths from the listed project directory. On Windows use Get-Content -LiteralPath. "
+    "Read files directly by their listed relative paths in the export. On Windows use individual Get-Content -LiteralPath reads. "
     "Before reporting anything missing, search the tracked paths index of the current project and "
     "inspect the owner's cited revisions. Read matching files, including those outside the macro input. "
     "Cite the supplied commit and path. For inaccessible content report 'not inspected' and why. "

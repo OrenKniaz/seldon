@@ -30,7 +30,7 @@ def test_same_saved_priority_and_card_across_consent(tmp_path, monkeypatch, rout
                 reason="Edit a draft", product_name="Desk", size="small", size_reason="One editor",
                 settled=[stale]))
         elif kind == "REVIEW":
-            answer = dict(reason="Reviewed", findings="Ready")
+            answer = dict(findings=[]) if "Changes" in facts else dict(reason="Reviewed", findings="Ready")
             if route == "override" and "Owner notes" in facts:
                 # The review can supersede a saved correction before the next card.
                 move, remote = facts["Owner notes"]

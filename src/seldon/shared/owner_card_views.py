@@ -78,7 +78,8 @@ def offer(store, run, request, item, *, detail=True, planned=None):
                           for row in ask.get("retained", [])]}
     citations = {}
     if kind == "release" and (notes := release(store, subject)):
-        summary = release_summary(store, store.read(subject["walk"]), notes, detail=detail)
+        summary = release_summary(store, store.read(subject["walk"]), notes, detail=detail,
+                                  findings=ask.get("scopeFindings", ()))
         value.update(clean(summary, store))
         if any(o["id"] == chat.REVISE for g in groups if g["id"] == chat.ROUND for o in g["options"]):
             labels = {row["id"]: row["symptom"] or row["text"] for row in notes["items"] if row["fixable"]}

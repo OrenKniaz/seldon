@@ -90,12 +90,20 @@ def read_offer(store, ref):
 
     item = store.read(ref)
     preview_job.include_questions(store, item)
-    if item["gate"] == "scope":
-        for _, _, row in store.records("answer"):
-            if row.get("binding") == {"scope": item["subject"]["lead2_revision"]}:
-                item["ask"].setdefault("notices", []).append(row["answer"]["findings"])
     previous = max((int(old[1:]) for old, _, _ in store.records("decision_request")
                     if int(old[1:]) < int(ref[1:])), default=0)
+    late = {row["answer"]: int(key[1:]) for key, _, row in store.records("late_scope_review")}
+    findings = [line for answer, key in late.items() if previous < key < int(ref[1:])
+                for line in store.read(answer)["answer"]["findings"]]
+    if item["gate"] == "scope":
+        for key, _, row in store.records("answer"):
+            if key not in late and row.get("binding") == {"scope": item["subject"]["lead2_revision"]}:
+                lines = row["answer"]["findings"]
+                findings.extend([lines] if isinstance(lines, str) else lines)
+    if findings:
+        item["ask"].setdefault("notices", []).extend(findings)
+        if item["gate"] in {"Walk decision", "C"}:
+            item["ask"]["scopeFindings"] = findings
     if any(row.get("restored") and previous < int(key[1:]) < int(ref[1:])
            for key, _, row in store.records("attempt")):
         item["ask"].setdefault("notices", []).append("The planner resumed from the saved conversation.")

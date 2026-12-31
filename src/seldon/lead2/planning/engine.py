@@ -153,7 +153,7 @@ def _plan(store, spec, provider, cursor):
         consume = partial(_propose, store, spec, snapshot, size=size, context=context, look=look, align=align)
     question = prompts.question(kind, owner_cards=cards,
                                 nodes=snapshot.graph.nodes, references=refs,
-                                align_phase=phase,
+                                align_phase=phase, walk_findings=bool(records.get("Open walk findings")),
                                 **{k: v for k, v in facts.items() if v})
     if not snapshot.accepted:
         question["prompt"] += ("\nCurrent proposal is the draft the owner saw. Edit it in place. "
@@ -165,8 +165,14 @@ def _plan(store, spec, provider, cursor):
     if existing or cursor.leadReturn:
         brownfield.attach_sources(store, existing, question)
     if existing:
-        question["prompt"] += "\n" + align_prompts.BROWNFIELD
-        question["renderContext"]["brownfieldDirection"] = True
+        question["prompt"] += "\n" + (align_prompts.BROWNFIELD if kind == "LEAD2-ALIGN" else (
+            "The verbatim existing project documents are the macro input. Treat the planner's reading "
+            "as context. Apply the owner's explicit corrections and choices. Propose additions and changes "
+            "against the current project, cite paths for the basis of decisions, and keep material existing "
+            "behavior in linked promises with regression checks, subject to agreed changes."
+        ))
+        if kind == "LEAD2-ALIGN":
+            question["renderContext"]["brownfieldDirection"] = True
     if look:
         if look["choice"] == "choose":
             question["schema"] = obj(answer=obj(reason=prompts.TEXT, pick=prompts.PICK))

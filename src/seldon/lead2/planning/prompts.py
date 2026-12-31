@@ -47,12 +47,17 @@ resets in screen_css. Check contrast, selector matches and SVG fills. Describe t
 in means. Only the owner approves."""
 PICK = obj(id={"type": "string"}, reason={"type": "string"})
 DELIVERY = array(obj(outcome=TEXT, stories=REFS, after=REFS, access=REFS, demo=TITLE, recommend_demo=YES_NO))
-WAVES = """Split only at owner milestones, meaningful handoffs or changes in required access.
-Keep local and fixture work independent throughout. Respect access decisions. Specify which check
-must wait and which work can proceed. Attach access IDs only where needed. Give each outcome,
-feature refs, demo or "" and earlier prerequisite feature or access IDs in after. Use [] for empty
-lists, including features on access-only stages. Set recommend_demo from owner priorities and
-requests to see stages working. Leave numbering to Seldon."""
+WAVES = """Name build stages at meaningful handoffs and changes in real access (equipment, services, people).
+Separate work that can run locally or with fixtures from checks that require outside access or input.
+Apply Owner decisions before proposing new needs. Keep local work independent of those checks,
+including through intermediate stages. Put the access ID
+only on the stage that needs it. Name the exact acceptance check that must wait and what can proceed.
+Leave wave numbers out of titles and demos. Seldon numbers the agreed build order.
+Give each outcome, feature refs, access IDs and a useful demo or "".
+Set recommend_demo from the owner's priorities and milestones, including any request to see each stage working.
+In after, give prerequisite feature refs or access IDs from earlier stages. An access setup stage can deliver
+no features directly. Use [] for no features, prerequisites or access.
+Honor the owner's milestones at every size. Use one delivery when there is no meaningful boundary."""
 ACCESS = array(obj(id=TITLE, need=TEXT, owner_line=TITLE, supplier=TITLE, stand_in=TITLE,
                    deferred=YES_NO, promises=REFS))
 STACK = obj(stack=SPEC_EDITS["design"], questions=QUESTIONS, revisions=align_prompts.REVISIONS)
@@ -76,7 +81,7 @@ Return the complete updated stack ready for approval, with one short reason per 
 refs and unaffected choices. Previous stack is a draft. Replace conflicting entries directly.
 Offer alternatives only when the answer changes the build.""",
     "LEAD2-SPEC": """Cover the agreed build in the fewest features. Keep connected jobs and recovery together.
-Use build_work for constraints and sequence. Team activities outside the plan are context only.
+Use build_work under Alignment in plan.json for constraints and sequence. Team activities outside the plan are context only.
 For new features, core_job means essential (must), nice means optional, both false means should.
 Keep existing priorities. Give one line of rationale. For core use nice_why "" and nice false.
 """ + WAVES + "\n" + LOOK_GUIDE + "\nFor a product without a screen leave screens and mockups empty.",
@@ -123,7 +128,7 @@ Link prerequisites in build_order.access. Defer only follow-up observations
 outside the offered result. Return only changed access rows."""
 
 
-def question(kind, *, nodes, references, qualification=None, owner_cards=False,
+def question(kind, *, nodes, references, qualification=None, owner_cards=False, walk_findings=False,
              align_phase="understand", **facts):
     if "Split into waves" in facts:
         fields = dict(build_order=DELIVERY)
@@ -147,11 +152,15 @@ even if a later feature also uses them.\n"""
                        "the run (stop) or independently check this build now (qa). For those leave edits empty.")
         elif "Release change" in facts:
             fields["build_action"] = choice("build", "answer")
-            prompt += """
-For changes use build. Put in-scope direction in reason and edit only the changed agreement.
-For requested tester fixes cover every applicable Open walk finding in plan.json, including minor
-ones unless narrowed. Include expected behavior and a regression check per fix.
-For explanation alone use answer with no edits and respond in reason."""
+            if walk_findings:
+                prompt += ("\nWhen the owner asks to fix the tester's findings, use Open walk findings in plan.json. "
+                           "Unless they narrow it, cover every listed fault, including minor ones. "
+                           "Make the expected behaviour explicit in the affected feature's acceptance "
+                           "and add a regression check for each requested fix.")
+            prompt += ("\nUse build_action build for a requested change. For a mixed request, include "
+                       "the in-scope direction in reason and edit only the changed agreement. "
+                       "Use answer only when there is nothing to build. Leave edits empty and give "
+                       "the owner the answer or explanation in reason.")
         else:
             fields["access"] = ACCESS
             prompt += "\nChange only affected access IDs and name prerequisites for requested setup."
@@ -210,13 +219,16 @@ A defer explanation does not stop work. Leave timing empty for unrelated changes
         if "Build in progress" not in facts and "Release change" not in facts:
             fields["later_ideas"] = array(TEXT)
             prompt += """
-In later_ideas quote new future extras once, even alongside immediate requests. Keep these
-outside the plan and questions. Retain later builds agreed in this plan."""
+Read each part of the owner's answer. In later_ideas quote each new future extra on first mention,
+even alongside a request for today. Already saved ideas stay saved. Keep them outside this delivery:
+no feature, promise, check, scope change, question or build. A later build in this plan is different."""
         fields["scope_changes"] = array(obj(sentence=TEXT, refs=array(TEXT, 1)))
         prompt += """
-In scope_changes name each feature added, changed or removed since the last agreement.
-Give one plain sentence per consequence for the owner with refs (handles or local names, both
-ends for links). Omit unchosen options and implementation details. Use [] for no visible change."""
+In scope_changes compare your edits with the current agreement, including any scope already accepted.
+Name the feature and only what is new,
+removed or different for the owner. Give one plain sentence per consequence and the refs it covers
+(shown handles or local names, both ends for links). Leave out unselected options and implementation
+detail. Use [] if nothing changes for the owner."""
     if kind != "LEAD2-ALIGN" and ("story" in fields or "option_story" in fields):
         prompt += ("\nFor each added or edited feature, set surface to its primary ID from Product surfaces. "
                    "Keep the current ID if it still applies, or use an empty string if no surface applies.")
@@ -225,10 +237,11 @@ ends for links). Omit unchosen options and implementation details. Use [] for no
         fields.update(story_effort=array(obj(story=TEXT, low=hours, high=hours)),
                       owner_first=array(obj(story=TEXT, why=TEXT, start_now=TEXT)))
         prompt += """
-In story_effort give low and high person-hours per feature including shared work. Revise only
-changed estimates. Omit them from price text. Use titles in prose. For an explicit first step
-give its feature in owner_first, prerequisites in why and the smallest useful immediate step
-in start_now. Otherwise use []."""
+In story_effort give each feature's low and high effort in person-hours, once per feature, including
+its share of common work. On revisions send only changed estimates. Keep estimates out of price text.
+If the owner explicitly named a step to do first, link its feature in owner_first. Explain any required
+prerequisites in why and offer the smallest useful slice that can start immediately in start_now.
+Otherwise use []. Use titles in prose, never internal references."""
     if beads.capacity() and kind == "LEAD2-SPEC" and ("story" in fields or "build_action" in fields):
         edge = obj(id=TEXT, kind=choice("ordering", "contract"), contract=TITLE)
         fields["beads"] = array(obj(id=TEXT, outcomes=REFS, after=array(edge), area=TITLE, contracts=REFS))
@@ -273,6 +286,10 @@ def bind_requests(question, requests):
 
 
 def render(question):
+    instructions = "Plan in the typed answer. Do not write product code or open desktop windows."
+    if check := question["renderContext"].get("answerCheckInstruction"):
+        instructions += " " + check
+    flat = "Read the supplied facts and return one typed decision."
     if question["execution"].get("plannerDir"):
         facts = dict(question["facts"])
         events = facts.pop("Since last turn", {})
@@ -287,10 +304,10 @@ def render(question):
             lines.append(key + " " + encode(event))
             if words:
                 lines.append("Owner (verbatim)\n" + words)
-            lines.extend(f"{group} (verbatim)\n{text}" for group, text in notes if text)
+            lines.extend(f"{group} (verbatim)\n{text}" for group, text in notes if text and text != words)
         lines.extend(key + " (owner note)\n" + text for key, text in facts.pop("Owner notes", {}).items())
         lines.extend((labelled(facts), question["prompt"]))
-        return "\n".join(lines), "Plan only. Read records as needed. Do not write files or run the product."
+        return "\n".join(lines), flat if question["renderContext"].get("flatAnswer") else instructions
     if question["renderContext"].get("flatAnswer"):
         prompt, facts = question["prompt"], question["facts"]
         if question["kind"] == "WORK":
@@ -312,7 +329,7 @@ def render(question):
         facts = labelled(facts)
         if question["kind"] == "LEAD2-W3":
             return facts, prompt
-        return prompt + "\n\n" + facts, "Read the supplied facts and return one typed decision."
+        return prompt + "\n\n" + facts, flat
     facts = {**question["facts"]}
     opening = facts.pop("Owner's words", "")
     if "Macro dream" in facts:
@@ -320,7 +337,4 @@ def render(question):
     elif question["renderContext"].get("brownfieldDirection"):
         opening = "Owner direction for this run (context)\n" + opening
     prompt = "\n\n".join((opening, question["prompt"], labelled(facts)))
-    instructions = "Plan in the typed answer. Do not write product code or open desktop windows."
-    if check := question["renderContext"].get("answerCheckInstruction"):
-        instructions += " " + check
     return prompt, instructions

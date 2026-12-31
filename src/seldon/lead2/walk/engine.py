@@ -377,11 +377,12 @@ def _offer(store, run, notes, gate="C", options=None, question="How should we co
                 rule_hits.hit(store, "repair-attempts", key, count, "ask-owner", run["ref"], request=ref)
 
 
-def release_summary(store, run, notes, *, detail=False):
+def release_summary(store, run, notes, *, detail=False, findings=()):
     from seldon.lead2.pages.status_page import registered_links
     from seldon.lead2.pages.timing import walk_calls
 
     notices = [line for part in first_card(store, run, notes).values() for line in part]
+    notices.extend(findings)
     summary = {"notices": notices}
     if run.get("launch"):
         summary["preview"] = "walk"

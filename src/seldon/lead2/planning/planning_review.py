@@ -129,9 +129,9 @@ def review_scope(store, provider, item):
     from seldon.lead2.build.build_brief import question
     from seldon.lead2.common.views import planning_facts
     from seldon.lead2.store import SpecStore
-    from seldon.shared import inference
+    from seldon.shared import inference, owner_cards
     from seldon.shared.processes import reconcile_call
-    from seldon.shared.schema import TEXT, obj
+    from seldon.shared.schema import REFS, obj
     from . import thread
 
     revision = item["subject"]["lead2_revision"]
@@ -141,9 +141,18 @@ def review_scope(store, provider, item):
     snapshot = SpecStore(store).snapshot(revision)
     words = store.read(store.cursor().kickoff)["words"]
     proposal, _, _ = planning_facts(snapshot.graph, words)
-    draft = question("REVIEW", obj(reason=TEXT, findings=TEXT),
-                     "Compare this draft and changes with the owner's words. Report lost or reversed wishes, "
-                     "unexplained removals and unapproved additions to the owner. Give a concise verdict.",
+    draft = question("REVIEW", obj(findings=REFS),
+                     "Compare this draft and changes with the owner's words. Return one short finding per "
+                     "lost or reversed wish or silent addition. Return [] when there are none.",
                      **{"Owner's words": words, "Raw owner replies": thread.replies(store),
                         "Current proposal": proposal, "Changes": item["ask"]["proposal"]})
-    inference.call(store, provider, draft, binding={"scope": revision})
+
+    def deliver(source, answer):
+        # Check both submission paths in the transaction that records this verdict.
+        if answer["findings"]:
+            cursor = store.cursor()
+            _, _, processing = owner_cards.visible(store, cursor)
+            if cursor.decision in processing:
+                store.record("late_scope_review", {"answer": source})
+
+    inference.call(store, provider, draft, binding={"scope": revision}, consume=deliver)

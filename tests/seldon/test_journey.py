@@ -309,6 +309,7 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None, fix=Non
                                                   not_met_if="Count is missing or off center")],
                                 scope_changes=[dict(sentence=mixed, refs=[count])])
                 if request == withdraw:
+                    assert any(missing in event.get("review", []) for event in facts["Since last turn"].values())
                     export, = [ref for ref, body in re.findall(r"^\[(v[^\]]+)\] (.+)$", facts["Current proposal"], re.M)
                                if json.loads(body)["result"] == changed_result]
                     return dict(reason=withdraw, retire=[export], build_action="build")
@@ -516,9 +517,12 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None, fix=Non
             return dict(outcome="done", summary="Show the count and export control", acknowledged=True)
         raise AssertionError(kind)
 
+    missing = "The export has no check for the count in the file."
+
     class Provider:
         session = None
         expired = False
+        reply_during_review = False
 
         def invoke(self, question, _started):
             operation = question["kind"]
@@ -547,6 +551,14 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None, fix=Non
                 assert not session
                 if extra in str(question["facts"].get("Raw owner replies")) and label_result in question["facts"]["Current proposal"]:
                     self.reviewed = True
+                if "Changes" in question["facts"]:
+                    if self.reply_during_review:
+                        self.reply_during_review = False
+                        card = frontdoor.state(product)["waitingFor"]
+                        send(card["request"], "drop-export", option="revise", words=withdraw)
+                        assert card["request"] in frontdoor.state(product)["processing"]
+                        return json.dumps(dict(findings=[missing])), None
+                    return json.dumps(dict(findings=[])), None
             if question["kind"] == "WORK":
                 if len(builds) == 1 and question["execution"]["session"]:
                     raise ResumeUnavailable("The previous writer's session expired", False, True)
@@ -782,13 +794,13 @@ print(json.dumps(state(sys.argv[1])))
 """, str(product)], env={**os.environ, "PYTHONIOENCODING": "utf-8"})
     address = json.loads(fresh)["releaseApproval"]
     assert drive().state == "ACCEPTED"
+    provider.reply_during_review = refine
     send(address, "keep-trial", words=change)
     assert drive().state == "L2-SPEC"
     discarded = frontdoor.state(str(product))["waitingFor"]["request"]
     if refine:
-        send(discarded, "drop-export", option="revise", words=withdraw)
-        assert drive().state == "L2-SPEC"
         reduced = frontdoor.state(product)["waitingFor"]
+        assert reduced["ask"]["notices"].count(missing) == 1
         assert any(changed_result in line for line in reduced["ask"]["notices"])
         assert mixed not in reduced["ask"]["notices"]
         send(reduced["request"], "style-only", option="revise", words=next(iter(polish)))
@@ -2029,7 +2041,7 @@ def _notes_delivery(tmp_path, monkeypatch, frame_fix):
                                           access=["field-channel"] if i else [], demo=demos[i])
                                      for i, name in enumerate(["Saving", "Sharing"])])
         if kind == "REVIEW":
-            return dict(reason="Check both deliveries", findings="Ready.")
+            return dict(findings=[]) if "Changes" in facts else dict(reason="Check both deliveries", findings="Ready.")
         if kind == "LEAD2-ACCESS-CHANGE":
             assert facts["Proposed need"] == "Connect a receiver"
             decisions = list(facts["Owner decisions"].values())
@@ -2459,7 +2471,7 @@ def test_fresh_lead_owner_inbox(tmp_path, monkeypatch):
                               link=[dict(source="save", targets=["entry"])])
             elif kind == "REVIEW":
                 assert all(words in prompt for words in ordinary)
-                answer = dict(reason="Check timestamps", findings="Ready.",
+                answer = dict(findings=[]) if "Changes" in facts else dict(reason="Check timestamps", findings="Ready.",
                               inbox_effects={key: "Applied" for key in notes})
             elif kind == "WORK":
                 folder = Path(q["execution"]["cwd"])
@@ -3311,7 +3323,7 @@ def test_fresh_lead_owner_hold_survives_restart(tmp_path, monkeypatch, concurren
             result = expansion() if expanding(q) else understanding(dict(
                 reason="Track counts", product_name="Journal", size="small", size_reason="One view"))
         elif kind == "REVIEW":
-            result = dict(reason="Reviewed", findings="Ready")
+            result = dict(findings=[]) if "Changes" in facts else dict(reason="Reviewed", findings="Ready")
         elif kind == "LEAD2-SPEC" and not builds:
             result = dict(reason="Journal", story=[dict(ref="log", story="Keep a journal",
                           core_job=True, core_job_why="Main task", nice=False, nice_why="")],

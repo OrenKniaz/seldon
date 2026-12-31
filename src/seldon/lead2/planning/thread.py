@@ -10,7 +10,7 @@ KINDS = {"LEAD2-ALIGN", "LEAD2-STACK", "LEAD2-SPEC", "LEAD2-EXISTING-PROJECT", "
 def replies(store):
     # A refinement also points at the original release. Its own scope receipt is authoritative.
     approvals = {row["userWords"]: row for _, _, row in store.records("approval")
-                 if "userWords" in row and not row.get("refine") and not row.get("interpretedBy")}
+                 if "userWords" in row and not row.get("previousDirection") and not row.get("interpretedBy")}
     result = {ref: dict(note=row["words"], effect="Direction only. No approval.")
               for ref, _, row in store.records("owner_note")}
     for ref, _, row in store.records("user_words"):
@@ -47,8 +47,8 @@ def conversation(store):
     for ref, _, row in store.records("answer"):
         if row["kind"] in KINDS:
             events[ref] = dict(planner=row["answer"])
-        elif row["kind"] == "REVIEW":
-            events[ref] = dict(review=row["answer"].get("findings") or row["answer"].get("reason"))
+        elif row["kind"] == "REVIEW" and row["answer"].get("findings"):
+            events[ref] = dict(review=row["answer"]["findings"])
     for ref, _, row in store.records("provider_reply"):
         if row["errors"] and store.read(row["attempt"])["operation"] in KINDS:
             events[ref] = dict(rejected=row["rawAnswer"], reason=row["errors"])
@@ -63,7 +63,18 @@ def conversation(store):
         events[ref] = dict(build=row["outcome"], candidate=row["candidate"], ready=row["ready"],
                            deviations=row.get("deviations"), feedback=row.get("beadFeedback"))
     for ref, _, row in store.records("lead2_walk"):
-        events[ref] = dict(tester=row["candidate"], findings=[store.read(key) for key in row["notes"]])
+        # Send results, not replay paths or the checklist for work still to come.
+        findings, untested = {}, []
+        for key in row["notes"]:
+            note = store.read(key)
+            if note["kind"] == "untested":
+                untested.append(key)
+                continue
+            evidence = note.get("reproduction", {})
+            findings[note.get("finding") or key] = dict(
+                symptom=evidence.get("observed") or note["reason"], expected=evidence.get("expected"),
+                mustFix=note.get("mustFix"))
+        events[ref] = dict(tester=row["candidate"], findings=findings, untested=untested)
         if qa := row.get("leanQA"):
             events[ref]["summary"] = store.read(qa).get("walkSummary")
     return dict(sorted(events.items(), key=lambda item: int(item[0][1:])))
@@ -99,9 +110,10 @@ def prepare(store, question, chosen, plan):
     end = int(next(reversed(history))[1:])
     updates = {ref: row for ref, row in history.items()
                if int(ref[1:]) > through and not row.keys() & {"planner", "rejected"}}
+    approved = {event["card"] for event in updates.values() if event.get("approved") and "card" in event}
     for key, row in updates.items():
         if "shown" in row:
-            field = "proposal" if row["card"] == "scope" else "delta"
+            field = "proposal" if row["card"] == "scope" and key not in approved else "delta"
             updates[key] = dict(card=row["card"], shown=row["shown"].get(field))
     if notes := facts.pop("Owner notes", {}):
         facts["Owner notes"] = {k: updates[k].pop("note") for k in notes if k in updates}
