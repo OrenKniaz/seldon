@@ -68,16 +68,18 @@ def test_fresh_lead_comparison_evidence(tmp_path, status_process):
         if kind == "LEAD2-ALIGN":
             return dict(answer=expansion() if expanding(q) else understanding(dict(
                 reason="Compare counts", product_name="Counts", size="small", size_reason="One page",
-                person=[dict(ref="lead", role="Lead")], story=[dict(ref="compare", story="Compare counts")],
-                link=[dict(source=key, targets=["compare"]) for key in ("lead", "brief")])))
+                person=[dict(ref="lead", role="Lead")],
+                story=[dict(ref="compare", story="Compare counts"), dict(ref="read", story="Read the counter")],
+                link=[dict(source=key, targets=["compare", "read"]) for key in ("lead", "brief")])))
         if kind == "LEAD2-SPEC":
             return dict(answer=dict(reason="Check each view",
                 promise=[dict(ref=name, action="Compare counts", result=name, not_met_if="Wrong change or bars")
                          for name in labels],
                 check=[dict(ref="read"+name, action="Read "+name, expected="Signed change and matching bars")
                        for name in labels],
-                link=[dict(source="s1", targets=labels)] + [dict(source=n, targets=["read"+n]) for n in labels],
-                build_order=[dict(outcome="Comparison", stories=["s1"])]))
+                link=[dict(source="s1", targets=labels), dict(source="s2", targets=["Counter"])]
+                     + [dict(source=n, targets=["read"+n]) for n in labels],
+                build_order=[dict(outcome="Comparison", stories=["s1", "s2"])]))
         if kind == "REVIEW":
             return dict(answer=dict(reason="Review", findings="Ready."))
         if kind == "WORK":
@@ -92,6 +94,7 @@ def test_fresh_lead_comparison_evidence(tmp_path, status_process):
             return dict(outcome="done", outcomes=met(facts, "Open compare.html"), launch_recipe=json.dumps(recipe))
         assert kind == "LEAD2-W3"
         walk = Walker(q)
+        assert len(walk.steps) == len(labels), "The tester was asked to read the same counter twice"
         case = json.loads(walk.checklist["Local runner"]["startRecipe"])
         env = q["execution"]["runtimeEnvironment"]
         script = walk.target / "findings/compare.cjs"
@@ -102,7 +105,7 @@ def test_fresh_lead_comparison_evidence(tmp_path, status_process):
         assert toast == "Success" and all(row[1] == 0 for row in tie)
         expected = [case["difference"], case["current"], case["previous"]]
         for name, *values in results:
-            scenarios = [row["scenario"] for row in walk.steps.values() if row["label"] == "Read "+name]
+            scenarios = [key for key, node in walk.nodes.items() if node["action"] == "Read "+name]
             walk.record(name, scenarios, observed=values, expected=expected, replay="findings/compare.cjs",
                         failure=f"{name} change {values[0]}, bars {values[1:]}",
                         screenshots=["findings/comparison-1280.png"])
@@ -128,14 +131,19 @@ def test_fresh_lead_comparison_evidence(tmp_path, status_process):
             run.step()
         with urlopen(page + "state.json", timeout=5) as response:
             proof = json.load(response)["proof"]
-        story, = proof["stories"].values()
-        assert story["status"] == "failed"
+        comparison, counter = sorted(proof["stories"].values(), key=lambda s: -len(s["promises"]))
+        assert comparison["status"] == "failed" and counter["status"] == "passed"
         faults = [item for item in proof["notes"]["items"] if item.get("mustFix")]
         assert faults and all(any(item["symptom"] in line for line in proof["card"]["lead"])
                               for item in faults)
         with urlopen(urljoin(page, "../"), timeout=5) as response:
             assert proof["card"]["lead"][0] in response.read().decode()
         checks = {row["label"]: row for row in proof["checks"].values()}
+        # The same observation must reach both features, even though only one action was assigned.
+        shared = checks["Counter"]
+        assert {s["story"] for s in shared["scenarios"].values()
+                if s["receipt"] == shared["receipt"]} == proof["stories"].keys()
+        assert proof["notes"]["checksRun"] == len(labels), "The walk counted a shared reading twice"
         assert {key: row["status"] for key, row in checks.items()} == {
             "Counter": "passed", "Summary": "failed", "History": "failed"}
         assert "change -7" in checks["Summary"]["reason"]

@@ -375,8 +375,20 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None, fix=Non
             walker = Walker(question)
             board = (walker.product / "board.html").read_text(encoding="utf-8")
             walked.append(board)
+            ledger = walker.target / "findings/findings.json"
+            if not origin and ledger.is_file():
+                # Reopening a failed board cannot prove recovery. Preserve the failure and its feature links.
+                assert board == walked[-2]
+                assert fix == "rounds" or all(s["phase"] == "recovery" for s in walker.steps.values())
+                return {}
+            continuing = origin and ledger.is_file()
+            if continuing:
+                # Only the viewing distance remains. Keep the original reopening proof.
+                walker.ledger = json.loads(ledger.read_bytes())
+                gap = walker.ledger["notTried"].pop()
+                assert set(gap["evidenceIds"]) == walker.steps.keys()
             for ref, row in walker.checklist["nodes"].items():
-                if row["kind"] != "promise":
+                if continuing or row["kind"] != "promise":
                     continue
                 expected = {retained_result: "<h1>15</h1>", changed_result: "<button>Export</button>",
                             layout: "text-align: center", label_result: "Count<h1>"}[row["result"]]
@@ -539,10 +551,20 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None, fix=Non
         session = None
         expired = False
         reply_during_review = False
+        pending_guide = None
 
         def invoke(self, question, _started):
             operation = question["kind"]
             session = question["execution"].get("session")
+            if operation == "LEAD2-W3" and refine and len(builds) == 1:
+                from seldon.shared.walk_activity import WalkStalled
+
+                if not self.pending_guide:
+                    self.pending_guide = answer(question)
+                    raise WalkStalled(dict(walkStall=dict(limit="silence", reason="Lost final answer"),
+                                           cleanupVerified=True), tmp_path, "board-tester")
+                assert session == "board-tester", "The saved walk lost its tester before the final answer"
+                return json.dumps(self.pending_guide), session
             if operation in {"LEAD2-ALIGN", "LEAD2-SPEC", "LEAD2-STACK"}:
                 facts = question["facts"]
                 if refine and extra == last_words(project_records(question)) and "Release change" in facts:
@@ -734,7 +756,8 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None, fix=Non
             assert builds[-1] == previous["candidate"] != current["subject"]["candidate"]
             assert current["subject"]["lead2_revision"] == previous["lead2_revision"]
             assert gitwork.git(product, "rev-parse", "seldon/wave-1") == first["subject"]["candidate"]
-            assert walked[-1] == walked[-2] + f"<style>{polish[request]}</style>"
+            # The desk check stays open on the second pass over the same revision.
+            assert walked[-1] == walked[-2] == walked[-3] + f"<style>{polish[request]}</style>"
             notes = current["ask"]["changes"]["Your notes since the last card"]
             note, = [row for row in notes if row["title"] == request]
             assert differences[index] in note["summary"]
@@ -752,7 +775,7 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None, fix=Non
             recovery, = [step for step in scenarios.values() if step["phase"] == "recovery"]
             assert recovery["status"] == "proven" and recovery["receipt"]
             address, previous = current["request"], current["subject"]
-        assert len(builds) == len(walked) == 1 + len(edits)
+        assert len(builds) == 1 + len(edits) and len(walked) == 1 + 2 * len(edits)
         send(address, "accept-revision", option="approve")
         assert drive().state == origin
         assert frontdoor.state(product)["outcome"]["acceptedByPerson"] == (origin == "ACCEPTED")
@@ -765,7 +788,10 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None, fix=Non
         assert "\n".join(line for part in proof["card"].values() for line in part) == short["proposal"]
         story, = proof["stories"].values()
         assert story["status"] == "passed"
+        assert "tryIt" in state["releaseNotes"], "The tester's answer after silence never reached the owner"
         assert state["releaseNotes"]["mainStoryProven"] and not state["releaseNotes"]["recommendAccept"]
+        step, = state["releaseNotes"]["tryIt"]["steps"]
+        assert step["action"] == provider.pending_guide["tryIt"]["steps"][0]["action"]
         assert first["ask"]["groups"][0]["default"] is None and state["outcome"] is None
         assert any(row["id"] == "w3:label" and row["fixable"] and not row["repair"]
                    for row in state["releaseNotes"]["items"])
@@ -2058,6 +2084,7 @@ def _notes_delivery(tmp_path, monkeypatch, frame_fix):
     unchecked = []
     confirmation = "Saving a note gives no confirmation."
     owner_question = "Should a saved note show its author?"
+    followups = []
     calls = []
     change = "Let me print a copy before sharing."
     condition = "Only on this computer."
@@ -2179,6 +2206,17 @@ def _notes_delivery(tmp_path, monkeypatch, frame_fix):
         if not unchecked:
             unchecked.append(facts["Candidate"])
             return dict(note="Interrupted before saving evidence.")
+        if (walker.target / "findings/confirmation.txt").is_file():
+            assert execution.get("session") == "note-tester", "The open checks lost their tester session"
+            walker.ledger = json.loads((walker.target / "findings/findings.json").read_bytes())
+            followups.append(sorted(step["phase"] for step in walker.steps.values()))
+            if len(followups) == 1:
+                assert followups[-1] == ["ordinary", "recovery"], "A minor fault took the place of proof"
+                walker.record("read", list(walker.nodes), observed=launch(walker.product, "read"), expected="hello")
+            else:
+                assert len(followups) == 2, "The tester kept repeating a check without progress"
+                assert followups[-1] == ["recovery"], "A verified read was assigned again"
+            return walker.save()
         if len(unchecked) == 1:
             unchecked.append(facts["Candidate"])
             if frame_fix:
@@ -2232,6 +2270,8 @@ def _notes_delivery(tmp_path, monkeypatch, frame_fix):
                 if len(builds) == 1 and question["execution"]["session"]:
                     raise ResumeUnavailable("Writer expired", False, True)
                 return json.dumps(answer(question)), "notes-writer"
+            if question["kind"] == "LEAD2-W3":
+                return json.dumps(answer(question)), "note-tester"
             return json.dumps(answer(question)), None
 
     def owner(item):
@@ -2272,6 +2312,7 @@ def _notes_delivery(tmp_path, monkeypatch, frame_fix):
     send(row.decision, "rewalk")
     with closing(Run.reopen(product, Provider(), owner)) as run:
         row = run.run()
+        assert not row.failure, run.store.records("lead2_fault")
         faults = compact(run)
         if frame_fix:
             proof = status(run.store)["proof"]
@@ -2279,6 +2320,9 @@ def _notes_delivery(tmp_path, monkeypatch, frame_fix):
             assert faults["groups"][0]["recommended"] == "rewalk"
         else:
             # An owner decision belongs on the card, outside the repair selection.
+            assert len(followups) == 2, "The tester stopped with local checks still open"
+            check, = status(run.store)["proof"]["checks"].values()
+            assert check["status"] == "partly evidenced" and check["receipt"]
             assert owner_question in owner_card_views.short_description(faults)
             assert faults["groups"][0]["recommended"] == "revise"
             assert faults["fixable"] == ["w3:confirmation"] and confirmation in owner_card_views.short_description(faults)
@@ -3458,7 +3502,10 @@ def test_fresh_lead_owner_hold_survives_restart(tmp_path, monkeypatch, concurren
                 result["check_file"] = "check.py"
         elif kind == "LEAD2-W3":
             walker = Walker(q)
+            assert not walks, "The tester went again before the owner's note reached planning"
             walks.append({step["promise"] for step in walker.steps.values()})
+            walker.record("read", list(walker.nodes), observed=(walker.product / "journal.txt").read_text(),
+                          expected="15")
             note(release)
             result = walker.save()
         else:
@@ -3497,6 +3544,10 @@ def test_fresh_lead_owner_hold_survives_restart(tmp_path, monkeypatch, concurren
             if walks:
                 break
         assert walks == [{count}]
+        # The owner intervened before reopening. Keep the reading and yield the next turn to planning.
+        notes = frontdoor.state(product).get("releaseNotes")
+        assert notes and notes["requiredPromises"][count]["status"] == "partly evidenced", (
+            "An extra tester turn held back the reading when the owner intervened")
         assert count in builds[1] and not builds[1].intersection({trial, badge, month})
         for _ in range(4):
             run.step()

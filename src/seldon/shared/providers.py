@@ -379,7 +379,7 @@ class Provider:
         from .model_settings import ROLES
 
         role = role_for(question["kind"], {})
-        default = 180 if role in ROLES["checker"] else 600
+        default = 180 if role in ROLES["checker"] and question["kind"] != "LEAD2-W3" else 600
         base = self.setup.get("lead2SilenceSeconds", {}).get(role, default)
         return base * (1 + question["execution"].get("plannerSilences", 0))
 
@@ -543,7 +543,7 @@ class Provider:
         saved = folder / "result.json"
         staging.replace(saved)
         if result.get("walkStall"):
-            raise WalkStalled(result, saved)
+            raise WalkStalled(result, saved, session or previous)
         stderr = result["stderr"].decode("utf-8", errors="replace")
         diagnostics = output + "\n" + stderr
         try:

@@ -59,9 +59,9 @@ or the decision ID for a stack deviation. The evidenceIds say where you saw it. 
 expected and what shipped in symptom. Leave the decision to the owner. Put uncertainty in notTried.
 
 Judge harm to the job. Critical means a promised capability is missing or fails completely.
-Major means normal use breaks down, risks a wrong decision or loses a result. Set mustFix=true
-for these. Standard means real friction with a usable way through. Minor means a small nuisance.
-For those use mustFix=false and retain separate proof of the result. Ask about undecided behavior
+Major means normal use breaks down, risks a wrong decision or loses a result. Standard means real friction with a usable way through. Minor means a small nuisance.
+Mark a fault must-fix only if you can name a person in the plan, a situation they could realistically face in a busy day, and the work it would prevent or the wrong result they would rely on. Everything else is a small fault.
+For small faults use mustFix=false and retain separate proof of the result. Ask about undecided behavior
 in `ownerQuestions`.
 
 In `evidenceIds` use only checklist step IDs for the story, promise and phase observed. Inspect the expected

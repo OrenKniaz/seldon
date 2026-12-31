@@ -10,6 +10,7 @@ import pytest
 from shared.align_fixture import project_records, met
 from seldon.lead2.store import SpecStore
 from seldon.shared import card_run, frontdoor, owner_card_views
+from seldon.shared.walk_activity import WalkStalled
 from shared.w3_fixture import Walker
 from test_journey import (
     Run, _align3_enter_expand, _align3_offer, _align3_reply, _card_browser, expanding, expansion, understanding,
@@ -26,6 +27,8 @@ def test_comparison_survives_review_and_selective_demos(tmp_path):
     study = "Investigate whether older files can be read"
     weak, reference = "recorded failure", "green,blue"
     handoffs = []
+    guide = {}
+    silent = []
 
     def provider(question):
         kind, facts = question["kind"], project_records(question)
@@ -47,12 +50,19 @@ def test_comparison_survives_review_and_selective_demos(tmp_path):
             return json.dumps(dict(outcome="done", outcomes=met(facts, "Read restored.txt"), launch_recipe="Read restored.txt"))
         if kind == "LEAD2-W3":
             walker = Walker(question)
+            if guide:
+                if "Previous attempt" in walker.context:
+                    return json.dumps(guide)
+                assert not silent, "The same silent tester was asked for a final answer twice"
+                silent.append(question["execution"].get("session"))
+                raise WalkStalled(stall, walker.target, "archive-tester")
             (key, check), = walker.nodes.items()
             walker.record("restore", [key], observed=(walker.product / "restored.txt").read_text(),
                           expected=check["expected"], failure="Only a failure report was restored.")
             # The tester claims success but cites the very step that failed.
             step = dict(action="Read the restored row", evidenceIds=walker.evidence([key]))
-            return json.dumps(walker.save() | dict(tryIt=dict(mainStory="worked", steps=[step])))
+            guide.update(tryIt=dict(mainStory="worked", steps=[step]))
+            raise WalkStalled(stall, walker.target, "archive-tester")
         proposal = facts["Current proposal"]
         assert later in proposal and "Run from source for now" in proposal
         if kind == "LEAD2-SPEC":
@@ -156,6 +166,10 @@ def test_comparison_survives_review_and_selective_demos(tmp_path):
         test, = work["Test these yourself before you return done"].values()
         assert reference in test and weak not in test
         assert run.step() == "L2-WALK"
+        stall = dict(walkStall=dict(limit="silence", reason="No final answer"), cleanupVerified=True)
+        run.step()
+        assert silent == ["archive-tester"] and not run.store.records("lead2_walk"), (
+            "The tester left evidence but never answered. There is no verdict to publish.")
         run.step()
         notes = frontdoor.state(product)["releaseNotes"]
         assert notes["mainStoryProven"] is False and not notes["recommendAccept"]

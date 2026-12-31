@@ -392,6 +392,11 @@ require(process.argv[1])(process.argv[2], async ({page,errors}) => {
 
         walker = Walker(question)
         file = walker.target / "findings/handoff.cjs"
+        if file.exists():
+            # This browser check covers the handoff only. Keep its replay on a follow-up.
+            assert all(step["phase"] == "recovery" or walker.nodes[step["scenario"]].get("scenario")
+                       == "Export the closed night" for step in walker.steps.values())
+            return json.dumps(dict(note="No further observations."))
         file.write_text("""
 const fs = require('node:fs'), http = require('node:http'), {once} = require('node:events');
 const assert = require('node:assert/strict');
@@ -440,6 +445,7 @@ run().catch(error => { console.error(error); process.exitCode = 1; });
 
     with closing(Run.reopen(product, reviewed_build, None)) as run:
         first = run.run()
+        assert not first.failure, run.store.records("lead2_fault")
         state = tool("state", run=str(product))
         checkpoint = state["waitingFor"]
         assert checkpoint["gate"] == "Walk decision"

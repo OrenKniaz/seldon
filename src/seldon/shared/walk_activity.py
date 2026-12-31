@@ -5,8 +5,9 @@ from pathlib import Path
 
 
 class WalkStalled(RuntimeError):
-    def __init__(self, result, diagnostics):
+    def __init__(self, result, diagnostics, session=None):
         self.diagnosis = result["walkStall"]
+        self.session = session
         self.diagnostics = str(diagnostics)
         self.cleanup_verified = result["cleanupVerified"]
 
@@ -107,6 +108,8 @@ def witnessed(folder, ledger, scope):
             if not isinstance(row, dict):
                 continue
             failed = group == "findings"
+            if failed and str(row.get("mustFix")).strip().lower() == "false":
+                continue  # A small fault still needs separate proof of the result.
             claim = row.get("id") and row.get("symptom") if failed else row.get("claim")
             if not isinstance(claim, str) or not claim.strip():
                 continue
