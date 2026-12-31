@@ -274,6 +274,9 @@ require(process.argv[1])(process.argv[2], async ({page}) => {
 require(process.argv[1])(process.argv[2], async ({page}) => {
   const assert = require('node:assert/strict');
   await page.getByRole('checkbox', {name:'Refined'}).uncheck();
+  assert.equal(await page.locator('[data-map=ring]').getAttribute('aria-pressed'), 'true',
+    'The plan should open on the feature map');
+  assert.ok(await page.locator('#map .node').first().isVisible());
   const pair = page.locator('#mockOptions iframe:visible');
   assert.equal(await pair.count(), 2);
   const opened = page.waitForEvent('popup');

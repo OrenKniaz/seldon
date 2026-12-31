@@ -4,6 +4,7 @@ import json
 import re
 import struct
 import subprocess
+import time
 from contextlib import closing
 from pathlib import Path
 from urllib.parse import urljoin
@@ -79,6 +80,11 @@ def test_fresh_lead_comparison_evidence(tmp_path, status_process):
         if kind == "WORK":
             cwd = Path(q["execution"]["cwd"])
             (cwd / recipe["page"]).write_text(ui)
+            (cwd / "server.cjs").write_text("""
+                const app = require('node:fs').readFileSync('compare.html');
+                require('node:http').createServer((req,res) => res.end(app))
+                  .listen(Number(process.env.PORT), '127.0.0.1');
+            """)
             (cwd / "TRY.md").write_text("Open compare.html and compare counts.")
             return dict(outcome="done", outcomes=met(facts, "Open compare.html"), launch_recipe=json.dumps(recipe))
         assert kind == "LEAD2-W3"
@@ -104,6 +110,7 @@ def test_fresh_lead_comparison_evidence(tmp_path, status_process):
                             failure="Compare leaves the new count below the screen.",
                             screenshots=["findings/comparison-390.png"])
                 walk.ledger["findings"][-1].update(severity="Standard", mustFix=False)
+        Path(env["SELDON_PREVIEW_RECIPE"]).write_text(json.dumps(dict(argv=["node", "server.cjs"], ready="/")))
         return walk.save()
 
     def owner(item):
@@ -140,3 +147,21 @@ def test_fresh_lead_comparison_evidence(tmp_path, status_process):
             assert struct.unpack(">II", response.read(24)[16:]) == (390, 844)
         shot = next((tmp_path / "workers/walk").glob("*/findings/comparison-1280.png"))
         assert struct.unpack(">II", shot.read_bytes()[16:24]) == (1280, 800)
+
+        # Open the exact build behind the findings, served on the port supplied by Seldon.
+        assert proof["launch"], "The owner cannot start the preview of the tested build"
+        preview = page + "walk-preview/" + proof["candidate"]
+        with urlopen(preview, b"", timeout=15) as response:
+            body = response.read().decode()
+        try:
+            deadline = time.monotonic() + 20
+            while 'http-equiv="refresh"' in body and time.monotonic() < deadline:
+                time.sleep(0.25)
+                with urlopen(preview, timeout=5) as response:
+                    body = response.read().decode()
+            link = re.search(r'href="(http://127[.]0[.]0[.]1:[0-9]+/?)"', body)
+            assert link, "The running build never became available"
+            with urlopen(link[1], timeout=5) as response:
+                assert response.read().decode().splitlines() == ui.splitlines()
+        finally:
+            urlopen(preview + "/stop", b"", timeout=10).close()

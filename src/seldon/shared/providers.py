@@ -413,9 +413,6 @@ class Provider:
             cwd = Path(project)
             config["inspectProject"] = True
             config["exportedCopy"] = question["execution"].get("exportedCopy", False)
-        if directory := question["execution"].get("plannerDir"):
-            cwd = Path(directory)
-            config.update(inspectProject=True, exportedCopy=True)
         # The control arm uses producer order within each group of facts; keep it in the replay record.
         (folder / "question.json").write_text(
             json.dumps(question, separators=(",", ":"), ensure_ascii=False), encoding="utf-8")
@@ -425,10 +422,14 @@ class Provider:
             images.append(folder / f"image-{index}.png")
             shutil.copyfile(source, images[-1])
         if name == "copilot" and not config.get("inspectProject") and question.get("renderContext", {}).get("answerCheck"):
+            # Draft checks need the private call directory and shell. Project inspections stay read-only.
             from seldon.lead2.planning.planner_check import local_instruction
 
             question = {**question, "renderContext": {
                 **question["renderContext"], "answerCheckInstruction": local_instruction(folder)}}
+        elif directory := question["execution"].get("plannerDir"):
+            cwd = Path(directory)
+            config.update(inspectProject=True, exportedCopy=True)
         prompt, instructions = render_question(question, name, images)
         if mark := question["execution"].get("markTool"):
             from seldon.lead2.common.work_marks import prompt as mark_prompt

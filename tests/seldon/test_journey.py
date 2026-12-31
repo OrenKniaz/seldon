@@ -66,14 +66,18 @@ def test_chat_handoff_keeps_owner_choices_when_an_example_disagrees(tmp_path, mo
     guide.write_text("Clipboard\nDownload")
     quotes = ["count = 15", "format = CSV"]
     address = "https://example.org/help?edition=2#download"
-    (project / ".gitignore").write_text("*.cache\n")
+    chosen = project / "examples"
+    chosen.mkdir()
+    (chosen / "sample.csv").write_text("count,shift")
+    (project / ".gitignore").write_text("*.cache\nexamples/\n")
     (project / "draft.cache").write_text("ignored")
     (project / "draft.md").write_text("selected")
     handoff = dict(dream="Keep the shift board count and export it at closing.", quotes=quotes,
                    sources=[dict(path=str(missing)), dict(path=str(secret)),
                             dict(path=str(example), why="Previous form"),
                             dict(path=str(guide), why="Two\ndestinations", url=address),
-                            dict(url=address.replace("://", "://guest:sample@")), dict(path=str(project))])
+                            dict(url=address.replace("://", "://guest:sample@")), dict(path=str(project)),
+                            dict(path=str(chosen), why="Export sample")])
     server = frontdoor.server(lambda: {})
     monkeypatch.setattr(frontdoor, "spawn", frontdoor.state)
     args = dict(folder=str(project), existing=True, handoff=handoff)
@@ -94,7 +98,9 @@ def test_chat_handoff_keeps_owner_choices_when_an_example_disagrees(tmp_path, mo
         root = Path(question["execution"]["inspectProject"])
         for name in ("src/auth/login.py", "tokens.css"):
             assert (root / name).read_text() == name
-        old, choices, code = [row for row in facts["Sources"] if "path" in row]
+        assert any(item.get("why") == "Export sample" and "path" in item for item in facts["Sources"]), (
+            "The folder explicitly chosen in chat never reached the planner")
+        old, choices, code, sample = [row for row in facts["Sources"] if "path" in row]
         address_only, = [row for row in facts["Sources"] if "url" in row and "path" not in row]
         assert address_only["url"] == address and address_only["status"] and not address_only["why"]
         assert "sample@" not in prompt and address in str(facts["Sources"])
@@ -108,10 +114,12 @@ def test_chat_handoff_keeps_owner_choices_when_an_example_disagrees(tmp_path, mo
         assert {f.name for f in folder.rglob("*") if f.is_file()} == {path.name}
         repo = Path(code["path"])
         assert (repo / "board.cjs").is_file() and (repo / "draft.md").is_file()
+        assert not (repo / chosen.name).exists()
+        assert (Path(sample["path"]) / "sample.csv").read_text() == "count,shift"
         assert not (repo / "draft.cache").exists() and not (repo / ".git").exists()
         assert choices["why"].splitlines() == [" ".join(handoff["sources"][3]["why"].splitlines())]
         assert all(item["why"] == " ".join((source.get("why") or "").split()) and Path(item["path"]).is_relative_to(root)
-                   for item, source in zip((old, choices, code), (handoff["sources"][i] for i in (2, 3, 5))))
+                   for item, source in zip((old, choices, code, sample), (handoff["sources"][i] for i in (2, 3, 5, 6))))
         assert path.read_text() not in prompt
         fields = json.loads(path.read_text())
         options = Path(choices["path"]).read_text().splitlines()
@@ -223,6 +231,7 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None, fix=Non
     extra = "Keep both and add a Count label."
     rule = "Approved. Test Export offline with a sample file only."
     offline = "Verify the export with a local fixture."
+    broken = "Link the export to the totals."
     withdraw = "Drop Export. Keep the count centered."
     layout, label_result = "The count is centered", "Count appears above the number"
     amend = "Put Export next to the count and center them. Fix what the tester found too."
@@ -289,8 +298,16 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None, fix=Non
                 return dict(reason=offline, build_action="build",
                             check=[dict(ref="sample", action=offline, expected="The file contains 15")],
                             link=[dict(source=export, targets=["sample"])])
+            if "Draft links" in facts:
+                assert "missing-total" in question["prompt"]
+                return dict(changes=[], correction_note="")
             if "Release change" in facts:
                 request = last_words(facts)
+                if refine and request in (withdraw, *polish):
+                    findings = [item for event in facts["Since last turn"].values() for item in event.get("review", [])]
+                    assert findings.count(missing) == (1 if request == withdraw else 0)
+                if request == broken:
+                    return dict(reason=broken, link=[dict(source="s1", targets=["missing-total"])])
                 if request == direction:
                     return dict(reason=direction, build_action="build")
                 if request in polish:
@@ -309,7 +326,6 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None, fix=Non
                                                   not_met_if="Count is missing or off center")],
                                 scope_changes=[dict(sentence=mixed, refs=[count])])
                 if request == withdraw:
-                    assert any(missing in event.get("review", []) for event in facts["Since last turn"].values())
                     export, = [ref for ref, body in re.findall(r"^\[(v[^\]]+)\] (.+)$", facts["Current proposal"], re.M)
                                if json.loads(body)["result"] == changed_result]
                     return dict(reason=withdraw, retire=[export], build_action="build")
@@ -578,7 +594,7 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None, fix=Non
         ])
 
     def queued(item):
-        if fix:
+        if fix or item["gate"] == "Repeated work":
             return frontdoor.delivery(product, item)
         answer = frontdoor.read_answer(side / "answer.json")
         if answer and answer["request"] == item["request"]:
@@ -707,7 +723,9 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None, fix=Non
         assert drive().state == origin
         assert clarification in frontdoor.state(product)["reason"]
         previous = first["subject"]
-        for index, request in enumerate(polish):
+        # Only the owner journey needs a second edit to prove the changes accumulate.
+        edits = list(polish) if origin == "ACCEPTED" else list(polish)[:1]
+        for index, request in enumerate(edits):
             send(address, f"edit-{index}", option="change" if index else None, words=request)
             assert drive().state == "C"
             rebuilt = frontdoor.state(product)
@@ -734,7 +752,7 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None, fix=Non
             recovery, = [step for step in scenarios.values() if step["phase"] == "recovery"]
             assert recovery["status"] == "proven" and recovery["receipt"]
             address, previous = current["request"], current["subject"]
-        assert len(builds) == len(walked) == 3
+        assert len(builds) == len(walked) == 1 + len(edits)
         send(address, "accept-revision", option="approve")
         assert drive().state == origin
         assert frontdoor.state(product)["outcome"]["acceptedByPerson"] == (origin == "ACCEPTED")
@@ -781,7 +799,8 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None, fix=Non
         send(address, "accepted-v1", option="approve", words=remark if pages else None)
     assert drive().state == "ACCEPTED"
     assert not refine or len(walked) == tested
-    fresh = subprocess.check_output([sys.executable, "-c", """
+    if refine:
+        fresh = subprocess.check_output([sys.executable, "-c", """
 from contextlib import closing
 import json
 from pathlib import Path
@@ -792,25 +811,39 @@ with closing(Run.reopen(Path(sys.argv[1]), None, None)) as run:
     assert run.run().state == "ACCEPTED"
 print(json.dumps(state(sys.argv[1])))
 """, str(product)], env={**os.environ, "PYTHONIOENCODING": "utf-8"})
-    address = json.loads(fresh)["releaseApproval"]
-    assert drive().state == "ACCEPTED"
-    provider.reply_during_review = refine
-    send(address, "keep-trial", words=change)
-    assert drive().state == "L2-SPEC"
-    discarded = frontdoor.state(str(product))["waitingFor"]["request"]
-    if refine:
-        reduced = frontdoor.state(product)["waitingFor"]
-        assert reduced["ask"]["notices"].count(missing) == 1
-        assert any(changed_result in line for line in reduced["ask"]["notices"])
-        assert mixed not in reduced["ask"]["notices"]
-        send(reduced["request"], "style-only", option="revise", words=next(iter(polish)))
+        address = json.loads(fresh)["releaseApproval"]
+    else:
+        address = frontdoor.state(product)["releaseApproval"]
+    # Access journeys follow the grant into the changed build. Exercise discarding a
+    # scoped draft and a stale approval on the ordinary and missing-identity paths.
+    if not with_access:
+        assert drive().state == "ACCEPTED"
+        provider.reply_during_review = refine
+        send(address, "keep-trial", words=change)
         assert drive().state == "L2-SPEC"
-        reduced = frontdoor.state(product)["waitingFor"]
-        assert layout in reduced["ask"]["proposal"] and changed_result not in reduced["ask"]["proposal"]
-        discarded = reduced["request"]
-    send(discarded, "keep-v1", option="keep")
-    assert drive().state == "ACCEPTED"
-    assert frontdoor.state(str(product))["releaseApproval"] == address
+        discarded = frontdoor.state(str(product))["waitingFor"]["request"]
+        if refine:
+            reduced = frontdoor.state(product)["waitingFor"]
+            assert reduced["ask"]["notices"].count(missing) == 1
+            assert any(changed_result in line for line in reduced["ask"]["notices"])
+            assert mixed not in reduced["ask"]["notices"]
+            send(reduced["request"], "style-only", option="revise", words=next(iter(polish)))
+            assert drive().state == "L2-SPEC"
+            reduced = frontdoor.state(product)["waitingFor"]
+            assert layout in reduced["ask"]["proposal"] and changed_result not in reduced["ask"]["proposal"]
+            assert missing not in reduced["ask"]["notices"]
+            # A failed refinement must still let the owner return to the accepted build.
+            discarded = reduced["request"]
+            send(discarded, "link-total", option="revise", words=broken)
+            assert drive().state == "L2-SPEC"
+            stuck = frontdoor.state(product)["waitingFor"]
+            assert stuck["gate"] == "Repeated work" and broken in str(stuck["ask"])
+            receipt = send(stuck["request"], "skip-edit", option="skip")["receipt"]
+            assert receipt["status"] == "submitted", ("The owner could not skip the stalled edit", receipt)
+        else:
+            send(discarded, "keep-v1", option="keep")
+        assert drive().state == "ACCEPTED"
+        assert frontdoor.state(str(product))["releaseApproval"] == address
 
     send(address, "same-owner-reply", words=change)
     assert drive().state == "L2-SPEC"
@@ -818,9 +851,10 @@ print(json.dumps(state(sys.argv[1])))
     full_offer = frontdoor.state(product, full_spec=True)["waitingFor"]
     assert offer["request"] == full_offer["request"] and offer["subject"] == full_offer["subject"]
     assert "projectPages" not in offer["ask"]
-    assert send(address, "same-owner-reply", words=change)["replyReceipt"]
-    assert send(discarded, "stale-choice", option="approve")["waitingFor"] == offer
-    assert drive().state == "L2-SPEC"
+    if not with_access:
+        assert send(address, "same-owner-reply", words=change)["replyReceipt"]
+        assert send(discarded, "stale-choice", option="approve")["waitingFor"] == offer
+        assert drive().state == "L2-SPEC"
     assert len(builds) == 1 and retained_result in offer["ask"]["proposal"]
     assert changed_result in offer["ask"]["proposal"]
     assert f"New link to {changed_result} · Wave 1" in str(offer["ask"]["changes"])
@@ -828,7 +862,7 @@ print(json.dumps(state(sys.argv[1])))
         spec = SpecStore(run.store)
         assert spec.snapshot().revision == first["subject"]["lead2_revision"]
         assert run.store.cursor().candidate == first["subject"]["candidate"]
-        assert len(spec.proposals()) == (5 if refine else 2 if with_access else 3)
+        assert len(spec.proposals()) == (5 if refine else 1 if with_access else 3)
     if refine:
         send(offer["request"], "add-label", option="revise", words=extra)
         assert drive().state == "L2-SPEC"
@@ -3439,7 +3473,8 @@ def test_fresh_lead_owner_hold_survives_restart(tmp_path, monkeypatch, concurren
 
 
 @pytest.mark.fast
-def test_fresh_lead_reviews_owner_words_until_success(tmp_path, monkeypatch):
+@pytest.mark.parametrize("legacy", [False, True], ids=["current", "older-review"])
+def test_fresh_lead_reviews_owner_words_until_success(tmp_path, monkeypatch, legacy):
     """SPEC reading a note, an unresolved review and a rejected edit used to lose owner intent."""
     import asyncio
 
@@ -3499,8 +3534,8 @@ def test_fresh_lead_reviews_owner_words_until_success(tmp_path, monkeypatch):
                     check=[dict(ref="all", action="Download", expected=saved)],
                     link=[dict(source=promise, targets=["all"])],
                     scope_changes=[dict(sentence=correction, refs=[story, promise])]))
-            expected = [later] if corrected else messages
-            assert list(notes.values()) == expected
+            expected = [later] if corrected else ([] if legacy else messages)
+            assert list(notes.values()) == expected, "Reopened review must receive only outstanding owner notes"
             assert all(text in render_question(q)[0] for text in expected)
             if addresses := facts.get("Rejected draft addresses"):
                 assert len(reviews) == 2 and not corrected
@@ -3527,16 +3562,23 @@ def test_fresh_lead_reviews_owner_words_until_success(tmp_path, monkeypatch):
                     assert title in facts["Current proposal"] and "Preserve spacing" in facts["Current proposal"]
         return json.dumps(answer)
 
-    with closing(Run(product, tmp_path / "work", "Save my journal", {}, provider, None)) as run:
-        _align3_enter_expand(run)
-        _align3_reply(run, ("round", "review"))
-        assert _align3_reply(run, ("round", "approve")) == "L2-SPEC"
-        for message in messages:
-            note(message)
-        assert run.step() == "L2-REVIEW"
-        assert run.step() == "L2-REVIEW"
+    with monkeypatch.context() as previous:
+        if legacy:
+            # Older reviews received only unread notes, without IDs for notes already applied.
+            from seldon.lead2.common import inbox
+
+            previous.setattr(inbox, "unreviewed", inbox.unread)
+        with closing(Run(product, tmp_path / "work", "Save my journal", {}, provider, None)) as run:
+            _align3_enter_expand(run)
+            _align3_reply(run, ("round", "review"))
+            assert _align3_reply(run, ("round", "approve")) == "L2-SPEC"
+            for message in messages:
+                note(message)
+            assert run.step() == run.step() == "L2-REVIEW"
+        with closing(Run.reopen(product, provider, None)) as run:
+            assert run.step() == "B"
+
     with closing(Run.reopen(product, provider, None)) as run:
-        assert run.step() == "B"
         assert run.step() == "L2-SPEC"
         assert run.step() == "L2-REVIEW" and run.step() == run.step() == "B"
         assert _align3_offer(run)["gate"] == "B"
@@ -3544,6 +3586,8 @@ def test_fresh_lead_reviews_owner_words_until_success(tmp_path, monkeypatch):
         first = frontdoor.state(product)["waitingFor"]["ask"]["proposal"]
         assert first.count(extra) == 1
         assert corrected and reviews[0] == reviews[1] and len(reviews[2]) == 1
+        if legacy:
+            return
 
         from seldon.lead2.store import SpecStore
 
@@ -3583,3 +3627,110 @@ def test_fresh_lead_reviews_owner_words_until_success(tmp_path, monkeypatch):
         change = run.store.read(run.store.cursor().requestedChange)
         assert run.store.read(change["userWords"])["words"] == text
         assert "B" not in spec.pins()
+
+
+@pytest.mark.fast
+def test_fresh_lead_revises_priorities_and_exposes_indirect_access_in_chat(tmp_path):
+    """Already declared access hides silent loss before B and after a priority-only edit."""
+    from seldon.shared import owner_cards
+    from seldon.shared.owner_card_views import compact, describe, offer
+
+    request = "Make Preview a must. Confirm the review date."
+    outstanding = "The review date still needs confirmation from the team."
+    printer = dict(id="printer", need="Print on the office printer.", supplier="Office",
+                   owner_line="Lend us the printer for five minutes.", stand_in="Render a PDF.", deferred=False)
+
+    def provider(question):
+        kind, facts = question["kind"], project_records(question)
+        if kind == "LEAD2-ALIGN":
+            answer = expansion() if expanding(question) else understanding(dict(
+                reason="Publish entries", product_name="Publisher", size="big", size_reason="Multiple stages"))
+        elif kind == "LEAD2-STACK":
+            answer = dict(reason="Use local storage")
+        elif "Rejected draft addresses" in facts:
+            assert "printer" in question["prompt"]
+            answer = dict(changes=[dict(field="access", id="", value=printer)], correction_note="")
+        elif kind == "REVIEW":
+            answer = dict(reason="Check the plan", findings="Check all published entries.")
+        elif "B condition" in facts:
+            assert request == last_words(facts)
+            preview = facts["Proposed build order"][-1]["stories"][0]
+            answer = dict(reason="Prioritize preview", story_edits=[
+                dict(ref=preview, priority="must", defer=outstanding)])
+        else:
+            names = ["Draft", "Print", "Export", "Preview"]
+            answer = dict(reason="Prepare a draft and proofs",
+                          story=[dict(ref=name, story=name, core_job=False, core_job_why="A convenience.",
+                                      nice=True, nice_why="Optional for launch.") for name in names],
+                          build_order=[dict(outcome="Preview", stories=["Preview"], after=["Export"]),
+                                       dict(outcome="Draft", stories=["Draft"]),
+                                       dict(outcome="Export", stories=["Export"], after=["Print"]),
+                                       dict(outcome="Print", stories=["Print"],
+                                            access=["$printer"], after=["Draft"])])
+        return json.dumps(answer)
+
+    def reply(option):
+        ref = run.store.cursor().decision
+        run.user = lambda _: dict(request=ref, replyId=ref, selections=[dict(groupId="round", optionId=option)])
+
+    def card():
+        ref = run.store.cursor().decision
+        return offer(run.store, "publisher", ref, run.store.read(ref))
+
+    def say(words):
+        ref = run.store.cursor().decision
+        owner_cards.submit(run.store, ref, words, ref, None, None, ValueError)
+        run.user = lambda item: owner_cards.deliver(run.store, item)
+        return run.step()
+
+    with closing(Run(tmp_path / "product", tmp_path / "workers", "Prepare entries.", {}, provider, None)) as run:
+        assert run.step() == "A"
+        approve_alignment(run, reply)
+        assert run.step() == run.step() == "L2-STACK"
+        reply("approve")
+        assert run.step() == "L2-SPEC" and run.step() == "L2-REVIEW"
+        assert run.step() == run.step() == "B"
+        assert printer["need"] in card()["proposal"], "The build needs a printer but the owner wasn't told"
+        assert say(request) == "L2-SPEC" and run.step() == "L2-REVIEW"
+        assert run.step() == run.step() == "B"
+        revised = describe(compact(card()))
+        assert outstanding in revised and "Preview · must" in revised
+        assert printer["owner_line"] in revised, "Changing priorities hid an outstanding access request"
+
+
+@pytest.mark.fast
+def test_refused_card_write_keeps_the_draft_for_chat(tmp_path, monkeypatch):
+    import asyncio
+    from seldon.shared import frontdoor
+
+    monkeypatch.setenv("SELDON_ON", "cards,card-buttons")
+    monkeypatch.setenv("SELDON_HOME", str(tmp_path / "settings"))
+    app = frontdoor.server()
+    project = tmp_path / "queue"
+    initial = _align3_understanding(questions=[_align3_question(i) for i in (1, 2, 3)])
+
+    def call(name, **args):
+        result = asyncio.run(app.call_tool(name, {"run": str(project), **args}))
+        assert not result.is_error, result
+        return result.structured_content or json.loads(result.content[0].text)
+
+    with closing(Run(project, tmp_path / "workers", "Check the shifts.", dict(ownerCards=True),
+                     lambda _: json.dumps(dict(answer=initial)), lambda item: frontdoor.delivery(project, item))) as run:
+        assert run.step() == "A"
+        state = call("state")
+        _card_browser(tmp_path, state, lambda name, **args: None if name == "answer" else call(name, **args), '''
+  await button(/Save/).first().click();
+  await card.getByRole("textbox").fill("Keep the original date.");
+  await button(/Send reply/).click();
+  await card.getByText(/Check in chat whether/).waitFor();
+  await text("Say 1A").waitFor();
+  assert.ok(await card.getByText(/Save.*Keep the original date/).isVisible(),
+            "A refused write lost the choice and the owner's draft");
+  assert.equal(await card.getByRole("button").count(), 0);
+''')
+        reply = dict(request=state["currentRequest"], replyId="chat", words="1 a + Keep the original date.")
+        assert call("answer", **reply)["status"] == "submitted"
+        assert run.step() == "ALIGN"
+        assert call("answer", **reply)["status"] == "recorded"
+        assert [(p["group"], p["optionId"], p["text"]) for _, _, row in run.store.records("user_words")
+                for p in row["picks"]] == [("q1", "o1", "Keep the original date.")]

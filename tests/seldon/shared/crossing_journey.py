@@ -17,25 +17,35 @@ from shared.w3_fixture import Walker
 
 LINE = "Export slot_id, starts_at, capacity_seats, staff_name once per globally unique opaque slot_id."
 PRODUCER = """import json, sys
-booking = json.load(sys.stdin)
-print(json.dumps(dict(booking['selection'], staff_name=booking['name'])))
+
+def book(booking):
+    return dict(booking['selection'], staff_name=booking['name'])
+
+if __name__ == '__main__':
+    print(json.dumps(book(json.load(sys.stdin))))
 """
 EXPORT = """import csv, json, sys
-rows = json.load(sys.stdin)
-writer = csv.DictWriter(sys.stdout, fieldnames=list(rows[0]), lineterminator='\\n')
-writer.writeheader()
-writer.writerows({KEY: r for r in rows}.values())
+
+def export(rows, output):
+    writer = csv.DictWriter(output, fieldnames=list(rows[0]), lineterminator='\\n')
+    writer.writeheader()
+    writer.writerows({KEY: r for r in rows}.values())
+
+if __name__ == '__main__':
+    export(json.load(sys.stdin), sys.stdout)
 """
-CHECK = """import csv, io, json, os, subprocess, sys
+# Builder checks use the delivered modules. The independent walk runs both CLI entry points.
+CHECK = """import csv, io, json, os
 from collections import Counter
 from pathlib import Path
-
-def call(name, data):
-    return subprocess.check_output([sys.executable, '-IB', name], input=json.dumps(data), text=True)
+from book import book
+from export import export
 
 def check(inputs, expected):
-    rows = [json.loads(call('book.py', booking)) for booking in inputs]
-    actual = list(csv.DictReader(io.StringIO(call('export.py', rows))))
+    rows = [book(booking) for booking in inputs]
+    output = io.StringIO()
+    export(rows, output)
+    actual = list(csv.DictReader(io.StringIO(output.getvalue())))
     def bag(entries):
         return Counter(tuple(str(r[k]) for k in ('slot_id', 'starts_at', 'capacity_seats', 'staff_name'))
                        for r in entries)
@@ -56,7 +66,8 @@ def journey(tmp_path, monkeypatch, late, fault=None, before_digest=False):
     monkeypatch.setenv("SELDON_CONCURRENT", "2")
     monkeypatch.delenv("SELDON_OFF", raising=False)
     product = tmp_path / "bookings"
-    names = ["Book", "Export", "Publish"]
+    # Only the late contract needs a downstream step to test release ordering.
+    names = ["Book", "Export", "Publish"] if late else ["Book", "Export"]
     beads, calls, reviews, walks = [], [], [], []
     challenge = example("14:15")
     control = example("16:10")
@@ -65,7 +76,7 @@ def journey(tmp_path, monkeypatch, late, fault=None, before_digest=False):
         kind, facts = q["kind"], project_records(q)
         if kind == "LEAD2-ALIGN":
             return expansion() if expanding(q) else understanding(dict(
-                reason="Preserve bookings", product_name="Bookings", size="small", size_reason="Three scripts",
+                reason="Preserve bookings", product_name="Bookings", size="small", size_reason="Booking export",
                 story=[dict(ref=k, story="Run " + k, title=k) for k in names],
                 link=[dict(source="brief", targets=names)]))
         if "Rejected draft addresses" in facts:
@@ -85,7 +96,8 @@ def journey(tmp_path, monkeypatch, late, fault=None, before_digest=False):
                 return dict(reason="Cross the booking boundary", build_action="build", beads=beads)
             beads.extend(dict(id=k, outcomes=[stories[k], "$value" + k], after=[]) for k in names)
             beads[1]["after"] = [dict(id="Book", kind="ordering" if late else "contract")]
-            beads[2]["after"] = [dict(id="Export", kind="ordering")]
+            if late:
+                beads[2]["after"] = [dict(id="Export", kind="ordering")]
             return dict(reason="Publish only after export", beads=beads,
                         link=[edge for k in names for edge in (dict(source=stories[k], targets=["value" + k]),
                               dict(source="value" + k, targets=["read" + k]))],
@@ -103,12 +115,12 @@ def journey(tmp_path, monkeypatch, late, fault=None, before_digest=False):
                 return dict(crossings={key: challenge})
             return dict(reason="Clock time can collide across days", findings="Ready", crossings={key: challenge})
         if kind == "LEAD2-W3":
-            assert calls == ["Book", "Export", "Export", "Publish"]
+            assert calls == ["Book", "Export", "Export", *names[2:]]
             walker = Walker(q)
             walks.append(walker.product)
 
             def run_cli(script, data):
-                return subprocess.check_output([sys.executable, "-IB", script], cwd=walker.product,
+                return subprocess.check_output([sys._base_executable, "-IBS", script], cwd=walker.product,
                                                input=json.dumps(data), text=True)
 
             expected = [dict(row, capacity_seats=str(row["capacity_seats"])) for row in json.loads(challenge["expected"])]
@@ -182,14 +194,16 @@ case = json.loads(data)
                     result = asyncio.run(tool.call_tool("note", dict(run=str(product), words=LINE, now=True)))
                     assert not result.is_error
                 (root / "book.py").write_text(PRODUCER)
-                script = CHECK + f"assert json.loads(call('book.py', {json.loads(control['input'])[0]!r}))['slot_id']=='008'"
+                booking = json.loads(control["input"])[0]
+                script = f"from book import book\nassert book({booking!r})['slot_id'] == '008'"
             else:
                 assert frontdoor.state(product)["build"]["beads"]["Export"]["status"] == "checked"
-                (root / "README.md").write_text("Run python book.py, then python export.py with the booking list.")
                 script = "from pathlib import Path\nassert Path('README.md').is_file()"
-                answer["fresh_copy_guide"] = "README.md"
+        if name == names[-1]:
+            (root / "README.md").write_text("Run python book.py, then python export.py with the booking list.")
+            answer["fresh_copy_guide"] = "README.md"
         (root / answer["check_file"]).write_text(script)
-        subprocess.check_call([sys.executable, "-IB", answer["check_file"]], cwd=root)
+        subprocess.check_call([sys._base_executable, "-EsBS", answer["check_file"]], cwd=root)
         return answer
 
     def user(item):
@@ -213,7 +227,7 @@ case = json.loads(data)
         assert len(walks) == 1 and len(reviews) == (2 if late else 1)
         receipts = [row for _, _, row in run.store.records("lead2_builder_proof") if row.get("crossing")]
         first = "unexercised" if fault or before_digest else "failed"
-        assert [r["status"] for r in receipts] == [first, "proven", "proven"]
+        assert [r["status"] for r in receipts] == [first, "proven"] + (["proven"] if late else [])
         assert len({r["inputSha256"] for r in receipts}) == len(receipts)
         for row in receipts:
             data = (Path(row["evidenceDir"]) / "crossing.json").read_bytes()
