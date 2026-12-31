@@ -5,6 +5,7 @@ from contextlib import closing
 
 import pytest
 
+from shared.align_fixture import project_records, last_words
 from seldon.lead2.store import SpecStore
 from test_journey import (
     Run, _align3_enter_expand, _align3_offer, _align3_reply, expanding, expansion,
@@ -15,7 +16,7 @@ from test_journey import (
 def _locked_run(tmp_path, plan):
     def provider(question):
         if question["kind"] != "LEAD2-ALIGN":
-            return json.dumps(plan(question["kind"], question["facts"]))
+            return json.dumps(plan(question["kind"], project_records(question)))
         return json.dumps(expansion() if expanding(question) else understanding(dict(
             reason="Work in two stages", product_name="Drafts", size="small", size_reason="One view",
             story=[dict(ref="start", story="Save and restore every version")],
@@ -54,7 +55,7 @@ def test_fresh_lead_keeps_locked_scope_choices_and_review_through_qualified_b(tm
         proposal = facts["Current proposal"]
         if kind == "LEAD2-SPEC":
             if "B condition" in facts:
-                assert facts["B condition"] == condition
+                assert last_words(facts) == condition
                 ref = next(line[1:].split("]")[0] for line in proposal.splitlines() if "Shared" in line)
                 return dict(reason="Change acceptance", story_edits=[
                     dict(ref=ref, result=revised, not_met_if="Reading needs a connection")])

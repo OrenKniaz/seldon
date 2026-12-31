@@ -6,11 +6,11 @@ from pathlib import Path
 
 import pytest
 
+from shared.align_fixture import project_records
 from seldon.lead2.pages.status_read import status
 from seldon.lead2.planning import planner_check
 from seldon.lead2.store import SpecStore
 from seldon.shared import card_run, desktop, frontdoor, gitwork
-from seldon.shared.providers import render_question
 from test_journey import (
     Run, _align3_enter_expand, _align3_offer, _align3_reply, expanding, expansion, understanding,
 )
@@ -68,6 +68,12 @@ def test_resume_from_rejected_answers(tmp_path):
 
     def review(q):
         if q["kind"] == "LEAD2-ALIGN":
+            # Reopen a run with a saved offer and no reusable session receipt.
+            history = [entry for _, entry in q["facts"]["Saved conversation in order"]]
+            assert history[0]["owner"] == "Save a choice"
+            assert history[-3]["planner"]["product_name"] == "Choices"
+            assert history[-2]["card"] == "A" and history[-1]["choices"][0]["optionId"] == "confirm"
+            assert "Save a choice" in q["facts"]["Current plan"]["Current proposal"]
             return json.dumps(expansion())
         if q["kind"] == "LEAD2-SPEC":
             return json.dumps(plan())
@@ -123,7 +129,7 @@ def test_unresolved_review_survives_renaming_and_reopen(tmp_path):
     names = iter(["", "second", "third"])
 
     def planner(question):
-        kind, facts = question["kind"], question["facts"]
+        kind, facts = question["kind"], project_records(question)
         if kind == "LEAD2-ALIGN":
             return json.dumps(expansion() if expanding(question) else draft())
         if kind == "LEAD2-SPEC":
@@ -180,7 +186,7 @@ def existing_journey(tmp_path):
     questions = []
 
     def planner(question):
-        questions.append(question)
+        questions.append((question, project_records(question)))
         if question["kind"] == "LEAD2-EXISTING-PROJECT":
             return json.dumps(dict(macro_paths=["PLAN.md"], working=["Choices are stored."],
                                    in_progress=[], decisions=[]))
@@ -193,7 +199,7 @@ def existing_journey(tmp_path):
         run.step()
         assert run.step() == "A"
         # A correct candidate directory alone does not prove its cached index is current.
-        index = Path(questions[-1]["execution"]["inspectProject"]) / f"tracked-{base}.json"
+        index = Path(questions[-1][0]["execution"]["inspectProject"]) / f"tracked-{base}.json"
         index.chmod(0o600)
         index.write_text('{"obsolete.js": 0}', encoding="utf-8")
         (project / "PLAN.md").write_text("Newer unpinned content", encoding="utf-8")
@@ -208,10 +214,9 @@ def existing_journey(tmp_path):
 def test_ordinary_turns_keep_pinned_source_access(tmp_path):
     """The small fixture misses drift, excluded inputs and large files repeated for a short reply."""
     questions, source, direction, blob = existing_journey(tmp_path)
-    assert "counter-evidence" in render_question(questions[1])[0]
-    assert all(direction in render_question(q)[0] for q in questions[2:])
-    for question in questions[1:]:
-        prompt = render_question(question)[0]
+    assert direction in str(questions[-1][1]["conversation"])
+    for question, records in questions[1:]:
+        prompt = json.dumps(records)
         assert blob in prompt and "Choices are stored." in prompt
         assert source.strip().splitlines()[0] not in prompt
         directory = Path(question["execution"]["inspectProject"])
@@ -223,6 +228,6 @@ def test_ordinary_turns_keep_pinned_source_access(tmp_path):
             assert path in prompt and not (directory / path).exists()
         index, = (file for file in directory.glob("*.json") if file.name in prompt)
         sizes = json.loads(index.read_text(encoding="utf-8"))
-        assert set(sizes) == set(question["facts"]["Project inspection"]["Current tracked paths"])
+        assert set(sizes) == set(records["Project inspection"]["Current tracked paths"])
         assert "obsolete.js" not in sizes
         assert sizes["data/raw.bin"] == (directory / "data/raw.bin").stat().st_size == 1200000

@@ -389,6 +389,7 @@ def read_reply(store, user, ref, item):
     ask = item["ask"]
     groups = {g["id"]: g for g in decisions.offered(ask)}
     words = reply.get("words")
+    reply = dict(reply, verbatim=words or "")
     try:
         if words is not None and (not isinstance(words, str) or not words.strip()):
             raise ValueError("Use the person's nonempty words.")
@@ -414,9 +415,9 @@ def read_reply(store, user, ref, item):
         raise decisions.Waiting() from error
     choices = [selection(groups.get(key, {"id": key, "question": "What should change?", "options": []}),
                          **pick) for key, pick in picked.items()]
+    reply["picks"] = choices if reply.get("selections") else []
     if item["gate"] == "A":
         # Keep the original note distinct from the nonempty display text required by the pin.
-        reply = {**reply, "ownerWords": reply_text(reply, choices),
-                 "picks": choices if reply.get("selections") else []}
+        reply["ownerWords"] = reply_text(reply, choices)
     material = [c for c in choices if c["group"] != ROUND or c["optionId"] == "other"]
     return {**reply, "receivedAt": time.time()}, words or "\n".join(c["text"] or c["label"] for c in (material or choices)), choices

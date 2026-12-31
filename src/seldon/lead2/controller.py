@@ -34,6 +34,8 @@ class FreshRun(Run):
             if environment.consume(self.store, SpecStore(self.store).snapshot().revision, self.provider):
                 return cursor.state
         pending = cursor.decision
+        if pending and (offer := self.store.read(pending))["gate"] == "scope":
+            planning.planning_review.review_scope(self.store, self.provider, offer)
         if pending and self.store.read(pending)["gate"] == model_settings.GATE:
             model_settings.accept(self.store, self.user)
             return self.store.cursor().state

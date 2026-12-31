@@ -11,6 +11,7 @@ import pytest
 from shared.align_fixture import met
 from mcp.server.mcpserver.exceptions import ToolError
 
+from shared.align_fixture import project_records
 from seldon.lead2.pages import status_page
 from seldon.shared import frontdoor, gitwork
 from seldon.shared.providers import render_question
@@ -84,7 +85,7 @@ def journey(tmp_path, monkeypatch, *, pages=False):
 
     def provider(question):
         nonlocal survey_count
-        kind, facts, execution = (question[key] for key in ("kind", "facts", "execution"))
+        kind, facts, execution = question["kind"], project_records(question), question["execution"]
         if kind == "LEAD2-EXISTING-PROJECT":
             survey_count += 1
             repo = Path(execution["inspectProject"])
@@ -96,10 +97,10 @@ def journey(tmp_path, monkeypatch, *, pages=False):
             prompt = render_question(question)[0]
             for name, content in DOCS.items():
                 blob = gitwork.git(project, "rev-parse", f"{base}:{name}")
-                assert blob in prompt and name in prompt
+                assert blob in str(facts) and name in str(facts)
                 doc = facts["Existing project source documents (macro input)"][name]
                 assert Path(doc["read_only_file"]).read_bytes() == content.encode() and content not in prompt
-            assert reading in prompt
+            assert reading in str(facts)
         if kind == "LEAD2-ALIGN":
             if expanding(question):
                 return expansion()
@@ -114,7 +115,7 @@ def journey(tmp_path, monkeypatch, *, pages=False):
                         link=[dict(source=ref, targets=["board"]) for ref in ("brief", "staff")]))
         if kind == "LEAD2-SPEC":
             assert CORRECTION in facts["Earlier replies"]
-            assert facts["Development work"] == development
+            assert facts["Alignment"]["build_work"] == development
             display = Path(execution["inspectProject"]) / "src/display.js"
             label = display.read_text(encoding="utf-8").split("'")[1]
             assert label == "On shift" and label not in prompt
@@ -251,7 +252,7 @@ def cited_revision(tmp_path, monkeypatch):
     builds = []
 
     def provider(q):
-        kind, facts = q["kind"], q["facts"]
+        kind, facts = q["kind"], project_records(q)
         if kind == "LEAD2-EXISTING-PROJECT":
             view = facts["Project inspection"]["Cited revisions"]["refs/tags/counts.1"]
             assert (Path(view["Read-only project directory"]) / "count.txt").read_bytes() == b"14"
@@ -270,7 +271,7 @@ def cited_revision(tmp_path, monkeypatch):
             (work / "PLAN.md").write_text("See docs/open.md")
             answer = dict(outcome="done", outcomes=met(facts, "Opened board"))
         elif "Rejected draft addresses" in facts:
-            assert "docs/verify.cjs" in render_question(q, "copilot")[0]
+            assert "docs/verify.cjs" in facts["Project inspection"]["Current tracked paths"]
             assert "conflict" in q["prompt"].lower() and "result" in q["prompt"] and "promise" in q["prompt"]
             return json.dumps(dict(changes=[dict(field="promise", id="promise:2", value=None)], correction_note=""))
         elif "Proposed build order" not in facts:
@@ -284,7 +285,7 @@ def cited_revision(tmp_path, monkeypatch):
             prompt = render_question(q)[0]
             root = Path(q["execution"]["inspectProject"])
             assert not (root / "src/tally.js").exists()
-            assert "team/tally-next" in prompt and not list(root.rglob("unrequested"))
+            assert "team/tally-next" in str(facts["Project inspection"]) and not list(root.rglob("unrequested"))
             views = facts["Project inspection"]["Cited revisions"]
             output = []
             for ref in ("refs/tags/counts.1", old[:9], "refs/heads/team/tally"):
@@ -296,17 +297,17 @@ def cited_revision(tmp_path, monkeypatch):
             assert not (folder / "src/tally.js").stat().st_mode & stat.S_IWUSR
             code = (folder / "src/tally.js").read_text()
             assert code == "export const tally = 17;" and code not in prompt
-            assert note in prompt and terms in prompt
+            assert note in str(facts["conversation"]) and terms in str(facts["conversation"])
             if builds:
                 candidate = gitwork.git(project, "rev-parse", "seldon/wave-1")
                 index = root / f"tracked-{candidate}.json"
-                assert index.name in prompt and "docs/open.md" in json.loads(index.read_text())
+                assert index.name in str(facts["Project inspection"]) and "docs/open.md" in json.loads(index.read_text())
                 guide = root / "docs/open.md"
                 assert not guide.stat().st_mode & stat.S_IWUSR
                 plan = facts["Existing project source documents (macro input)"]["PLAN.md"]
                 assert Path(plan["read_only_file"]).read_bytes() == (root / "PLAN.md").read_bytes()
                 story, = facts["Proposed build order"][0]["stories"]
-                assert "docs/verify.cjs" in render_question(q, "copilot")[0]
+                assert "docs/verify.cjs" in facts["Project inspection"]["Current tracked paths"]
                 paths = facts["Project inspection"]["Current tracked paths"]
                 assert set(paths) == set(gitwork.paths(project, candidate))
                 script, = [root / path for path in paths if path.endswith("verify.cjs")]
@@ -314,7 +315,7 @@ def cited_revision(tmp_path, monkeypatch):
                                    result=guide.read_text() + " and " + script.read_text(), not_met_if="Fails")
                 return json.dumps(dict(reason="Use the delivered command", story_edits=[
                     dict(ref=story, acceptance=[story])], promise=[guide_check, dict(guide_check, result="Skip")]))
-            term = prompt.split('Keep the "')[1].split('"')[0]
+            term = next(row["note"] for row in facts["conversation"].values() if row.get("note") == terms).split('"')[1]
             key, = facts["Owner notes"]
             tally = facts["Proposed build order"][0]["stories"][1]
             answer = dict(reason="Preserve the tally", story_edits=[

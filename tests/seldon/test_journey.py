@@ -17,7 +17,7 @@ from seldon.shared.providers import ProviderFailure
 from seldon.shared.run import Run
 
 
-from shared.align_fixture import approve_alignment, expanding, expansion, understanding, met
+from shared.align_fixture import approve_alignment, expanding, expansion, understanding, met, project_records, last_words, roles as plan_roles
 
 
 @pytest.mark.fast
@@ -87,17 +87,17 @@ def test_chat_handoff_keeps_owner_choices_when_an_example_disagrees(tmp_path, mo
     guide.write_text("New destinations")
 
     def planner(question):
-        facts = question["facts"]
+        facts = project_records(question)
         prompt = render_question(question)[0]
-        assert facts["Macro dream"] == handoff["dream"] and handoff["dream"] in prompt
-        assert all(quote in prompt for quote in quotes)
+        assert facts["Macro dream"] == handoff["dream"]
+        assert all(quote in str(facts["conversation"]) for quote in quotes)
         root = Path(question["execution"]["inspectProject"])
         for name in ("src/auth/login.py", "tokens.css"):
             assert (root / name).read_text() == name
         old, choices, code = [row for row in facts["Sources"] if "path" in row]
         address_only, = [row for row in facts["Sources"] if "url" in row and "path" not in row]
         assert address_only["url"] == address and address_only["status"] and not address_only["why"]
-        assert "sample@" not in prompt and address in prompt
+        assert "sample@" not in prompt and address in str(facts["Sources"])
         assert "private-token-739" not in prompt and not list(root.rglob(secret.name))
         large, = [row for row in facts["Sources"] if row.get("originalPath") == str(media)]
         assert large["bytes"] == media.stat().st_size and large["status"] and "path" not in large
@@ -110,15 +110,15 @@ def test_chat_handoff_keeps_owner_choices_when_an_example_disagrees(tmp_path, mo
         assert (repo / "board.cjs").is_file() and (repo / "draft.md").is_file()
         assert not (repo / "draft.cache").exists() and not (repo / ".git").exists()
         assert choices["why"].splitlines() == [" ".join(handoff["sources"][3]["why"].splitlines())]
-        assert all(item["why"] in prompt and Path(item["path"]).is_relative_to(root)
-                   for item in (old, choices, code))
+        assert all(item["why"] == " ".join((source.get("why") or "").split()) and Path(item["path"]).is_relative_to(root)
+                   for item, source in zip((old, choices, code), (handoff["sources"][i] for i in (2, 3, 5))))
         assert path.read_text() not in prompt
         fields = json.loads(path.read_text())
         options = Path(choices["path"]).read_text().splitlines()
         assert choices["url"] == address and options[0] not in prompt
         if question["kind"] == "LEAD2-EXISTING-PROJECT":
             return json.dumps(dict(macro_paths=["PLAN.md"], working=["Board"], in_progress=[], decisions=[]))
-        for line in facts["Owner's words"].splitlines():
+        for line in last_words(facts).splitlines():
             if line:
                 field, value = line.split(" = ")
                 fields[field] = value
@@ -154,8 +154,8 @@ def test_chat_handoff_keeps_owner_choices_when_an_example_disagrees(tmp_path, mo
     asyncio.run(server.call_tool("start", dict(folder=str(bare), dream=quotes[0])))
 
     def single(question):
-        assert question["facts"]["Owner's words"] == quotes[0]
-        assert not {"Sources", "Macro dream"}.intersection(question["facts"])
+        assert last_words(project_records(question)) == quotes[0]
+        assert not {"Sources", "Macro dream"}.intersection(project_records(question))
         return json.dumps(understanding(dict(reason=quotes[0], product_name="Board",
                                              size="small", size_reason="One count")))
     with closing(Run.reopen(bare, single, None)) as run:
@@ -265,7 +265,7 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None, fix=Non
         ] if option else None)
 
     def answer(question):
-        kind, facts, execution = (question[key] for key in ("kind", "facts", "execution"))
+        kind, facts, execution = question["kind"], project_records(question), question["execution"]
         if kind == "LEAD2-ALIGN":
             if expanding(question):
                 return expansion()
@@ -290,7 +290,7 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None, fix=Non
                             check=[dict(ref="sample", action=offline, expected="The file contains 15")],
                             link=[dict(source=export, targets=["sample"])])
             if "Release change" in facts:
-                request = facts["Release change"]
+                request = last_words(facts)
                 if request == direction:
                     return dict(reason=direction, build_action="build")
                 if request in polish:
@@ -517,12 +517,41 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None, fix=Non
         raise AssertionError(kind)
 
     class Provider:
+        session = None
+        expired = False
+
         def invoke(self, question, _started):
+            operation = question["kind"]
+            session = question["execution"].get("session")
+            if operation in {"LEAD2-ALIGN", "LEAD2-SPEC", "LEAD2-STACK"}:
+                facts = question["facts"]
+                if refine and extra == last_words(project_records(question)) and "Release change" in facts:
+                    if not self.expired:
+                        assert session == self.session and session
+                        reply, = [r for r in facts["Since last turn"].values() if r.get("owner") == extra]
+                        assert reply["approved"] is False and reply["effect"]
+                        self.expired = True
+                        raise ResumeUnavailable("Expired", False, True)
+                    assert not session
+                    rows = [r for _, r in facts["Saved conversation in order"]]
+                    assert rows[-1]["owner"] == extra and not rows[-1]["approved"]
+                    shown = dict(facts["Saved conversation in order"])[rows[-1]["card"]]
+                    assert shown["card"] == "scope" and layout in str(shown["shown"])
+                    assert layout in facts["Current plan"]["Current proposal"]
+                    self.session = "replacement"
+                else:
+                    assert session == self.session
+                    self.session = session or "first"
+                return json.dumps(answer(question)), self.session
+            if operation == "REVIEW":
+                assert not session
+                if extra in str(question["facts"].get("Raw owner replies")) and label_result in question["facts"]["Current proposal"]:
+                    self.reviewed = True
             if question["kind"] == "WORK":
                 if len(builds) == 1 and question["execution"]["session"]:
                     raise ResumeUnavailable("The previous writer's session expired", False, True)
                 result = answer(question)
-                result.setdefault("outcomes", met(question["facts"], "Read board.html"))
+                result.setdefault("outcomes", met(project_records(question), "Read board.html"))
                 return json.dumps(result), f"writer-{len(builds)}"
             return json.dumps(answer(question)), None
 
@@ -792,7 +821,7 @@ print(json.dumps(state(sys.argv[1])))
         send(offer["request"], "add-label", option="revise", words=extra)
         assert drive().state == "L2-SPEC"
         offer = frontdoor.state(product)["waitingFor"]
-        assert mixed in offer["ask"]["notices"]
+        assert provider.reviewed and mixed in offer["ask"]["notices"]
         for result in (layout, changed_result, label_result):
             assert result in offer["ask"]["proposal"]
     if with_access:
@@ -1451,12 +1480,12 @@ def test_play_the_plan_before_approval(tmp_path, monkeypatch, status_process, lo
     mode = "ready"
 
     def planner(question):
-        facts, kind = question["facts"], question["kind"]
+        facts, kind = project_records(question), question["kind"]
         if kind == "LEAD2-ALIGN":
             answer = expansion() if expanding(question) else first
         elif kind == "LEAD2-SPEC":
             if "B condition" in facts:
-                answers.append(facts["B condition"])
+                answers.append(last_words(facts))
             ids = [line[1:].split("]")[0] for line in facts["Current proposal"].splitlines()
                    if line.startswith("[s")]
             answer = dict(reason="Deliver lending", build_order=[dict(outcome="Replacements" if answers else "Loan desk", stories=ids)])
@@ -1792,7 +1821,7 @@ def test_fresh_lead_lock_accounts_for_each_owner_request(tmp_path):
                                  link=[dict(source="lead", targets=["log"])])
 
     def grow(q):
-        decision, = q["facts"]["Recorded product answers"]
+        decision, = [row["handle"] for row in project_records(q)["Alignment"]["choices"].values()]
         return dict(expansion(), step_coverage=[
             dict(step="logs", features=["s1"]), dict(step="paper", features=[], decision=decision),
             dict(step="audit", features=["unknown"], decision="missing")])
@@ -1831,7 +1860,7 @@ def test_fresh_lead_align3_lock_words_receive_one_expansion(tmp_path):
     contradiction = "The handoff is for dispatchers instead of shift leads."
 
     def grow(question):
-        direction = question["facts"].get("Earlier replies", [])
+        direction = last_words(project_records(question))
         if contradiction in direction:
             return {**expansion(), "reopenUnderstanding": "The owner changed who uses the handoff."}
         if words and words in direction:
@@ -1879,7 +1908,7 @@ def test_fresh_lead_align3_pass_disposes_only_displayed_unticked_ideas(tmp_path,
     app = frontdoor.server()
     direction = "Bring back the backup review."
     def grow(question):
-        prior = question["facts"].get("Expansion ideas and dispositions")
+        prior = project_records(question)["Alignment"].get("ideas")
         if not prior:
             return {**expansion(), "ideas": [_align3_idea("handoff", revises="s1"),
                                              *(_align3_idea(key) for key in ("backup", "notes", "history"))]}
@@ -1968,7 +1997,7 @@ def _notes_delivery(tmp_path, monkeypatch, frame_fix):
         return subprocess.check_output([sys.executable, "notes.py", *args], cwd=folder, text=True).strip()
 
     def answer(question):
-        kind, facts, execution = (question[key] for key in ("kind", "facts", "execution"))
+        kind, facts, execution = question["kind"], project_records(question), question["execution"]
         if kind == "LEAD2-ALIGN":
             return expansion() if expanding(question) else understanding(dict(
                 reason="Keep notes across sessions", product_name="Notes", size="medium",
@@ -1979,7 +2008,8 @@ def _notes_delivery(tmp_path, monkeypatch, frame_fix):
                 dict(ref="runtime", decision=stack, reason="Portable scripts", words="Keep it portable.")])
         if kind == "LEAD2-SPEC":
             if "Release change" in facts:
-                assert change in facts["Release change"] and condition in facts["Release change"]
+                reply = next(row for row in reversed(facts["conversation"].values()) if "owner" in row)
+                assert reply["owner"] == condition and change in [c["text"] for c in reply["choices"]]
                 return dict(reason="Print locally", promise=[dict(
                     ref="print", action="Print note", result="Paper copy", not_met_if="Empty page")],
                     story_edits=[dict(ref="s1", acceptance=["print"])])
@@ -2223,7 +2253,7 @@ def _notes_delivery(tmp_path, monkeypatch, frame_fix):
         dict(groupId="round", optionId="change", text=change)])
     with closing(Run.reopen(product, Provider(), owner)) as run:
         row = run.run()
-        assert calls == ["LEAD2-SPEC"], run.store.records("lead2_fault")
+        assert calls == ["LEAD2-SPEC", "REVIEW"], run.store.records("lead2_fault")
         proposal = frontdoor.state(product)["waitingFor"]
         assert proposal["gate"] == "scope" and "Paper copy" in proposal["ask"]["proposal"]
         assert "Note survives" in proposal["ask"]["proposal"] and "Note arrives" not in proposal["ask"]["proposal"]
@@ -2302,7 +2332,7 @@ def test_fresh_lead_reconciles_two_notes_on_one_promise(tmp_path, case):
 
     def provider(q):
         nonlocal handle
-        facts = q["facts"]
+        facts = project_records(q)
         if q["kind"] == "LEAD2-ALIGN":
             answer = expansion() if expanding(q) else understanding(dict(
                 reason="Read saved data", product_name="Meter", size="small", size_reason="One view"))
@@ -2399,7 +2429,7 @@ def test_fresh_lead_owner_inbox(tmp_path, monkeypatch):
 
     class Provider:
         def invoke(self, q, started):
-            kind, facts = q["kind"], q["facts"]
+            kind, facts = q["kind"], project_records(q)
             prompt = render_question(q)[0]
             notes = facts.get("Owner notes", {})
             if kind == "LEAD2-ALIGN" and not expanding(q):
@@ -2408,12 +2438,12 @@ def test_fresh_lead_owner_inbox(tmp_path, monkeypatch):
                     answer = understanding(dict(reason="Initial draft", product_name="Desk",
                                                 size="small", size_reason="One desk"))
                 elif urgent not in prompt:
-                    assert idea in prompt and "Initial draft" in prompt
+                    assert idea in prompt and "Initial draft" in str(facts["conversation"])
                     assert call("note", words=urgent, now=True).structured_content["saved"]
                     answer = understanding(dict(reason="Obsolete audience", product_name="Desk",
                                                 size="small", size_reason="One desk"))
                 else:
-                    assert idea in prompt and "Obsolete audience" not in prompt
+                    assert idea not in prompt and "Obsolete audience" not in prompt
                     answer = understanding(dict(reason="Keep shift records", product_name="Desk",
                                                 size="small", size_reason="One desk",
                                                 in_scope=["Shift leads save a log"]))
@@ -2460,7 +2490,7 @@ def test_fresh_lead_owner_inbox(tmp_path, monkeypatch):
                            if line.startswith("[v"))
                 answer = dict(reason="Ask before sharing", story_edits=[
                     dict(ref=ref, result="Copy sent", not_met_if="Copy missing")])
-            return json.dumps(answer), None
+            return json.dumps(answer), "desk" if "plannerDir" in q["execution"] else None
 
     with closing(Run(product, tmp_path / "work", "Save a log.", {"ownerCards": True}, Provider(), None)) as run:
         assert run.step() == "ALIGN" and not run.store.cursor().decision
@@ -2510,24 +2540,25 @@ def test_fresh_lead_qualified_pick_and_proposed_reversal(tmp_path):
                                    sameAs="", options=[])]
 
     def planner(call):
-        facts = call["facts"]
+        facts = project_records(call)
         if expanding(call):
             return json.dumps(expansion())
         if call["kind"] == "LEAD2-STACK":
             archive = dict(question="Where do records live?", recommended="Local files",
                            recommended_means="Available offline", alternative="Hosted", alternative_means="Shared")
-            return json.dumps(dict(reason="Keep a local copy", questions=[] if "Previous stack" in facts else [archive],
+            return json.dumps(dict(reason="Keep a local copy", questions=[] if any("stack" in row.get("planner", {}) for row in facts["conversation"].values()) else [archive],
                                    stack=[dict(ref="store", decision="Files", reason="Offline", words="Save handoffs")]))
-        if "Product understanding" not in facts:
+        if "ambition" not in facts["Alignment"]:
             return json.dumps(initial)
-        [(handle, saved)] = facts["Recorded product answers"].items()
+        choice = list(facts["Alignment"]["choices"].values())[-1]
+        handle, saved = choice["handle"], str(choice)
         if "Use the shift log" in facts["Earlier replies"]:
             return json.dumps(dict(initial, questions=[], map=dict(initial["map"], gaps=[], roles=[], tiles=[]),
                                    in_scope=["Leads use the shift log"],
                                    revisions=[dict(before=handle, after="Shift log", why="Owner correction",
                                                    needs_choice=False)]))
         assert "Save" in saved and "Keep a record." in saved and note in saved
-        assert not facts["Product understanding"]["walks"]["gaps"]
+        assert not facts["Alignment"]["issues"]
         return json.dumps(dict(reason="Review storage", product_name="Shift queue", size="small",
                                size_reason="One desk", map=dict(initial["map"], gaps=[], roles=[], tiles=[]),
                                in_scope=["Leads print handoffs"],
@@ -2570,7 +2601,7 @@ def test_fresh_lead_qualified_pick_and_proposed_reversal(tmp_path):
         assert run.step() == "L2-STACK"
         assert _align3_reply(run, ("q1", "o1", "Use the shared archive"), ("round", "approve")) == "L2-STACK"
         assert run.step() == "L2-STACK"
-        replies = run.store.records("question")[-1][2]["facts"]["Earlier replies"]
+        replies = project_records(run.store.records("question")[-1][2])["Earlier replies"]
         assert "Local files" in replies and "Use the shared archive" in replies
 
 
@@ -2962,19 +2993,19 @@ def test_fresh_lead_card_correction_survives_loss_and_follows_the_approved_story
     initial["turn"] = [challenge]
 
     def provider(question):
-        facts = question["facts"]
+        facts = project_records(question)
         if question["kind"] == "LEAD2-SPEC":
-            assert facts["Vision quality bar"] == [quality]
+            assert facts["Alignment"]["quality"] == [quality]
             assert "review history in the queue" in facts["Current proposal"]
             stories = [line.split("]", 1)[0][1:] for line in facts["Current proposal"].splitlines() if line.startswith("[s")]
             return json.dumps(dict(answer=dict(reason="Deliver the audit", build_order=[
                 dict(outcome="Inspect history", stories=stories)])))
-        if facts.get("Checking explicit Lock with planning note"):
-            assert facts["Earlier replies"].count(condition) == 1
+        if facts["Alignment"].get("pendingLock"):
+            assert last_words(facts) == condition
             answer = {**expansion(), "reason": "Include history inspection.",
                       "synthesis": [dict(initial["synthesis"][0], quality=[quality])], "note_effect": [dict(effect="change", why="Require signed history.")]}
         elif expanding(question):
-            people = facts["Product understanding"]["walks"]["roles"]
+            people = plan_roles(facts)
             answer = {**expansion(), "ideas": [_align3_idea("history", people=[r["id"] for r in people])],
                       "ghosts": [dict(id="inspect-" + r["id"], role=r["id"], idea="history",
                                       moment="normal", label="Inspect history", scope="in") for r in people],
@@ -2982,11 +3013,11 @@ def test_fresh_lead_card_correction_survives_loss_and_follows_the_approved_story
                                     payoff="One audit trail.", cost="Store immutable entries."),
                                dict(challenge, kind="what-if", text="One signature might change.", focus=["history"], branches=["What if a shift reopens?"])],
                       "readiness": [dict(ready=True, why="Both roles can review the audit.")]}
-        elif "Product understanding" not in facts:
+        elif "ambition" not in facts["Alignment"]:
             answer = initial
-        elif facts["Earlier replies"].endswith(note):
-            [handle] = facts["Recorded product answers"]
-            roles = facts["Product understanding"]["walks"]["roles"]
+        elif last_words(facts) == note:
+            [handle] = [r["handle"] for r in facts["Alignment"]["choices"].values()]
+            roles = plan_roles(facts)
             lead = next(r["id"] for r in roles if r["label"] == "Shift lead")
             answer = understanding(dict(reason="Include the audit now.", product_name="Queue", size="small",
                 size_reason="One queue", questions=[dict(_align3_question(1), question="Who reads history?"),
@@ -2999,7 +3030,7 @@ def test_fresh_lead_card_correction_survives_loss_and_follows_the_approved_story
                       dict(challenge, kind="reflect", focus=["archive"], text="Archive afterwards."),
                       challenge],
                 named=[dict(id="advice", kind="question", quote="What am I missing?", person="", reason=advice,
-                            source=facts["Latest owner message ID"])],
+                            source=facts["Handles"][facts["Alignment"]["replySource"]])],
                 note_effect=[dict(effect="change", why="Audit now included.")],
                 remove_map=[dict(collection="outOfScope", id="audit"), dict(collection="tiles", id="queue")],
                 story=[dict(ref="audit", title="Audit", story="Read the shift audit.", surface="main"),
@@ -3013,7 +3044,7 @@ def test_fresh_lead_card_correction_survives_loss_and_follows_the_approved_story
                             tiles=[dict(id="export", role=lead, moment="growth",
                                         label="Export audit", surface="main")]))
         else:
-            ids = facts["Open issue IDs by question"]
+            ids = {g["id"]: g["issueId"] for g in facts["Alignment"]["issues"]}
             answer = understanding(dict(reason="Only leads read history.", product_name="Queue", size="small",
                 size_reason="One queue", matched_answers=[dict(question=key, action="answer", decision=ref,
                    why="Leads only." if key == "q1" else "Print.") for key, ref in ids.items()]),
@@ -3275,7 +3306,7 @@ def test_fresh_lead_owner_hold_survives_restart(tmp_path, monkeypatch, concurren
         assert response.structured_content["saved"]
 
     def provider(q):
-        kind, facts = q["kind"], q["facts"]
+        kind, facts = q["kind"], project_records(q)
         if kind == "LEAD2-ALIGN":
             result = expansion() if expanding(q) else understanding(dict(
                 reason="Track counts", product_name="Journal", size="small", size_reason="One view"))
@@ -3419,12 +3450,12 @@ def test_fresh_lead_reviews_owner_words_until_success(tmp_path, monkeypatch):
         assert response.structured_content["saved"]
 
     def provider(q):
-        kind, facts = q["kind"], q["facts"]
+        kind, facts = q["kind"], project_records(q)
         notes = facts.get("Owner notes", {})
         if kind == "LEAD2-ALIGN":
             answer = expansion() if expanding(q) else _align3_understanding()
         elif "B condition" in facts:
-            assert facts["B condition"] == correction
+            assert last_words(facts) == correction
             rows = [dict(ref="copy", story=download, acceptance=["$file"], priority="should",
                          decision="Include the original spacing"),
                     dict(ref="file", action="Download", result=saved)]

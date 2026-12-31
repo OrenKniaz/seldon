@@ -122,3 +122,28 @@ def _finish_review(store, revision, answer_ref, groups=(), *, source=None):
         if notes := store.read(attempt["question"])["facts"].get(inbox.INPUT):
             store.record("owner_notes_reviewed", dict(review=answer_ref, notes=list(notes)))
     advance(store, "reviewed", source or answer_ref, review=answer_ref, requestedChange=None)
+
+
+def review_scope(store, provider, item):
+    """C11: check each displayed change once, before its reply can take effect."""
+    from seldon.lead2.build.build_brief import question
+    from seldon.lead2.common.views import planning_facts
+    from seldon.lead2.store import SpecStore
+    from seldon.shared import inference
+    from seldon.shared.processes import reconcile_call
+    from seldon.shared.schema import TEXT, obj
+    from . import thread
+
+    revision = item["subject"]["lead2_revision"]
+    if any(row.get("binding") == {"scope": revision} for _, _, row in store.records("answer")):
+        return
+    reconcile_call(store)
+    snapshot = SpecStore(store).snapshot(revision)
+    words = store.read(store.cursor().kickoff)["words"]
+    proposal, _, _ = planning_facts(snapshot.graph, words)
+    draft = question("REVIEW", obj(reason=TEXT, findings=TEXT),
+                     "Compare this draft and changes with the owner's words. Report lost or reversed wishes, "
+                     "unexplained removals and unapproved additions to the owner. Give a concise verdict.",
+                     **{"Owner's words": words, "Raw owner replies": thread.replies(store),
+                        "Current proposal": proposal, "Changes": item["ask"]["proposal"]})
+    inference.call(store, provider, draft, binding={"scope": revision})

@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from shared.align_fixture import met
 
+from shared.align_fixture import project_records, met
 from seldon.lead2.store import SpecStore
 from seldon.shared import card_run, frontdoor, owner_card_views
 from shared.w3_fixture import Walker
@@ -28,7 +28,7 @@ def test_comparison_survives_review_and_selective_demos(tmp_path):
     handoffs = []
 
     def provider(question):
-        kind, facts = question["kind"], question["facts"]
+        kind, facts = question["kind"], project_records(question)
         if kind == "LEAD2-ALIGN":
             return json.dumps(expansion() if expanding(question) else understanding(dict(
                 reason=goal, product_name="Archive", size="big", size_reason="Multiple releases",

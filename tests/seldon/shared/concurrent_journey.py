@@ -15,7 +15,7 @@ import pytest
 from seldon.shared import desktop, frontdoor, gitwork
 from seldon.shared.providers import ProviderFailure
 from seldon.shared.run import Run
-from shared.align_fixture import expanding, expansion, understanding, met
+from shared.align_fixture import expanding, expansion, understanding, met, project_records
 from shared.w3_fixture import Walker
 
 
@@ -96,7 +96,7 @@ def journey(tmp_path, monkeypatch, case):
     conflict = case == "conflict"
 
     def invoke(q):
-        facts, kind = q["facts"], q["kind"]
+        facts, kind = project_records(q), q["kind"]
         if kind == "LEAD2-ALIGN":
             return expansion() if expanding(q) else understanding(dict(
                 reason="Report the count", product_name="Desk", size="small", size_reason="Small files",

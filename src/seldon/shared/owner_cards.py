@@ -90,6 +90,15 @@ def read_offer(store, ref):
 
     item = store.read(ref)
     preview_job.include_questions(store, item)
+    if item["gate"] == "scope":
+        for _, _, row in store.records("answer"):
+            if row.get("binding") == {"scope": item["subject"]["lead2_revision"]}:
+                item["ask"].setdefault("notices", []).append(row["answer"]["findings"])
+    previous = max((int(old[1:]) for old, _, _ in store.records("decision_request")
+                    if int(old[1:]) < int(ref[1:])), default=0)
+    if any(row.get("restored") and previous < int(key[1:]) < int(ref[1:])
+           for key, _, row in store.records("attempt")):
+        item["ask"].setdefault("notices", []).append("The planner resumed from the saved conversation.")
     if item["gate"] == "B":
         for group in item["ask"]["groups"]:
             if group["id"] == "priorities":

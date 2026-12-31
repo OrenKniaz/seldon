@@ -20,7 +20,7 @@ def _place(store, provider, waves, disputed):
         "Place each listed feature in the delivery where it belongs. Give just its feature and delivery IDs.",
         **{"Deliveries": deliveries, "Features to place": disputed})
     try:
-        source, answer = inference.call(store, provider, question)
+        source, answer = inference.call(store, provider, question, planner_plan={"Plan": store.read(store.cursor().leadPlan)})
     except AnswerRejected:
         return {}, None
     except ProviderFailure as error:

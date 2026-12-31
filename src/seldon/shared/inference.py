@@ -48,7 +48,7 @@ def completed_call(store, after, kind, candidate):
 
 def call(store, provider, question, check=lambda answer: None, retries=2, binding=None,
          consume=lambda source, answer: None, field="answer", retained=None, normalise=None, completed=None,
-         repair=None, rejected=None):
+         repair=None, rejected=None, planner_plan=None):
     kickoff = store.read(store.cursor().kickoff)
     setup = kickoff["setup"]
     from .model_settings import ROLES, effective
@@ -64,7 +64,11 @@ def call(store, provider, question, check=lambda answer: None, retries=2, bindin
     execution = question.get("execution", {})
     lead, walk = execution.get("lead"), execution.get("walk")
     session = execution.get("session")
-    if session and chosen.get("provider"):
+    threaded = planner_plan is not None
+    if threaded:
+        from seldon.lead2.planning import thread as memory
+        session, through, sent = memory.prepare(store, question, chosen, planner_plan)
+    elif session and chosen.get("provider"):
         attempts = {ref: row for ref, _, row in store.records("attempt")}
         for _, _, row in reversed(store.records("call_session")):
             if row["session"] == session:
@@ -73,7 +77,7 @@ def call(store, provider, question, check=lambda answer: None, retries=2, bindin
                     session = None
                 break
     # The builder already reconciled its native receipt, including an intentional fresh start.
-    if copilot and not session and not (kind == "WORK" and lead):
+    if copilot and not threaded and not session and not (kind == "WORK" and lead):
         calls = store.records("attempt")
         if calls and (last := calls[-1][2])["operation"] == kind:
             ref = calls[-1][0]
@@ -85,18 +89,34 @@ def call(store, provider, question, check=lambda answer: None, retries=2, bindin
                                 if row["attempt"] == ref and not row["transient"]
                                 and row["cleanupVerified"] and row.get("session")), None)
 
+    def remember(key, native_session, *, delivered=True):
+        marker = {"through": through if delivered else sent} if threaded and not drawing else {}
+        store.record("call_session", {"attempt": key, "session": native_session, **marker})
+
+    drawing = False
+
     def invoke(current):
-        nonlocal attempt, session, completed
+        nonlocal attempt, session, completed, drawing
         if completed:
             attempt, raw, session = completed
             completed = None
             if session:
-                store.record("call_session", {"attempt": attempt, "session": session})
+                remember(attempt, session)
             return raw
+        drawing = threaded and current["execution"].get("drawing")
+        if drawing:
+            planner_session, session = session, None
+        elif threaded:
+            current = dict(current, execution=execution)
         previous, silences = attempt if fresh else None, 0
         waits = []
         recoveries = 3 if fresh else 2
+        send = current
         for recovery in range(1 + recoveries + (2 if planner else 0)):
+            current = send
+            restoring = threaded and not drawing and not session and (sent is not None or attempt is not None)
+            if restoring:
+                current = memory.restore(store, current, planner_plan)
             if lead or walk or fresh or copilot:
                 current = {**current, "execution": {**current["execution"], "session": session}}
             if planner and silences:
@@ -109,7 +129,7 @@ def call(store, provider, question, check=lambda answer: None, retries=2, bindin
             with store.transaction():
                 qref = store.record("question", current)
                 attempt = store.record("attempt", {"operation": kind, "question": qref,
-                    "unit": None, "provider": chosen,
+                    "unit": None, "provider": chosen, **({"restored": True} if restoring else {}),
                     **({k: execution[k] for k in ("bead", "beadStart")} if "bead" in execution else {}),
                     **({"progressWindowSeconds": timeout} if kind == "LEAD2-W3" else
                        {"deadline": started_at + timeout} if timeout is not None else {}),
@@ -129,7 +149,9 @@ def call(store, provider, question, check=lambda answer: None, retries=2, bindin
                     raw, thread = provider.invoke(current, started)
                     if (lead or walk or fresh or copilot) and thread:
                         session = thread
-                        store.record("call_session", {"attempt": attempt, "session": thread})
+                        remember(attempt, thread)
+                    if drawing:
+                        session = planner_session
                     return raw
                 return provider(current)
             except ProviderFailure as error:
@@ -138,12 +160,15 @@ def call(store, provider, question, check=lambda answer: None, retries=2, bindin
                     failure = store.record("provider_failure", {"attempt": attempt, "reason": str(error),
                         "transient": error.transient, "cleanupVerified": error.cleanup_verified,
                         "receipt": error.receipt, **({"session": error.session} if walk or copilot else {})})
-                    same_session = copilot and current["facts"].get("Exact corrections")
+                    same_session = copilot and not threaded and current["facts"].get("Exact corrections")
+                    if threaded and error.cleanup_verified and error.session and not isinstance(error, ResumeUnavailable):
+                        session = error.session
+                        remember(attempt, session, delivered=False)
                     if fresh and isinstance(error, Frozen):
                         if error.cleanup_verified:
                             session = error.session or session
-                            if session:
-                                store.record("call_session", {"attempt": attempt, "session": session})
+                            if session and not threaded:
+                                remember(attempt, session)
                             if planner and quiet is not None:
                                 waits.append(f"{quiet / 60:g}")
                             if planner and silences == 2:

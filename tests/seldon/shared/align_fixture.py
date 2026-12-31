@@ -41,3 +41,26 @@ def approve_alignment(run, reply):
 
 def met(facts, evidence):
     return [dict(id=key, status="met", evidence=evidence) for key in facts["Remaining outcomes"]]
+
+
+def project_records(question):
+    """A scripted planner can consult the same exported files as a native planner."""
+    import json
+    from pathlib import Path
+
+    facts = question["facts"]
+    if not (directory := question["execution"].get("plannerDir")):
+        return facts
+    folder = Path(directory)
+    plan = json.loads((folder / "plan.json").read_bytes())
+    conversation = dict(json.loads((folder / "conversation.json").read_bytes()))
+    return {**plan, **facts, "conversation": conversation}
+
+
+def roles(records):
+    return [{**r, "id": records["Handles"][r["id"]]} for r in records["Alignment"]["map"]["roles"]]
+
+
+def last_words(records):
+    row = next(r for r in reversed(records["conversation"].values()) if "owner" in r)
+    return row["owner"] or next((c["text"] for c in row.get("choices", []) if c.get("text")), "")

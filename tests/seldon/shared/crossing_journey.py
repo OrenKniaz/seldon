@@ -12,7 +12,7 @@ from pathlib import Path
 
 from seldon.shared import frontdoor
 from seldon.shared.run import Run
-from shared.align_fixture import expanding, expansion, met, understanding
+from shared.align_fixture import expanding, expansion, met, understanding, project_records
 from shared.w3_fixture import Walker
 
 LINE = "Export slot_id, starts_at, capacity_seats, staff_name once per globally unique opaque slot_id."
@@ -62,7 +62,7 @@ def journey(tmp_path, monkeypatch, late, fault=None, before_digest=False):
     control = example("16:10")
 
     def reply(q):
-        kind, facts = q["kind"], q["facts"]
+        kind, facts = q["kind"], project_records(q)
         if kind == "LEAD2-ALIGN":
             return expansion() if expanding(q) else understanding(dict(
                 reason="Preserve bookings", product_name="Bookings", size="small", size_reason="Three scripts",

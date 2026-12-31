@@ -4,6 +4,7 @@ from contextlib import closing
 
 import pytest
 
+from shared.align_fixture import project_records
 from seldon.lead2.store import SpecStore
 from seldon.shared import owner_card_views, owner_cards
 from test_journey import (
@@ -34,13 +35,13 @@ def test_mixed_reply_survives_bad_references_and_reaches_the_pinned_plan(tmp_pat
     advice = "Verify the copy before relying on it."
 
     def grow(question):
-        facts = question["facts"]
-        if not facts.get("Latest owner direction"):
+        facts = project_records(question)
+        if not facts["Alignment"].get("newDirection"):
             return dict(expansion(), questions=questions, readiness=READY,
                         ideas=[_align3_idea(k) for k in ("history", "reminders", "alerts")],
                         topics=[dict(CORE, ideaIds=["reminders"], reason="")])
-        ideas = {r["title"]: r["id"] for r in facts["Expansion ideas and dispositions"]}
-        ids = facts["Open issue IDs by question"]
+        ideas = {r["title"]: r["id"] for r in facts["Alignment"]["ideas"]}
+        ids = {g["id"]: g["issueId"] for g in facts["Alignment"]["issues"]}
         return dict(expansion(), readiness=READY, questions=[questions[2]],
                     matched_answers=[
                         dict(question="q3", action="continue", decision="", why="Same choice."),
@@ -52,7 +53,7 @@ def test_mixed_reply_survives_bad_references_and_reaches_the_pinned_plan(tmp_pat
                                 dict(group="round", option="review", text="")],
                     ideas=[_align3_idea("history")],
                     named=[dict(id=k, kind=kind, quote=quote, person="", reason=reason,
-                                source=facts["Latest owner message ID"])
+                                source=facts["Handles"][facts["Alignment"]["replySource"]])
                            for k, kind, quote, reason in [
                                ("copy", "step", "Keep a copy", ""), ("restore", "step", "restore it", ""),
                                ("advice", "question", "What else is missing?", advice),
@@ -63,8 +64,8 @@ def test_mixed_reply_survives_bad_references_and_reaches_the_pinned_plan(tmp_pat
                                      confidence="asked for", decision="", why="Requested.")])
 
     def plan(question):
-        facts = question["facts"]
-        assert "restore it" in str(facts["Vision limits still to address"])
+        facts = project_records(question)
+        assert "restore it" in str(facts["Alignment"]["thin"])
         assert "review history in the queue" in facts["Current proposal"]
         return dict(reason="Deliver history", build_order=[dict(outcome="See changes", stories=["s1"])])
 
@@ -89,7 +90,7 @@ def test_mixed_reply_survives_bad_references_and_reaches_the_pinned_plan(tmp_pat
         for phrase in ("restore it", "Verify the copy", "Core result"):
             assert any(phrase in risk for risk in turn["risks"])
         assert any("restore it" in row["label"] for row in review["mapView"]["unplaced"])
-        assert "Save" in str(run.store.records("question")[-1][2]["facts"]["Offered choices"])
+        assert "Save" in str(project_records(run.store.records("question")[-1][2])["conversation"])
         assert _align3_reply(run, ("round", "approve")) == "L2-SPEC"
         assert len(run.store.records("decision_request")) == 3
         assert run.step() == "L2-REVIEW"
@@ -101,12 +102,12 @@ def test_crossed_answer_and_stale_qualification_never_pin(tmp_path):
     risk = "Recovery has never been tried."
 
     def grow(question):
-        facts = question["facts"]
-        if facts.get("Checking explicit Lock with planning note"):
+        facts = project_records(question)
+        if facts["Alignment"].get("pendingLock"):
             return dict(expansion(), thin=[risk], readiness=[],
                         note_effect=[dict(effect="handoff", why="For planning only.")])
-        if facts.get("Latest owner direction"):
-            ids = facts["Open issue IDs by question"]
+        if facts["Alignment"].get("newDirection"):
+            ids = {g["id"]: g["issueId"] for g in facts["Alignment"]["issues"]}
             return dict(expansion(), topics=[CORE], readiness=READY, matched_answers=[
                 dict(question="q1", action="answer", decision=ids["q2"], why="Print."),
                 dict(question="q2", action="answer", decision="", why="Keep both.")])
@@ -139,11 +140,11 @@ def test_words_only_resolve_missing_readiness_without_accepting_open_defaults(tm
     note = "Use your recommendations, add history, pass alerts and review now."
 
     def grow(question):
-        facts = question["facts"]
+        facts = project_records(question)
         if "Rejected draft addresses" in facts:
             return dict(changes=[dict(field="topics", id="core", value=CORE)],
                         retry=[], cannot_complete=[], correction_note="")
-        if not facts.get("Latest owner direction"):
+        if not facts["Alignment"].get("newDirection"):
             return dict(expansion(), questions=[_align3_question(1)], readiness=[],
                         ideas=[_align3_idea(key) for key in ("history", "alerts")])
         return dict(expansion(), readiness=READY, questions=[_align3_question(2)],

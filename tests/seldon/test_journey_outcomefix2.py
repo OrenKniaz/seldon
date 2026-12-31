@@ -5,6 +5,7 @@ from contextlib import closing
 
 import pytest
 
+from shared.align_fixture import project_records, roles as plan_roles
 from seldon.lead2.pages.status_read import status
 from seldon.lead2.planning.prompts import render
 from test_journey import Run, _align3_question, _align3_reply, expansion, understanding
@@ -36,13 +37,13 @@ def test_outcomefix2_carries_the_outcome_across_reopen_and_retry(tmp_path):
 
     def planner(q):
         nonlocal calls, repairs
-        facts = q["facts"]
+        facts = project_records(q)
         if q["kind"] == "LEAD2-SPEC":
-            assert facts["Vision quality bar"] == [bars[0], "Resume after restart", bars[2]]
-            assert facts["Development work"] == work
-            assert {revised, priority} <= set(facts["Owner-settled choices"])
-            assert pending in facts["Vision limits still to address"]
-            assert later["question"] in str(facts["Vision limits still to address"])
+            assert facts["Alignment"]["quality"] == [bars[0], "Resume after restart", bars[2]]
+            assert facts["Alignment"]["build_work"] == work
+            assert facts["Alignment"]["ambition"] == revised and priority in facts["Alignment"]["settled"]
+            assert pending in facts["Alignment"]["thin"]
+            assert later["question"] in str(facts["Alignment"]["thin"])
             return json.dumps(dict(reason="Deliver the record", build_order=[dict(outcome=goal, stories=["s1"])]))
         if "Draft links" in facts:
             repairs += 1
@@ -58,15 +59,16 @@ def test_outcomefix2_carries_the_outcome_across_reopen_and_retry(tmp_path):
                         questions=[_align3_question(1)], turn=[risk],
                         named=[dict(question, reason="Consider a handoff.", source="brief")])
         else:
-            roles = {r["label"]: r["id"] for r in facts["Product understanding"]["walks"]["roles"]}
+            roles = {r["label"]: r["id"] for r in plan_roles(facts)}
             handles.append(roles["writer"])
             body.update(synthesis=[], idea_headline="Review today’s edits", quality_bar=bars[:1])
             prompt, _ = render(q)
             messages = [brief, first, second, late, note, "Keep the order."][:calls - (calls >= 4)]
-            assert all(prompt.count(message) == 1 for message in messages)
-            assert [prompt.index(m) for m in messages] == sorted(prompt.index(m) for m in messages)
+            history = list(facts["conversation"].values())
+            assert [r["owner"] for r in history if r.get("owner")] == messages
+            assert brief not in prompt and (messages[-1] in prompt) == (calls not in (4, 8))
             if calls == 2:
-                assert facts["Latest owner message ID"] in facts["Earlier replies"]
+                assert facts["Handles"][facts["Alignment"]["replySource"]] in facts["Earlier replies"]
                 body.update(retire=[roles["reader"]], questions=[later, _align3_question(2)],
                             concerns=[dict(question=later["id"], disposition="later", why="Wave 4 · migration")],
                             turn=[dict(risk, text="Printouts age quickly.")])
@@ -76,26 +78,32 @@ def test_outcomefix2_carries_the_outcome_across_reopen_and_retry(tmp_path):
             elif calls == 4:
                 body.update(turn=[move("reflect", "The writer makes corrections.", "writer")])
             elif calls == 5:
-                concern, = facts["Concerns already raised"]
-                assert facts["Product understanding"]["quality"] == bars
+                assert len(facts["Alignment"]["challenges"]) == 1
+                concern = "concern-1"
+                assert facts["Alignment"]["quality"] == bars
                 body.update(synthesis=[reading], reason=reflection,
                             turn=[dict(risk, text="A second copy was changed.", evidence="Two signed copies.",
                                        focus=[concern])], new_evidence=[concern])
             elif calls == 6:
-                assert prompt.count(reflection) == 1 and "Check who may overwrite a change." in prompt
-                assert prompt.index(late) < prompt.index("Current synthesis written here.") < prompt.index(note)
-                assert facts["Product understanding"]["priorities"] == [priority]
-                assert facts["Product understanding"]["open decisions"] == [pending]
+                assert reflection in str(history) and "Check who may overwrite a change." in str(history)
+                assert late not in prompt
+                assert facts["Alignment"]["settled"] == [priority]
+                assert facts["Alignment"]["openDecisions"] == [pending]
                 body.update(synthesis=[changed], reason="Extend the handoff guarantee across restarts.")
             elif calls == 7:
                 body.update(link=[dict(source="brief", targets=["missing"])])
             else:
-                assert facts["Product understanding"]["ambition"] == revised
+                assert facts["Alignment"]["ambition"] == revised
                 return json.dumps(expansion())
         return json.dumps(understanding(body))
 
+    class Session:
+        def invoke(self, question, started):
+            assert question["execution"]["session"] == ("desk" if calls else None)
+            return planner(question), "desk"
+
     handles = []
-    with closing(Run(product, tmp_path / "workers", brief, {}, planner, None)) as run:
+    with closing(Run(product, tmp_path / "workers", brief, {}, Session(), None)) as run:
         assert run.step() == "A"
         assert card(run)["passage"][0] == ("Answer", "Consider a handoff.")
         assert _align3_reply(run, ("q1", "o1"), words=first) == "ALIGN"
@@ -127,11 +135,11 @@ def test_outcomefix2_carries_the_outcome_across_reopen_and_retry(tmp_path):
         run.user = None
         paused = run.run()
         assert paused.failure and not paused.decision and repairs == 3
-    with closing(Run.reopen(product, planner, None)) as run:
+    with closing(Run.reopen(product, Session(), None)) as run:
         run.run()
         assert card(run)["gate"] == "A" and card(run)["turn"]["round"] >= 6
         assert calls == 7 and repairs == 4
-    with closing(Run.reopen(product, planner, None)) as run:
+    with closing(Run.reopen(product, Session(), None)) as run:
         assert card(run)["turn"]["quality"] == changed["quality"]
         assert _align3_reply(run, ("round", "confirm")) == "ALIGN" and run.step() == "A"
         assert _align3_reply(run, ("round", "review")) == "A"

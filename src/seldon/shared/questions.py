@@ -72,4 +72,7 @@ def ask(provider, question, record, retries=2, normalise=None, *, correct_schema
         if attempt == retries:
             raise AnswerRejected(errors, attempt > 0)
         question = coaching.retry(original, decoded, errors, syntax=syntax)
-        question["facts"] = {**original["facts"], "Exact corrections": rejected}
+        if original["execution"].get("plannerDir"):
+            question["facts"] = {"Exact corrections": errors}
+        else:
+            question["facts"] = {**original["facts"], "Exact corrections": rejected}

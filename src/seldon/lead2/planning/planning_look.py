@@ -100,7 +100,7 @@ def repair_screens(original, reason, draft, field):
         # The planner already placed these screens. Only the missing compositions are open.
         rows = draft["screens"]
         facts["Existing screens"] = rows
-        ids = [s["id"] for s in original["facts"].get("Product surfaces", [])] or ["main"]
+        ids = original["renderContext"]["answerCheck"]["surfaces"] or ["main"]
         drawing = obj(surface=choice(*ids), look=choice(*directions), html=TEXT)
         question = {**original, "facts": facts, "renderContext": {"lead2": True},
                     "prompt": reason + "\nFor each listed pair draw the same job, values and state as its "

@@ -18,6 +18,7 @@ import pytest
 
 from shared.align_fixture import met
 
+from shared.align_fixture import project_records, roles as plan_roles
 from seldon.shared import desktop, frontdoor
 from seldon.lead2.store import SpecStore
 from seldon.shared.run import Run
@@ -48,16 +49,16 @@ def test_kickoff_page_follows_the_plan_and_keeps_a_replay(tmp_path, monkeypatch,
 
     def provider(question):
         if question["kind"] == "LEAD2-REQUIRED-PROOF":
-            return json.dumps(dict(required=list(question["facts"]["Promises"])))
+            return json.dumps(dict(required=list(project_records(question)["Promises"])))
         answer = {"reason": "Keep handoffs safe"}
-        redraw = "Mockups shown, to redraw with the owner's reply" in question["facts"]
+        redraw = "Mockups shown, to redraw with the owner's reply" in project_records(question)
         if redraw:
-            assert "Like Bold with the count first" in question["facts"]["Owner's look reply"]
+            assert "Like Bold with the count first" in project_records(question)["Owner's look reply"]
         if question["kind"] == "LEAD2-ALIGN":
             if expanding(question):
                 return json.dumps({"answer": expansion()})
-            revised = "The current lead" in str(question["facts"].get("Recorded product answers", {}))
-            lead = question["facts"]["Product understanding"]["walks"]["roles"][0]["id"] if revised else "lead"
+            revised = "The current lead" in str(project_records(question)["Alignment"].get("choices", {}))
+            lead = plan_roles(project_records(question))[0]["id"] if revised else "lead"
             answer.update(product_name="Door count", idea_headline="I want either door to take over safely.",
                           size="medium", size_reason="Several doors and handoffs",
                           questions=[] if revised else [dict(
@@ -84,9 +85,9 @@ def test_kickoff_page_follows_the_plan_and_keeps_a_replay(tmp_path, monkeypatch,
                                 "reason": "Keep the handoff available on the private Wi-Fi", "words": idea}]
         elif question["kind"] == "LEAD2-SPEC":
             stories = {text: next(line.split("]")[0][1:] for line in
-                                  question["facts"]["Current proposal"].splitlines() if text in line)
+                                  project_records(question)["Current proposal"].splitlines() if text in line)
                        for text in ("Take over the live count", "Download the count", "Print a wall poster")}
-            assert any("The current lead" in row for row in question["facts"]["Owner-settled choices"])
+            assert "The current lead" in str(project_records(question)["Alignment"]["choices"])
             answer.update(
                 story=[dict(ref=ref, story=text, core_job=must,
                             core_job_why="The live count is needed every shift." if must else "Counting still works.",
@@ -130,7 +131,7 @@ def test_kickoff_page_follows_the_plan_and_keeps_a_replay(tmp_path, monkeypatch,
                 assert rejected.returncode == 1 and "Ask the owner to choose" in rejected.stdout
                 assert draft.read_text(encoding="utf-8") == retired
         else:
-            poster = next(line.split("]")[0][1:] for line in question["facts"]["Current proposal"].splitlines()
+            poster = next(line.split("]")[0][1:] for line in project_records(question)["Current proposal"].splitlines()
                           if "Print a wall poster" in line)
             answer.update(findings="The receiving lead sees the original count.", retire=[poster],
                           access=[dict(need="Walk the real venue Wi-Fi.", supplier="Venue lead", deferred=False),
@@ -374,10 +375,10 @@ require(process.argv[1])(process.argv[2], async ({page,errors}) => {
             if "Export the closed night" in prompt:
                 (workspace / "count.csv").write_text("count\n15\n", encoding="utf-8")
             else:
-                count = 15 if "Repair records" in question["facts"] else 14
+                count = 15 if "Repair records" in project_records(question) else 14
                 (workspace / "index.html").write_text(f"<h1>{count} places</h1>", encoding="utf-8")
             (workspace / "TRY.md").write_text("Open index.html and read the live count.", encoding="utf-8")
-            return json.dumps(dict(outcome="done", outcomes=met(question["facts"], "Read index.html")))
+            return json.dumps(dict(outcome="done", outcomes=met(project_records(question), "Read index.html")))
         assert kind == "LEAD2-W3"
         from shared.w3_fixture import Walker
 

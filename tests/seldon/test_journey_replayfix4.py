@@ -6,6 +6,7 @@ from contextlib import closing
 
 import pytest
 
+from shared.align_fixture import project_records
 from seldon.lead2.pages.status_read import status
 from seldon.lead2.store import SpecStore
 from seldon.shared import frontdoor
@@ -56,12 +57,12 @@ def test_owner_keeps_control_from_long_review_to_ordered_plan(tmp_path, monkeypa
                 story=[dict(ref="desk", story="Open desk")] if n == 2 else [],
                 named=[old, step], turn=stale, placements=[dict(placement, stories=["s1"])],
                 questions=[_align3_question(n)]))
-        ideas = q["facts"].get("Expansion ideas and dispositions", [])
+        ideas = project_records(q)["Alignment"].get("ideas", [])
         key = ideas[0]["id"] if ideas else "tile-log"
         names = [old, step, dict(old, id=f"stale-{n}")]
         if n == 7:
             names.append(dict(old, id="restore", quote="Can I restore?", reason="Restore a copy.",
-                              source=q["facts"]["Latest owner message ID"]))
+                              source=project_records(q)["Handles"][project_records(q)["Alignment"]["replySource"]]))
         return dict(expansion(), reason=f"Check {key} with `tile-log` / s2.", topics=[CORE],
                     turn=[*stale, move("challenge", f"Risk {n}", "tile-log")], named=names,
                     lock_intent="stated" if n == 6 else "unchanged", ideas=[_align3_idea(f"change{n}")],
@@ -73,12 +74,12 @@ def test_owner_keeps_control_from_long_review_to_ordered_plan(tmp_path, monkeypa
         if kind == "LEAD2-ALIGN":
             answer = align(q)
         elif kind == "LEAD2-STACK":
-            assert all(row["material"] for row in q["facts"]["Open at lock"])
+            assert all(row["material"] for row in project_records(q)["Alignment"]["openAtLock"])
             choice = _align3_question(1)
             choice.pop("id")
             answer = dict(reason="Keep s2 with tile-log", questions=[dict(choice, alternative="Save")])
         elif kind == "LEAD2-SPEC":
-            assert len(q["facts"]["Open at lock"]) == 4
+            assert len(project_records(q)["Alignment"]["openAtLock"]) == 4
             answer = dict(reason="Ordered prerequisites", owner_staged=True,
                 build_order=[dict(outcome="Read history", stories=["s2"], after=["s4"]),
                              dict(outcome="Open desk", stories=["s3"]),

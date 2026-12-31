@@ -13,6 +13,7 @@ from seldon.shared import desktop, gitwork, inference
 from seldon.shared.handoff import large_media, private
 from seldon.shared.schema import REFS, obj
 from seldon.shared.store import side
+from .thread import directory
 
 KIND = "LEAD2-EXISTING-PROJECT"
 RECORD = "lead2_existing_project"
@@ -22,7 +23,7 @@ SECTIONS = {"working": "Existing behavior and evidence", "in_progress": "Work in
             "decisions": "Open decisions"}
 INSPECT = (
     "Read only. Do not modify files. This is an export without Git metadata. Do not run Git. "
-    "Read files directly by their listed relative paths in the export. On Windows use individual Get-Content -LiteralPath reads. "
+    "Resolve paths from the listed project directory. On Windows use Get-Content -LiteralPath. "
     "Before reporting anything missing, search the tracked paths index of the current project and "
     "inspect the owner's cited revisions. Read matching files, including those outside the macro input. "
     "Cite the supplied commit and path. For inaccessible content report 'not inspected' and why. "
@@ -161,7 +162,7 @@ def _citations(store, refs):
 
 
 def _inspection(store, base):
-    root = Path(store.cursor().scratch) / f"planning-{base}"
+    root = directory(store) / base
     manifest, view = _project(store, base, root)
     listing = gitwork.git(store.project, "for-each-ref", "--format=%(refname) %(objectname)",
                           "refs/heads", "refs/tags")
@@ -190,15 +191,14 @@ def attach_handoff(store, opening, question):
     sources = opening["sources"]
     if any("path" in s for s in sources):
         root = side(store.project) / "sources"
-        if project := execution.get("inspectProject"):
-            # All three providers can read files under their inspection directory.
-            view = Path(project) / ".seldon" / "sources"
-            if not view.exists():
-                view.parent.mkdir(exist_ok=True)
-                with TemporaryDirectory(dir=view.parent) as temp:
-                    shutil.copytree(root, Path(temp) / "sources").rename(view)
-            root = view
-        else:
+        project = execution.get("inspectProject")
+        view = Path(project) / ".seldon" / "sources" if project else directory(store) / "sources"
+        if not view.exists():
+            view.parent.mkdir(exist_ok=True)
+            with TemporaryDirectory(dir=view.parent) as temp:
+                shutil.copytree(root, Path(temp) / "sources").rename(view)
+        root = view
+        if not project:
             execution.update(inspectProject=str(root), exportedCopy=True)
         sources = [{**s, "path": str(root / s["path"])} if "path" in s else s for s in sources]
     if sources:
@@ -244,7 +244,7 @@ def survey(store, provider, kickoff):
         store.record(RECORD, dict(base=base, sources=sources, status=status, answer=source))
 
     recovered, completed = inference.completed_call(store, store.cursor().kickoff, KIND, base) or (None, None)
-    inference.call(store, provider, recovered or question, consume=save, completed=completed)
+    inference.call(store, provider, recovered or question, consume=save, completed=completed, planner_plan={})
 
 
 def citations(record):

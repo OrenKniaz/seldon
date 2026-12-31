@@ -6,6 +6,7 @@ from contextlib import closing
 
 import pytest
 
+from shared.align_fixture import project_records
 from seldon.lead2.store import SpecStore
 from seldon.shared import frontdoor, owner_card_views
 from test_journey import Run, _align3_enter_expand, _align3_offer, _align3_reply, expanding, expansion, understanding, met
@@ -23,7 +24,7 @@ def test_same_saved_priority_and_card_across_consent(tmp_path, monkeypatch, rout
     builds = []
 
     def provider(q):
-        kind, facts = q["kind"], q["facts"]
+        kind, facts = q["kind"], project_records(q)
         if kind == "LEAD2-ALIGN":
             answer = expansion() if expanding(q) else understanding(dict(
                 reason="Edit a draft", product_name="Desk", size="small", size_reason="One editor",
@@ -123,7 +124,7 @@ def test_corrected_vision_survives_spec_rewording(tmp_path):
         if q["kind"] == "LEAD2-ALIGN":
             answer = understanding(dict(reason="Save drafts", product_name="Desk", size="small",
                                         size_reason="Single view", story=[dict(ref="save", story="Save a draft")]))
-            if q["facts"].get("Earlier replies"):
+            if project_records(q).get("Earlier replies"):
                 answer.update(story=[], story_edits=[dict(ref="s1", priority="Nice")])
         elif q["kind"] == "REVIEW":
             answer = dict(reason="Read the draft", findings="Ready")

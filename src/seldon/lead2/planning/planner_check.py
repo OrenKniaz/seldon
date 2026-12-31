@@ -245,9 +245,7 @@ def check(draft, question):
     answer = reply["answer"]
     references, _, _, issues = validate(answer, snapshot)
     if "build_order" in answer:
-        facts = question["facts"]
-        previous = dict(access=facts.get("Proposed access needs", []),
-                        build_order=facts.get("Proposed build order", []))
+        previous = snapshot.get("plan", {})
         plan_access(previous, answer, references, issues)
     align = snapshot.get("align", {})
     if answer.get("topics") and not (answer["reopenUnderstanding"].strip()

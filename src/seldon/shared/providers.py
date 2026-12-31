@@ -172,7 +172,7 @@ def setup_facts():
             "codexCommand": command, "claudeCommand": [claude_exe] if claude_exe else None,
             **({"copilotCommand": copilot_command} if copilot_command else {}),
             "providers": {"worker_first_effort": "high", **{
-                role: {**label, "version": version, "freshCall": True,
+                role: {**label, "version": version, "freshCall": role != "planner",
                 "independence": "fresh same-provider call" if role == "reviewer" else "same-provider"}
                 for role, label in roles(provider).items()}},
             "scriptedUser": True, "userOrigin": "dev runner scripted yes; not owner acceptance"}
@@ -413,6 +413,9 @@ class Provider:
             cwd = Path(project)
             config["inspectProject"] = True
             config["exportedCopy"] = question["execution"].get("exportedCopy", False)
+        if directory := question["execution"].get("plannerDir"):
+            cwd = Path(directory)
+            config.update(inspectProject=True, exportedCopy=True)
         # The control arm uses producer order within each group of facts; keep it in the replay record.
         (folder / "question.json").write_text(
             json.dumps(question, separators=(",", ":"), ensure_ascii=False), encoding="utf-8")
@@ -421,7 +424,7 @@ class Provider:
         for index, source in enumerate(question.get("images", [])):
             images.append(folder / f"image-{index}.png")
             shutil.copyfile(source, images[-1])
-        if name == "copilot" and not project and question.get("renderContext", {}).get("answerCheck"):
+        if name == "copilot" and not config.get("inspectProject") and question.get("renderContext", {}).get("answerCheck"):
             from seldon.lead2.planning.planner_check import local_instruction
 
             question = {**question, "renderContext": {
@@ -568,7 +571,7 @@ class Provider:
                 paused = not result["timedOut"] and any(word in failures for word in PAUSE_WORDS)
             unavailable = question.get("execution", {}).get("session") and any(
                 term in diagnostics.lower() for term in ("session not found", "no session found",
-                    "thread not found", "resume is not supported", "no conversation found"))
+                    "thread not found", "no rollout found", "resume is not supported", "no conversation found"))
             failure_type = ResumeUnavailable if unavailable and not paused else ProviderFailure
             if result["timedOut"] and silence is not None:
                 raise Frozen(f"{name.title()} emitted no native events for {silence}s.",
@@ -582,6 +585,8 @@ class Provider:
                                    pause_reason, quota=status in copilot.QUOTA_STATUSES) from error
             raise failure_type(reason, not paused, result["cleanupVerified"], str(folder / "result.json"),
                                session) from error
+        if previous and question["execution"].get("plannerDir") and session and session != previous:
+            raise ResumeUnavailable("The provider opened a different session.", False, True, str(saved))
         (folder / "answer.txt").write_text(raw, encoding="utf-8")
         return raw, session
 

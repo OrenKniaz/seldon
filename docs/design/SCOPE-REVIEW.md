@@ -2,7 +2,8 @@
 
 The spec or review answer names what will be new, removed or different for the owner.
 Each entry in scope_changes gives one plain sentence and the refs it covers. The
-planner already has the agreement and the proposed edits. No extra call is needed.
+planner uses the project thread and can read the displayed draft from disk.
+A fresh reviewer checks each scope proposal against the owner's words before approval.
 For saved review choices that need a scope card, the selected options supply the
 consequences and edits. Choices that already authorize their displayed edits keep
 that approval path.
