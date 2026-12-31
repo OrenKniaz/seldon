@@ -1,6 +1,11 @@
 """Planning recovery through the real controller, owner replies and saved offers."""
 
 import json
+import os
+import re
+import shutil
+import subprocess
+import sys
 from contextlib import closing
 from pathlib import Path
 
@@ -10,7 +15,7 @@ from seldon.lead2.pages.status_read import status
 from seldon.lead2.planning import planner_check
 from seldon.lead2.store import SpecStore
 from seldon.shared import card_run, desktop, frontdoor, gitwork
-from seldon.shared.providers import render_question
+from seldon.shared.providers import Provider, render_question
 from test_journey import (
     Run, _align3_enter_expand, _align3_offer, _align3_reply, expanding, expansion, understanding,
 )
@@ -32,6 +37,36 @@ def enter_spec(run):
     _align3_enter_expand(run)
     assert _align3_reply(run, ("round", "review")) == "A"
     assert _align3_reply(run, ("round", "approve")) == "L2-SPEC"
+
+
+def test_planner_can_check_a_draft_from_the_call_directory(tmp_path):
+    """Run the command the agent actually gets, outside the Seldon source tree."""
+    transport = Provider(tmp_path / "provider calls", {
+        "copilotCommand": [sys.executable],
+        "providers": {"planner": dict(provider="copilot", model="fusion", timeout=30)},
+    })
+    shell = ([shutil.which("pwsh") or shutil.which("powershell"), "-NoProfile", "-Command"]
+             if os.name == "nt" else ["/bin/sh", "-c"])
+    env = {key: value for key, value in os.environ.items() if key.upper() != "PYTHONPATH"}
+
+    def planner(question):
+        folder, invocation = transport.prepare(question)
+        prompt = (folder / "prompt.txt").read_text(encoding="utf-8")
+        command = re.search(r"run (.+?) DRAFT_FILE", prompt)[1]
+
+        def check(answer):
+            (folder / "draft.json").write_text(json.dumps(dict(answer=answer)), encoding="utf-8")
+            return subprocess.run([*shell, command + " draft.json"], cwd=invocation["cwd"], env=env,
+                                  capture_output=True, text=True, timeout=20)
+
+        valid = check(draft())
+        assert valid.returncode == 0, f"The planner cannot check a valid draft: {valid.stderr}"
+        invalid = check(dict(draft(), merge_people=[dict(source="unknown-a", target="unknown-b")]))
+        assert invalid.returncode != 0 and "people" in invalid.stdout
+        return json.dumps(dict(answer=draft()))
+
+    with closing(Run(tmp_path / "product", tmp_path / "workers", "Save a choice", {}, planner, None)) as run:
+        assert run.step() == "A"
 
 
 def test_resume_from_rejected_answers(tmp_path):
@@ -176,7 +211,7 @@ def existing_journey(tmp_path):
         (name, "100644", gitwork.git(project, "hash-object", "-w", "--stdin", data=data))
         for name, data in files.items()]])
     gitwork.git(project, "update-ref", "HEAD", base)
-    direction = "Keep both views"
+    direction = "Keep both views and show the saved choice history."
     questions = []
 
     def planner(question):
@@ -186,7 +221,17 @@ def existing_journey(tmp_path):
                                    in_progress=[], decisions=[]))
         if expanding(question):
             return json.dumps(expansion())
-        return json.dumps(draft() if len(questions) == 2 else dict(draft(), story=[], link=[]))
+        if len(questions) == 2:
+            return json.dumps(draft())
+        update = dict(draft(), story=[], link=[],
+                      story_edits=[dict(ref="log", story="Show choice history")],
+                      placements=[dict(tile="history", stories=["log"], feature="History", scope="in",
+                                       confidence="asked for", decision="", why=direction)])
+        update["map"]["tiles"] = [dict(id="history", role="reader", moment="normal",
+                                       label="Review choices", surface="main")]
+        update["map"]["roles"] = [dict(id="reader", label="Reader")]
+        update["person"] = [dict(ref="reader", role="Reader")]
+        return json.dumps(update)
 
     with closing(Run(project, tmp_path / "scratch", "Save choices", {}, planner, None,
                      existing_candidate=base)) as run:
@@ -200,8 +245,13 @@ def existing_journey(tmp_path):
         (project / "src").mkdir()
         (project / "src/view.js").write_text("show(newer)", encoding="utf-8")
         assert _align3_reply(run, words=direction) == "ALIGN"
-        _align3_enter_expand(run)
-        assert _align3_offer(run)["gate"] == "A"
+        assert run.step() == "A"
+        page = status(run.store)
+        stories = page["stories"][page["frames"][-1]["revision"]]
+        history, = [row for row in stories if row["label"] == "Show choice history"]
+        assert history.get("surface") == "main", "The owner's new feature has no place in the app"
+        assert _align3_reply(run, ("round", "confirm")) == "ALIGN"
+        assert run.step() == "A"
     return questions, source, direction, gitwork.git(project, "rev-parse", f"{base}:PLAN.md")
 
 

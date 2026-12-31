@@ -168,3 +168,30 @@ def test_words_only_resolve_missing_readiness_without_accepting_open_defaults(tm
         [story] = [k for k, n in graph.nodes.items() if n["kind"] == "story"]
         [source] = [k for k, n in graph.nodes.items() if n.get("words") == note]
         assert (source, story) in graph.links
+
+
+def test_review_shows_unbound_concerns_and_recovers_a_stalled_edit(tmp_path):
+    """A working revision ID and explicit readiness conceal lost edits and invisible blockers."""
+    def grow(question):
+        if question["facts"].get("Newly answered product choices"):
+            return dict(expansion(), topics=[CORE], readiness=READY)
+        if not question["facts"].get("Expansion ideas and dispositions"):
+            return dict(expansion(), ideas=[_align3_idea("history")], topics=[CORE])
+        return dict(expansion(), questions=[_align3_question(1)], readiness=[],
+                    concerns=[dict(question="When should this close?", disposition="material",
+                                   why="A record could be lost.")])
+
+    with closing(_align3_run(tmp_path, _align3_understanding(), grow)) as run:
+        _align3_enter_expand(run)
+        idea = card(run)["mapView"]["ideas"][0]["id"]
+        assert _align3_reply(run, (idea, "other", "Keep a copy."), ("round", "review")) == "ALIGN"
+        assert run.step() == "A"
+        review = card(run)
+        assert review["turn"]["stage"] == "lock"
+        text = owner_card_views.describe(review)
+        assert "A record could be lost." in text and "How should shift 1 close?" in text
+        assert review["turn"]["required"] and not SpecStore(run.store).pins()
+        assert any(o["id"] == "accept" for g in review["groups"] if g["id"] == idea for o in g["options"])
+        assert _align3_reply(run, (idea, "accept"), ("q1", "o2"), ("round", "review")) == "ALIGN"
+        assert run.step() == "A" and card(run)["turn"]["stage"] == "lock"
+        assert _align3_reply(run, ("round", "approve")) == "L2-SPEC"
