@@ -204,8 +204,11 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
                 answer["access"].append(dict(id="reference", need="Supply a reference reading.",
                                              supplier="Owner", deferred=False, promises=["board"]))
             answer["build_order"][0]["access"] = [item["id"] for item in answer["access"]]
-        if case == "one-read":
+        if case in ("one-read", "go-on"):
             answer["link"].append(dict(source="export", targets=["walk-board"]))
+        if case == "go-on":
+            answer["link"].extend(dict(source=person, targets=["walk-board"])
+                                  for person in handles(facts, "p", "role").values())
         if printing:
             check = dict(ref="paper", action="Print the count", expected="PDF shows the saved count")
             if case == "planned-limit":
@@ -272,15 +275,23 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
             elif kind == "LEAD2-W3":
                 from shared.w3_fixture import Walker
 
+                # Other scripted walks have no further observations for the same target.
+                if not fault and case != "go-on" and walks and (
+                        walks[-1]["execution"]["walkTarget"] == execution["walkTarget"]):
+                    return json.dumps(self.first_guide if case == "one-read" else {}), None
                 walks.append(question)
                 if fault:
                     return native.invoke(question, _started)
                 walker = Walker(question)
                 if case == "go-on" and len(walks) > 1:
-                    assert len(walks) == 2 and execution["session"] == "reader"
+                    assert execution["session"] == "reader"
                     walker.ledger = json.loads((walker.target / "findings/findings.json").read_bytes())
                     assert not set(walker.ledger["positiveProofClaims"][0]["evidenceIds"]) & walker.steps.keys()
-                    step, = (s for s in walker.steps.values() if s["promise"] == required[0])
+                    if len(walks) == 3:
+                        assert walker.steps.keys() == set(walker.ledger["ownerQuestions"][0]["evidenceIds"])
+                        return json.dumps(walker.save()), None
+                    step, = (s for s in walker.steps.values() if s["scenario"] in self.board_scenarios)
+                    assert step == next(iter(walker.steps.values()))
                     walker.ledger.pop("notTried")
                     walker.record("reopened", [step["scenario"]], phase="recovery", expected="15",
                                   observed=(walker.product / "board.txt").read_text())
@@ -376,10 +387,11 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
                 walker.record("board-count", main, observed=board, expected="15", replay=script,
                               failure="The board displays 14 instead of 15.")
                 if case == "go-on":
+                    self.board_scenarios = main
                     walker.ledger["notTried"].append(dict(evidenceIds=walker.evidence(main, "recovery"),
                                                         reason="Not reopened yet"))
                     walker.ledger["ownerQuestions"].append(dict(question="Which export destination?",
-                        evidenceIds=[k for k, s in walker.steps.items() if s["promise"] != promise]))
+                        evidenceIds=[k for k, s in walker.steps.items() if s["scenario"] not in main]))
                     return json.dumps(walker.save()), "reader"
                 if during:
                     walker.ledger["findings"][0].update(modules=["board.txt"], tests=["board.cjs"])
@@ -405,6 +417,7 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
                     answer["tryIt"] = dict(mainStory="unproven",
                         steps=[dict(action=reopen_action, evidenceIds=walker.evidence(main))],
                         obstacle=interrupted, working=seen, untested=limits_summary)
+                    self.first_guide = answer
             elif kind == "WORK":
                 workspace = Path(execution["cwd"])
                 from seldon.shared.providers import render_question
@@ -662,7 +675,7 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
         run = Run.reopen(product, provider, user)
     if mixed:
         with closing(run):
-            while not walks and not run.store.cursor().failure:
+            while not run.store.records("lead2_walk") and not run.store.cursor().failure:
                 run.step()
             assert walks, run.store.cursor().failure
             notes = frontdoor.state(product)["releaseNotes"]
@@ -812,6 +825,7 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
         assert end.state == offer["gate"] == "C"
         notes = state["releaseNotes"]
         if case == "go-on":
+            assert len(walks) == 3
             assert notes["requiredPromises"][required[0]]["status"] == "passed"
             assert "Which export destination?" in offer["ask"]["proposal"]
             return
@@ -907,10 +921,11 @@ def lean_journey(tmp_path, monkeypatch, case, capsys=None):
             for gap in ("unexercised", "Reopen the file", "Should the board retain", "Offline export", "setup guide"):
                 assert gap in offer["ask"]["proposal"]
             steps = [json.loads(line)["step"] for line in step_log.read_text().splitlines()]
-            assert steps == ["walker-start", "walker-returned", "result"]
+            assert steps == ["walker-start", "walker-returned"] * 2 + ["result"]
             assert notes["requiredPromises"][required[0]]["status"] == "partly evidenced"
             other, = [row for ref, row in notes["requiredPromises"].items() if ref != required[0]]
-            assert other["status"] == "unexercised"
+            assert other["status"] == "partly evidenced" and other["receipt"] == proven["receipt"]
+            assert all(not s["receipt"] for s in other["scenarios"].values() if s["phase"] == "recovery")
             return
         check = notes["requiredPromises"][required[0]]
         if mixed:

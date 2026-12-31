@@ -542,6 +542,10 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None, fix=Non
             board = (walker.product / "board.html").read_text(encoding="utf-8")
             walked.append(board)
             ledger = walker.target / "findings/findings.json"
+            if fix == "rounds" and ledger.is_file():
+                # A failed count or an unavailable back row cannot yield a new reading here.
+                assert board == walked[-2]
+                return {}
             continuing = origin and ledger.is_file()
             if continuing:
                 # Only the viewing distance remains. Keep the original reopening proof.

@@ -161,11 +161,11 @@ def assert_walker_fault(store, notes, offer, walks, case):
         return
     if case in {"walker-resume", "walker-edited"}:
         # A retry must finish using only new work. Repeating the whole walk hides lost evidence.
-        expected = ["e1", "e2", "e3", "e4"] if case == "walker-resume" else ["e2", "e3"]
+        expected = ["e1", "e2", "e3", "e4"] if case == "walker-resume" else ["e2", "e3", "e4", "e5"]
         assert len(stalls) == (3 if case == "walker-resume" else 1) and notes["tier"] == "w3"
         if case == "walker-resume":
-            assert all(check["status"] == "passed" for check in notes["requiredPromises"].values())
             assert any(hit["ruleId"] == "walk-incomplete" for hit in hits)
+        assert all(check["status"] == "passed" for check in notes["requiredPromises"].values())
         files = [row["file"] for _, _, row in store.records("lead2_w3_witness")]
         assert files == [f"findings/{key}.txt" for key in expected]
         # Compare the submitted bytes up to the end of the stable brief, before provider framing.
