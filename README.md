@@ -2,180 +2,183 @@
 
 [![gate](https://github.com/OrenKniaz/seldon/actions/workflows/gate.yml/badge.svg)](https://github.com/OrenKniaz/seldon/actions/workflows/gate.yml)
 
-**Describe the app you want in plain words. Seldon has AI coding agents plan and build it, then checks that it works before calling it done.**\
-It’s for people with an idea and no engineering team, and for developers who want to verify what their agents build.\
-Code owns the structure (the plan, decisions and evidence). The language model owns the meaning (what you want, how to build it and whether it meets your goals).
+**Say what you want in plain words. Seldon grows the idea with you, plans it, has AI coding agents build it, and sends a fresh AI tester through the result before it offers it to you.**
 
-You describe what you want in plain words. Seldon grows the idea with you, crystallizes it into
-software specs written for agentic development, hands each milestone to a coding agent (Codex or
-Claude Code), and then checks the result itself, by walking your path through the real product,
-before it calls anything done. It remembers every promise across sessions, so later milestones
-can't silently break earlier ones.
+You talk to it in the chat you already use: Codex, Claude Code or GitHub Copilot. It is for people
+with an idea and no engineering team, and for developers who want to see proof of what their agents build.
 
-## What it looks like
+![A real Seldon run in fifteen pictures, from the first sentence to an accepted app](docs/media/seldon-demo.gif)
 
-A real run (DoorCount, Nov 30 2026, built with a mid-size Codex model, Terra 6.1), shown on Seldon's own read-only pages. You see the idea in the
-owner's words, the plan growing, the approved look, the independent walk through the real app, the release notes
-with the owner's choice, and the proof trace. Labels mark what is Seldon and what is the app Seldon built.
+**[Get the 90-second video](https://github.com/OrenKniaz/seldon/raw/main/docs/media/seldon-demo.mp4)** (9 MB, captions, no sound). GitHub downloads it, then any player opens it.
 
-![Seldon planning, building and proving a small app](docs/media/seldon-demo.gif)
+This is a real run from 30 to 31 December 2026: an app for the day of a town repair café. It took about three hours
+and five builds. An AI agent played the owner, so it shows how Seldon works, not that real café
+volunteers like the app.
 
-[Watch the full 53-second video](docs/media/seldon-demo.mp4)
+**[How to use Seldon, step by step](docs/how-to-use.md)**
 
-## Results so far
+## Why not just a chat?
 
-Seldon is also a research project on one question: can an AI agent independently verify an AI-built app?
+A single agent chat is good at writing code and weak at keeping promises over a long project. It forgets what was
+agreed, drifts, and says "done" without having used the thing. Seldon adds what a good tech lead would:
 
-- In 8 repair loops, every simulated owner stopped "satisfied" with a plain coding agent, yet an independent judge still found gaps (final scores 3/8 to 10/12). "Done" from an agent is not evidence.
-- A leaner handoff to the builder cut DoorCount's build time from about 24 to under 5 minutes, with some loss of quality.
-- An independent judge-style walk finds real defects, and 2 of 3 of its findings led to verified repairs. Recall on subtle faults is still low: about a quarter of known defects per walk.
+- **It asks before it builds.** A few questions at a time, with options. Your own words always count.
+- **You see the plan first.** Play a day with the app before any of its code is written.
+- **Someone else tests it.** The tester is a fresh AI session that did not build the app. It uses the running app and reports what works, what does not, and what only you can judge.
+- **It remembers.** Decisions, promises and evidence stay in a local database, not in a chat window.
 
-Full methods and verdicts: [research](docs/research/README.md).
+## What you decide
 
-## Why
+Everything happens in your chat. You have a few real decisions, and Seldon does not take them for you.
 
-A single agent chat is good at writing code and bad at keeping promises over a long project: it
-forgets constraints, drifts from what was agreed, and reports "done" without having seen the thing
-work. Seldon is the layer around the agent that handles the parts a good tech lead would:
+| | The question | After your yes |
+| --- | --- | --- |
+| **A** | Did Seldon understand the idea? | It writes the plan |
+| **B** | Is this the plan you want? | It starts building the app |
+| **Demo** | You try a working part. Keep going, or change something? | It continues or repairs |
+| **C** | Is it done? You see what worked and what was not tested. | You accept it, ask for changes or stop |
 
-- **Grow and align.** It asks the questions that matter (with options plus "Other"), then locks the
-  agreed vision.
-- **Spec before code.** Each milestone is a plain-words spec: what the person can do, how we'll see
-  it, and what would mean it isn't met. Coding starts only after the person approves it.
-- **One strong builder.** The builder owns execution, including any parallel sub-agents.
-- **Independent proof.** Seldon verifies the required promises and explores everyday journeys for defects.
-  It replays the builder and independent evidence after repairs and brings recurring findings to the owner.
-- **Memory.** Decisions, promises and evidence live in a local SQLite store, not in a chat window.
+For larger ideas it also asks you to approve the main tools, between A and B.
 
-Design principle: **code owns structure, the LLM owns meaning.** Every decision Seldon makes is one
-schema-bound LLM call. Code handles state, identity and execution, and never pretends to understand
-semantics.
+## What you see
+
+Seldon gives you a link to a page on your own computer. The page shows, and the chat decides.
+
+| Ring: the parts, and what is being built now | Skeleton: the same plan as a tree |
+| --- | --- |
+| ![Ring view](docs/media/ring.png) | ![Skeleton view](docs/media/skeleton.png) |
+| **Play a story: a day with the app, step by step** | **What it holds: what the app remembers** |
+| ![Play a story view](docs/media/story.png) | ![What it holds view](docs/media/holds.png) |
+| **Try it: what the tester found, and how to open the app** | **The app itself: a volunteer calls, the hall TV shows it** |
+| ![Try it view](docs/media/try-it.png) | ![The repair café app that Seldon built](docs/media/app.png) |
+
+At the end, Seldon tells you what it does not know. From the release notes of this run:
+
+> **Seen working.** The organiser can check in items, prepare individual ticket slips, coordinate volunteers and produce an accurate event summary.
+>
+> **Still untested.** Actual café equipment and upgrading a database containing older long item references remain unverified.
+>
+> **Only you can check.** At the café, check actual printer output, volunteer phones, hall Wi-Fi and TV readability from the waiting area.
+
+## Install
+
+You need:
+
+- Python 3.11 or newer, and Git
+- At least one of Codex, Claude Code or GitHub Copilot CLI, installed and signed in (`codex login`, `claude auth login` or `copilot login`)
+- Microsoft Edge or Google Chrome, which the tester uses out of sight to check apps with a screen
+
+Seldon is developed and tested on Windows. Linux and macOS are not covered by the automatic tests.
+
+> **Before you start.** Seldon lets the AI agents work without asking you for each command, with full access to your
+> computer under your user account. Run it only where you accept that, and keep backups. All AI work uses your own
+> subscription or credits, and a full run can use a lot of them.
+
+Windows PowerShell
+
+```powershell
+git clone https://github.com/OrenKniaz/seldon.git
+cd seldon
+py -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install .
+seldon --help
+```
+
+Linux and macOS
+
+```sh
+git clone https://github.com/OrenKniaz/seldon.git
+cd seldon
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install .
+seldon --help
+```
+
+If the last command prints a list that starts with `usage: seldon`, the install works.
+
+### Connect your chat
+
+Run the line for the chat you use, in the same terminal. It saves the full path, so Seldon also works when the
+virtual environment is not active.
+
+Windows PowerShell
+
+```powershell
+codex mcp add seldon '--' (Get-Command seldon).Source mcp
+claude mcp add --scope user seldon '--' (Get-Command seldon).Source mcp
+copilot mcp add seldon '--' (Get-Command seldon).Source mcp
+```
+
+Linux and macOS
+
+```sh
+codex mcp add seldon -- "$(command -v seldon)" mcp
+claude mcp add --scope user seldon -- "$(command -v seldon)" mcp
+copilot mcp add seldon -- "$(command -v seldon)" mcp
+```
+
+Open a new chat afterwards.
+
+## Your first run
+
+1. **Talk about your idea** for as long as you like. Say who uses it and what a good day with it looks like.
+2. **Ask to start**, for example: *"Start this with Seldon in a new folder called repair-cafe."*
+3. **Answer the questions.** Pick an option or use your own words.
+4. **Look at the map, play the story, then approve the plan.** Or say what should change.
+5. **Let it build.** You can close the page. Send a note at any time if you think of something.
+6. **Try what it built** and say what you would change. Accept it when it is good enough for you.
+
+The [how-to guide](docs/how-to-use.md) has the details: existing projects, notes, pausing, choosing models,
+where your app is saved, and what to do when something stops.
+
+## Where it stands
+
+Seldon is a research-grade project that changes often. Be aware of this before you rely on it:
+
+- Small apps run from idea to release. Large projects that take weeks or months are the goal and are not proven yet.
+- It is not quick. The café run took about three hours, mostly AI work without the owner.
+- The tester finds real faults and misses others. In our measurements one walk found only about a quarter of the known faults. Always try the app yourself.
+- In the page, "features still need checks" can appear on an app that you already accepted. It means that Seldon's own proof is not complete.
+- "Open app" on the page can fail for a Python app that needs extra packages. Then use "Download a clean copy" and follow the app's own README.
+- There is no packaged release. You install from this repository.
+
+## What we measured
+
+Seldon is also a research project on one question: can an AI agent independently verify an app that AI built?
+
+- In 8 runs with a plain coding agent, every simulated owner stopped "satisfied", yet an independent judge still found gaps (final scores 3/8 to 10/12). "Done" from an agent is not evidence.
+- A shorter handoff to the builder cut one app's build time from about 24 to 5 minutes, with some loss of quality.
+- An independent walk finds real defects: 2 of 3 repairs that followed from its findings were verified.
+
+It is still open whether independent checking makes the final app better at a fair cost. Methods, results and open questions: [research](docs/research/README.md).
 
 ## How I built it
 
 I'm the product owner of Seldon. I wrote and ratified its charter and blueprint, set the acceptance rules agents must meet, designed the experiments and decided what ships. AI coding agents (Codex and Claude Code) wrote most of the code under those rules, which is itself what Seldon is about. [AGENTS.md](AGENTS.md) shows the rules they work under.
 
-## What a real run gives you
+The design principle: **code owns structure, the language model owns meaning.** Code keeps the plan, the decisions and the evidence. The model decides what your words mean, how to build it and whether the result meets your goal.
 
-Real run, DoorCount, Nov 29 2026, Terra 6.1: an app that lets venue door staff share a live headcount.
-Seldon planned it with the owner, had one coding agent build it, walked every story through the real app,
-and then offered the build with honest release notes. This excerpt is from that offer:
+## Read more
 
-> **What works**
->
-> A manager can close a night and see its peak and first-full time; canceling leaves it open, and a door tap that lost the race with closing was rejected.
->
-> **What’s weaker**
->
-> Door staff can use the main screen, but it omits the approved Friday night label next to Connected, making the night context less clear.
->
-> Staff can resolve a simulated lost response and share the last place across two browser sessions, but real restarts, Wi-Fi loss and reconnection, account switching with a pending action, and internet-disconnected operation still need venue testing.
-
-## Status and what's next
-
-Research-grade and moving fast: small apps run end to end and are measured against a plain coding agent on a series of real ideas (from a hello-world CLI to small full-stack apps), with blind scoring.\
-Next milestone: plan a large, months-scale project end to end with the owner, then confirm it on a second, held-out project in a different domain.
-
-## Setup
-
-Requires Python 3.11+ and the Codex CLI or Claude Code. From this checkout, create and activate a
-virtual environment for your shell.
-
-Linux and macOS
-
-```sh
-python3 -m venv .venv
-source .venv/bin/activate
-```
-
-Windows PowerShell
-
-```powershell
-py -m venv .venv
-.\.venv\Scripts\Activate.ps1
-```
-
-In Windows Git Bash, activate it with `source .venv/Scripts/activate`.
-
-Install Seldon in the active environment.
-
-```sh
-python -m pip install .
-```
-
-### Verify your install
-
-```sh
-seldon --help
-```
-
-Expected output
-
-```text
-usage: seldon [-h]
-              {mcp,status,resume,state,wait,start,answer,models,drive,check-answer}
-              ...
-
-Seldon front door
-
-positional arguments:
-  {mcp,status,resume,state,wait,start,answer,models,drive,check-answer}
-    mcp                 serve chat tools over stdio
-    status              show run state
-    state               show run state and its read-only status page
-    wait                wait for the owner or completion
-    models              view or change the role setup
-    check-answer        check a planner draft without changing it
-
-options:
-  -h, --help            show this help message and exit
-```
-
-### Connect your coding agent
-
-```sh
-codex mcp add seldon -- seldon mcp     # or: claude mcp add seldon -- seldon mcp
-```
-
-Then tell the agent your dream.
-
-### Get the next card after a long build
-
-Start, answer and state can wait up to eight minutes for the next question. If work continues,
-use the command in `next` from start, answer, state or note. Run it once per run in the
-background on a host that wakes the chat when a command exits. On exit, call state and show the
-owner the current card or status. A host with a notification tool may also alert the owner's phone.
-On other hosts, call state again manually.
-
-You can also run `seldon wait "/path/to/run"` in a terminal. On Windows, for example, use
-`seldon wait "C:\My project"`. It watches the local store without calling a provider.
-It prints one line with the status page and the request ID when there is a request.
-Exit 0 means the owner is needed for a decision, access request or interrupted run.
-Exit 1 means the run finished or stopped. Exit 2 signals an error.
-Use `--timeout N` to exit with code 3 after N seconds, or `--timeout 0` to check once.
-By default it waits indefinitely. Ending the wait leaves the run alone.
+- [How to use Seldon](docs/how-to-use.md)
+- [Research](docs/research/README.md): what we tested and what we learned
+- [CHARTER.md](docs/design/CHARTER.md): the goal and the core pieces
+- [CHARTER-LEAD.md](docs/design/CHARTER-LEAD.md) and [BLUEPRINT-LEAD.md](docs/design/BLUEPRINT-LEAD.md): the current shape, where one strong coding agent builds each milestone
+- [BLUEPRINT.md](docs/design/BLUEPRINT.md): the design for large projects
 
 ## Tests
 
-Tests are behaviour-only journeys over the golden path (no unit tests, no timing asserts):
-
-From the repository root, use pip 25.1 or newer to install the dev dependencies from `pyproject.toml`. Upgrade pip in your virtual environment if needed.
+The tests play whole journeys with stand-in AI providers, so they cost nothing to run. You need pip 25.1 or newer.
 
 ```sh
 python -m pip install --group dev pytest-xdist
 bash scripts/gate.sh local
 ```
 
-On Windows, run the gate in Git Bash. Test output goes to `seldon-tests/local-1` under the system
-temp directory. Set `SELDON_TEST_ROOT` to change the parent directory or `GATE_ROOT` to set the exact
-output directory.
-
-## Design documents
-
-- [Verification research](docs/research/README.md)
-- [CHARTER.md](docs/design/CHARTER.md): the binding goal and core pieces
-- [CHARTER-LEAD.md](docs/design/CHARTER-LEAD.md) and [BLUEPRINT-LEAD.md](docs/design/BLUEPRINT-LEAD.md): Seldon Lead, the current shape, where one strong coding agent builds each milestone
-- [BLUEPRINT.md](docs/design/BLUEPRINT.md): the design for large dreams
+On Windows, run this in Git Bash. Output goes to `seldon-tests/local-1` under the system temp folder. Set
+`SELDON_TEST_ROOT` to change the parent folder, or `GATE_ROOT` to set the exact one.
 
 ## License
 
