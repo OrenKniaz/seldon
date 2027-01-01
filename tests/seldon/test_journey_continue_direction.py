@@ -15,7 +15,7 @@ from shared.w3_fixture import Walker
 
 
 @pytest.mark.fast
-@pytest.mark.parametrize("case", ["now", "after-check", "loss", "repair", "repair-loss", "build-note", "replan"])
+@pytest.mark.parametrize("case", ["now", "after-check", "loss", "repair", "repair-loss", "build-note", "replan", "refine", "demo-keep", "after-move"])
 def test_continue_with_owner_direction(tmp_path, monkeypatch, case):
     product = tmp_path / "notes"
     frontdoor.side(product).mkdir()
@@ -25,11 +25,14 @@ def test_continue_with_owner_direction(tmp_path, monkeypatch, case):
         monkeypatch.setenv("SELDON_SPEC_DOCS", "1")
     wishes = {"now": "Yes, start sharing. Also show a confirmation when a note is saved.",
               "after-check": "Continue once a saved note shows a confirmation.",
+              "after-move": "Continue once a saved note shows a confirmation.",
               "loss": "Continue, also show a confirmation when a note is saved.",
               "repair": "Continue, also show a confirmation when a note is saved.",
               "repair-loss": "Continue, also show a confirmation when a note is saved.",
               "build-note": "Show a confirmation when a note is saved.",
-              "replan": "Continue, also show a confirmation when a note is saved."}
+              "replan": "Continue, also show a confirmation when a note is saved.",
+              "refine": "Continue, also show a confirmation when a note is saved.",
+              "demo-keep": "Continue, also show a confirmation when a note is saved."}
     words = wishes[case]
     inputs = []
     save, share, confirm = "Saved note survives", "Share the note", "Saving shows confirmation"
@@ -37,6 +40,11 @@ def test_continue_with_owner_direction(tmp_path, monkeypatch, case):
     bots, machine = "Automatic bot participants", "Target lab machine"
     remove = "Remove automatic bot participants and the target lab machine. Human sharing only."
     corrected = []
+    stay = "Actually, stay here until I have seen confirmation."
+    keep = "Keep the current scope, also make the labels larger."
+    labels = "Larger labels"
+    wishes_seen = []
+    inconsistent = []
 
     def answer(q):
         kind, facts = q["kind"], project_records(q)
@@ -59,6 +67,19 @@ def test_continue_with_owner_direction(tmp_path, monkeypatch, case):
                                              for number, name, ref in ((1, save, "s1"), (3, share, "s2"))],
                                 access=[], build_work=[],
                                 scope_changes=[dict(sentence="Human sharing only", refs=[old[bots], old[machine]])])
+                if case == "demo-keep" and reviewed:
+                    assert facts["Owner answer ID"]
+                    wishes_seen.append(facts["Owner answer ID"])
+                    return dict(reason=labels, build_action="build",
+                                promise=[dict(ref="labels", action="Read", result=labels, not_met_if="Small")],
+                                walk=[dict(ref="label-check", scenario=labels, interruption="Reopen")],
+                                story_edits=[dict(ref="s1", acceptance=["labels"])],
+                                link=[dict(source="labels", targets=["label-check"])],
+                                scope_changes=[dict(sentence=labels, refs=["labels"])])
+                if case == "refine" and reviewed:
+                    # The first draft already contains the confirmation. Preserve that draft while restoring saving.
+                    return dict(reason="Keep saving and show the confirmation", build_action="build",
+                                scope_changes=[])
                 draft = dict(reason="Show the saved confirmation", build_action="build",
                              promise=[dict(ref="confirmation", action="Save", result=confirm,
                                            not_met_if="No confirmation")],
@@ -70,6 +91,16 @@ def test_continue_with_owner_direction(tmp_path, monkeypatch, case):
                     old = next(line[1:].split("]")[0] for line in facts["Current proposal"].splitlines()
                                if line.startswith("[v") and json.loads(line.split("] ", 1)[1])["result"] == save)
                     draft["retire"] = [old]
+                if case == "after-move":
+                    draft.update(story=[dict(ref="confirm-story", title=confirm, story=confirm, core_job=True,
+                                            core_job_why="Owner requested", nice=False, nice_why="")],
+                                 story_edits=[], build_order=[
+                                     dict(number=0, outcome=confirm, demo=confirm, stories=["confirm-story"]),
+                                     dict(number=1, outcome=save, demo=save, stories=["s1"]),
+                                     dict(number=2, outcome=share, demo=share, stories=["s2"])],
+                                 access=[], build_work=[])
+                    draft["link"].extend([dict(source="brief", targets=["confirm-story"]),
+                                          dict(source="confirm-story", targets=["confirmation"])])
                 if case == "replan":
                     draft.update(build_order=[dict(number=3, outcome=share, stories=["s2"], demo=share)],
                                  access=[], build_work=[])
@@ -99,34 +130,49 @@ def test_continue_with_owner_direction(tmp_path, monkeypatch, case):
                                        deferred=False, stand_in="Local", promises=["machine"])]
             return plan
         if kind == "LEAD2-WALK-DIRECTION":
+            if facts["Owner's words"] == stay:
+                assert facts["Earlier continuation"]["continuation"] == "now"
+                return dict(option="change", only=[], holdOnly=[], continuation="", condition="")
             if case == "replan" and not corrected:
                 return dict(option="change", only=[], holdOnly=[], continuation="", condition="")
             return dict(option="continue" if case == "build-note" else "change", only=[], holdOnly=[],
-                        continuation="after-check" if case == "after-check" else "now",
-                        condition=confirm if case in {"after-check", "now"} else "")
+                        continuation="after-check" if case in {"after-check", "after-move"} else "now",
+                        condition=confirm if case in {"after-check", "after-move", "now"} else "")
         if kind == "LEAD2-SCOPE-DIRECTION":
-            return dict(option="keep", reason="The owner declined the proposal.")
+            return dict(option="keep-with-wish" if facts["Owner's words"] == keep else "keep",
+                        reason="The owner declined the proposal.")
         if kind == "REVIEW":
             if "Exact instructions" not in facts:
                 return dict(reason="Both deliveries covered", findings="Ready.")
-            reviewed.append(facts["Current proposal"])
+            correction = bool(q["facts"].get("Exact corrections"))
+            if correction:
+                inconsistent.append(q["facts"]["Exact corrections"])
+            else:
+                reviewed.append(facts["Current proposal"])
             if case == "replan":
                 plan = facts["Proposed plan"]
                 assert len(plan["build_order"]) == 2 and not plan["access"]
                 assert set(plan["required_proof"]) == set(facts["Promise IDs"])
                 assert bots not in str(plan) and machine not in str(plan)
-                corrected.append(plan)
+                if not correction:
+                    corrected.append(plan)
             ids = [key for key, result in facts["Promise IDs"].items() if result == confirm]
+            if case in {"refine", "demo-keep"} and len(reviewed) == 1:
+                return dict(disposition="ask", reason="Choose whether to add the confirmation.",
+                            findings=[], condition_promises=[])
             if case == "loss":
                 return dict(disposition="ask", reason="Saving would no longer retain the note.",
                             findings=[], condition_promises=[])
+            if case == "repair" and len(reviewed) == 1 and not correction:
+                return dict(disposition="directed", reason="Ready",
+                            findings=["lost saved-note persistence check"], condition_promises=[])
             if case == "repair-loss" or case == "repair" and len(reviewed) == 1:
                 return dict(disposition="repair", reason=f"I could not keep {save} while adding {confirm}. "
                             "Build it without the saved note, or leave it as it is?", findings=[save],
                             condition_promises=[])
             return dict(disposition="directed", reason="Saving shows confirmation",
-                        findings=["All unrelated commitments survive."] if case == "replan" else [],
-                        condition_promises=ids if case == "after-check" else [])
+                        findings=["All unrelated commitments survive."] if case == "replan" and not correction else [],
+                        condition_promises=ids if case in {"after-check", "after-move"} else [])
         if kind == "WORK":
             folder = Path(q["execution"]["cwd"])
             if pages:
@@ -141,7 +187,7 @@ def test_continue_with_owner_direction(tmp_path, monkeypatch, case):
                 assert bots not in str(current) and machine not in str(current)
             inputs.append((facts["Mission"], list(facts["Remaining outcomes"].values()),
                            facts.get("Owner's change"), (folder / "confirmation.txt").exists()))
-            for value, file in ((save, "save.txt"), (confirm, "confirmation.txt"), (share, "share.txt")):
+            for value, file in ((save, "save.txt"), (confirm, "confirmation.txt"), (share, "share.txt"), (labels, "labels.txt")):
                 if value in facts["Remaining outcomes"].values():
                     (folder / file).write_text(value, encoding="utf-8")
             (folder / "TRY.md").write_text("Read the saved note and confirmation.", encoding="utf-8")
@@ -154,7 +200,7 @@ def test_continue_with_owner_direction(tmp_path, monkeypatch, case):
             assert bots not in str(current) and machine not in str(current)
         for ref, node in walker.nodes.items():
             value = node["scenario"]
-            file = {save: "save.txt", confirm: "confirmation.txt", share: "share.txt"}[value]
+            file = {save: "save.txt", confirm: "confirmation.txt", share: "share.txt", labels: "labels.txt"}[value]
             for phase in ("ordinary", "recovery"):
                 if walker.evidence([ref], phase):
                     walker.record(file + phase, [ref], phase=phase,
@@ -203,13 +249,14 @@ def test_continue_with_owner_direction(tmp_path, monkeypatch, case):
         end = run.run()
         assert not end.failure, run.store.records("lead2_fault")
         scope_cards = [ref for ref, _, row in run.store.records("decision_request") if row["gate"] == "scope"]
-        if case in {"loss", "repair-loss"}:
+        if case in {"loss", "repair-loss", "refine", "demo-keep"}:
             assert scope_cards == [end.decision]
             assert SpecStore(run.store).snapshot().revision == base and len(inputs) == 1
             frontdoor.relay_answer(product, demo, replyId="stale", selections=[dict(groupId="round", optionId="continue")])
             assert run.store.cursor().decision == end.decision
             proposed = SpecStore(run.store).snapshot(run.store.read(end.decision)["subject"]["lead2_revision"])
-            assert not any(node.get("result") == save for node in proposed.graph.nodes.values())
+            if case in {"loss", "repair-loss"}:
+                assert not any(node.get("result") == save for node in proposed.graph.nodes.values())
             card = owner_card_views.offer(run.store, str(product), end.decision, run.store.read(end.decision))
             group = card["groups"][0]
             assert group["recommended"] is None and group["options"][0]["id"] == "approve"
@@ -220,12 +267,12 @@ def test_continue_with_owner_direction(tmp_path, monkeypatch, case):
             declined = None
         if not declined:
             assert not scope_cards
-            assert end.state == "C" and inputs[-1][0]["through"] == 2
+            assert end.state == "C" and inputs[-1][0]["through"] == (3 if case == "after-move" else 2)
             assert share in inputs[-1][1]
-            if case in {"after-check", "build-note"}:
-                assert inputs[1][0]["through"] == 1 and confirm in inputs[1][1]
+            if case in {"after-check", "after-move", "build-note"}:
+                assert inputs[1][0]["through"] == (2 if case == "after-move" else 1) and confirm in inputs[1][1]
                 assert inputs[-1][3], "The next delivery started before the wish was built"
-                if case == "after-check":
+                if case in {"after-check", "after-move"}:
                     point = run.store.read(run.store.read(end.checkin)["point"])
                     proof = run.store.read(run.store.read(point["walk"])["leanQA"])
                     checked = next(row for row in proof["required"].values() if row["label"] == confirm)
@@ -239,7 +286,13 @@ def test_continue_with_owner_direction(tmp_path, monkeypatch, case):
             else:
                 assert inputs[1][0]["through"] == 2 and confirm in inputs[1][1] and inputs[1][2] == words
             if case == "repair":
-                assert len(reviewed) == 2
+                assert len(reviewed) == 2 and len(inconsistent) == 1
+                assert "lost saved-note persistence check" in str(inconsistent)
+                repair, = [row for _, _, row in run.store.records("lead2_scope_repair")]
+                rejected = run.store.read(repair["candidate"])["revision"]
+                assert not SpecStore(run.store).snapshot(rejected).accepted
+            if case == "replan":
+                assert len(inconsistent) == 2
             assert any(row["result"] == save for row in SpecStore(run.store).snapshot().graph.nodes.values()
                        if row["kind"] == "promise")
             revision = SpecStore(run.store).snapshot().revision
@@ -256,6 +309,29 @@ def test_continue_with_owner_direction(tmp_path, monkeypatch, case):
                 docs = "\n".join(gitwork.git(product, "show", f"{end.candidate}:{p}")
                                  for p in published[-1]["blobs"])
                 assert confirm in docs and save in docs
+    if case in {"refine", "demo-keep"}:
+        frontdoor.relay_answer(product, declined, replyId="empty-refine",
+                              selections=[dict(groupId="round", optionId="revise")])
+        with closing(Run.reopen(product, Provider(), owner)) as run:
+            end = run.run()
+            assert end.decision == declined and "Describe" in end.failure
+            assert not run.store.records("lead2_scope_declined")
+        frontdoor.relay_answer(product, declined, replyId="with-text",
+                              words=stay if case == "refine" else keep,
+                              selections=[dict(groupId="round", optionId="revise" if case == "refine" else "keep")])
+        with closing(Run.reopen(product, Provider(), owner)) as run:
+            end = run.run()
+            assert not end.failure and run.store.read(end.decision)["gate"] == "Walk decision"
+            assert not run.store.records("lead2_delivery_handoff")
+            assert all(row[0]["through"] == 1 for row in inputs)
+            results = {node["result"] for node in SpecStore(run.store).snapshot().graph.nodes.values()
+                       if node["kind"] == "promise"}
+            assert save in results
+            assert (confirm in results) == (case == "refine")
+            if case == "demo-keep":
+                assert labels in results and len(wishes_seen) == 1
+            assert len(run.store.records("lead2_scope_declined")) == 1
+        return
     if case == "repair-loss":
         frontdoor.relay_answer(product, declined, replyId="build-anyway",
                               selections=[dict(groupId="round", optionId="approve")])

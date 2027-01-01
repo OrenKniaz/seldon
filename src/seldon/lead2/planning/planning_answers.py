@@ -9,7 +9,7 @@ from seldon.lead2.common.delivery_plan import demonstrations
 from seldon.lead2.common.priorities import overrides
 from seldon.lead2.store.contracts import normalise_edits
 from seldon.lead2.store.spec import accepted_defaults
-from .planning_edits import _add_words, _finish_plan
+from .planning_edits import _add_words
 from .planning_look import answer_look
 from .planning_review import _finish_review
 from seldon.shared.states import advance
@@ -26,8 +26,8 @@ def _answer(store, spec, user, cursor, provider, item):
             c["text"] for c in choices if not c["group"].startswith("day:"))]))
     revision = subject["lead2_revision"]
     picked = {c["group"]: c for c in [*ask["retained"], *choices]}
-    if gate == "scope" and "change" in subject:
-        return release_change.reply(store, spec, cursor, item, reply, words, picked, provider)
+    if gate == "scope":
+        return release_change.reply(store, spec, ref, item, reply, words, choices, provider)
     if gate == "A":
         return alignment.reply(store, spec, cursor, item, reply, words, picked)
     explicit = picked.get(chat.ROUND, {}).get("optionId") == chat.APPROVE
@@ -41,11 +41,10 @@ def _answer(store, spec, user, cursor, provider, item):
     approve = explicit and not changes and not needs_choice
     effect = "approve" if approve or review else "direct"
     with store.transaction():
-        expected = spec.snapshot(revision).parent if gate == "scope" else revision
         current = store.cursor()
         stale_b = gate == "B" and (
             current.review != subject.get("review") or current.leadPlan != subject["plan"])
-        if current.decision != ref or spec.snapshot().revision != expected or stale_b:
+        if current.decision != ref or spec.snapshot().revision != revision or stale_b:
             raise ValueError("The proposal changed. Reopen the current proposal before recording a reply.")
         raw = store.record(
             "user_words",
@@ -117,34 +116,11 @@ def _answer(store, spec, user, cursor, provider, item):
             advance(store, "approve", approval)
         elif approve:
             spec.bind_decision(gate, revision, approval)
-            if gate == "scope":
-                if reviewed := subject.get("review"):
-                    groups = subject.get("review_groups", [])
-                    if options := subject.get("options"):
-                        chat.request(
-                            store,
-                            "Review choices",
-                            revision,
-                            store.read(options)["groups"],
-                            proposal="",
-                            summary=store.read(reviewed)["answer"]["findings"],
-                            review=reviewed,
-                            options=options,
-                        )
-                    else:
-                        _finish_review(store, revision, reviewed, groups)
-                else:
-                    _finish_plan(store, revision, approval, subject.get("plan_answer"), subject.get("mock_screens", ()))
-            else:
-                advance(store, "approve", approval, B=approval)
+            advance(store, "approve", approval, B=approval)
         else:
             if notes and gate != "B":
-                _add_words(spec, expected, "\n".join(notes), "Record the owner's reply")
-            if gate == "scope" and cursor.requestedChange and not notes:
-                _finish_plan(store, expected, approval)
-            else:
-                requested = approval if gate in {"B", "scope"} and changes else None
-                advance(store, "revise", approval, requestedChange=requested)
+                _add_words(spec, revision, "\n".join(notes), "Record the owner's reply")
+            advance(store, "revise", approval, requestedChange=approval if gate == "B" and changes else None)
 
 
 def _reply_notes(gate, ask, reply, choices, picked):

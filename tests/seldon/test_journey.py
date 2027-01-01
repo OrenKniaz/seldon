@@ -2132,7 +2132,9 @@ def _notes_delivery(tmp_path, monkeypatch, frame_fix):
         if kind == "LEAD2-ACCESS-CHANGE":
             assert facts["Proposed need"] == "Connect a receiver"
             decisions = list(facts["Owner decisions"].values())
-            assert any(row.get("approved_waves") == ["Saving", "Sharing"] for row in decisions)
+            pin = run.store.read(run.store.cursor().B)
+            assert facts["Owner decisions"][pin["request"]] == {"answer": run.store.read(pin["userWords"])["words"]}
+            assert all("approved_waves" not in row for row in decisions)
             assert any(row.get("approved") is False for row in decisions)
             return dict(decision="new", remaining="", reason="Sharing approved, receiver still needed.")
         if kind == "WORK":

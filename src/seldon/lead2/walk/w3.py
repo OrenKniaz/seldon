@@ -161,7 +161,7 @@ def _inputs(store, graph, plan, stories, runnable, dispositions, last, guide, pr
     }
 
 
-def direction(store, provider, notes, words, actions, *, selection=None, demo=False):
+def direction(store, provider, notes, words, actions, *, selection=None, demo=False, previous=None):
     options = [row["id"] for row in actions] + ["clarify"] if actions else ["rewalk", "change"]
     # At C the owner decides. Postponing or unclear words leave the card open instead of spending a walk.
     default = "clarify, which leaves the card open for a later decision" if actions else "rewalk"
@@ -174,6 +174,10 @@ def direction(store, provider, notes, words, actions, *, selection=None, demo=Fa
                  "and state the observable condition. For a question, preview, refusal or distinct change "
                  "use the appropriate action and leave continuation empty. Continue alone needs no change. "
                  "Do not treat a no or uncertainty as agreement.")
+    if previous is not None:
+        guide += (" The owner is refining a proposed change. Choose change and retain the earlier "
+                  "continuation unless their new words change it. If they want to see it themselves before "
+                  "proceeding, leave continuation empty so they can decide at the new demo.")
     question = build_brief.question(
         "LEAD2-WALK-DIRECTION", obj(**fields),
         f"Default to {default}. Use a displayed action only if explicitly requested. "
@@ -185,7 +189,8 @@ def direction(store, provider, notes, words, actions, *, selection=None, demo=Fa
         "This never grants access." + guide,
         **{"Owner's words": words, "Displayed actions": actions, "Selection": selection,
            "Checks": {key: row["label"] for key, row in notes.get("requiredPromises", {}).items()},
-           "Access": {key: row["observable"] for key, row in notes["ownerFieldChecks"].items()}})
+           "Access": {key: row["observable"] for key, row in notes["ownerFieldChecks"].items()},
+           **({"Earlier continuation": previous} if previous is not None else {})})
     def check(answer):
         if not demo:
             return

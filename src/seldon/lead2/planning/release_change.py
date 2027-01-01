@@ -3,7 +3,7 @@
 from dataclasses import replace
 
 from seldon.shared import decisions, inference
-from seldon.lead2.common import beads, chat, crossings, inbox, owner_decisions
+from seldon.lead2.common import beads, chat, crossings, inbox, repeated_work
 from seldon.lead2.common.delivery_plan import completed_numbers, wave_number
 from seldon.lead2.common.field_access import access_fields, access_ids
 from seldon.lead2.common.views import planning_facts, scope_review
@@ -12,6 +12,23 @@ from .planner_check import plan_access, resolve, validate
 from seldon.shared.states import advance, LEAD2_READY
 from seldon.shared.schema import REFS, TEXT, choice, obj
 from seldon.lead2.build.build_brief import question
+
+
+def directions_for(store, revision, last, repairs=()):
+    """Commands belong to one return. The request follows unfinished work and its repairs."""
+    cursor = store.cursor()
+    directions = [(ref, row) for ref, _, row in store.records("lead2_build_direction")
+                  if row["source"] == cursor.leadReturn and row["revision"] == revision]
+    request = last.get("releaseRequest")
+    if request and (last["revision"] != revision or last["mission"]["previous"] != cursor.checkin
+                    or last["ready"] and not repairs):
+        request = None
+    for _, row in directions:
+        if row.get("change"):
+            request = dict(change=row["change"], notes=row.get("notes", []), planners=row.get("planners", []))
+        if request and row.get("planner"):
+            request = dict(request, planners=[*request["planners"], row["planner"]])
+    return directions, request
 
 
 def direction(store, ref):
@@ -137,8 +154,6 @@ def _direct(store, spec, before, source, *, change=None, approval=None, old_plan
         action = "build"
         request = dict(change=change, notes=list(notes))
     elif approval:
-        from seldon.lead2.build.build_tasks import directions_for
-
         cursor = store.cursor()
         last = store.read(cursor.leadReturn) if cursor.leadReturn else {}
         _, inherited = directions_for(store, before.revision, last)
@@ -242,14 +257,15 @@ def review_pending(store, provider, spec):
     from seldon.shared.processes import reconcile_call
 
     change = draft["change"]
-    direction = store.read(change) if change else {}
+    instruction = store.read(change) if change else {}
     opening = store.read(cursor.kickoff)["words"]
     old, _, _ = planning_facts(before.graph, opening)
     new, _, _ = planning_facts(proposed.graph, opening)
-    review = question("REVIEW", obj(disposition=choice("ask", "directed", "repair"),
-                                    findings=dict(REFS, description="Corrections when disposition is repair; "
-                                                  "otherwise return []."),
-                                    reason=TEXT, condition_promises=REFS),
+    review = question("REVIEW", obj(
+        disposition=choice("ask", "directed", "repair"),
+        findings=dict(REFS, description="Only concrete corrections to a defective draft. "
+                      "Required for repair; empty array for ask or directed."),
+        reason=TEXT, condition_promises=REFS),
         "Compare the complete accepted agreement and proposed result, including every check and link, "
         "against the owner's exact intervening directions. The current specification governs the plan. "
         "Repair stale remaining delivery prose, dependencies or access that contradict it; correcting "
@@ -265,7 +281,8 @@ def review_pending(store, provider, spec):
         "risk, deletion of data or publication requires ask and a specific plain-language reason. Never infer "
         "permission for access, spend, deletion or publication. If the draft accidentally loses a prior "
         "decision or fails to carry out an instruction, choose repair and list the concrete corrections "
-        "in findings. For directed or ask, findings is empty. Recheck the entire result after repair. "
+        "in findings. Put all observations supporting a sound draft in reason, never findings. "
+        "For directed or ask, return findings: []. Recheck the entire result after repair. "
         "If unsure, ask. Even for repair, express the "
         "unresolved tradeoff in reason as a question to the owner: 'I could not keep X while doing Y. "
         "Build it without X, or leave it as it is?' Name X and Y in the owner's own language. In reason name what the owner "
@@ -278,7 +295,7 @@ def review_pending(store, provider, spec):
            "Exact instructions": draft["requests"], "Planner direction": store.read(draft["source"])["answer"],
            "Accepted plan": store.read(cursor.leadPlan), "Proposed plan": store.read(draft["plan"]),
            "Completed delivery numbers": sorted(finished_deliveries(store)),
-           "Continuation": direction.get("continuation", ""), "Condition": direction.get("condition", ""),
+           "Continuation": instruction.get("continuation", ""), "Condition": instruction.get("condition", ""),
            "Promise IDs": {key: row["result"] for key, row in proposed.graph.nodes.items()
                            if row["kind"] == "promise"}})
     pairs = crossings.edges(store.read(draft["plan"]).get("beads", [])) if beads.capacity() else {}
@@ -297,17 +314,17 @@ def review_pending(store, provider, spec):
         extra = inbox.unread(store).keys() - draft["requests"].keys()
         findings = verdict["findings"]
         promises = verdict["condition_promises"]
-        if direction.get("continuation") == "after-check" and (not promises or any(
+        if instruction.get("continuation") == "after-check" and (not promises or any(
                 proposed.graph.nodes.get(key, {}).get("kind") != "promise" for key in promises)):
             findings = [*findings, "Give the Continue condition an independently checkable promise."]
             promises = []
-        repair = findings or verdict["disposition"] == "repair"
+        repair = bool(findings)
         if extra or repair and not repairs:
             if not proposed.accepted:
                 store.record("lead2_scope_declined", dict(proposal=proposed.revision, review=source))
             if not extra:
                 store.record("lead2_scope_repair", dict(candidate=ref, review=source,
-                             findings=findings or [verdict["reason"]]))
+                             findings=findings))
             return
         directed = verdict["disposition"] == "directed" and not repair and draft["requests"]
         if not directed and proposed.accepted:
@@ -332,22 +349,19 @@ def review_pending(store, provider, spec):
         _offer_scope(store, spec, offered, draft, source, verdict["reason"], promises)
 
     def check(verdict):
-        # The disposition is the decision; raw reviewer observations are retained in provider_reply.
-        if verdict["disposition"] == "directed":
-            verdict["findings"] = []
+        if bool(verdict["findings"]) != (verdict["disposition"] == "repair"):
+            raise ValueError(
+                "Use repair with concrete corrections in findings, or ask/directed with findings []. "
+                "Put supporting observations in reason; never discard an actual defect.")
 
     inference.call(store, provider, review, binding=binding, check=check, consume=finish)
     return True
 
 
 def _offer_scope(store, spec, proposed, draft, source, reason, promises):
-    review = dict(draft["review"])
-    details = dict(review.pop("details"))
-    details["notices"] = [reason]
-    review["scope_review"] = source
+    review = dict(draft["review"], details={"notices": [reason]}, scope_review=source)
     change = draft["change"]
-    if not review["proposal"]:
-        review["proposal"] = store.read(draft["source"])["answer"]["reason"]
+    review["proposal"] = review["proposal"] or store.read(draft["source"])["answer"]["reason"]
     if change:
         walk = store.read(store.read(change)["subject"]["walk"])
         active = {key for story in walk["stories"].values() for key in story["promises"]}
@@ -356,58 +370,83 @@ def _offer_scope(store, spec, proposed, draft, source, reason, promises):
         if unchanged:
             review["proposal"] += "\n\n### What stays\n" + "\n".join(f"- {row}" for row in unchanged)
         review.update(change=change, condition_promises=promises)
-    from seldon.lead2.build.build_tasks import _scope_question
-
-    review.update(details=details, plan_answer=draft["source"],
+    review.update(plan_answer=draft["source"],
                   scope_notes=[key for key in draft["requests"] if key != change])
-    _scope_question(store, spec, proposed, draft["plan"], review)
+    choices = chat.options(
+        (chat.APPROVE, "Build this change", "Apply the displayed scope and continue building."),
+        ("keep", "Keep current scope", "Leave the approved plan in place."),
+        (chat.REVISE, "Refine it", "Describe what should change in this proposal."),
+    )
+    choices[-1]["note"] = True
+    group = dict(chat.group(chat.ROUND, "How should we continue?", choices), default=None)
+    chat.request(store, "scope", proposed.revision, [group], proposed_plan=draft["plan"],
+                 summary="Change the agreed scope during the build", **review)
 
 
-def reply(store, spec, cursor, item, envelope, words, picks, provider):
+def reply(store, spec, ref, item, envelope, words, choices, provider):
     subject = item["subject"]
     revision = subject["lead2_revision"]
-    change = direction(store, subject["change"])
-    picked = picks.get(chat.ROUND, {}).get("optionId")
-    text = chat.reply_text(envelope, list(picks.values()))
-    picked = owner_decisions.scope_action(store, provider, item, picked, text)
-    approve = picked == chat.APPROVE
+    change_ref = subject.get("change")
+    change = direction(store, change_ref)
+    text = chat.reply_text(envelope, choices)
+    option = choices[0]["optionId"]
+    if text and option in ("other", "keep", chat.APPROVE):
+        option = repeated_work.owner_direction(store, provider, "LEAD2-SCOPE-DIRECTION",
+            [*item["ask"]["groups"][0]["options"],
+             {"id": "keep-with-wish", "label": "Keep scope and plan a new wish"}],
+            text, Proposal=item["ask"]["proposal"], Selection=option,
+            Rule="Approve only explicit acceptance now, keeping accompanying instructions. "
+                 "Conditions, revision requests or doubt do not approve. Choose keep for a plain no or "
+                 "request to retain scope; keep-with-wish if they also request new work.")["option"]
+    refine = option == chat.REVISE
+    wish = refine or option == "keep-with-wish"
+    instruction = {}
+    if change and refine and text and change["subject"].get("point"):
+        from seldon.lead2.walk import w3
+
+        instruction = w3.direction(store, provider, {"ownerFieldChecks": {}}, text,
+                                   store.read(change["request"])["ask"]["groups"][0]["options"], demo=True,
+                                   previous={"continuation": change["continuation"],
+                                             "condition": change["condition"],
+                                             "words": owner_words(store, change)})
     with store.transaction():
-        if store.cursor().decision != cursor.decision or spec.snapshot(revision).parent != spec.snapshot().revision:
+        cursor = store.cursor()
+        before = spec.snapshot()
+        if cursor.decision != ref or spec.snapshot(revision).parent != before.revision:
             return
-        if picked == "clarify":
-            store.record("user_words", {**envelope, "words": words, "origin": item["origin"], "rejected": True})
+        if option == "clarify" or wish and not text:
+            reason = "Describe what should change in this proposal." if refine else "Choose how to continue."
+            store.record("user_words", {**envelope, "words": words, "origin": item["origin"],
+                                        "rejected": True, "reason": reason})
+            store.cursor(replace(cursor, failure=reason))
             return
         raw = store.record("user_words", {**envelope, "words": words, "origin": item["origin"]})
-        event = store.record("approval", {
-            "request": cursor.decision, "subject": subject, "words": raw, "userWords": raw,
-            "effect": "approve" if approve else "direct", "scripted": change["scripted"],
-        })
-        if approve:
-            before = spec.snapshot()
+        store.cursor(replace(cursor, decision=None, failure=""))
+        if option == chat.APPROVE:
+            event = store.record("approval", dict(request=ref, subject=subject, userWords=raw,
+                                 effect="approve",
+                                 scripted=store.read(cursor.kickoff)["setup"].get("scriptedUser", False)))
             spec.bind_decision("scope", revision, event)
-            note = store.record("owner_note", dict(words=text, now=True)) if text else None
-            _direct(store, spec, before, subject["plan_answer"], change=subject["change"], approval=event,
-                    condition_promises=subject.get("condition_promises", ()),
-                    notes=[*subject.get("scope_notes", ()), *([note] if note else [])])
-        elif picked == "keep":
+            notes = list(subject.get("scope_notes", ()))
+            if text:
+                notes.append(store.record("owner_note", dict(words=text, now=True)))
+            return _direct(store, spec, before, subject.get("plan_answer"), change=change_ref, approval=event,
+                           old_plan=cursor.leadPlan, condition_promises=subject.get("condition_promises", ()),
+                           notes=notes)
+        store.record("lead2_scope_declined", dict(proposal=revision, reply=raw))
+        draft = dict(refine=revision, proposed_plan=subject.get("proposed_plan"),
+                     scope_updates=subject.get("scope_updates")) if refine else {}
+        if wish and change:
+            event = store.record("approval", dict(request=change["request"], subject=change["subject"],
+                                 effect="direct", scripted=change["scripted"], userWords=raw, words=raw,
+                                 previousDirection=change_ref,
+                                 continuation=instruction.get("continuation", ""),
+                                 condition=instruction.get("condition", ""), **draft))
+            return advance(store, "revise", event, requestedChange=event)
+        if wish:
+            store.record("owner_note", dict(words=text, now=True, request=ref, **draft))
+        elif change:
             if change.get("continuation"):
-                store.record("lead2_direction_notice", dict(revision=spec.snapshot().revision,
+                store.record("lead2_direction_notice", dict(revision=before.revision,
                              text="Continue was held because the requested change was declined."))
-            store.record("lead2_scope_declined", {"proposal": revision, "reply": raw})
-            advance(store, "keep-" + change["subject"]["originState"], event,
-                    requestedChange=None, decision=None, failure="")
-        elif text:
-            store.record("lead2_scope_declined", {"proposal": revision, "reply": raw})
-            refined = store.record("approval", {**change, "userWords": raw, "words": raw,
-                                                "refine": revision, "proposed_plan": subject["proposed_plan"],
-                                                "scope_updates": subject.get("scope_updates"),
-                                                "previousDirection": subject["change"]})
-            advance(store, "revise", refined, requestedChange=refined, decision=None, failure="")
-        else:
-            store.cursor(replace(cursor, decision=None))
-            chat.request(store, "scope", revision, item["ask"]["groups"], proposal=item["ask"]["proposal"],
-                         summary="What should change in this proposal?", change=subject["change"],
-                         plan_answer=subject["plan_answer"], proposed_plan=subject.get("proposed_plan"),
-                         scope_updates=subject.get("scope_updates"), scope_review=subject.get("scope_review"),
-                         condition_promises=subject.get("condition_promises", []),
-                         scope_notes=subject.get("scope_notes", []), details={k: item["ask"][k] for k in ("changes", "notices") if k in item["ask"]})
+            advance(store, "keep-" + change["subject"]["originState"], raw, requestedChange=None)

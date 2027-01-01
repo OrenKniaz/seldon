@@ -660,7 +660,10 @@ def demo_point(store, run, notes, job):
 
 def pending_continuation(store, job):
     for ref, _, row in reversed(store.records("lead2_demo_continuation")):
-        if store.read(row["point"])["through"] == job["through"]:
+        point = store.read(row["point"])
+        old, new = point["through"], job["through"]
+        if wave_number(old, store.read(point["plan"])["build_order"][old - 1]) == wave_number(
+                new, store.read(job["plan"])["build_order"][new - 1]):
             # A new change direction supersedes the previous instruction; rechecks and repairs retain it.
             if not any(int(answer[1:]) > int(ref[1:]) and reply.get("subject", {}).get("originState") == "L2-WALK"
                        for answer, _, reply in store.records("approval")):

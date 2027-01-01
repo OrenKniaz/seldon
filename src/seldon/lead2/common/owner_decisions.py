@@ -8,21 +8,6 @@ GATE = "Enable verification"
 RESULT = "lead2_environment_result"
 
 
-def scope_action(store, provider, item, option, text):
-    """Resolve qualified owner replies before entering the transaction that pins the proposal."""
-    if text and option in ("other", chat.APPROVE):
-        from .repeated_work import owner_direction
-
-        option = owner_direction(
-            store, provider, "LEAD2-SCOPE-DIRECTION", item["ask"]["groups"][0]["options"], text,
-            Proposal=item["ask"]["proposal"], Selection=option,
-            Rule="Approve only explicit acceptance now. Keep accompanying instructions. "
-                 "A condition that must be met before approval, a request to revise first or doubt "
-                 "does not approve this proposal. A plain no or request to keep the current scope "
-                 "chooses keep.")["option"]
-    return option
-
-
 def needs_for(subject):
     return subject.get("needs") or {chat.ROUND: subject}
 
@@ -63,9 +48,7 @@ def answers(store, revision):
     result = {key: align_questions.receipt(row) for key, (_, row) in settled.items()}
     if pin := store.cursor().B:
         approval = store.read(pin)
-        order = store.read(store.cursor().leadPlan)["build_order"]
-        result[approval["request"]] = dict(approved_waves=[wave["outcome"] for wave in order],
-                                           answer=store.read(approval["userWords"])["words"])
+        result[approval["request"]] = dict(answer=store.read(approval["userWords"])["words"])
     spec = SpecStore(store, readonly=True)
     for receipt, _, approval in store.records("approval"):
         ref = approval["request"]

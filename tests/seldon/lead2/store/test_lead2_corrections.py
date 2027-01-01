@@ -13,7 +13,7 @@ from test_journey import Run, _align3_enter_expand, _align3_offer, _align3_reply
 
 
 @pytest.mark.fast
-@pytest.mark.parametrize("route", ["note", "B", "explanation", "empty", "override"])
+@pytest.mark.parametrize("route", ["note", "B", "explanation", "empty", "override", "keep"])
 def test_same_saved_priority_and_card_across_consent(tmp_path, monkeypatch, route):
     """B picks alone miss notes, false receipts on prose-only edits, and stale assignments after approval."""
     product = tmp_path / "desk"
@@ -22,6 +22,8 @@ def test_same_saved_priority_and_card_across_consent(tmp_path, monkeypatch, rout
     second = "Move Preview to the first wave."
     stale = "Require a remote account for every draft."
     builds = []
+    keep = "Keep the current scope, also make the labels larger."
+    wishes = []
 
     def provider(q):
         kind, facts = q["kind"], project_records(q)
@@ -31,7 +33,7 @@ def test_same_saved_priority_and_card_across_consent(tmp_path, monkeypatch, rout
                 settled=[stale]))
         elif kind == "REVIEW":
             if "Exact instructions" in facts:
-                answer = dict(disposition="directed" if route == "note" else "ask", findings=[],
+                answer = dict(disposition="directed" if route == "note" or wishes else "ask", findings=[],
                               reason="Make Preview a must in Wave 1" if route == "note" else "The priority remains open.",
                               condition_promises=[])
             else:
@@ -42,6 +44,9 @@ def test_same_saved_priority_and_card_across_consent(tmp_path, monkeypatch, rout
                 preview = facts["Proposed build order"][0]["stories"][-1]
                 answer["story_edits"] = [dict(request=move, ref=preview, priority="should", wave=2),
                                           dict(request=remote, ref=preview, defer="No remote account available")]
+        elif kind == "LEAD2-SCOPE-DIRECTION":
+            assert facts["Owner's words"] == keep
+            answer = dict(option="keep-with-wish", reason="Keep the priority and improve legibility.")
         elif kind == "WORK":
             builds.append(facts)
             answer = dict(outcome="done", outcomes=met(facts, "Opened a draft"))
@@ -54,6 +59,15 @@ def test_same_saved_priority_and_card_across_consent(tmp_path, monkeypatch, rout
         else:
             preview, = facts["Proposed build order"][1]["stories"]
             notes = {text: ref for ref, text in facts.get("Owner notes", {}).items()}
+            if keep in notes:
+                wishes.append(notes[keep])
+                return json.dumps(dict(reason="Larger labels", build_action="build", story=[
+                    dict(ref="labels", title="Larger labels", story="Larger labels", core_job=True,
+                         core_job_why="Requested", nice=False, nice_why="")],
+                    link=[dict(source="brief", targets=["labels"])],
+                    build_order=[dict(facts["Proposed build order"][0], number=1,
+                                      stories=[*facts["Proposed build order"][0]["stories"], "labels"]),
+                                 dict(facts["Proposed build order"][1], number=2)]))
             key = notes.get(request) or facts.get("Owner answer ID")
             answer = dict(reason="Applied everything", inbox_effects={key: "Applied everything"},
                           story_edits=[dict(request=key, ref=preview, priority="must")])
@@ -96,7 +110,7 @@ def test_same_saved_priority_and_card_across_consent(tmp_path, monkeypatch, rout
                 note(second)
             run.step()
             assert SpecStore(run.store).snapshot().graph.nodes[ref]["priority"] == "nice"
-        if route in {"note", "explanation"}:
+        if route in {"note", "explanation", "keep"}:
             run.step()
         if route == "note":
             assert not run.store.cursor().decision
@@ -105,6 +119,22 @@ def test_same_saved_priority_and_card_across_consent(tmp_path, monkeypatch, rout
         else:
             card = owner_card_views.offer(run.store, "desk", run.store.cursor().decision, _align3_offer(run))
             text = owner_card_views.short_description(owner_card_views.compact(card))
+            if route == "keep":
+                scope = run.store.cursor().decision
+                _align3_reply(run, ("round", "revise"))
+                assert run.store.cursor().decision == scope and "Describe" in run.store.cursor().failure
+                assert not run.store.records("lead2_scope_declined")
+                run.user = lambda item: dict(request=scope, replyId="keep-with-wish", words=keep,
+                                            selections=[dict(groupId="round", optionId="keep")])
+                run.step()
+                assert len(run.store.records("lead2_scope_declined")) == 1
+                run.step()
+                run.step()
+                graph = SpecStore(run.store).snapshot().graph
+                assert graph.nodes[ref]["priority"] == "nice"
+                assert any(row.get("story") == "Larger labels" for row in graph.nodes.values())
+                assert len(wishes) == 1
+                return
             if route == "explanation":
                 details = card["changes"]["Your notes since the last card"]
                 assert any(row["title"] == request and "Note recorded. No scope change shown" in row["summary"]

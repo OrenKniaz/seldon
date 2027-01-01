@@ -10,7 +10,7 @@ from seldon.lead2.common import beads, chat, context_files, inbox, owner_decisio
 from seldon.lead2.common.delivery_plan import agreement, covered, mission, mission_brief, scope, wave_number
 from seldon.lead2.common.field_access import access_fields
 from seldon.lead2.common.views import _details
-from seldon.lead2.planning.release_change import approved_change, owner_words
+from seldon.lead2.planning.release_change import approved_change, directions_for, owner_words
 from seldon.lead2 import planning
 from seldon.lead2.planning import brownfield
 from seldon.lead2.store import project_pages
@@ -19,7 +19,7 @@ from seldon.shared.schema import REFS, array, choice, obj
 from . import bead_checks, build_brief, dispatcher, environment, items, outcomes
 from .build_fields import deferred_fields
 from .build_return import _capture, _recover, returned_session
-from .build_tasks import _answer, _scope_question, directions_for
+from .build_tasks import _answer
 from .build_walk import _walk, repair_batches
 from seldon.lead2.common import preparation
 
@@ -104,7 +104,7 @@ def step(store, spec, provider, user):
         if item["gate"] == loop.GATE:
             return planning.step(store, provider, user)
         return _answer(store, spec, user, cursor.decision, provider)
-    if project_pages.publish(store, spec) or _scope_question(store, spec):
+    if project_pages.publish(store, spec):
         return
     snapshot = spec.snapshot()
     revision = snapshot.revision
