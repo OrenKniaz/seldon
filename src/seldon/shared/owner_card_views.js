@@ -496,7 +496,7 @@ function conversation(view) {
   draftWords = () => [...drafts.values()].filter(Boolean).join("\n");
   function edit(key) {
     editing = key;
-    caption.textContent = key ? "Other · " + byId.get(key).question : "Your reply";
+    caption.textContent = key ? "Note · " + byId.get(key).question : "Your reply";
     input.value = drafts.get(key) || "";
   }
   edit("");
@@ -507,9 +507,9 @@ function conversation(view) {
     const key = group.id;
     if (selected.get(key) === option.id && option.id !== "other") selected.delete(key);
     else selected.set(key, option.id);
-    if (option.id === "other") {
+    if (selected.has(key)) {
       edit(key);
-      input.focus();
+        if (option.id === "other") input.focus();
     } else if (editing === key) edit("");
     update();
   }
@@ -549,9 +549,9 @@ function conversation(view) {
     const picks = [];
     for (const [key, id] of selected) {
       const g = byId.get(key), option = g.options.find(o => o.id === id);
-      const text = id === "other" ? drafts.get(key) : undefined;
+      const text = drafts.get(key) || undefined;
       picks.push({groupId:key, optionId:id, text});
-      const label = g.question + " · " + (text || option.label);
+      const label = [g.question, option.label, text].filter(Boolean).join(" · ");
       button(label + " ×", summary, () => {
         selected.delete(key);
         if (editing === key) edit("");
@@ -717,6 +717,8 @@ function looks(group) {
   const list = node("div", "", body, "look-grid");
   const row = node("div", "", body, "actions");
   const editor = node("div", "", body);
+  const note = node("textarea", "", node("label", "Optional note about your choice", editor));
+  draftWords = () => note.value;
   let selected = 0;
   const labels = node("span", "");
   button("Previous look", nav, () => choose(selected - 1));
@@ -724,14 +726,14 @@ function looks(group) {
   button("Next look", nav, () => choose(selected + 1));
   const previews = options.map((option, index) => preview(option, list, () => choose(index)));
   const use = button("Use this look", row, () => {
-    if (options[selected]) submit([explicit(group, options[selected])]);
+    if (options[selected]) submit([explicit(group, options[selected], note.value)]);
   }, true);
   for (const option of group.options.filter(option => !(option.id in card.previews))) {
     button(option.label, row, () => {
       if (option.id === "other") {
-        editor.replaceChildren();
-        editorFor(editor, "Describe the look you want", text => submit([explicit(group, option, text)]));
-      } else submit([explicit(group, option)]);
+        if (note.value.trim()) submit([explicit(group, option, note.value)]);
+        else note.focus();
+      } else submit([explicit(group, option, note.value)]);
     });
   }
   function choose(index) {

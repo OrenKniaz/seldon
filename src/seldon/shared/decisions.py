@@ -51,10 +51,7 @@ def picked_options(groups, selections, *, gate):
         known = group in options and choice in options[group]
         if known and gate in {"scope", "B"} and group == "round" and choice == "revise" and text:
             choice = "other"
-        note = (gate in {"A", "Stack"} or gate in {"C", "Walk decision"} and choice == "revise"
-                or known and options[group].get(choice, {}).get("note"))
-        valid = (isinstance(text, str) and bool(text.strip()) if choice == "other"
-                 else known and (text == "" or note and isinstance(text, str) and bool(text.strip())))
+        valid = known and isinstance(text, str) and (choice != "other" or bool(text.strip()))
         if group not in options or group in picked or not valid:
             raise ValueError(f"Expected one displayed option per group or nonempty Other text. "
                              f"Got group {group!r}, option {choice!r}, text {text!r}.")

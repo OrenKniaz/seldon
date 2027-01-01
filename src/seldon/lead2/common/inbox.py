@@ -74,6 +74,12 @@ def build_change(store, delivery):
 def _effect(store, spec, row, revision, plan, built, summarized, *, short):
     if not row["edits"]:
         answer = store.read(row["source"]).get("answer", {})
+        if answer.get("ideas") and (alignments := store.records("lead2_alignment")):
+            graph = spec.snapshot(revision).graph
+            stories = [graph.nodes[idea["storyId"]]["story"] for idea in alignments[-1][2].get("ideas", [])
+                       if idea.get("ownerReply") == row["note"] and idea.get("storyId") in graph.nodes]
+            if stories:
+                return "Included · " + " · ".join(stories)
         action = answer.get("build_action")
         if action == "qa":
             return "Requested independent QA of the current build."

@@ -14,7 +14,8 @@ def interpret(store, current, snapshot, answer):
     aliases.update({alias: row["id"] for row in current.get("ideas", [])
                     for alias in row.get("aliases", []) if alias not in offered and alias not in aliases})
     explicit = {row["group"] for row in raw.get("picks", [])
-                if row["group"] != chat.ROUND or row["optionId"] != "other"}
+                if (row["group"] != chat.ROUND or row["optionId"] != "other")
+                and not (row["group"].startswith("idea:") and (row["text"] or raw.get("verbatim")))}
     picked = {}
     unclear = set()
 
@@ -27,8 +28,12 @@ def interpret(store, current, snapshot, answer):
             if option == "review" and any(o["id"] == option for o in group["options"]):
                 current["returnToLock"] = True
             return
-        if (key not in issues and not key.startswith("idea:")
+        idea = next((row for row in current.get("ideas", []) if row["id"] == key), None)
+        if idea and option == "accept" and idea["status"] != "proposed":
+            return
+        if (key not in issues and not idea
                 or not (option == "other" and text.strip()
+                        or idea and option == "accept"
                         or any(o["id"] == option for o in group["options"]))):
             unclear.add(key)
             return
@@ -67,6 +72,9 @@ def interpret(store, current, snapshot, answer):
         return snapshot
     spec = SpecStore(store)
     apply(spec, current, picked, raw["words"], snapshot.revision, [], request["subject"]["lead2_revision"])
+    if (any(key.startswith("idea:") and row["optionId"] == "accept" for key, row in picked.items())
+            and not any(row["group"] == chat.ROUND and row["optionId"] == "more" for row in raw.get("picks", []))):
+        current["returnToLock"] = True
     return spec.snapshot()
 
 

@@ -174,14 +174,17 @@ def _plan(store, spec, provider, cursor):
         if kind == "LEAD2-ALIGN":
             question["renderContext"]["brownfieldDirection"] = True
     if look:
-        if look["choice"] == "choose":
+        if look["choice"] == "choose" and not look["words"]:
             question["schema"] = obj(answer=obj(reason=prompts.TEXT, pick=prompts.PICK))
             question["prompt"] = "Choose one of the shown looks by ID and explain why in pick."
         else:
-            question["schema"] = obj(answer=obj(reason=prompts.TEXT, **prompts.VISUALS))
+            question["schema"] = obj(answer=obj(reason=prompts.TEXT, **prompts.VISUALS, pick=prompts.PICK))
             question["prompt"] = (
-                "Redraw the looks using the owner's reply. Keep the agreed work and feature IDs. "
-                "Return replacement mockups and their drawings, even when only one screen changes.\n"
+                "Interpret the owner's exact reply against the shown options and their selection. "
+                "Only an unconditional choice may set pick.id. Apply its accompanying wish to that look, "
+                "keeping its ID, and put what you applied in pick.reason. For a condition, preview request "
+                "or exploration leave pick empty (id and reason are empty strings); explain what remains "
+                "open in reason. Return replacement drawings with the same work and feature IDs.\n"
                 + prompts.LOOK_GUIDE)
     if opening := initial.get("handoff"):
         brownfield.attach_handoff(store, opening, question)
@@ -301,5 +304,6 @@ def _prompt_facts(store, cursor, kind, facts):
         ]
         facts["Previous mock design"] = look.get("design")
         facts["Owner's look reply"] = look["words"]
+        facts["Selected option"] = look["choice"]
         facts["She asked you to choose the look"] = look["choice"] == "choose"
     return look

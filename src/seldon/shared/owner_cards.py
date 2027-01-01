@@ -47,9 +47,11 @@ def queued_message(gate):
 def receipt(store, entry, *, occupied=False):
     ref, envelope = entry
     raw = folded(store, envelope, ref)
-    approval = (next((row for _, _, row in store.records("approval") if row.get("userWords") == raw), {})
-                if raw else {})
+    approval_ref, approval = (next(((key, row) for key, _, row in store.records("approval")
+                                   if row.get("userWords") == raw), (None, {})) if raw else (None, {}))
     record = store.read(raw) if raw else {}
+    gate = store.read(envelope["request"]).get("gate", "owner")
+    owner_words = record.get("ownerWords", record.get("verbatim", "") if gate == "Mockups" else None)
     rejected = record.get("rejected") or record.get("effect") == "ignored" or ("simple" in envelope and not approval)
     disposition = approval.get("effect", record.get("effect"))
     status = ("rejected" if rejected else "recorded") if raw else "submitted"
@@ -58,19 +60,24 @@ def receipt(store, entry, *, occupied=False):
         message = ("Your new reply was not saved. The controller must finish recording the earlier reply "
                    "to this question first. Check state before answering again.")
     elif not raw:
-        message = queued_message(store.read(envelope["request"]).get("gate", "owner"))
+        message = queued_message(gate)
     elif rejected:
         reason = record.get("reason") or "The reply did not match the pending choices"
         message = f"Reply rejected. {reason.rstrip('.')}. Check state and answer the current question again."
     else:
         outcome = "Approved" if disposition == "approve" else "Recorded your reply"
         message = f"{outcome}. Check state for the next step."
+        if gate == "Mockups" and approval_ref:
+            applied = next((row for _, _, row in store.records("lead2_approved_mock")
+                            if row["source"] == approval_ref), None)
+            if applied:
+                message = " · ".join(filter(None, ("Look applied", applied["label"], applied["reason"])))
     return {"id": ref, "replyId": envelope["replyId"], "request": envelope["request"],
             "status": status, "message": message, "disposition": disposition,
             "userWords": raw, "revision": envelope.get("revision"),
             "submittedAt": envelope.get("submittedAt"), "receivedAt": record.get("receivedAt"),
-            **({"owner": {"words": record["ownerWords"], "picks": record["picks"]}}
-               if "ownerWords" in record and not rejected else {})}
+            **({"owner": {"words": owner_words, "picks": record.get("picks", [])}}
+               if raw and owner_words is not None and not rejected else {})}
 
 
 def pending(store, request):
@@ -185,7 +192,7 @@ def coded_groups(groups):
         yield group, coded
 
 
-def chat_pick(ask, words, gate):
+def chat_pick(ask, words):
     match = re.fullmatch(r"([0-9]+)\s*([a-zA-Z]?)(?:\s*\+\s*(.*))?", words.strip(), re.S)
     if not match:
         return None
@@ -199,8 +206,6 @@ def chat_pick(ask, words, gate):
                     raise ValueError("Add + and your note after this choice.")
                 pick = {"groupId": group["id"], "optionId": option["id"]}
                 if note is not None:
-                    if gate not in {"A", "Stack"} and option["id"] != "other" and not option.get("note"):
-                        return {"selections": [pick], "words": note}
                     pick["text"] = note
                 return {"selections": [pick]}
     raise ValueError("Check the current card and say the choice code again, or use your own words.")
@@ -293,7 +298,7 @@ def submit(store, request, words, reply_id, selections, legacy, refusal):
         else:
             try:
                 if selections is None and words:
-                    wire = chat_pick(item["ask"], words, item["gate"]) or payload
+                    wire = chat_pick(item["ask"], words) or payload
                 if "selections" in wire:
                     wire = normalise(store, item, wire)
             except ValueError as error:
@@ -324,7 +329,8 @@ def deliver(store, request):
     ref = request["request"]
     if (entry := submission(store, ref)) and not folded(store, entry[1], entry[0]):
         envelope = entry[1]
-        return {"request": ref, "replyId": envelope["replyId"], **envelope.get("wire", envelope["payload"])}
+        return {"request": ref, "replyId": envelope["replyId"], **envelope.get("wire", envelope["payload"]),
+                "verbatim": envelope["payload"].get("words", "")}
     return None
 
 

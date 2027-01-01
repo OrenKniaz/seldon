@@ -259,7 +259,8 @@ details.proposal ul,.changes{padding-left:20px}
 
   async function tool(name, args) {
     const result = await call("tools/call", { name, arguments: args });
-    if (result.isError) throw new Error(result.content?.[0]?.text || "Tool call interrupted.");
+    if (result.isError) throw Object.assign(new Error(result.content?.[0]?.text || "Tool call interrupted."),
+      {refused: result.structuredContent?.status === "refused"});
     return result.structuredContent || JSON.parse(result.content[0].text);
   }
 
@@ -360,8 +361,9 @@ details.proposal ul,.changes{padding-left:20px}
           const change = priority && o.id === "change";
           if (change) field.querySelector(".priority-list").open = true;
           const read = change ? readOverrides : () => input.value;
-          selected.set(group.id, { groupId: group.id, optionId: o.id, read, note: o.note });
-          other.hidden = o.id !== "other" && (!o.note || priority);
+          selected.set(group.id, { groupId: group.id, optionId: o.id, read });
+          other.hidden = priority && o.id !== "other";
+          input.placeholder = o.id === "other" ? "Your answer" : "Optional note";
         });
       }
       field.append(other);
@@ -382,15 +384,15 @@ details.proposal ul,.changes{padding-left:20px}
         };
       }
     }
-    return () => [...selected.values()].flatMap(({ read, note, ...pick }) => {
+    return () => [...selected.values()].flatMap(({ read, ...pick }) => {
       const text = read();
       if (pick.groupId === "priorities" && pick.optionId === "change" && text === "{}") return [];
-      return [pick.optionId === "other" || note ? { ...pick, text } : pick];
+      return [pick.optionId === "other" || text ? { ...pick, text } : pick];
     });
   }
 
   function explicit(group, option, text) {
-    return { groupId: group.id, optionId: option.id, ...(option.id === "other" ? { text } : {}) };
+    return { groupId: group.id, optionId: option.id, ...(text ? { text } : {}) };
   }
 
   function actions(group, parent, extras = () => []) {
@@ -431,7 +433,7 @@ details.proposal ul,.changes{padding-left:20px}
           submit(extras());
           return;
         }
-        const send = words => submit([...extras(), explicit(group, option, words)],
+        const send = words => submit([...extras(), explicit(group, option, option.id === "other" ? words : undefined)],
           option.id === "other" ? undefined : words);
         if (release && option.id === "revise") {
           sendFix(option);
@@ -622,8 +624,9 @@ details.proposal ul,.changes{padding-left:20px}
   }
 
   function pendingLabel() {
-    return [...(sent.selections || []).map(p => p.text || card.groups.find(g => g.id === p.groupId)
-      .options.find(o => o.id === p.optionId).label), sent.words].filter(Boolean).join(" · ");
+    return [...(sent.selections || []).map(p => [card.groups.find(g => g.id === p.groupId)
+      ?.options.find(o => o.id === p.optionId)?.label, p.text].filter(Boolean).join(" · ")),
+      sent.words].filter(Boolean).join(" · ");
   }
 
   function receiptLabel(receipt) {
@@ -852,7 +855,7 @@ details.proposal ul,.changes{padding-left:20px}
 
   function submit(selections, words) {
     if (!hostReady || busy) return;
-    if ((!selections.length && !words) || selections.some(pick => pick.optionId === "other" && !pick.text.trim())) {
+    if ((!selections.length && !words) || selections.some(pick => pick.optionId === "other" && !pick.text?.trim())) {
       status.textContent = "Select an answer and fill in any Other text.";
       return;
     }
@@ -879,7 +882,14 @@ details.proposal ul,.changes{padding-left:20px}
       const answer = await tool("answer", sent);
       if (answer.status === "recorded") lastReceipt = answer;
       await refresh();
-    } catch {
+    } catch (error) {
+      if (error.refused) {
+        sent = undefined;
+        hostReady = true;
+        if (reply) reply.hidden = false;
+        status.textContent = error.message;
+        return;
+      }
       status.textContent = "Checking whether your reply arrived…";
       try { await refresh(); } catch { return chatOnly(); }
     } finally { busy = false; if (hostReady) unfreeze(); }

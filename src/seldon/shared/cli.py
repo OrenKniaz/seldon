@@ -8,7 +8,7 @@ import time
 import uuid
 from pathlib import Path
 
-from .frontdoor import (Refusal, display, drive, models_run, opened, relay_answer, resume_run, running,
+from .frontdoor import (Refusal, display, drive, models_run, opened, relay_answer, resume_run, running, save_note,
                         server, start_run, state)
 from .handoff import Handoff
 from .states import TERMINAL
@@ -71,6 +71,8 @@ def cli_answer(run, choice, request):
             if owner_cards.loop_offer(store, request):
                 waiting = owner_cards.read_offer(store, request) | {"request": request}
     if not waiting:
+        if not request:
+            return save_note(run, choice)
         raise Refusal("No request is waiting; use state")
     current = waiting["request"]
     request = request or current
@@ -125,6 +127,10 @@ def main():
     answer.add_argument("run")
     answer.add_argument("choice")
     answer.add_argument("--request")
+    note = commands.add_parser("note", help="save a note without answering a decision")
+    note.add_argument("run")
+    note.add_argument("words")
+    note.add_argument("--now", action="store_true")
     models = commands.add_parser("models", help="view or change the role setup")
     models.add_argument("run")
     models.add_argument("--set", type=json.loads, dest="choices")
@@ -153,7 +159,7 @@ def main():
             parser.exit(1, f"{error}\n")
     elif args.command == "status":
         print(json.dumps(state(args.run, full_spec=True), ensure_ascii=False))
-    elif args.command in {"start", "state", "answer", "models", "resume"}:
+    elif args.command in {"start", "state", "answer", "models", "resume", "note"}:
         try:
             if args.command == "start":
                 handoff = None
@@ -173,6 +179,8 @@ def main():
                 value = resume_run(args.run)
             elif args.command == "answer":
                 value = cli_answer(args.run, args.choice, args.request)
+            elif args.command == "note":
+                value = save_note(args.run, args.words, args.now)
             else:
                 value = models_run(args.run, args.choices)
             print(json.dumps(value, ensure_ascii=False, indent=2))

@@ -65,7 +65,10 @@ decision is d... for match by meaning or reopen with new evidence, i... for cont
 Recast inherited use questions and options under their IDs around product capabilities.
 Use selections only for the previous offer. Respect explicit picks and their notes. For remaining recommendations
 use {"group":"questions","option":"recommended","text":""}, round / review for review, accept, pass, reject or other
-for ideas. Words never grant approval. Explain readiness. Set lock_intent to stated even for future intent,
+for ideas. Interpret the full reply including attached notes. A choice with an unconditional wish settles
+the idea with that change; return its revised idea and select accept for its original group in the same turn.
+A condition or preview request leaves the choice open; a question or example is not agreement.
+Words never grant vision or build approval. Explain readiness. Set lock_intent to stated even for future intent,
 withdrawn for reversal, else unchanged. Give one note_effect per note. At explicit Lock check attached picks:
 handoff means unconditional approval with planning instructions only (empty product arrays). Otherwise explain
 the change or ask a pointed question.\n"""
@@ -96,7 +99,9 @@ departures without successors or obsolete unagreed features. Order changed or ne
 importance. Ask each decision once. For a question on the map set gap.sameAs to its question ID and options
 to []. Only independent gaps have their own options and empty sameAs."""
 
-GROW = """Update uses even without a build change. For material changes to users, surfaces or scope give new
+GROW = """Update uses even without a build change. Incorporate a requested refinement to an idea here using
+revises and its changed story; the revised idea can be accepted in selections in the same answer.
+For material changes of mind about users, surfaces or scope give new
 capabilities and checks in reopenUnderstanding with ideas [], else leave reopenUnderstanding empty.
 Grow the core result first through controls, trade-offs and difficult conditions,
 then supporting workflows across surfaces. Respect requested focus. Offer one expansion for a Lock gap.

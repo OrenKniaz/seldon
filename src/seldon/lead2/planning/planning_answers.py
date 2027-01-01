@@ -105,7 +105,7 @@ def _answer(store, spec, user, cursor, provider, item):
             else:
                 _finish_review(store, revision, subject["review"], source=approval)
         elif gate == "Mockups":
-            answer_look(store, cursor, item, approval, picked.get("mockup", {}), "\n".join(notes) or words)
+            answer_look(store, cursor, item, approval, picked.get("mockup", {}), "\n".join(notes))
         elif gate == "Stack" and approve:
             stack = store.read(subject["stack"])["answer"]["stack"]
             _, _, references = planning_facts(spec.snapshot().graph, brownfield.seed(store.read(cursor.kickoff)))

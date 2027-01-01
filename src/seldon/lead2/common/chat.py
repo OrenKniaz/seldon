@@ -390,16 +390,19 @@ def read_reply(store, user, ref, item):
     ask = item["ask"]
     groups = {g["id"]: g for g in decisions.offered(ask)}
     words = reply.get("words")
-    reply = dict(reply, verbatim=words or "")
+    reply = dict(reply, verbatim=reply.get("verbatim", words or ""))
     try:
         if words is not None and (not isinstance(words, str) or not words.strip()):
             raise ValueError("Use the person's nonempty words.")
-        if words and not reply.get("selections") and (pick := decisions.label_pick(ask["groups"], words)):
+        if words and not reply.get("selections"):
             from seldon.shared import owner_cards
 
-            reply = {**reply, **owner_cards.normalise(store, item, {"selections": pick})}
-            del reply["words"]
-            words = None
+            pick = decisions.label_pick(ask["groups"], words)
+            wire = {"selections": pick} if pick else owner_cards.chat_pick(ask, words)
+            if wire:
+                reply = {**reply, **owner_cards.normalise(store, item, wire)}
+                del reply["words"]
+                words = None
         if reply.get("selections"):
             picked = decisions.picked_options(groups.values(), reply["selections"], gate=item["gate"])
             if item["gate"] == "B":

@@ -77,7 +77,8 @@ def offer(store, snapshot, source, answer, references, chosen_size, current):
         spec = SpecStore(store)
         align_reply.apply_picks(spec, current, store.read(pending["userWords"]))
         snapshot = spec.snapshot()
-    if current.get("newDirection") and not (pending or current.get("reopenReason")):
+    interpreting = current.get("newDirection") and not (pending or current.get("reopenReason"))
+    if interpreting and (phase == "understand" or answer.get("reopenUnderstanding")):
         snapshot = align_reply.interpret(store, current, snapshot, answer)
     current["noteEffect"] = effects[0] if effects else None
     rows, questions, links = revisions.present(answer, current, source)
@@ -137,6 +138,9 @@ def offer(store, snapshot, source, answer, references, chosen_size, current):
         missing = align_expansion.expand(current, answer, source, references, snapshot.graph.nodes)
         if missing and "coverageRetry" not in answer:
             raise Mismatch("topics", "\n".join(align_expansion.feedback(missing)))
+        if interpreting:
+            snapshot = align_reply.interpret(store, current, snapshot, answer)
+            current["revision"] = snapshot.revision
         phase = "lock" if current.pop("returnToLock", False) else "expand"
     changes = align_questions.reconcile(current, dialogue, current["map"], source)
     idea_ids = align_expansion.known_ideas(current)
@@ -227,10 +231,9 @@ def _request(store, current, stage, summary, changes=()):
             accept = ("accept", "Add this idea", f"{idea['story']} {idea['why']} {idea['cost']}")
             skip = ("pass", "Pass for now", "Leave it out. You can revisit this idea later.")
             reject = ("reject", "Reject", "Do not propose this again.")
-            if idea["status"] == "editing":
-                accept = ("accept", "Add the original idea without the edit", idea["story"])
             title = " · ".join(filter(None, (surfaces.get(idea.get("surface", "").strip()), idea["title"])))
-            groups.append(chat.group(idea["id"], title, chat.options(accept, skip, reject)))
+            options = (skip, reject) if idea["status"] == "editing" else (accept, skip, reject)
+            groups.append(chat.group(idea["id"], title, chat.options(*options)))
         more = ("more", "Explore more ideas", "Ask for another expansion round.")
         revise = (chat.REVISE, "Revisit the understanding", "Review the ambition and user jobs again.")
         options = (more, revise)
@@ -288,8 +291,7 @@ def reply(store, spec, cursor, item, envelope, words, picked):
     current["issues"].extend(dict(g, issueId=f"{ref}/{g['id']}") for g in day)
     choices = {key: row for key, row in picked.items() if key.startswith(("q", "gap:", "day:"))}
     notes = [envelope.get("words"), *corrections.values(), picked.get(chat.ROUND, {}).get("text")]
-    notes.extend(row["text"] for key, row in picked.items()
-                 if key.startswith("idea:") and row["optionId"] != "other")
+    notes.extend(row["text"] for key, row in picked.items() if key.startswith("idea:"))
     size = picked.get(chat.SIZE, {}).get("optionId", subject["size"])
     notes.append(picked.get(chat.SIZE, {}).get("text"))
     if size == "other":
@@ -300,7 +302,9 @@ def reply(store, spec, cursor, item, envelope, words, picked):
     directions = [*notes, *(align_questions.receipt(row) for row in choices.values())]
     notes.extend(row["text"] for row in choices.values() if row["optionId"] != "other" and row["text"])
     ideas = current.get("ideas", [])
-    editing = any(picked.get(row["id"], {}).get("optionId") == "other" for row in ideas)
+    idea_notes = {key: row["text"] or envelope.get("words") for key, row in picked.items()
+                  if key.startswith("idea:") and (row["text"] or envelope.get("words"))}
+    editing = bool(idea_notes)
     explicit = stage == "lock" and action in {chat.APPROVE, APPROVE_NOTE} and not editing and not day
     revision = subject["lead2_revision"]
     with store.transaction():
@@ -323,7 +327,9 @@ def reply(store, spec, cursor, item, envelope, words, picked):
             store.record(RECORD, current)
             return advance(store, "revise", raw)
         approval = store.record("approval", {**receipt, "effect": "direct"})
-        align_reply.apply(spec, current, picked, words, revision, directions)
+        interpreted = {**picked, **{key: {**picked[key], "optionId": "other", "text": text}
+                                   for key, text in idea_notes.items()}}
+        align_reply.apply(spec, current, interpreted, words, revision, directions)
         current.update(newDirection=list(dict.fromkeys([*current.get("newDirection", []), *notes])))
         required = [g for g in current["issues"] if g["id"] in current.get("blockers", [])]
         confirm = action in {"confirm", CONFIRM_NOTE}
@@ -351,6 +357,6 @@ def reply(store, spec, cursor, item, envelope, words, picked):
             expand = (stage == "understand" and confirm or stage in {"expand", "lock"} and action != chat.REVISE)
             current.update(phase="expand" if expand else "understand",
                            returnToLock=expand and (stage == "lock" and action != "more"
-                                                    or action == "review"))
+                                                    or action == "review" or editing and action != "more"))
         store.record(RECORD, current)
         advance(store, "revise", approval)

@@ -42,7 +42,7 @@ RELAY = (
          "when you have one. Relay ideas, corrections and requests to show another story through note, "
          "even while working. "
          "Use now only when the owner wants to replan immediately. "
-         "Relay the picked label or the user's own words through answer; "
+         "Relay a selected option with any attached exact words in its text, or the user's own words through answer; "
          "never pick for the user. Send later passages verbatim through note. Use structured IDs for "
          "explicit picks and Lock, preserve exact words and reuse the same replyId on retry. "
          "Relay a card code verbatim as words with its displayed request. If unsure, ask again. "
@@ -367,7 +367,7 @@ def relay_answer(run, request, words=None, replyId=None, selections=None):
     with opened(run, readonly=True) as store:
         current = store.cursor().decision
         aligned = (current == request or owner_cards.submission(store, request, replyId)) and (
-            "alignment" in store.read(request)["subject"])
+            "alignment" in store.read(request)["subject"] or store.read(request)["gate"] == "Mockups")
         repeated = owner_cards.loop_offer(store, request)
     if aligned or repeated:
         receipt = reserve(run, request, words, replyId, selections)
@@ -756,7 +756,11 @@ def server(setup=None, *, paths=None):
         """
         if views:
             path = views.path(run)
-            response = reserve(path, request, words, replyId, selections)
+            try:
+                response = reserve(path, request, words, replyId, selections)
+            except Refusal as error:
+                return CallToolResult(isError=True, structuredContent={"status": "refused", "message": str(error)},
+                                      content=[TextContent(type="text", text=str(error))])
             summary = owner_card_views.acknowledgement(response)
             if response["status"] == "submitted":
                 progress = state(path)

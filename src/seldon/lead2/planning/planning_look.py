@@ -144,7 +144,7 @@ def _picked_mock(answer, rows):
     )
 
 
-def _approve_look(store, revision, approval, name, label, reason="", screens=()):
+def _approve_look(store, revision, approval, name, label, reason="", screens=(), words=""):
     if not desktop.approve_mock(store.cursor().scratch, name):
         return False
     store.record("lead2_approved_mock", {"source": approval, "label": label, "reason": reason, "screens": screens})
@@ -158,7 +158,8 @@ def _approve_look(store, revision, approval, name, label, reason="", screens=())
                     op="add",
                     name=None,
                     node=dict(
-                        kind="design", decision="Approved look · " + label, words=label, owner_choice=True,
+                        kind="design", decision="Approved look · " + label,
+                        words="\n".join(filter(None, (label, words))), owner_choice=True,
                         reason=reason or "Visual direction"
                     ),
                 )
@@ -187,12 +188,12 @@ def answer_look(store, cursor, item, approval, choice, words):
     revision = subject["lead2_revision"]
     key = choice.get("optionId")
     name = subject["mock_files"].get(key)
-    if name and _approve_look(store, revision, approval, name, choice["label"],
+    if name and not words and _approve_look(store, revision, approval, name, choice["label"],
                               screens=subject.get("mock_screens", {}).get(key, ())):
         return
     mocks = desktop.shown_mocks(cursor.scratch, item)
     redos = subject.get("mock_redos", 0)
-    if key != "choose":
+    if key != "choose" and not name:
         if note := subject.get("mock_note"):
             words = "\n".join((note, words))
         elif redos == 2:
@@ -205,7 +206,7 @@ def answer_look(store, cursor, item, approval, choice, words):
     source = subject.get("mock_answer")
     design = store.read(source).get("answer", {}) if source else {}
     look = store.record("lead2_look_reply", dict(
-        approval=approval, choice="choose" if key == "choose" else "redraw", words=words, redos=redos,
+        approval=approval, choice=key or "other", words=words, redos=redos,
         mocks=[{k: v for k, v in row.items() if k not in {"html", "screens"}} for row in mocks],
         design={k: design[k] for k in ("screens", "screen_css", "mock_content", "mockups") if k in design}))
     advance(store, "revise", look)
@@ -216,12 +217,21 @@ def resolve_look(store, cursor, revision, source, answer, screens, answer_ref=No
     look = _look_reply(store)
     if mocks:
         names, galleries = desktop.save_mocks(cursor.scratch, source, mocks)
+        if look and answer.get("pick", {}).get("reason", "").strip():
+            key = answer["pick"]["id"].strip()
+            selected = look["choice"]
+            shown = {m["id"] for m in look["mocks"]}
+            if (key in mocks and (selected not in shown or key == selected)
+                    and all(row["file"] for row in galleries.get(key, ()))
+                    and _approve_look(store, revision, look["approval"], names[key], mocks[key]["label"],
+                                      answer["pick"]["reason"], galleries.get(key, ()), look["words"])):
+                return True
         _offer(store, revision, mocks, answer["reason"], mock_files=names, mock_answer=answer_ref or source,
                mock_screens=galleries, mock_redos=look.get("redos", 0) if look else 0)
         return True
     if look:
         row = _picked_mock(answer, look["mocks"])
-        if look["choice"] == "choose" and row and _approve_look(
+        if look["choice"] == "choose" and not look["words"] and row and _approve_look(
             store, revision, look["approval"], row["file"], row["label"],
             answer["pick"]["reason"].strip(), row.get("screen_files", ())
         ):
