@@ -266,7 +266,7 @@ function decisionTile(parent, group, open, choose, issue) {
     if (!day && o.id === group.recommended) row.append(" "), node("span", "Recommended", row, "speaker");
     if (day) row.title = price(o);
     else if (o.means && (o.id === group.recommended || !choose))
-      node("small", o.id === "accept" && issue?.story || price(o), row, "glimpse");
+      node("small", price(o), row, "glimpse");
   }
   if (day) {
     const pick = group.options.find(o => o.id === group.recommended);
@@ -524,6 +524,7 @@ function conversation(view) {
     if (!option) return false;
     btn.dataset.group = key;
     btn.dataset.option = id;
+    btn.title = price(option);
     btn.onclick = () => pick(group, option);
     return true;
   }
@@ -575,8 +576,9 @@ function conversation(view) {
     });
     if (turn.stage === "lock" && ready && !words && !picks.length) {
       for (const key of ids.filter(key => ideas.has(key) && byId.get(key).options.some(o => o.id === "accept"))) {
-        button("Add and agree · " + byId.get(key).question, actions, () => submit([
-          {groupId:key, optionId:"accept"}, {groupId:"round", optionId:"approve"}]));
+        const group = byId.get(key), option = group.options.find(o => o.id === "accept");
+        button("Add and agree · " + group.question, actions, () => submit([
+          {groupId:key, optionId:"accept"}, {groupId:"round", optionId:"approve"}])).title = price(option);
       }
     }
     if (pass.length > 1) button("Pass these " + pass.length + " · " + pass.map(k => byId.get(k).question).join(", "),

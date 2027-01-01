@@ -229,11 +229,13 @@ def _request(store, current, stage, summary, changes=()):
             if idea["status"] not in {"proposed", "editing"}:
                 continue
             accept = ("accept", "Add this idea", f"{idea['story']} {idea['why']} {idea['cost']}")
+            if idea["status"] == "editing":
+                accept = ("accept", "Add with the open note",
+                          f"{accept[2]}\nStill open: {idea['direction']}\nAdd this idea and keep your note.")
             skip = ("pass", "Pass for now", "Leave it out. You can revisit this idea later.")
             reject = ("reject", "Reject", "Do not propose this again.")
             title = " · ".join(filter(None, (surfaces.get(idea.get("surface", "").strip()), idea["title"])))
-            options = (skip, reject) if idea["status"] == "editing" else (accept, skip, reject)
-            groups.append(chat.group(idea["id"], title, chat.options(*options)))
+            groups.append(chat.group(idea["id"], title, chat.options(accept, skip, reject)))
         more = ("more", "Explore more ideas", "Ask for another expansion round.")
         revise = (chat.REVISE, "Revisit the understanding", "Review the ambition and user jobs again.")
         options = (more, revise)

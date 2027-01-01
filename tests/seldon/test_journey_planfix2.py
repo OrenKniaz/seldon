@@ -168,6 +168,7 @@ def test_unresolved_review_survives_renaming_and_reopen(tmp_path):
     preview = "Show me navy larger before I decide."
     story = "See the saved choice on a small map."
     direction = "Keep the rest of the experience simple."
+    open_condition = "Sharing is fine for me if it costs nothing extra."
 
     def planner(question):
         kind, facts = question["kind"], project_records(question)
@@ -176,22 +177,23 @@ def test_unresolved_review_survives_renaming_and_reopen(tmp_path):
                 return json.dumps(draft())
             ideas = facts["Alignment"].get("ideas", [])
             if ideas:
-                key, rejected, passed = (row["id"] for row in ideas)
+                key, rejected, passed, _ = (row["id"] for row in ideas)
                 return json.dumps(dict(expansion(), ideas=[_align3_idea("map", revises=key, story=story),
                                        _align3_idea("reminders", revises=passed)],
                                        selections=[dict(group=ref, option="accept", text="")
                                                    for ref in (key, rejected, passed)]))
             return json.dumps(dict(expansion(), ideas=[_align3_idea(key)
-                                                       for key in ("map", "sharing", "reminders")]))
+                                                       for key in ("map", "printing", "reminders", "sharing")]))
         if kind == "LEAD2-SPEC":
+            assert open_condition in facts["Current proposal"]
             shown = {row["id"] for row in facts.get("Mockups shown, to redraw with the owner's reply", [])}
             choose = facts.get("She asked you to choose the look")
             if choose and "green" not in shown:
                 return json.dumps(dict(reason="Pick"))  # No usable selection.
             note = facts.get("Owner's look reply")
             size = {wish: "24px", preview: "20px"}.get(note, "14px")
-            answer = dict(plan(), build_order=[dict(outcome="Save", stories=["s1", "s2"])],
-                          screens=[dict(id="main", stories=["s1", "s2"],
+            answer = dict(plan(), build_order=[dict(outcome="Save", stories=["s1", "s2", "s3"])],
+                          screens=[dict(id="main", stories=["s1", "s2", "s3"],
                 html="<main><h1>Save your choice</h1><button>Save</button></main>")],
                 mockups=[dict(id=key, label=key, means="Clear choice", css=f"body{{font-size:{size}}}")
                          for key in ("navy", "black")])
@@ -217,22 +219,29 @@ def test_unresolved_review_survives_renaming_and_reopen(tmp_path):
         _align3_enter_expand(run)
         request = run.store.cursor().decision
         card = owner_card_views.offer(run.store, "product", request, _align3_offer(run))
-        idea, rejected, passed = (g["id"] for g in card["groups"] if g["id"].startswith("idea:"))
+        idea, rejected, passed, conditional = (g["id"] for g in card["groups"] if g["id"].startswith("idea:"))
         _, submitted = owner_cards.submit(run.store, request, direction, "idea-choices", [
             dict(groupId=idea, optionId="accept", text="Yes, plus a map"),
-            dict(groupId=rejected, optionId="reject"), dict(groupId=passed, optionId="pass")], None, ValueError)
+            dict(groupId=rejected, optionId="reject"), dict(groupId=passed, optionId="pass"),
+            dict(groupId=conditional, optionId="accept", text=open_condition)], None, ValueError)
         assert submitted
         run.user = lambda item: frontdoor.delivery(project, item)
         assert run.step() == "ALIGN"
         run.step()
         assert _align3_offer(run)["subject"]["alignStage"] == "lock"
         ideas = {row["id"]: row["status"] for row in status(run.store)["understanding"]["ideas"]}
-        assert ideas == {idea: "accepted", rejected: "rejected", passed: "passed"}
+        assert ideas == {idea: "accepted", rejected: "rejected", passed: "passed", conditional: "editing"}
         assert not {idea, rejected, passed} & {g["id"] for g in _align3_offer(run)["ask"]["groups"]}
-        _align3_reply(run, ("round", "approve"))
+        assert not SpecStore(run.store).pins()
+        [accept] = [o for g in _align3_offer(run)["ask"]["groups"] if g["id"] == conditional
+                    for o in g["options"] if o["id"] == "accept"]
+        assert open_condition in accept["means"]
+        _align3_reply(run, (conditional, "accept"), ("round", "approve"))
         spec = SpecStore(run.store)
-        assert story in {n["story"] for n in spec.snapshot(spec.pins()["A"]).graph.nodes.values()
-                         if n["kind"] == "story"}
+        agreed = [n for n in spec.snapshot(spec.pins()["A"]).graph.nodes.values() if n["kind"] == "story"]
+        assert story in {n["story"] for n in agreed}
+        assert any("Let a lead review sharing in the queue." in n["story"] and open_condition in n["story"]
+                   for n in agreed)
         run.step()
         _align3_reply(run, ("mockup", "choose"))
         run.step()

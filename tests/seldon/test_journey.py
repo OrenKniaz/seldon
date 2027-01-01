@@ -3259,14 +3259,14 @@ def test_fresh_lead_card_correction_survives_loss_and_follows_the_approved_story
 """)
         # Checking stored words alone misses local view redaction and ID substitution.
         saved = call("answer", **envelope)
-        assert saved["status"] == "recorded" and saved["owner"]["words"] == note
-        assert call("state", full_spec=True)["card"]["turn"]["owner"]["words"] == note
+        assert saved["status"] == "recorded" and saved["owner"]["picks"][0]["text"] == note
+        assert call("state", full_spec=True)["card"]["turn"]["owner"]["picks"][0]["text"] == note
         assert any(note in view["owner"] for view in status(run.store)["views"].values())
         assert call("answer", **{**envelope, "replyId": "late"})["status"] == "stale"
         assert len(run.store.records("user_words")) == 1
         corrected = current()
         turn, view = corrected["turn"], corrected["mapView"]
-        assert turn["owner"]["words"] == note and [p["label"] for p in turn["owner"]["picks"]] == ["Save"]
+        assert [(p["label"], p["text"]) for p in turn["owner"]["picks"]] == [("Save", note)]
         first_move, *rest = turn["moves"]
         assert first_move["kind"] == "answer" and first_move["text"] == advice
         assert [move["kind"] for move in rest] == ["reflect"] * 3
@@ -3284,7 +3284,7 @@ def test_fresh_lead_card_correction_survives_loss_and_follows_the_approved_story
             plain.delenv("SELDON_ON")
             plain.setattr("seldon.lead2.pages.status_page.links", lambda _: {})
             plain_state = asyncio.run(frontdoor.server().call_tool("state", dict(run=str(product), full_spec=True)))
-            assert plain_state.structured_content["thread"][0]["words"] == note
+            assert plain_state.structured_content["thread"][0]["picks"][0]["text"] == note
             text = plain_state.content[0].text
             assert text == shown.content[0].text and note in text and "Audit now included." in text
             assert shown.structured_content["card"]["outline"] in text

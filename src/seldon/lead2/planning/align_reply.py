@@ -2,7 +2,7 @@
 
 from seldon.lead2.common import chat
 from seldon.lead2.store import SpecStore
-from . import align_questions, dream_map
+from . import align_questions, align_turn, dream_map
 
 
 def interpret(store, current, snapshot, answer):
@@ -29,7 +29,9 @@ def interpret(store, current, snapshot, answer):
                 current["returnToLock"] = True
             return
         idea = next((row for row in current.get("ideas", []) if row["id"] == key), None)
-        if idea and option == "accept" and idea["status"] != "proposed":
+        if idea and option == "accept" and idea["status"] != "proposed" and (
+            idea["status"] != "editing" or key in raw.get("interpretIdeas", [])
+        ):
             return
         if (key not in issues and not idea
                 or not (option == "other" and text.strip()
@@ -88,6 +90,7 @@ def lock_picks(spec, store, request, words, approval):
     current = store.read(request["subject"]["alignment"])
     current.update(previous=approval["request"], trigger=approval["userWords"], changes=[], replySource=None)
     apply_picks(spec, current, words)
+    align_turn.review(current)
     current["openAtLock"] = [g for g in current["issues"] if not g.get("assumed")]
     current["lockedBy"] = approval["request"]
     store.record("lead2_alignment", current)
@@ -137,6 +140,8 @@ def _decide(idea, selection, raw, edits, graph, surfaces, reply):
     ref = idea["id"]
     source = "$" + ref
     surface = dream_map.story_surface(idea.get("surface", ""), surfaces, ref)
+    if idea["status"] == "editing":
+        idea = {**idea, "story": f"{idea['story']}\nOwner note (still open): {idea['direction']}"}
     edits.extend([
         {"op": "add", "name": source, "node": {"kind": "story", "title": idea["title"],
                                               "story": idea["story"], "priority": "should", "surface": surface}},

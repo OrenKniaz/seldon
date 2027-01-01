@@ -245,8 +245,8 @@ def conversation(card):
     if rows := card.get("changes", {}).get(inbox.HEADING):
         lines.extend([inbox.HEADING, *(r["title"] + " · " + r["summary"] for r in rows)])
     lines.extend(" · ".join(filter(None, pair)) for pair in card["passage"])
-    if turn["owner"]["words"]:
-        lines.append("You · " + turn["owner"]["words"])
+    if owner := owner_line(turn["owner"]):
+        lines.append("You · " + owner)
     lines.append(f"Vision · Round {turn['round']} · {len(turn['issues'])} open · {len(turn['settled'])} settled")
     lines.append(" · ".join(f"{k.title()} ({len(turn[k])})" for k in ("agreed", "deferred", "open")))
     if not turn["previous"]:

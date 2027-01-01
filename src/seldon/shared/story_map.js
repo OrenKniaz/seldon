@@ -87,8 +87,7 @@ function storyMap(parent, map, {focus = [], choose, correct, receipt, direction,
     if (ghost && choose) {
       const tools = add(box, "div", "", "sm-tools");
       for (const [id, name] of [["accept","Add"], ["pass","Pass"], ["other","Other"]]) {
-        const editing = id === "accept" && map.ideas.some(i => i.id === row.idea && i.status === "editing");
-        const action = add(tools, "button", editing ? "Add original" : name);
+        const action = add(tools, "button", name);
         if (!choose(action, row.idea, id)) action.remove();
       }
     }
