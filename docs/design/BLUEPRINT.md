@@ -23,7 +23,7 @@
 
 ## 1. The target
 
-**The goal, in Oren's plain words (charter §1): Seldon is the best option for using agents to create dreams.** Every dream we run, from hello-world to the ANC system, is confirmation that Seldon works. None of them is the goal, and no rule here may be bent to make one particular dream pass.
+**The goal, in Oren's plain words (charter §1): Seldon is the best option for using agents to create dreams.** Every dream we run, from hello-world to a large hardware project, is confirmation that Seldon works. None of them is the goal, and no rule here may be bent to make one particular dream pass.
 
 The design target is the **large dream**: many features across several areas, built over several waves by many workers, in a run that lasts hours or days.
 Oren, 2026-11-11: *hello-world is only the minimal task for testing our code; the real test is a very complicated app built in one shot, where a single worker does not give a good result.*
@@ -179,7 +179,7 @@ Later pieces attach at one named place each: research (C7) as a unit kind; open-
 ## 8. Ratified decisions (Oren, 2026-11-11)
 
 1. **R9's reading of C14 is confirmed (v1.9 wording):** code observes, per unit, whether the tests fail without the work and pass with it; the unit judge decides whether the observed RED is the right reason for each requirement. Writing tests in a separate session is Seldon's choice (C13).
-2. **The L3 confirmation dream is the ANC system:** active noise cancellation on this PC with the Andiamo interface, accelerometer and microphone inputs, hardware driver control, performance simulation, data recording with a local storage server, real-time ANC, and code for the ADSP-21569 evaluation board if PC latency is not good enough. Brief: `work/ladder/L3-DREAM-ANC.md` in the dev workspace.
+2. **The L3 confirmation dream is a large private hardware project** of the owner. Its brief stays in the dev workspace.
 3. **Who builds Seldon:**
 
 | Role | Who |
