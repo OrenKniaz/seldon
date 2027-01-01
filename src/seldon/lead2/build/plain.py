@@ -48,6 +48,13 @@ Earlier owner decisions and demonstrations record the history of the agreement.
 The approved stack and design decisions in the spec are commitments. Follow them wherever this
 delivery uses them. Never silently substitute an alternative. In deviations report each departure
 from the approved plan in one line with what was agreed, what you delivered and why. Use [] if none.
+Keep the code easy to change. Give each file one job and name it for that job. No god files:
+when a file takes on a second job, split it. Keep the entry file to wiring. Put each service, such
+as network, storage, input, sound or drawing, in its own module with a small clear interface.
+Keep shared rules, limits and helpers in one place and import them, never copy them. Keep rules apart
+from the screen so they can run and be checked alone. Write readable lines, never squeeze code to look
+short. Delete what nothing uses. Add a module only for a real job. A tiny app may stay one file.
+Tidy the area you touch before you add to it, keeping its behavior.
 Before reporting a missing tool or runtime, check PATH, standard install directories (including
 versioned folders), and the OS registry or package manager. Report the exact commands, paths
 and results in environment_check or --check. Use standard path variables in commands so local
