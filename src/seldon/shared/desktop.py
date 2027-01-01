@@ -23,6 +23,8 @@ def environment(extra=None):
 
 
 CHECK_TOOLS = """Web checks use headless Playwright. Only the product's own desktop window may open.
+Operate controls as a person does, with real mouse, touch and keyboard input, including the combinations
+people hold together. An event dispatched by script only proves its handler, not that the control works.
 Exercise every observable part, including print content, PDF output and unchanged saved data when
 printing. Native browser and system dialogs cannot be inspected or operated. Leave only the human
 step for the demonstration. A scope decision cannot extend these tools or grant access."""
