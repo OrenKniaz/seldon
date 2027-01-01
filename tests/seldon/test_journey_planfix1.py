@@ -179,6 +179,23 @@ def test_words_only_resolve_missing_readiness_without_accepting_open_defaults(tm
         assert (source, story) in graph.links
 
 
+def test_polite_go_ahead_still_offers_the_first_idea(tmp_path):
+    """Wording that sounds like a wish to lock must not hide an idea the owner never saw."""
+    def grow(question):
+        return dict(expansion(), readiness=READY, topics=[CORE], ideas=[_align3_idea("history")])
+
+    first = _align3_understanding()
+    with closing(_align3_run(tmp_path, first, grow)) as run:
+        assert run.step() == "A"
+        first.update(lock_intent="stated", person=[], story=[],
+                     map={key: [] for key in first["map"]})
+        assert _align3_reply(run, words="The rest is fine, that's it.") == "ALIGN"
+        while run.step() == "ALIGN":
+            pass
+        [idea] = [g for g in _align3_offer(run)["ask"]["groups"] if g["id"].startswith("idea:")]
+        assert {"accept", "pass"} <= {o["id"] for o in idea["options"]}
+
+
 def test_review_shows_unbound_concerns_and_recovers_a_stalled_edit(tmp_path):
     """A working revision ID and explicit readiness conceal lost edits and invisible blockers."""
     def grow(question):

@@ -36,10 +36,12 @@ def proposals(answer, current, references, nodes):
 
 def expand(current, answer, source, references, nodes):
     ideas = {row["id"]: row for row in current.get("ideas", [])}
+    # Wanting to lock stops further rounds, but the owner always gets to answer the first ideas.
+    hold = current.get("lockIntent") and bool(ideas)
     for number, idea in enumerate(proposals(answer, current, references, nodes), 1):
         previous = idea.pop("revises")
         key = previous or f"idea:{source}-{number}"
-        status = "later" if current.get("lockIntent") and not previous else "proposed"
+        status = "later" if hold and not previous else "proposed"
         aliases = ideas.get(key, {}).get("aliases", [])
         if handle := idea.pop("id"):
             aliases = list(dict.fromkeys([*aliases, handle]))
