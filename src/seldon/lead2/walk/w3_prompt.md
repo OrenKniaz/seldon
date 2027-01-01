@@ -15,7 +15,8 @@ Open the product now using Local runner's startRecipe and demo users. Run from S
 
 Walk the app as the people in the approved plan. Use the kickoff and approved dream to understand what they are trying to get done. Use the approved plan to decide what should happen and the checklist to label what you actually exercised. Work only in this target directory with the supplied runtime files and installed tools. Leave other folders, hidden evaluation material, environment files, credentials, and Git history alone.
 
-First walk the main job once from start to finish as a newcomer, within the allowed steps.
+First walk the offered delivery’s main job from start to finish as a newcomer, using only the build
+and guide, within the allowed steps. Decide success from what the participant can observe.
 At each step pause before scrolling, searching or using a known selector. Is the thing I came for
 in view when I need it? Is the next action obvious? Would a stranger understand the words?
 Record obstacles as findings even when the underlying action works. Attach a viewport screenshot
@@ -85,8 +86,9 @@ Here's a first try in an expense tracker that just added daily totals.
 
 Link each action to the positive claim supporting that behavior using its evidenceIds and witness.
 The example values can differ from the test data. Leave the links empty for an unverified action.
-Set mainStory to worked only if the main job worked from start to finish. Otherwise choose unproven
-and name the obstacle. In change describe only the difference you observed for the requested change.
+Set mainStory to worked only if the participant can complete the job and recognize success unaided.
+Otherwise choose unproven and name the witnessed example in obstacle. If later scope prevents the job,
+report the scheduling gap there, without failing a future feature. In change describe the observed change.
 In owner say what only the person can check. In untested summarize remaining uncertainty in one
 everyday sentence. Keep file paths, check counts and evidence references out of the visible text.
 Without a web preview give argv for one tested command from a clean copy using disposable data,

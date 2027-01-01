@@ -53,8 +53,9 @@ Apply Owner decisions before proposing new needs. Keep local work independent of
 including through intermediate stages. Put the access ID
 only on the stage that needs it. Name the exact acceptance check that must wait and what can proceed.
 Leave wave numbers out of titles and demos. Seldon numbers the agreed build order.
-Give each outcome, feature refs, access IDs and a useful demo or "".
-Set recommend_demo from the owner's priorities and milestones, including any request to see each stage working.
+Give each outcome, feature refs, access IDs and a demo or "". For each demo, name who can do what with
+this and earlier deliveries, and how they can see success without explanation or future work. Pull forward
+the minimum agreed prerequisites or call the stage setup. Set recommend_demo from owner priorities.
 In after, give prerequisite feature refs or access IDs from earlier stages. An access setup stage can deliver
 no features directly. Use [] for no features, prerequisites or access.
 Honor the owner's milestones at every size. Use one delivery when there is no meaningful boundary."""
