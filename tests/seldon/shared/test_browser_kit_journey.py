@@ -10,12 +10,19 @@ ROOT = Path(__file__).resolve().parents[3]
 CHECK = r"""
 const assert = require('node:assert/strict');
 const http = require('node:http');
+const {execFileSync} = require('node:child_process');
 const {once} = require('node:events');
 const browser = require('./src/seldon/shared/kit/browser.cjs');
+const mouseArea = () => process.platform !== 'win32' ? '' : execFileSync('powershell', ['-NoProfile', '-Command',
+  `Add-Type 'using System.Runtime.InteropServices; public class Clip { public struct Box { public int L, T, R, B; }
+   [DllImport("user32.dll")] public static extern bool GetClipCursor(out Box box); }';
+   $box = New-Object Clip+Box; [void][Clip]::GetClipCursor([ref]$box); "$($box.L) $($box.T) $($box.R) $($box.B)"`]).toString();
 async function journey() {
   const server = http.createServer((request, response) => {
     response.setHeader('Content-Type', 'text/html');
-    response.end(`<button onclick="this.textContent='Saved'">Save</button>`);
+    response.end(`<button onclick="this.textContent='Saved'">Save</button>
+      <canvas width=300 height=200 onclick="this.requestPointerLock()"
+        onmousemove="if (document.pointerLockElement) this.title = Number(this.title) + event.movementX"></canvas>`);
   }).listen(0, '127.0.0.1');
   try {
     await once(server, 'listening');
@@ -31,6 +38,20 @@ async function journey() {
       return page.getByRole('button').textContent();
     }), 'Saved');
     assert.equal(instance.isConnected(), false);
+
+    // A game under test believes it holds the mouse. The person at the computer keeps theirs.
+    await run(async page => {
+      const free = mouseArea();
+      const {x, y} = await page.locator('canvas').boundingBox();
+      await page.mouse.click(x + 50, y + 50);
+      await page.waitForFunction(() => document.pointerLockElement);
+      assert.equal(mouseArea(), free);
+      await page.mouse.move(x + 90, y + 50);
+      await page.mouse.move(x + 700, y + 400);
+      assert.equal(await page.locator('canvas').getAttribute('title'), '650');
+      await page.keyboard.press('Escape');
+      await page.waitForFunction(() => !document.pointerLockElement);
+    });
 
     await assert.rejects(run(page => page.getByRole('button', {name: 'Publish'}).click({timeout: 500})),
       error => error.name === 'TimeoutError' && error.message.includes('locator.click')

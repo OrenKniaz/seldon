@@ -63,6 +63,27 @@ function driver() {
   return require(root);
 }
 
+// Even a headless browser confines the person's real mouse when a page locks the pointer.
+// Pages under test get a lock that behaves the same but stays inside the page.
+function keepMouseFree() {
+  let held = null;
+  const change = target => {
+    held = target;
+    setTimeout(() => document.dispatchEvent(new Event('pointerlockchange')));
+  };
+  Object.defineProperty(Document.prototype, 'pointerLockElement', {configurable: true, get: () => held});
+  Element.prototype.requestPointerLock = function () { change(this); return Promise.resolve(); };
+  Document.prototype.exitPointerLock = () => { if (held) change(null); };
+  addEventListener('keydown', event => { if (event.key === 'Escape') document.exitPointerLock(); }, true);
+  for (const type of ['mousemove', 'mousedown', 'mouseup', 'click', 'wheel']) {
+    addEventListener(type, event => {
+      if (!held || event.target === held) return;
+      event.stopImmediatePropagation();
+      held.dispatchEvent(new event.constructor(type, event));
+    }, true);
+  }
+}
+
 async function launch(chromium, timeout) {
   const errors = [];
   for (const channel of ['msedge', 'chrome']) {
@@ -121,14 +142,13 @@ module.exports = async function browser(url, check, {viewports = [{width: 1280, 
       view.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
     };
     // Playwright exposes extra roles as separate contexts. Track every page as soon as it opens.
-    if (supervised) {
-      const create = instance.newContext.bind(instance);
-      instance.newContext = async (...args) => {
-        const context = await create(...args);
-        context.on('page', track);
-        return context;
-      };
-    }
+    const create = instance.newContext.bind(instance);
+    instance.newContext = async (...args) => {
+      const context = await create(...args);
+      await context.addInitScript(keepMouseFree);
+      if (supervised) context.on('page', track);
+      return context;
+    };
     const proof = async () => {
       if (cdpEndpoint) {
         const pages = instance.contexts().flatMap(context => context.pages())
