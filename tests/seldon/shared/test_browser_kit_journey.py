@@ -46,6 +46,10 @@ async function journey() {
       await page.mouse.move(x + 90, y + 50);
       await page.mouse.move(x + 700, y + 400);
       assert.equal(await page.locator('canvas').getAttribute('title'), '650');
+      // One long turn ends far outside the window, as with a really captured mouse.
+      await page.mouse.move(x + 3700, y + 400);
+      await page.mouse.move(x - 1300, y + 400, {steps: 4});
+      assert.equal(await page.locator('canvas').getAttribute('title'), '-1350');
       await page.keyboard.press('Escape');
       await page.waitForFunction(() => !document.pointerLockElement);
     }, (await import("../kit/browser.cjs")).default);

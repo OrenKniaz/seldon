@@ -66,7 +66,7 @@ function driver() {
 // Even a headless browser confines the person's real mouse when a page locks the pointer.
 // Pages under test get a lock that behaves the same but stays inside the page.
 function keepMouseFree() {
-  let held = null;
+  let held = null, buttons = 0, real = {x: 0, y: 0}, aim = real;
   const change = target => {
     held = target;
     setTimeout(() => document.dispatchEvent(new Event('pointerlockchange')));
@@ -77,11 +77,38 @@ function keepMouseFree() {
   addEventListener('keydown', event => { if (event.key === 'Escape') document.exitPointerLock(); }, true);
   for (const type of ['mousemove', 'mousedown', 'mouseup', 'click', 'wheel']) {
     addEventListener(type, event => {
+      if (event.isTrusted && type !== 'wheel') {
+        buttons = event.buttons;
+        if (type === 'mousemove') aim = real = {x: event.clientX, y: event.clientY};
+      }
       if (!held || event.target === held) return;
       event.stopImmediatePropagation();
       held.dispatchEvent(new event.constructor(type, event));
     }, true);
   }
+  // A locked mouse keeps turning past the window edge, where the browser reports no events.
+  window.__seldonTurn = (x, y, steps) => {
+    if (!held) return false;
+    const from = aim;
+    aim = {x, y};
+    for (let step = 1, left = {x: x - from.x, y: y - from.y}; step <= steps && held; step++) {
+      const movementX = Math.round(left.x / (steps - step + 1)), movementY = Math.round(left.y / (steps - step + 1));
+      left = {x: left.x - movementX, y: left.y - movementY};
+      const detail = {bubbles: true, cancelable: true, composed: true, view: window, buttons,
+                      clientX: real.x, clientY: real.y, movementX, movementY};
+      held.dispatchEvent(new PointerEvent('pointermove', {...detail, pointerType: 'mouse', isPrimary: true}));
+      held?.dispatchEvent(new MouseEvent('mousemove', detail));
+    }
+    return true;
+  };
+}
+
+function turnFreely(page) {
+  const move = page.mouse.move.bind(page.mouse);
+  page.mouse.move = async (x, y, options = {}) => {
+    const turned = await page.evaluate(([x, y, steps]) => window.__seldonTurn?.(x, y, steps), [x, y, options.steps ?? 1]);
+    if (!turned) await move(x, y, options);
+  };
 }
 
 async function launch(chromium, timeout) {
@@ -146,6 +173,7 @@ module.exports = async function browser(url, check, {viewports = [{width: 1280, 
     instance.newContext = async (...args) => {
       const context = await create(...args);
       await context.addInitScript(keepMouseFree);
+      context.on('page', turnFreely);
       if (supervised) context.on('page', track);
       return context;
     };
