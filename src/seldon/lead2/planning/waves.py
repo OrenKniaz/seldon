@@ -1,4 +1,4 @@
-"""C2/C17: keep planner deliveries and resolve only disputed memberships."""
+"""C2/C17: keep planner deliveries and place only features the planner left out."""
 
 from collections import defaultdict
 from graphlib import CycleError, TopologicalSorter
@@ -12,13 +12,13 @@ from seldon.shared.questions import AnswerRejected
 from seldon.shared.schema import TEXT, array, choice, obj
 
 
-def _place(store, provider, waves, disputed):
+def _place(store, provider, waves, missing):
     deliveries = {f"delivery-{i}": row["outcome"] for i, row in enumerate(waves, 1)}
-    schema = obj(placements=array(obj(story=choice(*disputed), delivery=choice(*deliveries))), reason=TEXT)
+    schema = obj(placements=array(obj(story=choice(*missing), delivery=choice(*deliveries))), reason=TEXT)
     question = build_brief.question(
         "LEAD2-PLACEMENT", schema,
         "Place each listed feature in the delivery where it belongs. Give just its feature and delivery IDs.",
-        **{"Deliveries": deliveries, "Features to place": disputed})
+        **{"Deliveries": deliveries, "Features to place": missing})
     try:
         source, answer = inference.call(store, provider, question, planner_plan={"Plan": store.read(store.cursor().leadPlan)})
     except AnswerRejected:
@@ -45,23 +45,20 @@ def delivery_plan(store, provider, plan, graph):
             waves[-1]["demo"] = delivery_name(row, "demo")
     if not waves:
         waves = [dict(outcome="Complete product", stories=list(stories), access=[])]
-    owners = defaultdict(list)
-    for i, wave in enumerate(waves, 1):
-        for ref in wave["stories"]:
-            owners[ref].append(f"delivery-{i}")
-    disputed = {ref: dict(story=text, assigned=owners[ref])
-                for ref, text in stories.items() if len(owners[ref]) != 1}
+    # A feature named again later belongs where it first works.
+    placed = set()
+    for wave in waves:
+        wave["stories"] = [ref for ref in wave["stories"] if ref not in placed]
+        placed.update(wave["stories"])
+    missing = {ref: dict(story=text) for ref, text in stories.items() if ref not in placed}
     issues = []
     remaining = []
-    if disputed:
-        picks, source = _place(store, provider, waves, disputed)
+    if missing:
+        picks, source = _place(store, provider, waves, missing)
         if source:
             plan = {**plan, "placement_source": source}
-        for wave in waves:
-            wave["stories"] = [ref for ref in wave["stories"] if ref not in disputed]
         destinations = {f"delivery-{i}": row for i, row in enumerate(waves, 1)}
-        for ref, item in disputed.items():
-            cause = "Duplicate assignment" if item["assigned"] else "Missing assignment"
+        for ref, item in missing.items():
             target = destinations.get(picks.get(ref))
             if target:
                 target["stories"].append(ref)
@@ -70,7 +67,7 @@ def delivery_plan(store, provider, plan, graph):
                 remaining.append(ref)
                 fallback = waves[0]["outcome"] if len(waves) == 1 else "completion delivery"
                 outcome = f"Still to decide when to build this — {fallback}"
-            issues.append(f"{cause} · {item['story']} → {outcome}")
+            issues.append(f"Missing assignment · {item['story']} → {outcome}")
     sources = {ref: i for i, row in enumerate(waves) for ref in row["stories"]}
     for i, row in enumerate(waves):
         for key in row["access"]:

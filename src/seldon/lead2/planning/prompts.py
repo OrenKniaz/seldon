@@ -52,6 +52,9 @@ Separate work that can run locally or with fixtures from checks that require out
 Apply Owner decisions before proposing new needs. Keep local work independent of those checks,
 including through intermediate stages. Put the access ID
 only on the stage that needs it. Name the exact acceptance check that must wait and what can proceed.
+List each feature in exactly one delivery. When something starts small and grows, split it: one feature
+for the first working part and one for each later part, each with its own promise and check. Each delivery
+then holds every part its demo needs. A delivery builds something. Put pure trials in a demo.
 Leave wave numbers out of titles and demos. Seldon numbers the agreed build order.
 Give each outcome, feature refs, access IDs and a demo or "". For each demo, name who can do what with
 this and earlier deliveries, and how they can see success without explanation or future work. Pull forward
@@ -81,7 +84,7 @@ the owner's needs require more. Explain any unavoidable cost or upkeep. Save tec
 Return the complete updated stack ready for approval, with one short reason per choice. Keep stable
 refs and unaffected choices. Previous stack is a draft. Replace conflicting entries directly.
 Offer alternatives only when the answer changes the build.""",
-    "LEAD2-SPEC": """Cover the agreed build in the fewest features. Keep connected jobs and recovery together.
+    "LEAD2-SPEC": """Cover the agreed build in the fewest features that fit the deliveries. Keep connected jobs and recovery together.
 Use build_work under Alignment in plan.json for constraints and sequence. Team activities outside the plan are context only.
 For new features, core_job means essential (must), nice means optional, both false means should.
 Keep existing priorities. Give one line of rationale. For core use nice_why "" and nice false.
