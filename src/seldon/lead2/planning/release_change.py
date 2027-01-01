@@ -77,6 +77,10 @@ def proposal_plan(store, graph, revision, source, answer, refs, rows=None, pendi
              access=[key for key in row.get("access", []) if key in fields],
              after=[ref for ref in row.get("after", []) if ref in graph.nodes or ref in fields])
              for row in order]
+    placed = {ref for row in order for ref in row["stories"]}
+    inference.correct(store, source, answer, [f"Name the remaining delivery that builds {node['story']!r} in build_order."
+                                              for ref, node in graph.nodes.items()
+                                              if node["kind"] == "story" and ref not in placed])
     plan = {key: plan[key] for key in ("build_work", "beads", "investigations") if key in plan}
     plan.update(source=source, build_order=order, access=list(fields.values()),
                 investigations={ref: why for ref, why in plan.get("investigations", {}).items()
