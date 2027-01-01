@@ -2149,6 +2149,9 @@ def _notes_delivery(tmp_path, monkeypatch, frame_fix):
             assert set(facts["Product features"]) == set(demos)
             assert all(demo in assignment for demo in demos)
             if not builds:
+                # The first wave is built with the finished product in view.
+                whole = (context / "product.json").read_text(encoding="utf-8")
+                assert failures[1] in whole and demos[1] in whole
                 assert "Authors save and share notes" not in assignment
                 assert failures[1] not in spec and failures[1] not in prompt and demos[0] in assignment
                 assert stack in spec

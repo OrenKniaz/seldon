@@ -337,7 +337,7 @@ def render(question):
                 facts = {k: v for k, v in facts.items() if k in context_files.INLINE} | context["brief"]
                 prompt = (f"Read-only context: {context['folder']}\n"
                           "After compaction reopen assignment.json in this folder (SELDON_EVIDENCE_DIR/../context). "
-                          "Read the mission, progress, repairs and access there. Consult spec.json, changes.json, "
+                          "Read the mission, progress, repairs and access there. Consult spec.json, product.json, changes.json, "
                           "decisions.json, tests.json and references.json by ID, last-demo.json and guide.md as needed. "
                           "Titles are indexes only. Read applicable full entries before acting.\n" + prompt)
             return prompt + "\n\n" + labelled(facts), (

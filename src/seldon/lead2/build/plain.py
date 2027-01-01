@@ -66,6 +66,10 @@ Hide unfinished features and planning terms (wave, delivery, promise, scope) unl
 For a web app, keep the approved first screen intact and make 390px screens clean and usable,
 with clear headers, empty states and comfortable touch targets. Return the tracked guide path in
 fresh_copy_guide and disposable demo identities in demo_users (no secrets)."""
+WHOLE = """product.json holds the whole agreed product and its build order. Read all of it before you design
+this wave. Choose structure, data, rules and look that the finished product needs, so later waves add to
+your work and never tear it down. Deliver only the assigned waves now. Later waves are for direction.
+"""
 TESTS = """
 Test the listed hard cases yourself before you return done, using disposable data. For each multi-user story,
 try simultaneous changes and check that other open sessions update without Refresh. Use the same readable local
@@ -232,6 +236,9 @@ def step(store, spec, provider, user):
     facts["Headless helper"] = str(Path(desktop.__file__).with_name("kit") / "browser.cjs")
     facts["Test tools"] = desktop.CHECK_TOOLS
     facts["Mission"] = mission_brief(job, approved, graph)
+    if later := facts["Mission"].get("following"):
+        facts[context_files.PRODUCT] = {"build order": approved["build_order"],
+                                        "outcomes": agreed.graph.nodes, "links": agreed.graph.links}
     facts["Runtime"] = preparation.brief(store, cursor)
     due = outcomes.assigned(store, spec, graph, job)
     previous = progress if pending or grants else {}
@@ -309,7 +316,8 @@ def step(store, spec, provider, user):
               "Owner's change is oldest first. Later requests override earlier ones. "
               "Work only on Remaining outcomes and current repairs. Approved changes supersede earlier "
               "instructions. Later waves are out of scope until the current wave closes, even if mentioned "
-              "in owner decisions or project documents. Finish each assigned wave in order.\n" + runtime + "\n\n" + outcomes.GUIDE)
+              "in owner decisions or project documents. Finish each assigned wave in order.\n"
+              + (WHOLE if later else "") + runtime + "\n\n" + outcomes.GUIDE)
     if continue_with_wish:
         finish += "\nComplete the owner's requested fixes to the earlier delivery before starting the next wave."
     prompt = GUIDE + "\n\n" + finish + (TESTS if tests else "")

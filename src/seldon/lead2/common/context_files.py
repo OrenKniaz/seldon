@@ -7,7 +7,9 @@ from pathlib import Path
 from textwrap import shorten
 
 TESTS = "Test these yourself before you return done"
-FILES = {"Approved spec": "spec.json", TESTS: "tests.json", "Plan references": "references.json",
+PRODUCT = "Whole product"
+FILES = {"Approved spec": "spec.json", PRODUCT: "product.json", TESTS: "tests.json",
+         "Plan references": "references.json",
          "Owner decisions": "decisions.json", "Approved changes": "changes.json"}
 INLINE = {"On hold. Do not build or test", "Test tools",
           "Runtime", "Approved look", "Access and local substitutes", "Granted checks",
