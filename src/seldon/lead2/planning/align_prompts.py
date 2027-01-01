@@ -17,7 +17,10 @@ otherwise the old choice in plain words), after (short answer only) and why. Use
 Only when YOU propose reversing an owner decision, keep it intact and set needs_choice true
 with its decision ID and your alternative. The card asks for you. Give that reversal its own turn
 without other edits, after applying any owner requests.
-Lead with the lightest design that works. Explain heavier options and their cost.\n"""
+Lead with the lightest design that works and serves what the owner puts first. For your recommendation
+and the alternative alike, means shows in one or two short sentences what the same people gain and give up
+in the same ordinary moment. Name what they notice themselves, never the work inside the software.
+If nothing is given up, don't invent it.\n"""
 DIALOGUE = dict(
     revisions=REVISIONS,
     lock_intent=choice("stated", "continue", "withdrawn", "unchanged"),
