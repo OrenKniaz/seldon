@@ -150,6 +150,14 @@ def offer(store, snapshot, source, answer, references, chosen_size, current):
         return _reopen(store, snapshot.revision, source, current, reopen)
     current.pop("replySource", None)
     current.update(newChoices=[], newDirection=[], corrections={})
+    if phase == "understand" and answer.get("lock_intent") in {"stated", "continue"} and not answer.get("story_edits"):
+        # Agreement in words counts like the Confirm button. The same card again would trap the owner.
+        align_turn.review(current)
+        if not (current["blockers"] or current.get("missingWalks") or answer["questions"]):
+            for issue in current["issues"]:
+                issue["carriedBy"] = latest
+            store.record(RECORD, {**current, "phase": "expand", "returnToLock": answer["lock_intent"] == "stated"})
+            return advance(store, "understood", source)
     advance(store, "aligned", source)
     request = _request(store, current, phase, summary, changes.values())
     for key in (missing if phase != "understand" else ()):

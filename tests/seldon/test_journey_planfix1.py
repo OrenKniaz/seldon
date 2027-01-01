@@ -153,8 +153,16 @@ def test_words_only_resolve_missing_readiness_without_accepting_open_defaults(tm
                         ("questions", "recommended"), ("history", "accept"), ("alerts", "pass"),
                         ("round", "review")]])
 
-    with closing(_align3_run(tmp_path, _align3_understanding(), grow)) as run:
-        _align3_enter_expand(run)
+    first = _align3_understanding()
+    with closing(_align3_run(tmp_path, first, grow)) as run:
+        assert run.step() == "A"
+        # Agreement in words must move on like the button, not return the same card.
+        first.update(lock_intent="continue", person=[], story=[],
+                     map={key: [] for key in first["map"]})
+        assert _align3_reply(run, words="Looks right, go on.") == "ALIGN"
+        while run.step() == "ALIGN":
+            pass
+        assert card(run)["turn"]["stage"] == "expand" and not SpecStore(run.store).pins()
         assert _align3_reply(run, ("round", "review")) == "A"
         assert card(run)["turn"]["required"] and not SpecStore(run.store).pins()
         assert _align3_reply(run, words=note) == "ALIGN" and run.step() == "A"

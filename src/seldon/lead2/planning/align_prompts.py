@@ -20,7 +20,7 @@ without other edits, after applying any owner requests.
 Lead with the lightest design that works. Explain heavier options and their cost.\n"""
 DIALOGUE = dict(
     revisions=REVISIONS,
-    lock_intent=choice("stated", "withdrawn", "unchanged"),
+    lock_intent=choice("stated", "continue", "withdrawn", "unchanged"),
     turn=array(obj(kind=choice("reflect", "propose", "what-if"), text=TEXT, focus=REFS,
                    payoff=TITLE, branches=REFS, cost=TITLE)),
     challenges=array(obj(text=TEXT, focus=REFS, evidence=TEXT, alternative=TEXT, cost=TEXT)),
@@ -69,7 +69,7 @@ for ideas. Interpret the full reply including attached notes. A choice with an u
 the idea with that change; return its revised idea and select accept for its original group in the same turn.
 A condition or preview request leaves the choice open; a question or example is not agreement.
 Words never grant vision or build approval. Explain readiness. Set lock_intent to stated even for future intent,
-withdrawn for reversal, else unchanged. Give one note_effect per note. At explicit Lock check attached picks:
+continue when they agree or want to go on, withdrawn for reversal, else unchanged. Give one note_effect per note. At explicit Lock check attached picks:
 handoff means unconditional approval with planning instructions only (empty product arrays). Otherwise explain
 the change or ask a pointed question.\n"""
 UNDERSTAND = dict(named=NAMED, product_name=TEXT, owner_person=TITLE, size_reason=TEXT, map=MAP,
