@@ -163,7 +163,7 @@ def test_continue_with_owner_direction(tmp_path, monkeypatch, case):
             if case == "loss":
                 return dict(disposition="ask", reason="Saving would no longer retain the note.",
                             findings=[], condition_promises=[])
-            if case == "repair" and len(reviewed) == 1 and not correction:
+            if case == "repair" and len(reviewed) == 1:
                 return dict(disposition="directed", reason="Ready",
                             findings=["lost saved-note persistence check"], condition_promises=[])
             if case == "repair-loss" or case == "repair" and len(reviewed) == 1:

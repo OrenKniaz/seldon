@@ -312,7 +312,8 @@ def review_pending(store, provider, spec):
             raise ValueError("The agreement changed during scope review.")
         # A note arriving during review belongs to the next complete comparison.
         extra = inbox.unread(store).keys() - draft["requests"].keys()
-        findings = verdict["findings"]
+        # A listed correction is a repair, whatever the disposition beside it says.
+        findings = verdict["findings"] or [verdict["reason"]] * (verdict["disposition"] == "repair")
         promises = verdict["condition_promises"]
         if instruction.get("continuation") == "after-check" and (not promises or any(
                 proposed.graph.nodes.get(key, {}).get("kind") != "promise" for key in promises)):
@@ -348,8 +349,12 @@ def review_pending(store, provider, spec):
                            condition_promises=promises, notes=notes)
         _offer_scope(store, spec, offered, draft, source, verdict["reason"], promises)
 
+    asked = []
+
     def check(verdict):
-        if bool(verdict["findings"]) != (verdict["disposition"] == "repair"):
+        # Ask once whether these are corrections. If it repeats, finish() repairs them instead of stopping.
+        if verdict["findings"] and verdict["disposition"] != "repair" and not asked:
+            asked.append(True)
             raise ValueError(
                 "Use repair with concrete corrections in findings, or ask/directed with findings []. "
                 "Put supporting observations in reason; never discard an actual defect.")
