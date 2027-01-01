@@ -164,8 +164,9 @@ The design principle: **code owns structure, the language model owns meaning.** 
 
 - [How to use Seldon](docs/how-to-use.md)
 - [Research](docs/research/README.md): what we tested and what we learned
-- [CHARTER.md](docs/design/CHARTER.md): the goal and the core pieces
-- [CHARTER-LEAD.md](docs/design/CHARTER-LEAD.md) and [BLUEPRINT-LEAD.md](docs/design/BLUEPRINT-LEAD.md): the current shape, where one strong coding agent builds each milestone
+- [CHARTER.md](docs/design/CHARTER.md): what Seldon is for and what it must become, on a few pages
+- [DESIGN.md](docs/design/DESIGN.md): how the code works today
+- [BLUEPRINT-LEAD.md](docs/design/BLUEPRINT-LEAD.md): the current shape, where one strong coding agent builds each milestone
 - [BLUEPRINT.md](docs/design/BLUEPRINT.md): the design for large projects
 
 ## Tests

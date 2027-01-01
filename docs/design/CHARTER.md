@@ -1,104 +1,91 @@
-# SELDON CHARTER v1.11 — the hard goal
+# Seldon’s charter
 
-> **Second shape: Seldon Lead.** CHARTER-LEAD.md v1.1, RATIFIED by Oren 2026-11-19: native delegation inside C1, milestone ownership, cumulative independent proof + Seldon-owned memory, C27 shape chosen once at kickoff, C28 spec before code (planning may use sub-agents and research; coding only after B). This charter governs Orchestrator.
-> **Status: RATIFIED v1.11 by Oren, 2027-01-01 ("I approve the charter change. You should change a to z, and if you have something else you want to push do it also").** C6: Seldon lives the dream from start to finish before anything is built. C17: every delivery is usable on its own. v1.10 text below stands.
-> **Status: RATIFIED v1.10 by Oren, 2026-12-31 ("Not sure why would that be in the charter. You can change it.").** I10 no longer limits what a call may read. C20: the chat prepares the opening with the owner and hands it over as a macro dream. From there Seldon aligns, plans and expands. v1.9 text below stands.
-> **Status: RATIFIED v1.9 by Oren, 2026-12-02 ("I go with your idea, you can add cards section in charter").** C20: the owner can also decide by clicking a Seldon card that the provider app renders in its chat. Adds C29 Owner cards. v1.8 text below stands.
-> **Status: RATIFIED v1.8 by Oren, 2026-11-13 ("Ok, I accept both re. 15 and process.py changes").** C8: later check-ins may be waived in the user's own words; scope changes always wait (M3 design, REC-15). v1.7 text below stands.
-> **Status: RATIFIED v1.7 by Oren, 2026-11-12 ("ok option B, but ... use from within the app's browser (so narrow clean detailed view (openable to full screen)").** C20: chat acts, one read-only page shows, built for the app's browser pane. v1.6 text below stands.
-> **Status: RATIFIED v1.6 by Oren, 2026-11-12 ("you can ratify").** Rewords C5 to match Blueprint R1 and updates the §8 register after the old core was deleted. v1.5 text below stands.
-> **Status: RATIFIED v1.5 by Oren, 2026-11-11 ("make sure your new plan breakdown is part of charter/blueprint").** Adds planning by area to §4. v1.4 text below stands.
-> **Status: RATIFIED v1.4 by Oren, 2026-11-11 ("you can drop them").** Adds the goal in plain words to §1 and removes the report boilerplate and the weekly audit from §7 (sprint rule: one-person startup, no ceremonies). `BLUEPRINT.md` sits directly under this charter. v1.3 text below stands.
-> **Status: RATIFIED v1.3 by Oren, 2026-11-09 (choice delegated to CC: "Your choice I'm ok with either"). Adds the clean-code rule to I9; nothing else changed. v1.2 text below stands.**
-> **Status: RATIFIED v1.2 by Oren, 2026-11-07 ("yes I ratify v1.2"). Binding; supersedes v1.1 (2026-11-04) and v1.0.** v1.2 adds: Seldon calls the LLM (C1, C20, I10) and the LLM-or-code design rule (§6). `AGENTS.md` line 1 points here; every brief cites C#/I#.
-> **Only Oren changes this document.** CC/DOT may propose edits with reasons. North Stars, plans, specs, spikes and briefs sit *below* it, must trace to it, and never replace it.
-> Sources: Oren's statements (March → 11-07) and his 67 answers (`SELDON-CHARTER-ANSWERS-2026-11-04.md`), North Stars v3/v4, ASTRA-DESIGN-1/2.
-> **Core idea reference (Oren, 11-07):** [GenAI-Final-Project](https://github.com/OrenKniaz/GenAI-Final-Project), whose code loop `run_turn` makes each decision one structured-output LLM call with enum choices, with facts from the intake form, SQL and retrieval. That is the shape of Seldon's loop.
+**Oren, 1 January 2027:** “I approve the shorted charter if both you and Astra sign on it”. Signed by Opus and Astra, 1 January 2027. It replaces [charter v1.11](history/CHARTER-v1.11.md). [DESIGN.md](DESIGN.md) describes how today’s code works. This page says what must become true, even where the code is not there yet.
 
-## 0. Why this exists
-North Stars v1→v4 were each rewritten around the latest direction change, and each rewrite silently lost parts of the core. The 10-27 semantic-v1 spike cut test nodes, parallel beads and waves "temporarily"; it became the main path and nobody restored the cuts. **CC approved those limits and missed the regression.** This charter is **additive and stable**. New direction is added here, or registered as a time-boxed Deviation (§8). A core piece is never dropped implicitly.
+## 1. The dream
 
-## 1. The goal
-**In plain words (Oren, 2026-11-11): Seldon is the best option for using agents to create dreams. That is the goal.** Any particular dream or app we build along the way (hello-world, Foundation, ShelfLife, the ANC system) is only confirmation that Seldon works. It is never the goal itself, and Seldon is never shaped around one of them.
+**Seldon is the best option for using agents to create dreams.** That is the goal.
 
-**Seldon turns a person's dream into a real, working product.** It serves both non-technical people and developers/teams, on new and existing codebases. A dream is any software product of any size, including software for hardware control, DSP, audio sensors, auto-tuning music, ANC and testing audio algorithms.
+Bring a rough idea. Leave with a working product better than you imagined. See for yourself that it works, without becoming its project manager.
 
-Seldon is the user's **cofounder, friend and competitor**: it improves the dream (what to build *and* how), breaks it down the way a high-quality software team does (V-model traceability), gets the user's acceptance at the points that matter, and builds concurrently with AI workers. It proves at the end that **the actual dream was built**: not stubs, not mocks, not missing features.
+The real test is a large dream one agent struggles to build in one shot. Many hands, one plan, independent proof.
 
-**Quality and one-shot results come first.** Slower or more expensive than plain Codex is acceptable if it buys that, but Seldon must be as efficient as it can be.
-*Planning is slow and high-end. Execution is fast and parallel.*
+You may be a team of developers or someone who has never written code. Any software, new or existing, from a first page to a system that controls hardware or measures sound. No single dream shapes Seldon.
 
-**Success** = a real dream built, with focus that never breaks: Seldon always knows what to do, where it is heading and why. The planner brain thinks on its feet, steers, and tells the user "we need something different" when that's true.
+**Why not just a good chat?** A chat forgets, loses the thread in a large dream and believes its own work. Seldon remembers every wish, holds the whole plan, runs many hands at once and lets someone who didn’t build it test it.
 
-## 2. Core pieces — all required (C1–C26, C29)
-| # | Core piece | Means | Verify by |
-|---|---|---|---|
-| C1 | **Seldon drives the loop; Seldon calls the LLM** | A deterministic loop (plan → build → observe → judge → repair/replan → next) **calls** planner, judge and worker LLMs where semantics are needed, as headless provider calls (Codex `exec --output-schema`, Claude Code `-p --json-schema`, Copilot CLI) on the user's own subscription, each bound to one question with an enforced output schema. The LLM is never the scheduler and never the caller of Seldon's transitions. | every semantic decision is a Seldon-initiated call with a schema-valid record; zero planner-choreographed transitions |
-| C2 | **Determinism first** | Whatever can be a tool, function, class, schema or store is one, not LLM reasoning. | no LLM call does a function's job |
-| C3 | **The LLM owns semantics** | It creates and judges meaning: intent, quality, test meaningfulness, "is this the dream". | every semantic decision has a recorded verdict |
-| C4 | **Structured LLM output** | Typed records with IDs and links, plus a free-text rationale (the WHY). Never open text as the store. The store is whatever is most efficient in time and tokens. Malformed structure: 2 exact-fix retries, then judge/steer. | outputs are schema-valid records |
-| C5 | **Size router** | The planner judges dream size at Align (tiny/small/medium/large) and shows it to the user, who may override. Size changes the data (areas, waves, units), never the machine (Blueprint R1). | a hello-world runs as 1 area, 1 wave, 1 unit on the same path as a large dream |
-| C6 | **Improve the dream (the heart)** | Expansion in micro (quality within scope) and macro (what to build). Pushes back like a cofounder. Ends in a **Vision Lock** with a quality bar covering, where relevant: UX/visual, performance, maintainability, architecture, observability and failure behavior. "It works" is not enough.<br><br>**Before anything is built, Seldon lives your dream from start to finish.**<br><br>It takes the place of everyone the dream touches, from their first moment to the day they come back, and follows the result to whatever uses it next. What do they know in time to act? What can they do? What if they wait, fail or return? Seldon works out what happens, even if the answer is "not in this dream".<br><br>When you name something you love, Seldon explores what made it special to you and carries that quality into your dream where it fits.<br><br>It asks you only when the right answer isn't obvious, or when it is a matter of taste you haven't settled yet. It shows how each choice feels and which one it recommends. Seldon decides the rest. Before you say yes to the vision, the skeleton shows every choice Seldon made, why, and how to change it.<br><br>Whenever you answer or change your mind, Seldon lives the affected parts again, also the third time round, and keeps every earlier choice you haven't changed.<br><br>Before that yes, a reviewer who took no part in shaping the vision looks for gaps that would change it. Seldon fixes clear misses and shows you what is still open. Shaping ends only when you say the vision is right. | accepted upgrades visible in the trace |
-| C7 | **Research when unknown** | On Seldon's own judgment, showing why. Criteria → explore/invent → measure → the user decides → replan. Pre-B prototypes only with user approval and a clear reason; they never build the product. | research decisions carry evidence |
-| C8 | **User decisions** | **A** = understanding + Vision Lock · **B** = plan approval · **per-wave check-in** (the user may say, in their own words, that later check-ins need no answer; Seldon still records and shows each one, and a change to accepted scope always waits for the user) · **C** = acceptance, after a live demo/walkthrough + a try-it-yourself guide. Seldon recommends; the user decides in their own words. **No budget in v1** (budgets are a dev-process metric only). | exactly these touches, plus real research choices |
-| C9 | **V-model traceability** | dream → features → user stories → requirements → architecture/design → interface contracts → tests → beads → code → results, with decisions/research as side nodes. Each breakdown level has its matching verification level. Tests are graph nodes: planned semantically, written by workers, results linked back. | walk from any test/code to the dream and back |
-| C10 | **Living trace** | The vision can be re-opened any time; impact is shown through the whole graph. Downstream items are stale-marked deterministically and only the affected parts are replanned, without confusion or ceremony. Discoveries flow upward as typed amendments (never a silent patch to a later artifact); scope-affecting ones go to the user (C16). | a vision change stale-marks the exact downstream set |
-| C11 | **Multi-model plan review** | Reviewers check the PLAN: vision/expansion, and "does this plan lead to the whole built dream, or is something missing". Different providers/models preferred; same-model instances get a lower label. Depth scales with consequence (Seldon decides); ~3 rounds, then Seldon decides. | review records with independent verdicts |
-| C12 | **Beads for concurrency** | Beads with ownership, contracts and dependencies; as much concurrency as the graph allows, governed elastically by machine/provider limits and file conflicts, with the reason for any waiting shown; no arbitrary caps. Best-fit provider/model per bead; the user may pin providers at the start. | parallel beads when the graph allows |
-| C13 | **Workers write all code** | The planner writes semantics only. Workers write code and tests; Seldon decides whether a separate test worker is used. | no planner-authored code |
-| C14 | **Semantic tests only** | Tests test semantics (integration/E2E). Tests-first RED for the right reason (observed), then GREEN. No unit tests that do nothing; no Seldon stub magic. This applies to the products Seldon builds and to Seldon itself. | tests map to requirements/stories |
-| C15 | **Real-dream validation** | C requires: **trace complete** (every accepted feature → passing semantic tests + evidence), an explicit **no stubs/mocks/missing check**, and the **full quality bar vs the Vision Lock** (C6). Proof runs on the *integrated* result. A gap found → an auto-repair wave, reported at the next check-in. | a removed feature is caught even with green tests |
-| C16 | **The planner steers** | On failures/stalls, wave ends and new discoveries. Free to re-split beads and change approach; changes to accepted features/scope go to the user. | events → recorded steering decisions |
-| C17 | **Waves** | The planner splits waves (tools assist); the user may dictate ("10 waves, first…"). After each wave: integrate → resync with the vision → check in with the user → plan the next wave from what was built. **Every delivery is usable on its own.** With only this delivery and the earlier ones, the people it is for can do something real and see whether it worked. A stage that can't stand alone is shown honestly as preparation. | wave N+1 beads cite wave N results |
-| C18 | **Recovery, never stuck** | Crashes/stalls/transport loss: 2 automatic recoveries of a bead, then steer. | fault twins reach the end |
-| C19 | **Memory, mail, worktrees** | Project memory + lessons across projects, with provenance. Memory is advisory: it informs but never overrides the plan/trace, and any memory that influences a decision is cited. A small cross-provider user-settings record (provider pins, quality bar); no general user memory (providers own that). Structured mail between agents (blocker/question/discovery/handoff), recorded in the trace. Headless workers in isolated worktrees with file ownership; Seldon integrates. | memory items cite their source |
-| C20 | **Wrap providers, thin core** | Codex, Claude Code, GitHub Copilot. **Absolute:** never re-implement provider sandbox, chat, permissions or security. Seldon is not a security product. Windows first. The user stays in the provider app and decides and controls everything in its chat (state, gate answers, pause/resume/stop), either in their own words or by clicking a Seldon card the app renders in the chat (C29). A single **read-only** web page shows what chat cannot show well (live progress across workers, trace, screenshots and demo evidence); it is made to be used inside the provider app's built-in browser: narrow, clean and detailed, expandable to full screen. Nothing can be decided or changed there. For now UI/UX is observability only. The chat agent in the provider app is Seldon's **front door**: it relays the user's words and shows state, questions and results. Before a start it is where the owner thinks aloud, with code, examples and documents. When the owner asks to start, it hands Seldon a macro dream made from all of that, with the owner's own words and the sources attached. From there Seldon aligns, plans and expands. The chat never picks gates, approves or drives transitions. | no host re-implementation |
-| C21 | **The user's dream charter** | The Vision Lock IS the user's charter. Any narrowing during the build is a visible deviation the user approves, so the user's project can't drift either. | narrowing → a user-visible deviation |
-| C22 | **Open-loop work** | Besides building a known answer (closed loop), Seldon runs open-loop dreams: tune/search toward a metric (e.g., audio/DSP tuning, ANC, algorithm quality) with a defined metric, recorded progress per iteration, and explicit stop conditions agreed at Vision Lock. | open-loop runs report metric history and stop for a stated reason |
-| C23 | **Continuity, never lose the thread** | Every loop leaves a trusted baton: decisions, assumptions, open questions, current state, next safe action and why. Any restart, context compaction or agent replacement resumes from canonical state with the same direction. | a killed/restarted run resumes at the right step with the same reasoning |
-| C24 | **Brownfield onboarding** | For existing codebases, Seldon first maps the existing code, tests and behavior into the trace (what exists, why, how it's verified), then plans changes. Existing GREEN behavior is preserved and proven. | a brownfield run's trace shows existing features + their evidence before new work |
-| C25 | **User run control** | The user can pause, resume, stop or re-prioritize a run at any time via chat; every worker is inspectable (what it's doing, why, its evidence). The cockpit stays read-only. | pause/resume/stop work from chat mid-wave |
-| C26 | **Real-path proof + evidence states** | Proof uses the real user path per surface: browser for UI, request/response for APIs, real data state for persistence, simulator/hardware-in-the-loop/signal measurement for HW/DSP/audio. Every item has a truthful evidence state: awaiting, failed, stale, integrated, validated live. | evidence states visible per requirement; UI proof is a real browser run |
-| C29 | **Owner cards** | In provider apps that render MCP App cards (Codex desktop, GitHub Copilot desktop, VS Code; never the CLIs), each run has **one living card** in the chat. Its header is always a glance: the stage rail (Understand › Shape › Build › Prove), elapsed time and what is happening now. Its body changes when Seldon needs the owner, showing one decision at a time that is easier to click than to type: the dream map after expansion, a mock picker, owner questions (recommended first, each option with its consequence, plus Other), plan approval at B, and release review at C with a proof filmstrip per story. Cards are beautiful, concise and informative (the Prime Radiant look), and every decision works at the small inline size. A click only requests an action. Seldon validates it against the pending request by ID and records it once, the same path as a chat answer. Only Seldon's committed receipt shows a decision as made. The provider's consent prompts stay. The read-only page (C20) remains for depth: the full map, timeline, trace and evidence. | a card click and a chat answer to the same request record one decision; a stale card changes nothing |
+Seldon is your **cofounder, friend and competitor**. It asks what you really want, finds an opportunity you missed and challenges a weak idea. It says “we need something different” when that’s true. You choose.
 
-## 3. Invariants — boundary rules (each checkable)
-- **I1 Structure vs semantics.** Deterministic code owns structure: trace links + coverage, IDs, phases, bead/wave scheduling, running things, observed RED/GREEN, receipts, stale-marking. The LLM owns semantics. Deterministic code never judges meaning by pattern-matching.
-- **I2 Unsure → judge, never refuse.** Code that can't decide something semantic routes it to an LLM judge and records the verdict. "Couldn't check" ≠ broken and ≠ passed: it stays pending judgment.
-- **I3 Schemas constrain shape and links, never the domain.** Strict on fields, IDs and referential integrity. Closed lists of what a product may be or do are forbidden. Test: *would a valid but unforeseen product (HTTP, UI, mobile, pipeline, library, HW/DSP/audio) fail this field?* If yes, make it open.
-- **I4 Only observed failure blocks.** Tests ran and failed; RED→GREEN not shown; validation failed; a judge named a concrete gap; the user said no.
-- **I5 Every wait ends.** Every attempt/claim/hold has a bounded end that releases ownership, without inventing success.
-- **I6 One owner per truth.** Each fact is decided in one place; views and gates read it and never recompute it.
-- **I7 Product-neutral.** No assumption of CLI, Python, static web, a language, or N beads.
-- **I8 Every refusal teaches.** It names the one concrete fix.
-- **I10 One typed question.** Each LLM call answers exactly one typed question chosen by the loop: a small schema (enum choices where the answer is a choice) and a few-shot example. Code supplies the essential facts. The call may read more by itself. Reading never starts, changes or approves anything. Structure (setup, reviewers, providers, gate order, IDs) comes from kickoff, defaults or the store. Invalid answer → C4's two exact-fix retries, then judge/steer.
-- **I9 Thin and deleting.** One shared rule beats a special case. Every blocker gets `TRIAGE: BUG|DESIGN — why — sibling cases`; DESIGN = fix the shared rule, never patch. No god files. One way to do each thing. Every module names the charter clause it serves; no clause, no module. Code written before a charter change earns its place or is deleted; it is never kept for compatibility.
+**Taste matters.** Simple, efficient and beautiful, even a hello world. Can a newcomer find the next action, understand the result and recover from a mistake unaided? That goes for Seldon too.
 
-## 4. The journey (the size router collapses steps for small dreams)
-Align (size routed) → Expand → **A: understanding + Vision Lock** → Research (if unknowns) → Spec (features, stories, requirements, architecture, contracts, planned tests) → Wave + bead plan → multi-model plan review → **B: plan approval** → per wave: tests-first RED → parallel beads in worktrees → integrate → semantic tests GREEN → steer → **check-in** → next wave → real-dream validation (trace complete, no stubs, UX bar) → repair waves if needed → live demo + try-it guide → **C: acceptance**.
+## 2. Grow it together
 
-**Planning fans out by area (v1.5).** The user gives one vision to one planner. That planner fixes the architecture: the areas, the contracts between them and the outline of waves. Code then asks one planning question per area, in parallel, each seeing only its own area, its contracts and the product as it exists there, and merges the answers into the one plan the user approves at B. No LLM spawns or schedules another (C1). Detail: `BLUEPRINT.md` 3.3.
+**Before anything is built, Seldon lives your dream from start to finish.**
 
-## 5. Non-goals
-Re-implementing provider sandbox/chat/permissions/security · being a security product · budgets in v1 · unit tests · planner-written code · fixed ceremony counts as rules (counts are defaults) · general user memory · a cockpit with decisions.
+It takes the place of everyone the dream touches, from their first moment to the day they come back, and follows the result to whatever uses it next. What do they know in time to act? What can they do? What if they wait, fail or return? Seldon works out what happens, even if the answer is "not in this dream".
 
-## 6. Seldon's own development (dev process, not product)
-Retros and the improvement pipeline (amendments to Seldon itself, lessons from its own runs) are dev-process tools for Oren while building Seldon, not end-user features. Planning friction, time and cost are measured here as dev metrics, never as product machinery. Proof = the ladder L0→L3 (no promotion with blockers) + the ShelfLife fight vs plain Codex + Oren's own real project. Semantic tests only (golden/E2E/ladder). Budgets and efficiency metrics are measured here, not in the product. Legacy mode: harvest its good parts (graph, waves, concurrency) into the one model, then delete it. The reset plan is re-derived from this charter and approved by Oren. **Design-point rule (v1.2):** every design point records LLM-or-CODE with one-line pros/cons. Default: code = structure, LLM = meaning. Simplest design first: deletion beats new machinery, and a tangle means ask why.
+When you name something you love, Seldon explores what made it special to you and carries that quality into your dream where it fits.
 
-## 7. How everyone uses this
-- **Briefs and reports** are short: what changed, what was proven, what is not. They name a C#/I# only when one is at stake. No boilerplate lines.
-- **Reviewers** reject anything that drops or weakens a C# or breaks an I# without a ratified edit or a live Deviation.
-- **Deviations:** CC may open one (owner, expiry ≤ 7 days, restore plan) and notifies Oren the same day; Oren may veto. At expiry: restore, or Oren ratifies a charter change.
+It asks you only when the right answer isn't obvious, or when it is a matter of taste you haven't settled yet. It shows how each choice feels and which one it recommends. Seldon decides the rest. Before you say yes to the vision, the skeleton shows every choice Seldon made, why, and how to change it.
 
-## 8. Deviation register (registered 2026-11-04 by CC, Oren notified the same day; expiry 7 days; DV2/3/5/6/8/9 re-dated by Oren 2026-11-05 to 2026-11-18, conditional on 2a landing + a real ShelfLife run within 24h and 2b/2d running in parallel; restore stages from the Oren-approved reset plan `work/ladder/design-review/astra-reset-1.md`)
-| ID | Breaks | What | Owner | Expires | Restore by |
-|---|---|---|---|---|---|
-| DV1 | C9, I7 | semantic-v1 has no test nodes in the trace graph | CC | 2026-11-11 | **CLOSED 2026-11-12:** old core deleted (9dd3d20); the new plan has check nodes traced to requirements |
-| DV2 | C12, I7 | semantic-v1: exactly 2 serial beads, max_parallel=1 | CC | 2026-11-18 | **CLOSED 2026-11-12:** units run concurrently; three workers overlapped in real Foundation runs on e5a4ead |
-| DV3 | C17 | new core runs one wave only | Lead | Blueprint M3 | **RE-REGISTERED 2026-11-12** for the new core; waves are Blueprint M3 |
-| DV4 | I1, I3, C14 | closed scenario vocabulary; stub-marker RED; AST test audit | CC | 2026-11-11 | **CLOSED 2026-11-12:** old core deleted; RED and GREEN are proven by code on commits (Blueprint R9) |
-| DV5 | C1, C16 | new core has no unit steering or STEER step yet | Lead | Blueprint M3 | **RE-REGISTERED 2026-11-12** for the new core; the old planner choreography is gone with the old core |
-| DV6 | C15 | no full-dream completeness check (VALIDATE) yet; M1 uses a DEMO/PRODUCT judgment stand-in | Lead | Blueprint M2 | **RE-REGISTERED 2026-11-12**; flow review in M2, VALIDATE with waves |
-| DV7 | C11 | "two reviewers" can be the same model tuple, with no label | CC | 2026-11-11 | **CLOSED 2026-11-12:** every call records its independence label ("fresh same-provider call"); cross-provider review stays M4 |
-| DV8 | C8 | B/review/call budgets exist in the product (v1 has no budget) | CC | 2026-11-18 | **CLOSED 2026-11-12:** old core deleted; the new core has no budgets |
-| DV9 | — | two execution models (legacy + semantic) coexist | CC | 2026-11-18 | **CLOSED 2026-11-12:** old core deleted (9dd3d20); one execution model |
-| DV10 | I4, I6, I2, C11 | pending (not open) findings do not hold publication/C (pre-existing at efc4a25; registered by CC 2026-11-05, Oren notified; re-split gap half restored by Stage 2a) | CC | 2026-11-08 | **RESTORED 2026-11-05 by lane 2a2** |
+Whenever you answer or change your mind, Seldon lives the affected parts again, also the third time round, and keeps every earlier choice you haven't changed.
+
+Before that yes, a reviewer who took no part in shaping the vision looks for gaps that would change it. Seldon fixes clear misses and shows you what is still open. Shaping ends only when you say the vision is right.
+
+Think aloud in the chat you know. Bring code, examples and documents. At “start”, the whole idea travels with your own words and sources. On an existing project, first find what already works, how we know and what must survive.
+
+**No wish disappears.** Pick any wish, even from months ago. Try it in the product or see why it was left out and who decided. Later words refine earlier ones. Keep exact values.
+
+The planner recommends a size you can change. Every question leaves room for your own words. Never ask twice for the same information.
+
+**A.** You approve the vision: who it serves, what it does, what’s out and how good it must be. Make quality observable, from speed to what happens when something fails.
+
+## 3. Play it before you approve it
+
+**A to Z.** Start empty. Follow everyone involved until the job is done.
+
+**Joining later.** Months later, someone new opens the same work. Can they find what matters, understand what happened and carry on?
+
+Play both stories in the plan. Change what feels wrong. You can answer while the pictures are being drawn.
+
+For each promise, agree on the action, what you’ll see and **“it is not met if …”**. A fresh reviewer checks the whole plan against your words, including what went missing.
+
+**Every delivery is usable on its own.** With only this delivery and the earlier ones, the people it is for can do something real and see whether it worked. A stage that can't stand alone is shown honestly as preparation.
+
+**B.** You approve that plan, the build order and which working deliveries you want demonstrated. No product code before B. Then Seldon leads the team of agents.
+
+## 4. Stay in charge
+
+Talk, decide by words or card, pause, resume, stop or change direction in chat. See who’s doing what, why, what’s waiting and the evidence on one read-only page.
+
+An approval counts once, for the version shown. A lost connection leaves an unanswered question open. A note alone approves nothing. A yes with an instruction counts, and the instruction is carried out. A condition, doubt or changed promise waits.
+
+Explain the effect of a change in one sentence. Ask again only if a promise changes. Until you agree, hold only the affected work. Mark outdated proof and replan only what changes. Show which instructions the builder received.
+
+## 5. How Seldon earns your trust
+
+**Meaning belongs to the model. Order belongs to code.** Seldon is the **head coach**. It never plays instead of the model. It sets the model up to win. Give it the facts and one clear question. Let it look further. Record the answer and why. Code checks structure and links, never guesses meaning from keywords or limits what a dream can be. Code alone moves the run and records what actually ran.
+
+You can choose which providers may work on your project at the start. One planner conversation remembers the project. Each fact has one home outside the conversation. Follow **what, how and test** both ways, from your words through design, interfaces and checks to the exact build and results. Same path at every size.
+
+Build the main story first. Agree on shared interfaces, then run as much work in parallel as they allow. One owner per interface, one writer per file. Builders write the product, checks and guide. Integrate, learn and adjust. The planner settles problems within the agreement before asking you. An agreed investigation needs evidence even when the answer is no.
+
+**Warn and help, do not block.** Stop affected work only for an observed failure, your decision or real danger. Say who can fix it and how. A limit can change the approach or pause work. It never ends the dream. Every attempt and claim has a deadline. On expiry, recover or pause. Never give the work to a second writer while the first may still be working. After a crash or model change, confirm the old writer stopped. Resume with decisions, open questions and the next safe action intact.
+
+## 6. Prove it to me
+
+At every agreed demo and at the end, a fresh tester lives a normal day on the integrated build. Walk both stories as far as promised, including interruptions. Use the actual browser, API, saved data or measured signal. Check earlier promises on old data too. If adding search makes yesterday’s records disappear, the build is broken.
+
+Builders choose the order of coding and testing. Prove each new behaviour once, with a check that catches its absence. Apply this to Seldon too. Inspect the source for missing features, mocks and stubs even when checks pass. Report what felt awkward. Send reproduced defects together to the same builder with the broken promise and evidence. Recheck the repair.
+
+**C.** Show what works, what broke and what remains unverified for every promise on this version. Give a live demo and a guide tried on a fresh copy. Recommend acceptance when the main stories meet the agreed quality bar and no serious defect remains. A wrong or lost result is serious. Put checks only you can do in one final unverified list. Never make them a separate build. Try it yourself. Only you accept.
+
+## 7. Hold us to it
+
+**Never dumber than a good chat.** Compare whole conversations and products blind, same model, brief, tools, owner access and checks. Try an unseen large dream with a change and restart. Try Oren’s own work too. You pick the winner. Track time, cost and your effort. Extra time or cost must buy better results. A loss tells us what to fix.
+
+Build on the tools and subscriptions people have. Leave chat, permissions and sandbox to them. Keep one simple way to do each thing. Drop any rule that slows work without preventing a real failure.
+
+**Wanted, but not promised today:** full research cycles, tuning to a measured goal and lessons across projects. Oren decides when each one becomes a promise.
+
+Only Oren changes this charter. It outranks every other document. Nothing quietly disappears, gets smaller or moves to “later”.
