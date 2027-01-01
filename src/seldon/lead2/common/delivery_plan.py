@@ -100,22 +100,20 @@ def covered(record):
     return set(_pending(record.get("through", 0), (), record.get("on_hold", {})))
 
 
-def completed_numbers(store, handoff):
-    if not handoff:
+def completed_numbers(store, record):
+    if not record:
         return set()
-    point = store.read(handoff["point"])
-    waves = store.read(point["plan"])["build_order"]
-    return {wave_number(i, waves[i - 1]) for i in covered(handoff)}
+    plan = record.get("plan") or store.read(record["point"])["plan"]
+    waves = store.read(plan)["build_order"]
+    return {wave_number(i, waves[i - 1]) for i in covered(record)}
 
 
-def mission(store, snapshot, change=None, *, plan_ref=None):
+def mission(store, snapshot, change=None):
     cursor = store.cursor()
     approval = store.read(cursor.B)
-    plan_ref = plan_ref or cursor.leadPlan
-    plan, order, selected = _deliveries(store, approval, plan_ref)
+    plan, order, selected = _deliveries(store, approval, cursor.leadPlan)
     previous = store.read(cursor.checkin) if cursor.checkin else {}
     finished = completed_numbers(store, previous)
-    closed = {i for i, wave in enumerate(plan["build_order"], 1) if wave_number(i, wave) in finished}
     point = store.read(previous["point"]) if previous else {}
     waves = plan["build_order"]
     _, waiting = _holds(snapshot.graph, plan)
@@ -128,12 +126,11 @@ def mission(store, snapshot, change=None, *, plan_ref=None):
         prior = store.read(walk["source"])["mission"]
         if prior["final"] and prior.get("on_hold", {}).keys() - parked.keys():
             point = walk
-            old = store.read(prior["plan"])["build_order"]
-            finished = {wave_number(i, old[i - 1]) for i in covered(prior)}
-            closed = {i for i, row in enumerate(waves, 1) if wave_number(i, row) in finished}
+            finished = completed_numbers(store, prior)
             released = dict(preserveRevision=walk["revision"])
     shown = set(point.get("stories", ())) - waiting
     preserve = [ref for row in waves for ref in row["stories"] if ref in shown]
+    closed = {i for i, row in enumerate(waves, 1) if wave_number(i, row) in finished}
     pending = _pending(len(waves), closed, parked)
     if not pending:
         if parked or not waves:
@@ -148,7 +145,7 @@ def mission(store, snapshot, change=None, *, plan_ref=None):
     demo = waves[end - 1].get("demo") or delivery_name(waves[end - 1])
     return dict(acceptance=ACCEPTANCE, investigations=plan.get("investigations", {}),
                 choices=plan.get("choices", []), approval=cursor.B, revision=snapshot.revision,
-                plan=plan_ref,
+                plan=cursor.leadPlan,
                 base=cursor.candidate, previous=cursor.checkin, destination=destination,
                 through=end, final=not future, build=[waves[i - 1] for i in build],
                 preserve=preserve,

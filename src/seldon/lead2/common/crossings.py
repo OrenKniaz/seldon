@@ -19,6 +19,16 @@ def schema(pairs):
     return obj(**{key: obj(input=TEXT, expected=TEXT) for key in pairs})
 
 
+def attach(question, pairs):
+    if pairs:
+        question["facts"]["Contract edges"] = pairs
+        question["prompt"] += "\n" + GUIDE
+        schema_root = question["schema"]
+        answer = schema_root["properties"].get("answer", schema_root)
+        answer["properties"]["crossings"] = schema(pairs)
+        answer["required"].append("crossings")
+
+
 def save(store, revision, pairs, source, answer):
     store.record("lead2_crossings", dict(revision=revision, edges=pairs, review=source,
                                          cases=answer["crossings"]))

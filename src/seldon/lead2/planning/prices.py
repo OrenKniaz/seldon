@@ -30,7 +30,7 @@ def for_plan(previous, answer, references, graph):
     return result
 
 
-def overview(graph, plan):
+def overview(graph, plan, vision):
     """Count work once, after placement and prerequisite ordering. Effort is not elapsed time."""
     order, effort = plan["build_order"], plan.get("effort", {})
 
@@ -45,7 +45,7 @@ def overview(graph, plan):
                 (f" + {missing} unestimated" if missing else ""))
 
     stories = {ref for ref, node in graph.nodes.items() if node["kind"] == "story"}
-    lines = [scope_text(plan), f"Estimated total effort · {estimate(stories)}", "First · " + order[0]["outcome"]]
+    lines = [scope_text(vision), f"Estimated total effort · {estimate(stories)}", "First · " + order[0]["outcome"]]
     for ref, (why, start) in plan.get("first", {}).items():
         wave = next((n for n, row in enumerate(order, 1) if ref in row["stories"]), None)
         if wave == 1:

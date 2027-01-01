@@ -65,6 +65,9 @@ def test_same_saved_priority_and_card_across_consent(tmp_path, monkeypatch, rout
                 answer.update(story_edits=[], story=[dict(ref=preview, story="Preview is essential", title="Preview")])
             if second in notes:
                 answer["story_edits"].append(dict(request=notes[second], ref=preview, wave=1))
+                first, remaining = facts["Proposed build order"]
+                answer["build_order"] = [dict(first, number=1, stories=[*first["stories"], preview]),
+                                         dict(remaining, number=2, stories=[])]
         return json.dumps(answer)
 
     def note(words, now=True):

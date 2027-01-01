@@ -220,6 +220,8 @@ def step(store, spec, provider, user):
     }
     facts = {"Approved spec": {"outcomes": nodes, "links": [
         (left, right) for left, right in graph.links if left in nodes and right in nodes]}}
+    facts["Product features"] = [row["story"] for row in agreed.graph.nodes.values()
+                                 if row["kind"] == "story"]
     facts["Headless helper"] = str(Path(desktop.__file__).with_name("kit") / "browser.cjs")
     facts["Test tools"] = desktop.CHECK_TOOLS
     facts["Mission"] = mission_brief(job, approved, graph)

@@ -206,11 +206,8 @@ def _plan(store, spec, provider, cursor):
             if row["scope"] == cycle:
                 question["facts"]["Owner correction direction"] = row["words"]
     if kind == "REVIEW":
-        if beads.capacity() and cursor.leadPlan and (pairs := crossings.edges(store.read(cursor.leadPlan).get("beads", []))):
-            question["facts"]["Contract edges"] = pairs
-            question["prompt"] += "\n" + crossings.GUIDE
-            fields = question["schema"]["properties"]["answer"]["properties"]
-            question["schema"] = obj(answer=obj(**fields, crossings=crossings.schema(pairs)))
+        if beads.capacity() and cursor.leadPlan:
+            crossings.attach(question, crossings.edges(store.read(cursor.leadPlan).get("beads", [])))
         question["prompt"], question["facts"] = loop.brief(
             store, planning_review.scope(store), focused_findings(store), question["prompt"], question["facts"])
     if plan:

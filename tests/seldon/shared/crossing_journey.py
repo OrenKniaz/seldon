@@ -112,6 +112,9 @@ def journey(tmp_path, monkeypatch, late, fault=None, before_digest=False):
             (key, pair), = facts["Contract edges"].items()
             assert pair == dict(producer="Book", consumer="Export", contract=LINE)
             if late:
+                if "Exact instructions" in facts:
+                    return dict(disposition="directed", findings=[], reason="Review the booking boundary",
+                                condition_promises=[], crossings={key: challenge})
                 return dict(crossings={key: challenge})
             return dict(reason="Clock time can collide across days", findings="Ready", crossings={key: challenge})
         if kind == "LEAD2-W3":

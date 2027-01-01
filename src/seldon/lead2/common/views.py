@@ -114,7 +114,7 @@ def explanations(prior, current, changes, references):
     return updates
 
 
-def scope_review(prior, current, changes, references, *, release=False, draft=None, previous=None):
+def scope_review(prior, current, changes, references, *, draft=None, previous=None):
     """Bind the planner's sentences to this proposal. Code owns every row and every removal."""
     delta = Delta(prior, current)
     updates, removed = {}, []
@@ -138,7 +138,7 @@ def scope_review(prior, current, changes, references, *, release=False, draft=No
         rows.extend(("", "### Links"))
     rows.extend("- " + text for _, text in delta.link_rows())
     return dict(proposal="\n".join(rows), details={"notices": list(dict.fromkeys(notices))},
-                summarized=covered, scope_updates=updates)
+                summarized=sorted(covered), scope_updates=updates)
 
 
 def changed_promises(prior, current, *, detailed=False):

@@ -3,8 +3,8 @@
 from dataclasses import replace
 
 from seldon.shared import decisions, inference
-from seldon.lead2.common import beads, chat, inbox, owner_decisions
-from seldon.lead2.common.delivery_plan import completed_numbers, covered, place, wave_number
+from seldon.lead2.common import beads, chat, crossings, inbox, owner_decisions
+from seldon.lead2.common.delivery_plan import completed_numbers, wave_number
 from seldon.lead2.common.field_access import access_fields, access_ids
 from seldon.lead2.common.views import planning_facts, scope_review
 from seldon.lead2.store.graph import Delta, edited
@@ -30,17 +30,15 @@ def finished_deliveries(store):
     receipt = direction(store, cursor.requestedChange)
     if receipt and receipt.get("continuation") == "now" and (point := receipt["subject"].get("point")):
         job = store.read(store.read(point)["source"])["mission"]
-        prior = store.read(job["plan"])["build_order"]
-        finished.update(wave_number(i, prior[i - 1]) for i in covered(job))
+        finished.update(completed_numbers(store, job))
     return finished
 
 
-def proposal_plan(store, before, graph, revision, source, answer, refs, rows=None, pending=None):
+def proposal_plan(store, graph, revision, source, answer, refs, rows=None, pending=None):
     cursor = store.cursor()
     plan = store.read(pending or cursor.leadPlan)
     original = [dict(row, number=wave_number(i, row)) for i, row in enumerate(plan["build_order"], 1)]
     finished = finished_deliveries(store)
-    closed = [row for row in original if row["number"] in finished]
     order = resolve(answer.get("build_order", []), refs)
     if order:
         available = {row["number"] for row in original} - finished
@@ -58,10 +56,9 @@ def proposal_plan(store, before, graph, revision, source, answer, refs, rows=Non
                                   ["Use each remaining delivery number once, or 0 for a new one."])
             available.discard(number)
             remaining.append(dict(row, number=number, access=access_ids(row)))
-        order = closed + remaining
+        order = [row for row in original if row["number"] in finished] + remaining
         errors = []
-        access = plan_access({}, dict(answer, build_order=remaining), refs, errors)
-        fields = access_fields({"access": access})
+        fields = access_fields({"access": plan_access({}, dict(answer, build_order=remaining), refs, errors)})
         errors.extend(f"Access {key} must name live promise IDs." for key, row in fields.items()
                       if any(graph.nodes.get(ref, {}).get("kind") != "promise"
                              for ref in row.get("promises", [])))
@@ -70,23 +67,17 @@ def proposal_plan(store, before, graph, revision, source, answer, refs, rows=Non
         inference.correct(store, source, answer, errors)
         plan["build_work"] = answer["build_work"]
     else:
-        start = store.read(cursor.checkin)["through"] + 1 if cursor.checkin else 1
-        order = place(graph, original, start, before)
-        fields = access_fields(plan)
+        order, fields = original, access_fields(plan)
     # Live access is linked to live outcomes. Completed delivery records retain their original prose.
     fields = {key: dict(row, id=key, promises=[ref for ref in row.get("promises", []) if ref in graph.nodes])
               for key, row in fields.items()
               if not row.get("promises") or any(ref in graph.nodes for ref in row["promises"])}
-    closed_by_number = {row["number"]: row for row in closed}
-    order = [closed_by_number[row["number"]] if row["number"] in finished else dict(row,
+    order = [row if row["number"] in finished else dict(row,
              stories=[ref for ref in row["stories"] if ref in graph.nodes],
              access=[key for key in row.get("access", []) if key in fields],
              after=[ref for ref in row.get("after", []) if ref in graph.nodes or ref in fields])
              for row in order]
-    # These are B's historical explanations, not a second current specification.
-    for key in ("choices", "inScope", "uses", "updates", "later_ideas", "open", "delivery_issues",
-                "access_warnings", "first", "effort", "prices"):
-        plan.pop(key, None)
+    plan = {key: plan[key] for key in ("build_work", "beads", "investigations") if key in plan}
     plan.update(source=source, build_order=order, access=list(fields.values()),
                 investigations={ref: why for ref, why in plan.get("investigations", {}).items()
                                 if ref in graph.nodes},
@@ -210,11 +201,10 @@ def propose(store, spec, before, source, answer, context, pending):
     if proposed.accepted and (not context["requests"] or answer.get("build_action") in ("answer", "stop", "qa")):
         inbox.record(store, source, context, answer, refs, proposed.revision)
         return _direct(store, spec, before, source, change=change, rows=rows)
-    plan = proposal_plan(store, (draft or before).graph, proposed.graph, proposed.revision,
+    plan = proposal_plan(store, proposed.graph, proposed.revision,
                          source, answer, refs, rows, pending.get("proposed_plan"))
-    review = scope_review(before.graph, proposed.graph, answer["scope_changes"], refs, release=bool(change),
+    review = scope_review(before.graph, proposed.graph, answer["scope_changes"], refs,
                           draft=draft, previous=pending.get("scope_updates"))
-    review["summarized"] = sorted(review["summarized"])
     store.record("lead2_scope_candidate", dict(revision=proposed.revision, parent=before.revision,
                  change=change, source=source, plan=plan, rows=rows, review=review,
                  requests=context["requests"], input_revision=context["revision"], refs=refs))
@@ -287,6 +277,8 @@ def review_pending(store, provider, spec):
            "Continuation": direction.get("continuation", ""), "Condition": direction.get("condition", ""),
            "Promise IDs": {key: row["result"] for key, row in proposed.graph.nodes.items()
                            if row["kind"] == "promise"}})
+    pairs = crossings.edges(store.read(draft["plan"]).get("beads", [])) if beads.capacity() else {}
+    crossings.attach(review, pairs)
     reconcile_call(store)
 
     repairs = [row for _, _, row in store.records("lead2_scope_repair")
@@ -327,6 +319,8 @@ def review_pending(store, provider, spec):
         inbox.record(store, draft["source"], context, answer, draft["refs"], offered.revision)
         notes = [key for key in draft["requests"] if key != change]
         if directed:
+            if pairs:
+                crossings.save(store, proposed.revision, pairs, source, verdict)
             approval = spec.bind_direction(proposed.revision, ref, source)
             return _direct(store, spec, before, draft["source"], change=change, approval=approval,
                            old_plan=cursor.leadPlan, rows=draft["rows"] if change else None,

@@ -2144,8 +2144,10 @@ def _notes_delivery(tmp_path, monkeypatch, frame_fix):
             spec = (context / "spec.json").read_text(encoding="utf-8")
             assignment = (context / "assignment.json").read_text(encoding="utf-8")
             assert failures[0] in spec
+            assert set(facts["Product features"]) == set(demos)
+            assert all(demo in assignment for demo in demos)
             if not builds:
-                assert "Authors save and share notes" in assignment and "Pick a draft using the shared notes" in assignment
+                assert "Authors save and share notes" not in assignment
                 assert failures[1] not in spec and failures[1] not in prompt and demos[0] in assignment
                 assert stack in spec
                 if not (folder / "notes.sh").exists():
@@ -2441,6 +2443,13 @@ def _notes_delivery(tmp_path, monkeypatch, frame_fix):
         assert [r["status"] for r in final["releaseNotes"]["requiredPromises"].values()] == ["passed"] * 2
         assert "lost after restart" in final["waitingFor"]["ask"]["proposal"]
         assert checks["Note survives"]["receipt"] in final["waitingFor"]["ask"]["proposal"]
+    calls.clear()
+    send(row.decision, "approve")
+    with closing(Run.reopen(product, Provider(), owner)) as run:
+        assert run.run().state == "ACCEPTED"
+    with closing(Run.reopen(product, Provider(), owner)) as run:
+        assert run.run().state == "ACCEPTED" and run.store.cursor().candidate == walks[-1]
+    assert not calls
 
 
 @pytest.mark.fast

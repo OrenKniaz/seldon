@@ -95,7 +95,7 @@ def _propose(store, spec, snapshot, answer_ref, answer, size, context, look, ali
     plan = {
         "choices": [*(display(row) for _, row in decisions(align).values()),
                     *vision.get("visionNote", []), *stack.get("stack_direction", [])],
-        **{key: align[key] for key in ("build_work", "inScope", "uses") if align.get(key)},
+        **({"build_work": align["build_work"]} if align.get("build_work") else {}),
         "build_order": previous.get("build_order", []),
         "access": plan_access(previous, answer, references, errors),
     }

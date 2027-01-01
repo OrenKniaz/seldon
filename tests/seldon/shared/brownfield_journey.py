@@ -320,8 +320,11 @@ def cited_revision(tmp_path, monkeypatch):
                     dict(ref=story, acceptance=[story])], promise=[guide_check, dict(guide_check, result="Skip")]))
             term = next(row["note"] for row in facts["conversation"].values() if row.get("note") == terms).split('"')[1]
             key, = facts["Owner notes"]
-            tally = facts["Proposed build order"][0]["stories"][1]
-            answer = dict(reason="Preserve the tally", story_edits=[
+            first, second = facts["Proposed build order"]
+            opened, tally = first["stories"]
+            answer = dict(reason="Preserve the tally", build_order=[
+                dict(first, number=1, stories=[opened]),
+                dict(second, number=2, stories=[*second["stories"], tally])], story_edits=[
                 dict(request=key, ref=tally, wave=2, acceptance=["count"])],
                 promise=[dict(ref="count", action="Run tally",
                               result=f"{term} match {code.split()[-1].strip(';')} from src/tally.js",

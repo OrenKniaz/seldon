@@ -2,6 +2,7 @@
 
 from dataclasses import replace
 
+from .alignment import state
 from .prices import overview
 from .waves import delivery_plan
 from seldon.lead2.common import chat
@@ -97,7 +98,7 @@ def _offer_b(store, spec, cursor, provider, *, refresh=False):
             proposal=b_summary(snapshot.graph, plan, groups, {}),
             summary="Plan with open checks" if plan["open"] else "Review the plan",
             plan=plan_ref, review=cursor.review,
-            details={"overview": overview(snapshot.graph, plan), "priorities": priorities, "notices": plan["access_warnings"],
+            details={"overview": overview(snapshot.graph, plan, state(store)), "priorities": priorities, "notices": plan["access_warnings"],
                      "changes": {title: rows for title, rows in sections.items() if rows},
                      "retained": retained,
                      **({"prices": plan["prices"]} if plan.get("prices") else {})},
