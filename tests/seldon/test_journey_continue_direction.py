@@ -15,7 +15,7 @@ from shared.w3_fixture import Walker
 
 
 @pytest.mark.fast
-@pytest.mark.parametrize("case", ["now", "after-check", "loss", "repair", "repair-loss", "build-note", "replan", "refine", "demo-keep", "after-move", "approve-stay"])
+@pytest.mark.parametrize("case", ["now", "after-check", "loss", "repair", "repair-part", "repair-loss", "build-note", "replan", "refine", "demo-keep", "after-move", "approve-stay"])
 def test_continue_with_owner_direction(tmp_path, monkeypatch, case):
     product = tmp_path / "notes"
     frontdoor.side(product).mkdir()
@@ -28,6 +28,7 @@ def test_continue_with_owner_direction(tmp_path, monkeypatch, case):
               "after-move": "Continue once a saved note shows a confirmation.",
               "loss": "Continue, also show a confirmation when a note is saved.",
               "repair": "Continue, also show a confirmation when a note is saved.",
+              "repair-part": "Continue, also show a confirmation when a note is saved.",
               "repair-loss": "Continue, also show a confirmation when a note is saved.",
               "build-note": "Show a confirmation when a note is saved.",
               "replan": "Continue, also show a confirmation when a note is saved.",
@@ -82,6 +83,13 @@ def test_continue_with_owner_direction(tmp_path, monkeypatch, case):
                     # The first draft already contains the confirmation. Preserve that draft while restoring saving.
                     return dict(reason="Keep saving and show the confirmation", build_action="build",
                                 scope_changes=[])
+                if case == "repair-part" and reviewed:
+                    # The planner sends only the touch-up. The rest of its draft must survive.
+                    ref = next(line[1:].split("]")[0] for line in facts["Current proposal"].splitlines()
+                               if line.startswith("[v") and json.loads(line.split("] ", 1)[1])["result"] == confirm)
+                    return dict(reason="Check after closing", build_action="build",
+                                walk=[dict(ref="closed", scenario=confirm, interruption="Close")],
+                                link=[dict(source=ref, targets=["closed"])], scope_changes=[])
                 draft = dict(reason="Show the saved confirmation", build_action="build",
                              promise=[dict(ref="confirmation", action="Save", result=confirm,
                                            not_met_if="No confirmation")],
@@ -166,6 +174,9 @@ def test_continue_with_owner_direction(tmp_path, monkeypatch, case):
             if case == "loss":
                 return dict(disposition="ask", reason="Saving would no longer retain the note.",
                             findings=[], condition_promises=[])
+            if case == "repair-part" and len(reviewed) == 1:
+                return dict(disposition="repair", reason="Check it after closing",
+                            findings=["Check the confirmation after closing"], condition_promises=[])
             if case == "repair-loss" or case == "repair" and len(reviewed) == 1:
                 return dict(disposition="directed", reason="Ready",
                             findings=["lost saved-note persistence check"], condition_promises=[])
@@ -261,7 +272,7 @@ def test_continue_with_owner_direction(tmp_path, monkeypatch, case):
             group = card["groups"][0]
             assert group["recommended"] is None and group["options"][0]["id"] == "approve"
             if case == "repair-loss":
-                assert len(reviewed) == 2 and len(inconsistent) == 2
+                assert len(reviewed) == len(inconsistent) == 4, "Three own repairs, then the owner sees what is wrong"
                 assert "lost saved-note persistence check" in card["overview"] and "Ready" not in card["overview"]
                 assert save in card["proposal"] and confirm in card["proposal"]
             declined = end.decision
@@ -287,6 +298,9 @@ def test_continue_with_owner_direction(tmp_path, monkeypatch, case):
                             if row["gate"] == "Enable verification"]
             else:
                 assert inputs[1][0]["through"] == 2 and confirm in inputs[1][1] and inputs[1][2] == words
+            if case == "repair-part":
+                checks = [row for row in SpecStore(run.store).snapshot().graph.nodes.values() if row["kind"] == "walk"]
+                assert {"Reopen", "Close"} <= {row["interruption"] for row in checks if row["scenario"] == confirm}
             if case == "repair":
                 assert len(reviewed) == 2 and len(inconsistent) == 1
                 assert "lost saved-note persistence check" in str(inconsistent)

@@ -13,6 +13,9 @@ from seldon.shared.states import advance, LEAD2_READY
 from seldon.shared.schema import REFS, TEXT, choice, obj
 from seldon.lead2.build.build_brief import question
 
+# Seldon corrects its own draft this often before the owner sees what is still wrong.
+OWN_REPAIRS = 3
+
 
 def directions_for(store, revision, last, repairs=()):
     """Commands belong to one return. The request follows unfinished work and its repairs."""
@@ -195,7 +198,7 @@ def propose(store, spec, before, source, answer, context, pending):
     if draft:
         before = spec.snapshot()
 
-    def apply(edits, owner_answer, reply=words):
+    def apply(edits, owner_answer, reply=None if pending.get("own_repair") else words):
         nonlocal proposed
         batch = list(edits)
         base = (draft or before).graph
@@ -232,13 +235,16 @@ def propose(store, spec, before, source, answer, context, pending):
                  requests=context["requests"], input_revision=context["revision"], refs=refs))
 
 
-def repair_feedback(store, parent, change):
+def draft_to_repair(store, parent, change):
+    """The last draft and what its review still wants corrected."""
     drafts = store.records("lead2_scope_candidate")
     if drafts:
         ref, _, draft = drafts[-1]
         if draft["parent"] == parent and draft["change"] == change:
-            return next((row["findings"] for _, _, row in reversed(store.records("lead2_scope_repair"))
-                         if row["candidate"] == ref), None)
+            for _, _, row in reversed(store.records("lead2_scope_repair")):
+                if row["candidate"] == ref:
+                    return draft, row["findings"]
+    return None, None
 
 
 def review_pending(store, provider, spec):
@@ -323,7 +329,7 @@ def review_pending(store, provider, spec):
             findings = [*findings, "Give the Continue condition an independently checkable promise."]
             promises = []
         repair = bool(findings)
-        if extra or repair and not repairs:
+        if extra or repair and len(repairs) < OWN_REPAIRS:
             if not proposed.accepted:
                 store.record("lead2_scope_declined", dict(proposal=proposed.revision, review=source))
             if not extra:
