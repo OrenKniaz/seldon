@@ -15,7 +15,7 @@ def interpret(store, current, snapshot, answer):
                     for alias in row.get("aliases", []) if alias not in offered and alias not in aliases})
     explicit = {row["group"] for row in raw.get("picks", [])
                 if (row["group"] != chat.ROUND or row["optionId"] != "other")
-                and not (row["group"].startswith("idea:") and (row["text"] or raw.get("verbatim")))}
+                and row["group"] not in raw.get("interpretIdeas", [])}
     picked = {}
     unclear = set()
 

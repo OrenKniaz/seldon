@@ -22,7 +22,8 @@ def proposals(answer, current, references, nodes):
             continue
         if prior:
             # Only an explicit revival can bring a passed idea back onto the ballot.
-            if prior["status"] == "passed" and not (ref and current.get("newDirection")):
+            if prior["status"] == "passed" and not (ref and current.get("newDirection")
+                                                    and prior.get("ownerReply") != current.get("trigger")):
                 continue
             if prior["status"] in {"accepted", "rejected", "later"}:
                 continue

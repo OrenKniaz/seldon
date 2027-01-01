@@ -130,20 +130,6 @@ def _look_reply(store):
         return {**rows[-1][2], "ref": ref}
 
 
-def _picked_mock(answer, rows):
-    pick = answer.get("pick", {})
-    return next(
-        (
-            row
-            for row in rows
-            if row["id"] == pick.get("id", "").strip()
-            and not row["screen_missing"]
-            and pick["reason"].strip()
-        ),
-        None,
-    )
-
-
 def _approve_look(store, revision, approval, name, label, reason="", screens=(), words=""):
     if not desktop.approve_mock(store.cursor().scratch, name):
         return False
@@ -215,26 +201,28 @@ def answer_look(store, cursor, item, approval, choice, words):
 def resolve_look(store, cursor, revision, source, answer, screens, answer_ref=None):
     mocks = _mock_options(answer, screens)
     look = _look_reply(store)
+    if look:
+        pick = answer.get("pick", {})
+        key, reason = pick.get("id", "").strip(), pick.get("reason", "").strip()
+        selected = look["choice"]
+        shown = {m["id"]: m for m in look["mocks"]}
+        permitted = bool(reason) and (selected == "choose" and key in shown or look["words"].strip()
+                                      and (selected == "other" or selected == key and key in shown))
     if mocks:
         names, galleries = desktop.save_mocks(cursor.scratch, source, mocks)
-        if look and answer.get("pick", {}).get("reason", "").strip():
-            key = answer["pick"]["id"].strip()
-            selected = look["choice"]
-            shown = {m["id"] for m in look["mocks"]}
-            if (key in mocks and (selected not in shown or key == selected)
-                    and all(row["file"] for row in galleries.get(key, ()))
-                    and _approve_look(store, revision, look["approval"], names[key], mocks[key]["label"],
-                                      answer["pick"]["reason"], galleries.get(key, ()), look["words"])):
-                return True
+        if (look and permitted and key in mocks
+                and all(row["file"] for row in galleries.get(key, ()))
+                and _approve_look(store, revision, look["approval"], names[key], mocks[key]["label"],
+                                  reason, galleries.get(key, ()), look["words"])):
+            return True
         _offer(store, revision, mocks, answer["reason"], mock_files=names, mock_answer=answer_ref or source,
                mock_screens=galleries, mock_redos=look.get("redos", 0) if look else 0)
         return True
     if look:
-        row = _picked_mock(answer, look["mocks"])
-        if look["choice"] == "choose" and not look["words"] and row and _approve_look(
-            store, revision, look["approval"], row["file"], row["label"],
-            answer["pick"]["reason"].strip(), row.get("screen_files", ())
-        ):
+        row = shown.get(key)
+        if (permitted and selected == "choose" and not look["words"] and not row["screen_missing"]
+                and _approve_look(store, revision, look["approval"], row["file"], row["label"],
+                                  reason, row.get("screen_files", ()))):
             return True
         original = store.read(store.read(look["approval"])["request"])
         saved = {m["id"]: m for m in desktop.shown_mocks(cursor.scratch, original) if not m["screen_missing"]}

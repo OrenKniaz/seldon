@@ -502,15 +502,20 @@ function conversation(view) {
   edit("");
   input.oninput = () => { drafts.set(editing, input.value); update(); };
 
+  function unpick(key) {
+    selected.delete(key);
+    drafts.delete(key);
+    if (editing === key) edit("");
+  }
   function pick(group, option) {
     reply.hidden = false;
     const key = group.id;
-    if (selected.get(key) === option.id && option.id !== "other") selected.delete(key);
-    else selected.set(key, option.id);
-    if (selected.has(key)) {
+    if (selected.get(key) === option.id && option.id !== "other") unpick(key);
+    else {
+      selected.set(key, option.id);
       edit(key);
-        if (option.id === "other") input.focus();
-    } else if (editing === key) edit("");
+      if (option.id === "other") input.focus();
+    }
     update();
   }
 
@@ -552,11 +557,7 @@ function conversation(view) {
       const text = drafts.get(key) || undefined;
       picks.push({groupId:key, optionId:id, text});
       const label = [g.question, option.label, text].filter(Boolean).join(" · ");
-      button(label + " ×", summary, () => {
-        selected.delete(key);
-        if (editing === key) edit("");
-        update();
-      }).className = "draft-pick";
+      button(label + " ×", summary, () => { unpick(key); update(); }).className = "draft-pick";
     }
     if (editing) button("Add a separate note", summary, () => { edit(""); input.focus(); update(); });
     const words = drafts.get("")?.trim() ? drafts.get("") : undefined;
@@ -573,7 +574,7 @@ function conversation(view) {
       update();
     });
     if (turn.stage === "lock" && ready && !words && !picks.length) {
-      for (const key of ids.filter(key => ideas.has(key))) {
+      for (const key of ids.filter(key => ideas.has(key) && byId.get(key).options.some(o => o.id === "accept"))) {
         button("Add and agree · " + byId.get(key).question, actions, () => submit([
           {groupId:key, optionId:"accept"}, {groupId:"round", optionId:"approve"}]));
       }

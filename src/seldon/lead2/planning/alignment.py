@@ -301,9 +301,11 @@ def reply(store, spec, cursor, item, envelope, words, picked):
     notes = list(dict.fromkeys(filter(None, notes)))
     directions = [*notes, *(align_questions.receipt(row) for row in choices.values())]
     notes.extend(row["text"] for row in choices.values() if row["optionId"] != "other" and row["text"])
-    ideas = current.get("ideas", [])
-    idea_notes = {key: row["text"] or envelope.get("words") for key, row in picked.items()
-                  if key.startswith("idea:") and (row["text"] or envelope.get("words"))}
+    idea_notes = {key: row["text"] for key, row in picked.items() if key.startswith("idea:")
+                  and row["optionId"] in {"accept", "other"} and row["text"].strip()}
+    accepted = [key for key, row in picked.items() if key.startswith("idea:") and row["optionId"] == "accept"]
+    if len(accepted) == 1 and envelope.get("words"):
+        idea_notes.setdefault(accepted[0], envelope["words"])
     editing = bool(idea_notes)
     explicit = stage == "lock" and action in {chat.APPROVE, APPROVE_NOTE} and not editing and not day
     revision = subject["lead2_revision"]
@@ -311,6 +313,7 @@ def reply(store, spec, cursor, item, envelope, words, picked):
         if store.cursor().decision != ref or spec.snapshot().revision != revision:
             raise ValueError("The proposal changed. Reopen the current proposal before recording a reply.")
         raw = store.record("user_words", {**envelope, "words": words, "origin": item["origin"],
+                                          "interpretIdeas": list(idea_notes),
                                           "effect": "approve" if explicit and not notes else "direct"})
         receipt = dict(request=ref, subject=subject, words=raw, userWords=raw, size=size,
                        scripted=store.read(cursor.kickoff)["setup"].get("scriptedUser", False),
