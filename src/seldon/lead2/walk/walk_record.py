@@ -138,7 +138,9 @@ def release_notes(store, run):
         return None
     snapshot = SpecStore(store, readonly=True).snapshot(run["revision"])
     pending, closed, repairs = walk_findings(store, snapshot, run["ref"])
-    fields = access_fields(store.read(store.read(store.cursor().B)["subject"]["plan"]))
+    delivery = environment.delivery(store, run["source"])
+    plan = delivery.get("mission", {}).get("plan") or store.read(store.cursor().B)["subject"]["plan"]
+    fields = access_fields(store.read(plan))
     lean = store.read(run["leanQA"]) if uses_current_qa(run) and run.get("leanQA") else None
     items = []
     # Pending repairs still need proof. Only this build can establish a current fault.
@@ -152,7 +154,6 @@ def release_notes(store, run):
     history = [observation(store, ref) for ref in dict.fromkeys([*run.get("history", ()), *retired])
                if ref not in carried]
     active = {p for story in run["stories"].values() for p in story["promises"]}
-    delivery = environment.delivery(store, run["source"])
     checks = field_checks(delivery) | env_fields
     for key, step in delivery.get("ownerTry", {}).items():
         checks[key] = dict(check=step, why="", label="Not tested · Try at the demonstration")

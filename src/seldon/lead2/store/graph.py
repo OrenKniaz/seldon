@@ -191,9 +191,9 @@ class Delta:
             "kept": {ref: new[ref] for ref in sorted(shared - self.nodes)},
         }
 
-    def describe(self, *, references=True) -> tuple[str, ...]:
+    def describe(self, *, references=True, refs=None) -> tuple[str, ...]:
         changes = []
-        for ref in sorted(self.nodes):
+        for ref in sorted(self.nodes if refs is None else self.nodes & refs):
             old, new = self.before.nodes.get(ref), self.after.nodes.get(ref)
             label = f" {ref}" if references else ""
             if old is None:
@@ -207,7 +207,8 @@ class Delta:
                 fields = [f"{_label_kind(key)} from {old.get(key)!r} to {new.get(key)!r}"
                           for key in sorted(old.keys() | new.keys()) if old.get(key) != new.get(key)]
                 changes.append(f"Amended {_label_kind(new['kind'])}{label}: " + ", ".join(fields))
-        changes.extend(text for _, text in self.link_rows(references=references))
+        changes.extend(text for link, text in self.link_rows(references=references)
+                       if refs is None or set(link) <= refs)
         return tuple(changes)
 
     def link_rows(self, *, references=False):

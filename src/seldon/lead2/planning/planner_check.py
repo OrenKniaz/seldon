@@ -246,6 +246,8 @@ def check(draft, question):
     references, _, _, issues = validate(answer, snapshot)
     if "build_order" in answer:
         previous = snapshot.get("plan", {})
+        if snapshot.get("mode") == "scope-proposal" and answer["build_order"]:
+            previous = {}  # A revised remaining order has a complete live access list.
         plan_access(previous, answer, references, issues)
     align = snapshot.get("align", {})
     if answer.get("topics") and not (answer["reopenUnderstanding"].strip()

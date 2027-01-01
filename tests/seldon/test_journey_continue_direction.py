@@ -15,7 +15,7 @@ from shared.w3_fixture import Walker
 
 
 @pytest.mark.fast
-@pytest.mark.parametrize("case", ["now", "after-check", "loss", "repair", "repair-loss", "build-note"])
+@pytest.mark.parametrize("case", ["now", "after-check", "loss", "repair", "repair-loss", "build-note", "replan"])
 def test_continue_with_owner_direction(tmp_path, monkeypatch, case):
     product = tmp_path / "notes"
     frontdoor.side(product).mkdir()
@@ -28,23 +28,37 @@ def test_continue_with_owner_direction(tmp_path, monkeypatch, case):
               "loss": "Continue, also show a confirmation when a note is saved.",
               "repair": "Continue, also show a confirmation when a note is saved.",
               "repair-loss": "Continue, also show a confirmation when a note is saved.",
-              "build-note": "Show a confirmation when a note is saved."}
+              "build-note": "Show a confirmation when a note is saved.",
+              "replan": "Continue, also show a confirmation when a note is saved."}
     words = wishes[case]
     inputs = []
     save, share, confirm = "Saved note survives", "Share the note", "Saving shows confirmation"
     reviewed = []
+    bots, machine = "Automatic bot participants", "Target lab machine"
+    remove = "Remove automatic bot participants and the target lab machine. Human sharing only."
+    corrected = []
 
     def answer(q):
         kind, facts = q["kind"], project_records(q)
         if kind == "LEAD2-ALIGN":
             return expansion() if expanding(q) else understanding(dict(
                 reason="Save, then share notes", product_name="Notes", size="medium", size_reason="Two stages",
-                in_scope=[save, share], uses=["Save a note and then share it"]))
+                in_scope=[save, share, *([bots, machine] if case == "replan" else [])],
+                build_work=[f"Prepare {machine} and {bots}"] if case == "replan" else [],
+                uses=["Save a note and then share it"]))
         if kind == "LEAD2-STACK":
             return dict(reason="Local text files", stack=[dict(ref="runtime", decision="Python CLI",
                         reason="Portable", words="Local files")])
         if kind == "LEAD2-SPEC":
             if "Release change" in facts or "Build in progress" in facts:
+                if case == "replan" and not corrected:
+                    old = {json.loads(line.split("] ", 1)[1])["result"]: line[1:].split("]")[0]
+                           for line in facts["Current proposal"].splitlines() if line.startswith("[v")}
+                    return dict(reason="Human sharing only", build_action="build", retire=[old[bots], old[machine]],
+                                build_order=[dict(number=number, outcome=name, demo=name, stories=[ref])
+                                             for number, name, ref in ((1, save, "s1"), (3, share, "s2"))],
+                                access=[], build_work=[],
+                                scope_changes=[dict(sentence="Human sharing only", refs=[old[bots], old[machine]])])
                 draft = dict(reason="Show the saved confirmation", build_action="build",
                              promise=[dict(ref="confirmation", action="Save", result=confirm,
                                            not_met_if="No confirmation")],
@@ -56,9 +70,12 @@ def test_continue_with_owner_direction(tmp_path, monkeypatch, case):
                     old = next(line[1:].split("]")[0] for line in facts["Current proposal"].splitlines()
                                if line.startswith("[v") and json.loads(line.split("] ", 1)[1])["result"] == save)
                     draft["retire"] = [old]
+                if case == "replan":
+                    draft.update(build_order=[dict(number=3, outcome=share, stories=["s2"], demo=share)],
+                                 access=[], build_work=[])
                 return draft
             names = [save, share]
-            return dict(reason="Deliver saving first, sharing second",
+            plan = dict(reason="Deliver saving first, sharing second",
                         story=[dict(ref=f"task{i}", title=name, story=name, core_job=True,
                                     core_job_why="Owner requested", nice=False, nice_why="")
                                for i, name in enumerate(names)],
@@ -71,7 +88,19 @@ def test_continue_with_owner_direction(tmp_path, monkeypatch, case):
                               *[dict(source=f"p{i}", targets=[f"w{i}"]) for i in range(2)]],
                         build_order=[dict(outcome=name, stories=[f"task{i}"], demo=name)
                                      for i, name in enumerate(names)])
+            if case == "replan":
+                plan["promise"].extend(dict(ref=ref, action="Share", result=value, not_met_if="Missing")
+                                       for ref, value in (("bots", bots), ("machine", machine)))
+                plan["link"].extend([dict(source="task1", targets=["bots", "machine"]),
+                                     dict(source="bots", targets=["w1"]), dict(source="machine", targets=["w1"])])
+                plan["build_order"][1].update(outcome=f"Share with {bots}", demo=f"Share with {bots}")
+                plan["build_order"].insert(1, dict(outcome=machine, demo=machine, stories=[], access=["lab"]))
+                plan["access"] = [dict(id="lab", need=machine, owner_line=machine, supplier="Owner",
+                                       deferred=False, stand_in="Local", promises=["machine"])]
+            return plan
         if kind == "LEAD2-WALK-DIRECTION":
+            if case == "replan" and not corrected:
+                return dict(option="change", only=[], holdOnly=[], continuation="", condition="")
             return dict(option="continue" if case == "build-note" else "change", only=[], holdOnly=[],
                         continuation="after-check" if case == "after-check" else "now",
                         condition=confirm if case in {"after-check", "now"} else "")
@@ -81,6 +110,12 @@ def test_continue_with_owner_direction(tmp_path, monkeypatch, case):
             if "Exact instructions" not in facts:
                 return dict(reason="Both deliveries covered", findings="Ready.")
             reviewed.append(facts["Current proposal"])
+            if case == "replan":
+                plan = facts["Proposed plan"]
+                assert len(plan["build_order"]) == 2 and not plan["access"]
+                assert set(plan["required_proof"]) == set(facts["Promise IDs"])
+                assert bots not in str(plan) and machine not in str(plan)
+                corrected.append(plan)
             ids = [key for key, result in facts["Promise IDs"].items() if result == confirm]
             if case == "loss":
                 return dict(disposition="ask", reason="Saving would no longer retain the note.",
@@ -89,7 +124,8 @@ def test_continue_with_owner_direction(tmp_path, monkeypatch, case):
                 return dict(disposition="repair", reason=f"I could not keep {save} while adding {confirm}. "
                             "Build it without the saved note, or leave it as it is?", findings=[save],
                             condition_promises=[])
-            return dict(disposition="directed", reason="Saving shows confirmation", findings=[],
+            return dict(disposition="directed", reason="Saving shows confirmation",
+                        findings=["All unrelated commitments survive."] if case == "replan" else [],
                         condition_promises=ids if case == "after-check" else [])
         if kind == "WORK":
             folder = Path(q["execution"]["cwd"])
@@ -99,6 +135,10 @@ def test_continue_with_owner_direction(tmp_path, monkeypatch, case):
                 assert (confirm in docs) == bool(inputs), "The builder did not receive the agreed documents"
             if case == "build-note" and not inputs:
                 frontdoor.save_note(product, words)
+            if case == "replan" and corrected:
+                current = [facts["Mission"], facts["Approved spec"], facts.get("Development work"),
+                           facts.get("Access and local substitutes")]
+                assert bots not in str(current) and machine not in str(current)
             inputs.append((facts["Mission"], list(facts["Remaining outcomes"].values()),
                            facts.get("Owner's change"), (folder / "confirmation.txt").exists()))
             for value, file in ((save, "save.txt"), (confirm, "confirmation.txt"), (share, "share.txt")):
@@ -109,6 +149,9 @@ def test_continue_with_owner_direction(tmp_path, monkeypatch, case):
                         launch_recipe="Read save.txt", summary="Save and share notes")
         assert kind == "LEAD2-W3"
         walker = Walker(q)
+        if case == "replan" and corrected:
+            current = walker.context["Approved plan"]
+            assert bots not in str(current) and machine not in str(current)
         for ref, node in walker.nodes.items():
             value = node["scenario"]
             file = {save: "save.txt", confirm: "confirmation.txt", share: "share.txt"}[value]
@@ -143,6 +186,16 @@ def test_continue_with_owner_direction(tmp_path, monkeypatch, case):
         base, initial = spec.snapshot().revision, spec.pins()["B"]
         assert confirm not in {row["feature"]["label"] for row in status(run.store)["trace"][initial]}
         assert inputs[-1][0]["through"] == 1
+    if case == "replan":
+        assert machine in str(inputs[0][0]["future"]) and bots in str(inputs[0][0]["future"])
+        frontdoor.relay_answer(product, demo, replyId="remove-obsolete", words=remove,
+                              selections=[dict(groupId="round", optionId="change")])
+        with closing(Run.reopen(product, Provider(), owner)) as run:
+            end = run.run()
+            assert not end.failure and run.store.read(end.decision)["gate"] == "Walk decision"
+            assert not [row for _, _, row in run.store.records("decision_request") if row["gate"] == "scope"]
+            demo = end.decision
+            base = SpecStore(run.store).snapshot().revision
     frontdoor.relay_answer(product, demo, replyId="yes-with-wish",
                           words="Yes, go on." if case == "build-note" else words,
                           selections=[dict(groupId="round", optionId="continue")])
@@ -177,6 +230,12 @@ def test_continue_with_owner_direction(tmp_path, monkeypatch, case):
                     proof = run.store.read(run.store.read(point["walk"])["leanQA"])
                     checked = next(row for row in proof["required"].values() if row["label"] == confirm)
                     assert checked["status"] == "proven" and checked["receipt"]
+            elif case == "replan":
+                assert len(corrected) == 2 and corrected[0]["build_order"][0] == corrected[1]["build_order"][0]
+                assert [row["number"] for row in corrected[-1]["build_order"]] == [1, 3]
+                assert confirm in inputs[-1][1] and inputs[-1][2] == words
+                assert not [row for _, _, row in run.store.records("decision_request")
+                            if row["gate"] == "Enable verification"]
             else:
                 assert inputs[1][0]["through"] == 2 and confirm in inputs[1][1] and inputs[1][2] == words
             if case == "repair":
@@ -186,6 +245,10 @@ def test_continue_with_owner_direction(tmp_path, monkeypatch, case):
             revision = SpecStore(run.store).snapshot().revision
             page = status(run.store)
             assert page["frames"][-1]["revision"] == revision > initial
+            if case == "replan":
+                active = page["planWork"][page["frames"][-1]["plan"]]
+                assert len(active) == 2 and machine not in str(active) and bots not in str(active)
+                assert not frontdoor.state(product)["approvedSpec"]["accessNeeds"]
             assert {save, confirm, share} <= {row["feature"]["label"] for row in page["trace"][revision]}
             if pages:
                 published = [row for _, _, row in run.store.records("lead2_project_pages")]

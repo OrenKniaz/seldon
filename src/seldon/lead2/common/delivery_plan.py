@@ -62,7 +62,11 @@ def placements(graph, plan, start=1):
 def _deliveries(store, approval, plan_ref=None):
     plan = store.read(plan_ref or approval["subject"]["plan"])
     order = {f"delivery-{i}": wave_label(i, item) for i, item in enumerate(plan["build_order"], 1)}
-    return plan, order, [ref for ref in order if ref in approval["demonstrations"]]
+    original = store.read(approval["subject"]["plan"])["build_order"]
+    selected = {wave_number(i, wave) for i, wave in enumerate(original, 1)
+                if f"delivery-{i}" in approval["demonstrations"]}
+    return plan, order, [f"delivery-{i}" for i, wave in enumerate(plan["build_order"], 1)
+                         if wave_number(i, wave) in selected]
 
 
 def _next_delivery(order, shown=()):
@@ -96,13 +100,22 @@ def covered(record):
     return set(_pending(record.get("through", 0), (), record.get("on_hold", {})))
 
 
+def completed_numbers(store, handoff):
+    if not handoff:
+        return set()
+    point = store.read(handoff["point"])
+    waves = store.read(point["plan"])["build_order"]
+    return {wave_number(i, waves[i - 1]) for i in covered(handoff)}
+
+
 def mission(store, snapshot, change=None, *, plan_ref=None):
     cursor = store.cursor()
     approval = store.read(cursor.B)
     plan_ref = plan_ref or cursor.leadPlan
     plan, order, selected = _deliveries(store, approval, plan_ref)
     previous = store.read(cursor.checkin) if cursor.checkin else {}
-    closed = covered(previous)
+    finished = completed_numbers(store, previous)
+    closed = {i for i, wave in enumerate(plan["build_order"], 1) if wave_number(i, wave) in finished}
     point = store.read(previous["point"]) if previous else {}
     waves = plan["build_order"]
     _, waiting = _holds(snapshot.graph, plan)
@@ -115,13 +128,18 @@ def mission(store, snapshot, change=None, *, plan_ref=None):
         prior = store.read(walk["source"])["mission"]
         if prior["final"] and prior.get("on_hold", {}).keys() - parked.keys():
             point = walk
-            closed = covered(prior)
+            old = store.read(prior["plan"])["build_order"]
+            finished = {wave_number(i, old[i - 1]) for i in covered(prior)}
+            closed = {i for i, row in enumerate(waves, 1) if wave_number(i, row) in finished}
             released = dict(preserveRevision=walk["revision"])
     shown = set(point.get("stories", ())) - waiting
     preserve = [ref for row in waves for ref in row["stories"] if ref in shown]
     pending = _pending(len(waves), closed, parked)
     if not pending:
-        return dict(build=[], on_hold=parked, preserve=preserve)
+        if parked or not waves:
+            return dict(build=[], on_hold=parked, preserve=preserve)
+        # With the pending stages removed, prove the amended product cumulatively at C.
+        pending = [len(waves)]
     end = next((i for i in pending if f"delivery-{i}" in selected), pending[-1])
     destination = f"delivery-{end}"
     build = [i for i in pending if i <= end]
@@ -144,6 +162,7 @@ def mission_brief(job, plan, graph):
     """Number the displayed waves without changing the saved assignment used for recovery."""
     waves = plan["build_order"]
     future = _pending(len(waves), covered(job), job.get("on_hold", {}))
+    job = {key: value for key, value in job.items() if key != "choices"}
     return dict(job, investigations={k: v for k, v in job["investigations"].items() if k in graph.nodes},
                 **(dict(following=future[0]) if future else {}),
                 build=[dict(row, outcome=wave_label(i, row),

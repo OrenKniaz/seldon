@@ -4,10 +4,11 @@ from dataclasses import replace
 
 from seldon.shared import decisions, inference
 from seldon.lead2.common import beads, chat, inbox, owner_decisions
-from seldon.lead2.common.delivery_plan import place
+from seldon.lead2.common.delivery_plan import completed_numbers, covered, place, wave_number
+from seldon.lead2.common.field_access import access_fields, access_ids
 from seldon.lead2.common.views import planning_facts, scope_review
 from seldon.lead2.store.graph import Delta, edited
-from .planner_check import validate
+from .planner_check import plan_access, resolve, validate
 from seldon.shared.states import advance, LEAD2_READY
 from seldon.shared.schema import REFS, TEXT, choice, obj
 from seldon.lead2.build.build_brief import question
@@ -23,16 +24,78 @@ def approved_change(store, spec, snapshot):
     return store.read(ref)["subject"].get("change") if ref else None
 
 
-def proposal_plan(store, before, graph, source, rows=None, pending=None):
+def finished_deliveries(store):
     cursor = store.cursor()
-    base = pending or cursor.leadPlan
-    plan = store.read(base)
-    start = store.read(cursor.checkin)["through"] + 1 if cursor.checkin else 1
-    order = place(graph, plan["build_order"], start, before)
+    finished = completed_numbers(store, store.read(cursor.checkin)) if cursor.checkin else set()
+    receipt = direction(store, cursor.requestedChange)
+    if receipt and receipt.get("continuation") == "now" and (point := receipt["subject"].get("point")):
+        job = store.read(store.read(point)["source"])["mission"]
+        prior = store.read(job["plan"])["build_order"]
+        finished.update(wave_number(i, prior[i - 1]) for i in covered(job))
+    return finished
+
+
+def proposal_plan(store, before, graph, revision, source, answer, refs, rows=None, pending=None):
+    cursor = store.cursor()
+    plan = store.read(pending or cursor.leadPlan)
+    original = [dict(row, number=wave_number(i, row)) for i, row in enumerate(plan["build_order"], 1)]
+    finished = finished_deliveries(store)
+    closed = [row for row in original if row["number"] in finished]
+    order = resolve(answer.get("build_order", []), refs)
+    if order:
+        available = {row["number"] for row in original} - finished
+        next_number = max(wave_number(i, row) for _, _, old in store.records("lead2_plan")
+                          for i, row in enumerate(old["build_order"], 1)) + 1
+        remaining = []
+        for row in order:
+            number = row["number"]
+            if number in finished:
+                continue
+            if not number:
+                number, next_number = next_number, next_number + 1
+            elif number not in available:
+                inference.correct(store, source, answer,
+                                  ["Use each remaining delivery number once, or 0 for a new one."])
+            available.discard(number)
+            remaining.append(dict(row, number=number, access=access_ids(row)))
+        order = closed + remaining
+        errors = []
+        access = plan_access({}, dict(answer, build_order=remaining), refs, errors)
+        fields = access_fields({"access": access})
+        errors.extend(f"Access {key} must name live promise IDs." for key, row in fields.items()
+                      if any(graph.nodes.get(ref, {}).get("kind") != "promise"
+                             for ref in row.get("promises", [])))
+        if not order:
+            errors.append("Keep a delivery for the remaining product.")
+        inference.correct(store, source, answer, errors)
+        plan["build_work"] = answer["build_work"]
+    else:
+        start = store.read(cursor.checkin)["through"] + 1 if cursor.checkin else 1
+        order = place(graph, original, start, before)
+        fields = access_fields(plan)
+    # Live access is linked to live outcomes. Completed delivery records retain their original prose.
+    fields = {key: dict(row, id=key, promises=[ref for ref in row.get("promises", []) if ref in graph.nodes])
+              for key, row in fields.items()
+              if not row.get("promises") or any(ref in graph.nodes for ref in row["promises"])}
+    closed_by_number = {row["number"]: row for row in closed}
+    order = [closed_by_number[row["number"]] if row["number"] in finished else dict(row,
+             stories=[ref for ref in row["stories"] if ref in graph.nodes],
+             access=[key for key in row.get("access", []) if key in fields],
+             after=[ref for ref in row.get("after", []) if ref in graph.nodes or ref in fields])
+             for row in order]
+    # These are B's historical explanations, not a second current specification.
+    for key in ("choices", "inScope", "uses", "updates", "later_ideas", "open", "delivery_issues",
+                "access_warnings", "first", "effort", "prices"):
+        plan.pop(key, None)
+    plan.update(source=source, build_order=order, access=list(fields.values()),
+                investigations={ref: why for ref, why in plan.get("investigations", {}).items()
+                                if ref in graph.nodes},
+                required_proof=[ref for ref, node in graph.nodes.items()
+                                if node["kind"] == "promise" and not node.get("timing")],
+                required_proof_revision=revision)
     if rows:
-        return store.record("lead2_plan", dict(plan, source=source, build_order=order, beads=rows))
-    return (base if order == plan["build_order"] else
-            store.record("lead2_plan", {**plan, "source": source, "build_order": order}))
+        plan["beads"] = rows
+    return store.record("lead2_plan", plan)
 
 
 def owner_words(store, receipt):
@@ -147,7 +210,8 @@ def propose(store, spec, before, source, answer, context, pending):
     if proposed.accepted and (not context["requests"] or answer.get("build_action") in ("answer", "stop", "qa")):
         inbox.record(store, source, context, answer, refs, proposed.revision)
         return _direct(store, spec, before, source, change=change, rows=rows)
-    plan = proposal_plan(store, (draft or before).graph, proposed.graph, source, rows, pending.get("proposed_plan"))
+    plan = proposal_plan(store, (draft or before).graph, proposed.graph, proposed.revision,
+                         source, answer, refs, rows, pending.get("proposed_plan"))
     review = scope_review(before.graph, proposed.graph, answer["scope_changes"], refs, release=bool(change),
                           draft=draft, previous=pending.get("scope_updates"))
     review["summarized"] = sorted(review["summarized"])
@@ -188,17 +252,27 @@ def review_pending(store, provider, spec):
     opening = store.read(cursor.kickoff)["words"]
     old, _, _ = planning_facts(before.graph, opening)
     new, _, _ = planning_facts(proposed.graph, opening)
-    review = question("REVIEW", obj(disposition=choice("ask", "directed", "repair"), findings=REFS,
+    review = question("REVIEW", obj(disposition=choice("ask", "directed", "repair"),
+                                    findings=dict(REFS, description="Corrections when disposition is repair; "
+                                                  "otherwise return []."),
                                     reason=TEXT, condition_promises=REFS),
         "Compare the complete accepted agreement and proposed result, including every check and link, "
-        "against the owner's exact intervening directions. Choose directed only when every change follows "
-        "from those instructions, all unrelated commitments and checks survive, and no new owner decision "
+        "against the owner's exact intervening directions. The current specification governs the plan. "
+        "Repair stale remaining delivery prose, dependencies or access that contradict it; correcting "
+        "the plan to follow already agreed scope is directed and needs no owner choice. "
+        "Finished stages are historical. "
+        "Check remaining stages and access against every live obligation, including prerequisites. "
+        "Repair plan work missing from the proposed specification; new product commitments belong "
+        "in the spec. "
+        "Choose directed only when spec changes follow the owner instructions, plan changes follow the spec, "
+        "all unrelated commitments and checks survive, and no new owner decision "
         "is needed. Explicitly requested removal of a product promise is directed if no other consequence "
-        "needs a decision. A new choice, unapproved tradeoff or loss, contradiction, larger scope, increased cost, access, "
+        "needs a decision. A new choice, unapproved tradeoff or loss, larger scope, increased cost, access, "
         "risk, deletion of data or publication requires ask and a specific plain-language reason. Never infer "
         "permission for access, spend, deletion or publication. If the draft accidentally loses a prior "
         "decision or fails to carry out an instruction, choose repair and list the concrete corrections "
-        "in findings. Recheck the entire result after repair. If unsure, ask. Even for repair, express the "
+        "in findings. For directed or ask, findings is empty. Recheck the entire result after repair. "
+        "If unsure, ask. Even for repair, express the "
         "unresolved tradeoff in reason as a question to the owner: 'I could not keep X while doing Y. "
         "Build it without X, or leave it as it is?' Name X and Y in the owner's own language. In reason name what the owner "
         "will notice and why. If asking, include each meaningful difference once and the exact unresolved "
@@ -209,6 +283,7 @@ def review_pending(store, provider, spec):
            "Current proposal": new, "Accepted agreement": old, "Changes": draft["review"]["proposal"],
            "Exact instructions": draft["requests"], "Planner direction": store.read(draft["source"])["answer"],
            "Accepted plan": store.read(cursor.leadPlan), "Proposed plan": store.read(draft["plan"]),
+           "Completed delivery numbers": sorted(finished_deliveries(store)),
            "Continuation": direction.get("continuation", ""), "Condition": direction.get("condition", ""),
            "Promise IDs": {key: row["result"] for key, row in proposed.graph.nodes.items()
                            if row["kind"] == "promise"}})
@@ -258,7 +333,12 @@ def review_pending(store, provider, spec):
                            condition_promises=promises, notes=notes)
         _offer_scope(store, spec, offered, draft, source, verdict["reason"], promises)
 
-    inference.call(store, provider, review, binding=binding, consume=finish)
+    def check(verdict):
+        # The disposition is the decision; raw reviewer observations are retained in provider_reply.
+        if verdict["disposition"] == "directed":
+            verdict["findings"] = []
+
+    inference.call(store, provider, review, binding=binding, check=check, consume=finish)
     return True
 
 

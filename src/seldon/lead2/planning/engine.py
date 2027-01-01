@@ -105,6 +105,8 @@ def _plan(store, spec, provider, cursor):
                "Alignment": align, "Handles": handles, "Plan": plan,
                "Product surfaces": align.get("map", {}).get("surfaces", [])}
     if plan:
+        if cursor.B:
+            records["Completed delivery numbers"] = sorted(release_change.finished_deliveries(store))
         records["Proposed access needs"] = plan.get("access", [])
         records["Proposed build order"] = [
             {**wave, **{key: [handles.get(ref, ref) for ref in wave.get(key, [])]

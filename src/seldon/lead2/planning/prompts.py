@@ -149,6 +149,19 @@ even if a later feature also uses them.\n"""
             prompt += "\nReturn build_order [] unless restructuring stages or demos.\n" + WAVES
         else:
             prompt += EDIT_GUIDE
+        if "Build in progress" in facts or "Release change" in facts:
+            fields.update(build_order=array(obj(number={"type": "integer", "minimum": 0},
+                                                **DELIVERY["items"]["properties"])),
+                          access=ACCESS, build_work=REFS)
+            prompt += ("\nThe current specification, including your edits, governs delivery. "
+                       "Return the complete remaining build_order in execution order, retaining each "
+                       "existing delivery number (0 for a new delivery). Omit completed deliveries; "
+                       "Seldon preserves them. Remove obsolete stages, repair outcomes, demos, "
+                       "dependencies and access even when the contradiction predates this request. "
+                       "Return the complete live access list and development work constraints, "
+                       "including unchanged ones. Empty access means no outside needs. "
+                       "Keep every unrelated obligation. Do not introduce work beyond the specification. "
+                       "If all remaining stages are gone, return the completed stages unchanged.\n" + WAVES)
         if "Build in progress" in facts:
             fields["build_action"] = choice("build", "qa", "stop")
             prompt += ("\nUse build_action build unless the owner explicitly asks in the new notes to end "

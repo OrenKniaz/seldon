@@ -140,6 +140,8 @@ def _inputs(store, graph, plan, stories, runnable, dispositions, last, guide, pr
         graph = graph.select(refs)
         stories, plan = coverage.stories(graph), {}
     cursor = store.cursor()
+    if job := last.get("mission"):
+        plan = dict(plan, build_order=[row for row in plan.get("build_order", []) if row in job["build"]])
     previous = {}
     for ref in prior.get("notes", ()):
         row = store.read(ref)
@@ -149,8 +151,8 @@ def _inputs(store, graph, plan, stories, runnable, dispositions, last, guide, pr
                      if not row["currentPromises"] or refs.intersection(row["currentPromises"])})
     return checklist, {
         "Kickoff": store.read(cursor.kickoff)["words"],
-        "Approved expanded dream": store.read(cursor.vision)["answer"] if cursor.vision else {},
-        "Approved plan": {"delivery": plan, "stories": stories, "nodes": graph.nodes,
+        "Approved plan": {"delivery": {key: plan[key] for key in ("access", "build_work", "investigations",
+                          "build_order") if key in plan}, "stories": stories, "nodes": graph.nodes,
                           "links": sorted(graph.links)},
         "Everyday conditions": everyday_conditions(graph, stories),
         "Earlier findings (reuse the local ID if the same finding still occurs)": previous,
@@ -353,8 +355,9 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
         "Walk checklist.json in your starting directory. Save a receipt per check in findings/findings.json. "
         "Read walk.md first for the verification rules and receipt format. "
         "After context loss reopen checklist.json (SELDON_WALK_CHECKLIST) and resume from the ledger. "
-        "Record unavailable inputs in notTried. For tryIt, use Kickoff and Approved expanded dream "
-        "in context.json. The owner has a few minutes to try the product for the first time. "
+        "Record unavailable inputs in notTried. Approved plan in context.json is the current agreement. "
+        "Kickoff and earlier owner decisions are its history. For tryIt, use the current agreement. "
+        "The owner has a few minutes to try the product for the first time. "
         "What can they do to see whether it does their main job and what's missing?",
         Candidate=candidate, startRecipe=last.get("launch_recipe", ""))
     question["execution"] = dict(walkTarget=target, walk=str(folder), product=str(workspace), candidate=candidate,

@@ -6,7 +6,7 @@ from datetime import datetime
 from seldon.shared import owner_cards, rule_hits
 from seldon.lead2.common.chat import manually_paused
 from seldon.shared.states import LEAD2_BUILT, LEAD2_READY, LEAD2_WALK
-from seldon.lead2.common.delivery_plan import _deliveries, delivery_progress, demonstrations
+from seldon.lead2.common.delivery_plan import _deliveries, delivery_progress, demonstrations, wave_number
 from seldon.lead2.store.evidence import promise_status
 from .status_common import BUILD_STATES, HOME_STAGES, STAGE, _cell, _chunk, record_number
 from .status_walk import walk_frame, walk_rows
@@ -35,6 +35,8 @@ EVENTS = (
     "lead2_walk_repair",
     "lead2_alignment",
     "lead2_plan",
+    "lead2_directed_scope",
+    "approval",
     rule_hits.RECORD,
 )
 
@@ -100,7 +102,7 @@ def _delivery_stems(order, plan, graph):
 
 def _timeline(store, spec, revisions):
     state, gate, revision, rounds, reviews = "NEW", "", 0, 1, 0
-    request = alignment = plan_ref = None
+    request = alignment = plan_ref = approval = None
     demos = []
     align_phase, align_offer = "understand", None
     history = deque((ref, datetime.fromisoformat(when).timestamp()) for ref, when in revisions)
@@ -171,7 +173,8 @@ def _timeline(store, spec, revisions):
                 revision = spec.pins()["B"]
                 while history and history[0][0] <= revision:
                     history.popleft()
-                plan, order, demos = _deliveries(store, store.read(event["cause"]))
+                approval = store.read(event["cause"])
+                plan, order, demos = _deliveries(store, approval)
                 graph = spec.snapshot(revision).graph
                 stems = _delivery_stems(order, plan, graph)
                 frames.append({**_frame("B", revision, rounds, reviews), "activity": "Plan approved at B",
@@ -191,8 +194,22 @@ def _timeline(store, spec, revisions):
                                        {row["group"]: row for row in ask["retained"]})
         elif kind == "lead2_alignment":
             align_phase = event.get("phase", align_phase)
-        elif kind == "lead2_plan":
+        elif kind == "lead2_plan" and not approval:
             plan_ref, demos = f"r{number}", []
+        elif approval and (kind == "lead2_directed_scope" or
+                           kind == "approval" and event.get("effect") == "approve"):
+            subject = event.get("subject", {})
+            if proposed := subject.get("proposed_plan"):
+                pin = subject["lead2_revision"]
+                if spec.decision("scope", pin) == f"r{number}":
+                    old_waves = plan["build_order"]
+                    completed = {wave_number(i, row) for i, row in enumerate(old_waves, 1)
+                                 if f"delivery-{i}" in shown}
+                    plan_ref = proposed
+                    plan, order, demos = _deliveries(store, approval, plan_ref)
+                    shown = {f"delivery-{i}" for i, row in enumerate(plan["build_order"], 1)
+                             if wave_number(i, row) in completed}
+                    stems = _delivery_stems(order, plan, spec.snapshot(pin).graph)
         elif kind == "user_words" and not event.get("rejected"):
             gate = ""
         elif kind == "attempt" and event["operation"] == "REVIEW" and not event.get("retryOf"):

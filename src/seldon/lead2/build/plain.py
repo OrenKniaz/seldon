@@ -7,9 +7,9 @@ from pathlib import Path
 from uuid import uuid4
 
 from seldon.lead2.common import beads, chat, context_files, inbox, owner_decisions, repeated_work as loop, work_marks
-from seldon.lead2.common.delivery_plan import agreement, mission, mission_brief, scope, wave_number
+from seldon.lead2.common.delivery_plan import agreement, covered, mission, mission_brief, scope, wave_number
 from seldon.lead2.common.field_access import access_fields
-from seldon.lead2.common.views import _details, scope_text
+from seldon.lead2.common.views import _details
 from seldon.lead2.planning.release_change import approved_change, owner_words
 from seldon.lead2 import planning
 from seldon.lead2.planning import brownfield
@@ -43,7 +43,8 @@ Set browser_checks only if QA needs a separate browser. Seldon supplies Node and
 """ + desktop.DESKTOP_CHECK
 
 GUIDE = """Build the assigned delivery and run it yourself. Follow the order in Mission, preserve earlier
-behavior and stop at the requested demonstration.
+behavior and stop at the requested demonstration. The Approved spec governs current work.
+Earlier owner decisions and demonstrations record the history of the agreement.
 The approved stack and design decisions in the spec are commitments. Follow them wherever this
 delivery uses them. Never silently substitute an alternative. In deviations report each departure
 from the approved plan in one line with what was agreed, what you delivered and why. Use [] if none.
@@ -240,11 +241,16 @@ def step(store, spec, provider, user):
         from seldon.lead2.store.graph import Delta
 
         previous = last.get("mission", {}).get("plan") or store.read(cursor.B)["subject"]["plan"]
-        # Compare agreements, not assignments. Parking a promise is not a retirement.
-        before, _ = agreement(spec.snapshot(since), store.read(previous), job)
+        old_plan, original = store.read(previous), spec.snapshot(since)
+        # Delivery positions can change. Compare actual revisions on the union of the same stages.
+        numbers = {wave_number(i, row) for i, row in enumerate(approved["build_order"], 1)
+                   if i <= job["through"] or i in covered(job)}
+        old_job = dict(job, through=0, covered=[i for i, row in enumerate(old_plan["build_order"], 1)
+                                              if wave_number(i, row) in numbers])
+        before, _ = agreement(original, old_plan, old_job)
         after, _ = agreement(agreed, approved, job)
-        facts["Approved changes"] = Delta(before.graph, after.graph).describe()
-    facts["Agreed scope"] = scope_text(plan)
+        refs = before.graph.nodes.keys() | after.graph.nodes.keys()
+        facts["Approved changes"] = Delta(original.graph, agreed.graph).describe(refs=refs)
     if cursor.checkin:
         facts["Last demonstration"] = store.read(cursor.checkin)
     fields = access_fields(plan)
@@ -420,7 +426,7 @@ def _returned(store, spec, source, answer, session=None, *, combined=None, tree=
     repairs = execution["feedback"]
     repair_changed = changed or bool(repairs and repairs == last.get("repairs")
                                      and last.get("repair_changed"))
-    plan = store.read(store.read(cursor.B)["subject"]["plan"])
+    plan = store.read(job["plan"])
     fields = deferred_fields(plan) if job["final"] else {}
     manual = {key: step for key in question["facts"].get(context_files.TESTS, {})
               if (step := snapshot.graph.nodes[key].get("owner_try"))}

@@ -32,7 +32,7 @@ def access(store, revision):
     for _, _, row in store.records(RESULT):
         results.setdefault((row["request"], row.get("id")), {}).update(row)
     plan = store.cursor().leadPlan
-    planned = {key for key, field in access_fields(store.read(plan) if plan else {}).items()
+    planned = {key: field["need"] for key, field in access_fields(store.read(plan) if plan else {}).items()
                if not field.get("deferred")}
     latest = {}
     for ref, _, item in store.records("decision_request"):
@@ -42,6 +42,8 @@ def access(store, revision):
         for need in needs_for(subject).values():
             key = need["id"]
             result = results.get((ref, key), results.get((ref, None), {}))
+            if need.get("planned") and need["planned"] != planned.get(key):
+                continue
             if subject["lead2_revision"] != revision:
                 # Only an unchanged, still-planned input can carry an open question.
                 # A fresh need goes through the normal decision comparison before asking.
@@ -61,7 +63,7 @@ def answers(store, revision):
     result = {key: align_questions.receipt(row) for key, (_, row) in settled.items()}
     if pin := store.cursor().B:
         approval = store.read(pin)
-        order = store.read(approval["subject"]["plan"])["build_order"]
+        order = store.read(store.cursor().leadPlan)["build_order"]
         result[approval["request"]] = dict(approved_waves=[wave["outcome"] for wave in order],
                                            answer=store.read(approval["userWords"])["words"])
     spec = SpecStore(store, readonly=True)

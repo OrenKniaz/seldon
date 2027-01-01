@@ -17,6 +17,7 @@ from seldon.shared.states import LEAD2_READY as READY
 from seldon.shared.states import LEAD2_WALK as WALK
 from seldon.lead2.store import SpecStore, project_pages
 from . import inbox, priorities
+from .delivery_plan import _deliveries
 from .views import SPEC_COMPARISON, decision_view, render_person
 
 QUESTION_GROUP_LIMIT = 4
@@ -104,15 +105,15 @@ def state(store, cursor, run, active, full_spec=False):
     if cursor.B:
         approval = store.read(cursor.B)
         subject = approval["subject"]
-        plan = store.read(subject["plan"])
+        plan, _, demos = _deliveries(store, approval, cursor.leadPlan)
         result.update(approvedSpec={
             "revision": subject["lead2_revision"], "approval": cursor.B, "scripted": approval["scripted"],
             "buildOrder": plan["build_order"], "accessNeeds": plan.get("access", []),
-            "demonstrations": approval["demonstrations"],
+            "demonstrations": demos,
         })
         spec = SpecStore(store)
         result["build"] = spec.build_status()
-        result["approvedSpec"]["revision"] = spec.pins()["B"]
+        result["approvedSpec"]["revision"] = spec.snapshot().revision
         walk = current_walk(store, spec.snapshot().revision)
         result["releaseNotes"] = release_notes(store, walk) if walk else None
     if discovered := store.records("lead2_plan_work"):
