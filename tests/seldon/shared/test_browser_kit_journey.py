@@ -1,18 +1,15 @@
 """C14/C26: distinguish a failed browser check from a passing local user path."""
-from pathlib import Path
-
 import pytest
 
-from seldon.shared import desktop, processes
-
-ROOT = Path(__file__).resolve().parents[3]
+from seldon.shared import desktop, gitwork, processes
+from seldon.lead2.walk.replay import RUNNER
 
 CHECK = r"""
 const assert = require('node:assert/strict');
 const http = require('node:http');
 const {execFileSync} = require('node:child_process');
 const {once} = require('node:events');
-const browser = require('./src/seldon/shared/kit/browser.cjs');
+const browser = require('../kit/browser.cjs');
 const mouseArea = () => process.platform !== 'win32' ? '' : execFileSync('powershell', ['-NoProfile', '-Command',
   `Add-Type 'using System.Runtime.InteropServices; public class Clip { public struct Box { public int L, T, R, B; }
    [DllImport("user32.dll")] public static extern bool GetClipCursor(out Box box); }';
@@ -28,7 +25,7 @@ async function journey() {
     await once(server, 'listening');
     const url = `http://127.0.0.1:${server.address().port}/settings`;
     let instance;
-    const run = check => browser(url, async ({page}) => {
+    const run = (check, helper = browser) => helper(url, async ({page}) => {
       instance = page.context().browser();
       return check(page);
     });
@@ -51,7 +48,7 @@ async function journey() {
       assert.equal(await page.locator('canvas').getAttribute('title'), '650');
       await page.keyboard.press('Escape');
       await page.waitForFunction(() => !document.pointerLockElement);
-    });
+    }, (await import("../kit/browser.cjs")).default);
 
     await assert.rejects(run(page => page.getByRole('button', {name: 'Publish'}).click({timeout: 500})),
       error => error.name === 'TimeoutError' && error.message.includes('locator.click')
@@ -63,14 +60,33 @@ async function journey() {
   }
 }
 
-journey().catch(error => { console.error(error); process.exitCode = 1; });
+module.exports = journey;
 """
 
 
 @pytest.mark.fast
 def test_browser_kit_reports_the_failed_path_and_closes_edge(tmp_path):
-    """The kit golden passes its UI check and misses a deadline masking a missing control."""
+    """Old tracked helpers cannot capture the mouse during either managed check run."""
+    project = tmp_path / "project"
+    project.mkdir()
+    gitwork.init(project)
+    old = 'throw new Error("The old copied kit ran");'
+    for name in ("browser.cjs", "walk.cjs"):
+        (project / "checks" / "kit" / name).write_text(old, encoding="utf-8")
+    checks = project / "checks" / "walk"
+    checks.mkdir()
+    (checks / "browser.cjs").write_text(CHECK, encoding="utf-8")
+    gitwork.git(project, "add", "checks")
+    gitwork.git(project, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                "commit", "-m", "Existing project with retained check kit")
+    candidate = gitwork.git(project, "rev-parse", "HEAD")
     env = desktop.environment(dict(SELDON_EVIDENCE_DIR=str(tmp_path),
                                    SELDON_WALK_ACTIVITY=str(tmp_path / "log")))
-    result = processes.execute(["node", "-e", CHECK], ROOT, timeout=120, env=env)
-    assert result["exitCode"] == 0 and result["cleanupVerified"], result["stderr"].decode(errors="replace")
+    for argv in (["node", "checks/kit/walk.cjs", "browser.cjs"],
+                 [desktop.NODE, str(RUNNER), "browser.cjs"]):
+        result = processes.execute(argv, project, timeout=120, env=env)
+        assert result["exitCode"] == 0 and result["cleanupVerified"], result["stderr"].decode(errors="replace")
+    assert gitwork.git(project, "rev-parse", "HEAD") == candidate
+    assert not gitwork.git(project, "status", "--porcelain")
+    for name in ("browser.cjs", "walk.cjs"):
+        assert (project / "checks" / "kit" / name).read_text(encoding="utf-8") == old

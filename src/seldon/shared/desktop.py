@@ -15,11 +15,15 @@ NODE = str(DRIVER / ("node.exe" if os.name == "nt" else "node"))
 
 
 def environment(extra=None):
-    return {**os.environ, "PATH": os.pathsep.join((os.environ.get("PATH", os.defpath), str(DRIVER))),
+    env = {**os.environ, "PATH": os.pathsep.join((os.environ.get("PATH", os.defpath), str(DRIVER))),
             "SELDON_PLAYWRIGHT": str(DRIVER / "package"), **(extra or {}),
             "GIT_EDITOR": "true", "GIT_SEQUENCE_EDITOR": "true",
             "GIT_MERGE_AUTOEDIT": "no", "GIT_TERMINAL_PROMPT": "0",
             "BROWSER": "cmd /c exit 0 %s" if os.name == "nt" else "true %s"}
+    preload = f'--require="{Path(__file__).with_name("current_kit.cjs").resolve().as_posix()}"'
+    if preload not in env.get("NODE_OPTIONS", ""):
+        env["NODE_OPTIONS"] = " ".join(filter(None, (env.get("NODE_OPTIONS"), preload)))
+    return env
 
 
 CHECK_TOOLS = """Web checks use headless Playwright. Only the product's own desktop window may open.
