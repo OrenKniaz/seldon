@@ -15,7 +15,7 @@ from shared.w3_fixture import Walker
 
 
 @pytest.mark.fast
-@pytest.mark.parametrize("case", ["now", "after-check", "loss", "repair", "repair-loss", "build-note", "replan", "refine", "demo-keep", "after-move"])
+@pytest.mark.parametrize("case", ["now", "after-check", "loss", "repair", "repair-loss", "build-note", "replan", "refine", "demo-keep", "after-move", "approve-stay"])
 def test_continue_with_owner_direction(tmp_path, monkeypatch, case):
     product = tmp_path / "notes"
     frontdoor.side(product).mkdir()
@@ -32,6 +32,7 @@ def test_continue_with_owner_direction(tmp_path, monkeypatch, case):
               "build-note": "Show a confirmation when a note is saved.",
               "replan": "Continue, also show a confirmation when a note is saved.",
               "refine": "Continue, also show a confirmation when a note is saved.",
+              "approve-stay": "Continue, also show a confirmation when a note is saved.",
               "demo-keep": "Continue, also show a confirmation when a note is saved."}
     words = wishes[case]
     inputs = []
@@ -42,6 +43,7 @@ def test_continue_with_owner_direction(tmp_path, monkeypatch, case):
     corrected = []
     stay = "Actually, stay here until I have seen confirmation."
     keep = "Keep the current scope, also make the labels larger."
+    approve_stay = "Approve this change, but let me see it before starting the next delivery."
     labels = "Larger labels"
     wishes_seen = []
     inconsistent = []
@@ -130,17 +132,18 @@ def test_continue_with_owner_direction(tmp_path, monkeypatch, case):
                                        deferred=False, stand_in="Local", promises=["machine"])]
             return plan
         if kind == "LEAD2-WALK-DIRECTION":
-            if facts["Owner's words"] == stay:
-                assert facts["Earlier continuation"]["continuation"] == "now"
-                return dict(option="change", only=[], holdOnly=[], continuation="", condition="")
             if case == "replan" and not corrected:
                 return dict(option="change", only=[], holdOnly=[], continuation="", condition="")
             return dict(option="continue" if case == "build-note" else "change", only=[], holdOnly=[],
                         continuation="after-check" if case in {"after-check", "after-move"} else "now",
                         condition=confirm if case in {"after-check", "after-move", "now"} else "")
         if kind == "LEAD2-SCOPE-DIRECTION":
+            if facts["Owner's words"] in {stay, approve_stay}:
+                assert facts["Earlier continuation"]["continuation"] == "now"
+                return dict(option="revise" if facts["Owner's words"] == stay else "approve",
+                            reason="See the change before continuing", continuation="", condition="")
             return dict(option="keep-with-wish" if facts["Owner's words"] == keep else "keep",
-                        reason="The owner declined the proposal.")
+                        reason="The owner declined the proposal.", continuation="now", condition="")
         if kind == "REVIEW":
             if "Exact instructions" not in facts:
                 return dict(reason="Both deliveries covered", findings="Ready.")
@@ -157,19 +160,15 @@ def test_continue_with_owner_direction(tmp_path, monkeypatch, case):
                 if not correction:
                     corrected.append(plan)
             ids = [key for key, result in facts["Promise IDs"].items() if result == confirm]
-            if case in {"refine", "demo-keep"} and len(reviewed) == 1:
+            if case in {"refine", "demo-keep", "approve-stay"} and len(reviewed) == 1:
                 return dict(disposition="ask", reason="Choose whether to add the confirmation.",
                             findings=[], condition_promises=[])
             if case == "loss":
                 return dict(disposition="ask", reason="Saving would no longer retain the note.",
                             findings=[], condition_promises=[])
-            if case == "repair" and len(reviewed) == 1:
+            if case == "repair-loss" or case == "repair" and len(reviewed) == 1:
                 return dict(disposition="directed", reason="Ready",
                             findings=["lost saved-note persistence check"], condition_promises=[])
-            if case == "repair-loss" or case == "repair" and len(reviewed) == 1:
-                return dict(disposition="repair", reason=f"I could not keep {save} while adding {confirm}. "
-                            "Build it without the saved note, or leave it as it is?", findings=[save],
-                            condition_promises=[])
             return dict(disposition="directed", reason="Saving shows confirmation",
                         findings=["All unrelated commitments survive."] if case == "replan" and not correction else [],
                         condition_promises=ids if case in {"after-check", "after-move"} else [])
@@ -249,7 +248,7 @@ def test_continue_with_owner_direction(tmp_path, monkeypatch, case):
         end = run.run()
         assert not end.failure, run.store.records("lead2_fault")
         scope_cards = [ref for ref, _, row in run.store.records("decision_request") if row["gate"] == "scope"]
-        if case in {"loss", "repair-loss", "refine", "demo-keep"}:
+        if case in {"loss", "repair-loss", "refine", "demo-keep", "approve-stay"}:
             assert scope_cards == [end.decision]
             assert SpecStore(run.store).snapshot().revision == base and len(inputs) == 1
             frontdoor.relay_answer(product, demo, replyId="stale", selections=[dict(groupId="round", optionId="continue")])
@@ -257,11 +256,14 @@ def test_continue_with_owner_direction(tmp_path, monkeypatch, case):
             proposed = SpecStore(run.store).snapshot(run.store.read(end.decision)["subject"]["lead2_revision"])
             if case in {"loss", "repair-loss"}:
                 assert not any(node.get("result") == save for node in proposed.graph.nodes.values())
-            card = owner_card_views.offer(run.store, str(product), end.decision, run.store.read(end.decision))
+            card = owner_card_views.offer(run.store, str(product), end.decision, run.store.read(end.decision),
+                                          detail=False)
             group = card["groups"][0]
             assert group["recommended"] is None and group["options"][0]["id"] == "approve"
             if case == "repair-loss":
-                assert len(reviewed) == 2 and save in card["proposal"] and confirm in card["proposal"]
+                assert len(reviewed) == 2 and len(inconsistent) == 2
+                assert "lost saved-note persistence check" in card["overview"] and "Ready" not in card["overview"]
+                assert save in card["proposal"] and confirm in card["proposal"]
             declined = end.decision
         else:
             declined = None
@@ -331,6 +333,16 @@ def test_continue_with_owner_direction(tmp_path, monkeypatch, case):
             if case == "demo-keep":
                 assert labels in results and len(wishes_seen) == 1
             assert len(run.store.records("lead2_scope_declined")) == 1
+        return
+    if case == "approve-stay":
+        frontdoor.relay_answer(product, declined, replyId="approve-with-preview", words=approve_stay,
+                              selections=[dict(groupId="round", optionId="approve")])
+        with closing(Run.reopen(product, Provider(), owner)) as run:
+            end = run.run()
+            assert not end.failure and run.store.read(end.decision)["gate"] == "Walk decision"
+            assert SpecStore(run.store).snapshot().revision > base
+            assert not run.store.records("lead2_delivery_handoff")
+            assert all(row[0]["through"] == 1 for row in inputs) and confirm in inputs[-1][1]
         return
     if case == "repair-loss":
         frontdoor.relay_answer(product, declined, replyId="build-anyway",

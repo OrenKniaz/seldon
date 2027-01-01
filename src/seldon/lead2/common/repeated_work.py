@@ -230,7 +230,7 @@ def defer(store, scope, source, issues, *, field=False):
            work_attempt=False)
 
 
-def owner_direction(store, provider, kind, choices, words, *, work_ids=(), **facts):
+def owner_direction(store, provider, kind, choices, words, *, work_ids=(), previous=None, **facts):
     from seldon.lead2.build.build_brief import question
     from seldon.shared import inference
     from seldon.shared.schema import TEXT, array, choice, obj
@@ -243,8 +243,18 @@ def owner_direction(store, provider, kind, choices, words, *, work_ids=(), **fac
         facts["Findings"] = work_ids
         prompt += (" The owner chose Fix. Select the findings they mean, respecting exclusions. "
                    "Use all for instructions that apply to the whole list. If unclear, return no IDs.")
+    if previous is not None:
+        fields.update(continuation=choice("", "now", "after-check"), condition={"type": "string"})
+        facts["Earlier continuation"] = previous
+        prompt += (" Retain the earlier continuation unless the new words change it. If they want to see "
+                   "the change before proceeding, leave continuation empty, including on approval. "
+                   "On approval retain or withdraw the existing continuation; new conditions require refinement.")
     draft = question(
         kind, obj(**fields), prompt, **{"Owner's words": words, "Displayed options": choices, **facts},
     )
-    _, answer = inference.call(store, provider, draft)
+    def check(answer):
+        if previous is not None and answer["continuation"] == "after-check" and not answer["condition"].strip():
+            raise ValueError("After-check needs an observable condition.")
+
+    _, answer = inference.call(store, provider, draft, check=check)
     return answer

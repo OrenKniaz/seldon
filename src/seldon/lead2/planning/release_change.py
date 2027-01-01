@@ -137,16 +137,19 @@ def _direct(store, spec, before, source, *, change=None, approval=None, old_plan
                            requestedChange=None, decision=None, failure="")
         walk = store.read(subject["walk"])
         updates = {}
-        if receipt.get("continuation") == "now" and subject.get("point"):
+        continuation = receipt.get("continuation")
+        if approval and store.read(approval).get("withdraw_continuation"):
+            continuation = ""
+        if continuation == "now" and subject.get("point"):
             from seldon.lead2.walk.engine import continue_handoff
 
             raw = receipt["userWords"]
             updates["checkin"] = continue_handoff(store, subject["point"], raw, store.read(raw)["words"])
-        elif receipt.get("continuation") == "after-check" and subject.get("point"):
+        elif continuation == "after-check" and subject.get("point"):
             store.record("lead2_demo_continuation", dict(change=change, revision=revision,
                          promises=list(condition_promises), condition=receipt["condition"],
                          point=subject["point"]))
-        elif receipt.get("continuation"):
+        elif continuation:
             store.record("lead2_direction_notice", dict(revision=revision,
                          text="Continue is still open because this demonstration has no delivery handoff."))
         advance(store, "build-change", approval or source, decision=None, requestedChange=None,
@@ -347,7 +350,9 @@ def review_pending(store, provider, spec):
             return _direct(store, spec, before, draft["source"], change=change, approval=approval,
                            old_plan=cursor.leadPlan, rows=draft["rows"] if change else None,
                            condition_promises=promises, notes=notes)
-        _offer_scope(store, spec, offered, draft, source, verdict["reason"], promises)
+        _offer_scope(store, spec, offered, draft, source,
+                     "\n".join(findings) if repair and verdict["disposition"] != "repair" else verdict["reason"],
+                     promises)
 
     asked = []
 
@@ -395,25 +400,21 @@ def reply(store, spec, ref, item, envelope, words, choices, provider):
     change = direction(store, change_ref)
     text = chat.reply_text(envelope, choices)
     option = choices[0]["optionId"]
-    if text and option in ("other", "keep", chat.APPROVE):
-        option = repeated_work.owner_direction(store, provider, "LEAD2-SCOPE-DIRECTION",
+    instruction = {}
+    if text and (option in ("other", "keep", chat.APPROVE) or
+                 change and option == chat.REVISE and change["subject"].get("point")):
+        previous = ({"continuation": change["continuation"], "condition": change["condition"],
+                     "words": owner_words(store, change)} if change and change["subject"].get("point") else None)
+        instruction = repeated_work.owner_direction(store, provider, "LEAD2-SCOPE-DIRECTION",
             [*item["ask"]["groups"][0]["options"],
              {"id": "keep-with-wish", "label": "Keep scope and plan a new wish"}],
-            text, Proposal=item["ask"]["proposal"], Selection=option,
+            text, previous=previous, Proposal=item["ask"]["proposal"], Selection=option,
             Rule="Approve only explicit acceptance now, keeping accompanying instructions. "
-                 "Conditions, revision requests or doubt do not approve. Choose keep for a plain no or "
-                 "request to retain scope; keep-with-wish if they also request new work.")["option"]
+                 "Conditions on scope, revision requests or doubt do not approve. Choose keep for a plain no or "
+                 "request to retain scope; keep-with-wish if they also request new work.")
+        option = instruction["option"]
     refine = option == chat.REVISE
     wish = refine or option == "keep-with-wish"
-    instruction = {}
-    if change and refine and text and change["subject"].get("point"):
-        from seldon.lead2.walk import w3
-
-        instruction = w3.direction(store, provider, {"ownerFieldChecks": {}}, text,
-                                   store.read(change["request"])["ask"]["groups"][0]["options"], demo=True,
-                                   previous={"continuation": change["continuation"],
-                                             "condition": change["condition"],
-                                             "words": owner_words(store, change)})
     with store.transaction():
         cursor = store.cursor()
         before = spec.snapshot()
@@ -430,6 +431,7 @@ def reply(store, spec, ref, item, envelope, words, choices, provider):
         if option == chat.APPROVE:
             event = store.record("approval", dict(request=ref, subject=subject, userWords=raw,
                                  effect="approve",
+                                 withdraw_continuation=instruction.get("continuation") == "",
                                  scripted=store.read(cursor.kickoff)["setup"].get("scriptedUser", False)))
             spec.bind_decision("scope", revision, event)
             notes = list(subject.get("scope_notes", ()))
@@ -445,8 +447,8 @@ def reply(store, spec, ref, item, envelope, words, choices, provider):
             event = store.record("approval", dict(request=change["request"], subject=change["subject"],
                                  effect="direct", scripted=change["scripted"], userWords=raw, words=raw,
                                  previousDirection=change_ref,
-                                 continuation=instruction.get("continuation", ""),
-                                 condition=instruction.get("condition", ""), **draft))
+                                 continuation=instruction.get("continuation", "") if refine else "",
+                                 condition=instruction.get("condition", "") if refine else "", **draft))
             return advance(store, "revise", event, requestedChange=event)
         if wish:
             store.record("owner_note", dict(words=text, now=True, request=ref, **draft))
