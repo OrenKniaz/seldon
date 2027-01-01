@@ -139,14 +139,21 @@ def publish(store, spec):
     scope = spec.scope_revision() or 0
     approval = spec.decision("scope", scope) if scope > spec.pins()["B"] else cursor.B
     receipt = store.read(approval)
-    base = receipt["subject"].get("pageBase")
-    if not base or any(row["approval"] == approval for _, _, row in store.records("lead2_project_pages")):
+    if any(row["approval"] == approval for _, _, row in store.records("lead2_project_pages")):
         return False
-    pages = store.read(receipt["request"])["ask"]["projectPages"]
-    if not pages:
-        return False
+    if "request" in receipt:
+        base = receipt["subject"].get("pageBase")
+        if not base:
+            return False
+        pages = store.read(receipt["request"])["ask"]["projectPages"]
+        if not pages:
+            return False
+        notices = []
+    else:
+        base = cursor.candidate
+        pages, notices = offer(store, spec, cursor, "scope", scope)
     try:
-        blobs, candidate, notice = _commit(store.project, cursor, base, pages)
+        blobs, candidate, notice = _commit(store.project, cursor, base, pages) if pages else ({}, None, "")
     except (OSError, TimeoutExpired, RuntimeError, ValueError):
         LOG.exception("Could not commit project pages for %s", approval)
         blobs, candidate, notice = {}, None, SKIPPED + " Could not write the documents. See the run log."
@@ -154,7 +161,8 @@ def publish(store, spec):
         if store.cursor() != cursor:
             return True
         store.record("lead2_project_pages", dict(approval=approval, candidate=candidate, blobs=blobs,
-                                                 revision=receipt["subject"]["lead2_revision"], notice=notice))
+                                                 revision=receipt["subject"]["lead2_revision"],
+                                                 notice="\n".join(filter(None, [*notices, notice]))))
         if candidate:
             store.cursor(replace(cursor, candidate=candidate))
     return True

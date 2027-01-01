@@ -7,22 +7,27 @@ from pathlib import Path
 import pytest
 
 from seldon.lead2.store import SpecStore
-from seldon.shared import frontdoor
+from seldon.lead2.pages.status_read import status
+from seldon.shared import frontdoor, gitwork, owner_card_views
 from seldon.shared.run import Run
 from shared.align_fixture import expanding, expansion, met, project_records, understanding
 from shared.w3_fixture import Walker
 
 
 @pytest.mark.fast
-@pytest.mark.parametrize("case", ["now", "after-check", "loss", "repair", "build-note"])
+@pytest.mark.parametrize("case", ["now", "after-check", "loss", "repair", "repair-loss", "build-note"])
 def test_continue_with_owner_direction(tmp_path, monkeypatch, case):
     product = tmp_path / "notes"
     frontdoor.side(product).mkdir()
     monkeypatch.setattr(frontdoor, "spawn", frontdoor.state)
+    pages = case in {"now", "build-note"}
+    if pages:
+        monkeypatch.setenv("SELDON_SPEC_DOCS", "1")
     wishes = {"now": "Yes, start sharing. Also show a confirmation when a note is saved.",
               "after-check": "Continue once a saved note shows a confirmation.",
               "loss": "Continue, also show a confirmation when a note is saved.",
               "repair": "Continue, also show a confirmation when a note is saved.",
+              "repair-loss": "Continue, also show a confirmation when a note is saved.",
               "build-note": "Show a confirmation when a note is saved."}
     words = wishes[case]
     inputs = []
@@ -47,7 +52,7 @@ def test_continue_with_owner_direction(tmp_path, monkeypatch, case):
                              story_edits=[dict(ref="s1", acceptance=["confirmation"])],
                              link=[dict(source="confirmation", targets=["check-confirmation"])],
                              scope_changes=[dict(sentence=confirm, refs=["confirmation"])])
-                if case == "loss" or case == "repair" and not reviewed:
+                if case in {"loss", "repair-loss"} or case == "repair" and not reviewed:
                     old = next(line[1:].split("]")[0] for line in facts["Current proposal"].splitlines()
                                if line.startswith("[v") and json.loads(line.split("] ", 1)[1])["result"] == save)
                     draft["retire"] = [old]
@@ -80,13 +85,18 @@ def test_continue_with_owner_direction(tmp_path, monkeypatch, case):
             if case == "loss":
                 return dict(disposition="ask", reason="Saving would no longer retain the note.",
                             findings=[], condition_promises=[])
-            if case == "repair" and len(reviewed) == 1:
-                return dict(disposition="repair", reason="Retain the saved note", findings=[save],
+            if case == "repair-loss" or case == "repair" and len(reviewed) == 1:
+                return dict(disposition="repair", reason=f"I could not keep {save} while adding {confirm}. "
+                            "Build it without the saved note, or leave it as it is?", findings=[save],
                             condition_promises=[])
             return dict(disposition="directed", reason="Saving shows confirmation", findings=[],
                         condition_promises=ids if case == "after-check" else [])
         if kind == "WORK":
             folder = Path(q["execution"]["cwd"])
+            if pages:
+                docs = "\n".join(p.read_text(encoding="utf-8") for p in (folder / "docs/design").rglob("*.md"))
+                assert save in docs
+                assert (confirm in docs) == bool(inputs), "The builder did not receive the agreed documents"
             if case == "build-note" and not inputs:
                 frontdoor.save_note(product, words)
             inputs.append((facts["Mission"], list(facts["Remaining outcomes"].values()),
@@ -122,11 +132,16 @@ def test_continue_with_owner_direction(tmp_path, monkeypatch, case):
 
     with closing(Run(product, tmp_path / "work", "Save notes then share them. Show both.",
                      {"ownerCards": True}, Provider(), owner)) as run:
+        if pages:
+            gitwork.git(product, "config", "user.name", "Notes Team")
+            gitwork.git(product, "config", "user.email", "notes@example.test")
         end = run.run()
         assert not end.failure, run.store.records("lead2_fault")
         demo = end.decision
         assert run.store.read(demo)["gate"] == "Walk decision"
-        base = SpecStore(run.store).snapshot().revision
+        spec = SpecStore(run.store)
+        base, initial = spec.snapshot().revision, spec.pins()["B"]
+        assert confirm not in {row["feature"]["label"] for row in status(run.store)["trace"][initial]}
         assert inputs[-1][0]["through"] == 1
     frontdoor.relay_answer(product, demo, replyId="yes-with-wish", words=None if case == "build-note" else words,
                           selections=[dict(groupId="round", optionId="continue")])
@@ -134,13 +149,18 @@ def test_continue_with_owner_direction(tmp_path, monkeypatch, case):
         end = run.run()
         assert not end.failure, run.store.records("lead2_fault")
         scope_cards = [ref for ref, _, row in run.store.records("decision_request") if row["gate"] == "scope"]
-        if case == "loss":
+        if case in {"loss", "repair-loss"}:
             assert scope_cards == [end.decision]
             assert SpecStore(run.store).snapshot().revision == base and len(inputs) == 1
             frontdoor.relay_answer(product, demo, replyId="stale", selections=[dict(groupId="round", optionId="continue")])
             assert run.store.cursor().decision == end.decision
             proposed = SpecStore(run.store).snapshot(run.store.read(end.decision)["subject"]["lead2_revision"])
             assert not any(node.get("result") == save for node in proposed.graph.nodes.values())
+            card = owner_card_views.offer(run.store, str(product), end.decision, run.store.read(end.decision))
+            group = card["groups"][0]
+            assert group["recommended"] is None and group["options"][0]["id"] == "approve"
+            if case == "repair-loss":
+                assert len(reviewed) == 2 and save in card["proposal"] and confirm in card["proposal"]
             declined = end.decision
         else:
             declined = None
@@ -162,6 +182,26 @@ def test_continue_with_owner_direction(tmp_path, monkeypatch, case):
                 assert len(reviewed) == 2
             assert any(row["result"] == save for row in SpecStore(run.store).snapshot().graph.nodes.values()
                        if row["kind"] == "promise")
+            revision = SpecStore(run.store).snapshot().revision
+            page = status(run.store)
+            assert page["frames"][-1]["revision"] == revision > initial
+            assert {save, confirm, share} <= {row["feature"]["label"] for row in page["trace"][revision]}
+            if pages:
+                published = [row for _, _, row in run.store.records("lead2_project_pages")]
+                assert [row["revision"] for row in published] == [initial, revision]
+                docs = "\n".join(gitwork.git(product, "show", f"{end.candidate}:{p}")
+                                 for p in published[-1]["blobs"])
+                assert confirm in docs and save in docs
+    if case == "repair-loss":
+        frontdoor.relay_answer(product, declined, replyId="build-anyway",
+                              selections=[dict(groupId="round", optionId="approve")])
+        with closing(Run.reopen(product, Provider(), owner)) as run:
+            end = run.run()
+            assert not end.failure and end.state == "C" and inputs[-1][0]["through"] == 2
+            results = {node["result"] for node in SpecStore(run.store).snapshot().graph.nodes.values()
+                       if node["kind"] == "promise"}
+            assert confirm in results and save not in results
+        return
     if declined:
         frontdoor.relay_answer(product, declined, replyId="decline", words="No")
         with closing(Run.reopen(product, Provider(), owner)) as run:

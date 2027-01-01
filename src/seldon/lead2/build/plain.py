@@ -201,8 +201,13 @@ def step(store, spec, provider, user):
     if not workspace.exists():
         gitwork.git(store.project, "worktree", "add", "--detach", str(workspace), cursor.candidate)
         session = None
-    elif gitwork.git(workspace, "rev-parse", "HEAD") != cursor.candidate:
-        chat.pause_run(store, f"Builder HEAD changed. Reconcile {workspace} with {cursor.candidate} before resume.")
+    elif (head := gitwork.git(workspace, "rev-parse", "HEAD")) != cursor.candidate:
+        documented = any(row["candidate"] == cursor.candidate for _, _, row in store.records("lead2_project_pages"))
+        if (documented and head == gitwork.git(workspace, "rev-parse", f"{cursor.candidate}^")
+                and not gitwork.git(workspace, "status", "--porcelain")):
+            gitwork.git(workspace, "checkout", "--detach", cursor.candidate)
+        else:
+            chat.pause_run(store, f"Builder HEAD changed. Reconcile {workspace} with {cursor.candidate} before resume.")
     continuation = bool(session and same_scope and progress and not fresh)
     repair_ids = {key: row["reason"] for repair in findings.values()
                   for key, row in repair["findings"].items()}

@@ -3,7 +3,7 @@
 from dataclasses import replace
 
 from seldon.shared import decisions
-from seldon.lead2.common import beads, chat, owner_decisions
+from seldon.lead2.common import chat, owner_decisions
 from seldon.lead2.common.views import scope_review
 
 
@@ -31,8 +31,13 @@ def _scope_question(store, spec, proposal=None, proposed_plan=None, review=None)
         proposal = next((p for p in spec.proposals()
                          if p.parent == head.revision and p.revision not in declined), None)
     if proposal:
-        group = chat.gate_group("scope", recommend=False)
-        group["options"].extend(chat.options(("keep", "Keep current scope", "Leave the approved plan in place.")))
+        choices = chat.options(
+            (chat.APPROVE, "Build this change", "Apply the displayed scope and continue building."),
+            ("keep", "Keep current scope", "Leave the approved plan in place."),
+            (chat.REVISE, "Refine it", "Describe what should change in this proposal."),
+        )
+        choices[-1]["note"] = True
+        group = dict(chat.group(chat.ROUND, "How should we continue?", choices), default=None)
         chat.request(store, "scope", proposal.revision, [group],
                      summary="Change the agreed scope during the build", proposed_plan=proposed_plan,
                      **(review or scope_review(head.graph, proposal.graph, [], {})))
@@ -78,27 +83,14 @@ def _answer(store, spec, user, ref, provider):
                 "effect": "approve", "scripted": setup.get("scriptedUser", False),
             })
             before = spec.snapshot()
+            old_plan = store.cursor().leadPlan
             spec.bind_decision("scope", revision, approval)
             note = store.record("owner_note", dict(words=text, now=True)) if text else None
-            apply_scope(store, spec, before, item["subject"].get("plan_answer"),
-                        item["subject"].get("scope_notes", []), note)
+            from seldon.lead2.planning.release_change import _direct
+
+            _direct(store, spec, before, item["subject"].get("plan_answer"), approval=approval, old_plan=old_plan,
+                    notes=[*item["subject"].get("scope_notes", ()), *([note] if note else [])])
         else:
             store.record("lead2_scope_declined", {"proposal": revision, "reply": raw})
             if text and option != "keep":
                 store.record("owner_note", dict(words=text, now=True, request=ref, refine=revision))
-
-
-def apply_scope(store, spec, before, planner, notes, note=None):
-    cursor = store.cursor()
-    last = store.read(cursor.leadReturn) if cursor.leadReturn else {}
-    _, request = directions_for(store, before.revision, last)
-    snapshot = spec.snapshot()
-    if before.revision != snapshot.revision and cursor.leadPlan and beads.capacity():
-        beads.revise(store, cursor.leadPlan, before, snapshot)
-    if planner:
-        fields = {}
-        if request:
-            request["notes"] = list(dict.fromkeys([*request["notes"], *notes, *([note] if note else [])]))
-            fields.update(request)
-        store.record("lead2_build_direction", dict(source=cursor.leadReturn, revision=snapshot.revision,
-                     option="build", **fields, planner=planner, words=store.read(planner)["answer"]["reason"]))
