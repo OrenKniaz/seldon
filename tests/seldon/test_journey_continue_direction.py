@@ -72,9 +72,9 @@ def test_continue_with_owner_direction(tmp_path, monkeypatch, case):
                         build_order=[dict(outcome=name, stories=[f"task{i}"], demo=name)
                                      for i, name in enumerate(names)])
         if kind == "LEAD2-WALK-DIRECTION":
-            return dict(option="change", only=[], holdOnly=[],
+            return dict(option="continue" if case == "build-note" else "change", only=[], holdOnly=[],
                         continuation="after-check" if case == "after-check" else "now",
-                        condition=confirm if case == "after-check" else "")
+                        condition=confirm if case in {"after-check", "now"} else "")
         if kind == "LEAD2-SCOPE-DIRECTION":
             return dict(option="keep", reason="The owner declined the proposal.")
         if kind == "REVIEW":
@@ -143,7 +143,8 @@ def test_continue_with_owner_direction(tmp_path, monkeypatch, case):
         base, initial = spec.snapshot().revision, spec.pins()["B"]
         assert confirm not in {row["feature"]["label"] for row in status(run.store)["trace"][initial]}
         assert inputs[-1][0]["through"] == 1
-    frontdoor.relay_answer(product, demo, replyId="yes-with-wish", words=None if case == "build-note" else words,
+    frontdoor.relay_answer(product, demo, replyId="yes-with-wish",
+                          words="Yes, go on." if case == "build-note" else words,
                           selections=[dict(groupId="round", optionId="continue")])
     with closing(Run.reopen(product, Provider(), owner)) as run:
         end = run.run()

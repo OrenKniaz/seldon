@@ -185,9 +185,14 @@ def direction(store, provider, notes, words, actions, *, selection=None, demo=Fa
            "Checks": {key: row["label"] for key, row in notes.get("requiredPromises", {}).items()},
            "Access": {key: row["observable"] for key, row in notes["ownerFieldChecks"].items()}})
     def check(answer):
-        if demo and (answer["continuation"] and answer["option"] != "change"
-                     or (answer["continuation"] == "after-check") != bool(answer["condition"].strip())):
-            raise ValueError("A continuation with work uses change; only after-check names a condition.")
+        if not demo:
+            return
+        if answer["option"] != "change":
+            answer["continuation"] = ""
+        if answer["continuation"] != "after-check":
+            answer["condition"] = ""
+        elif not answer["condition"].strip():
+            raise ValueError("After-check needs an observable condition.")
 
     return inference.call(store, provider, question, check=check)[1]
 
