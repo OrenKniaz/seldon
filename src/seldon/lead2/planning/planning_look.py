@@ -13,7 +13,7 @@ from .prompts import LOOK_GUIDE, MOCKUPS, SCREENS
 
 def _directions(answer):
     return {row["id"].strip(): row for row in answer.get("mockups", [])
-            if row["id"].strip() not in {"", "choose", "other", "unclear", "redraw"}}
+            if row["id"].strip() not in {"", "choose", "other", "unclear", "clarify", "redraw"}}
 
 
 def _mock_options(answer, screens):
@@ -169,14 +169,17 @@ def _offer(store, revision, rows, summary, *, check_in=False, **subject):
                         summary=summary, **subject)
 
 
-def answer_look(store, cursor, item, approval, choice, words):
+def answer_look(store, cursor, item, approval, choice, words, direction=None):
     subject = item["subject"]
     revision = subject["lead2_revision"]
     key = choice.get("optionId")
     name = subject["mock_files"].get(key)
-    if name and not words and _approve_look(store, revision, approval, name, choice["label"],
-                              screens=subject.get("mock_screens", {}).get(key, ())):
-        return
+    if name and not words:
+        original = store.read(store.read(approval)["userWords"])["verbatim"] if direction else ""
+        if _approve_look(store, revision, approval, name, choice["label"],
+                         reason=direction["reason"] if direction else "",
+                         screens=subject.get("mock_screens", {}).get(key, ()), words=original):
+            return
     mocks = desktop.shown_mocks(cursor.scratch, item)
     redos = subject.get("mock_redos", 0)
     if key != "choose" and not name:

@@ -265,6 +265,15 @@ class SpecStore:
             saved = self._record("lead2_review_options", request["subject"]["options"])
             picks = {pick["group"]: pick["optionId"] for pick in request["ask"]["retained"]}
             picks.update((pick["groupId"], pick["optionId"]) for pick in words.get("selections", []))
+            if ref := words.get("directionAnswer"):
+                direction = self._record("answer", ref)
+                if (direction["kind"] != "LEAD2-PLAN-DIRECTION"
+                        or direction["binding"] != dict(request=words["request"], replyId=words["replyId"],
+                                                        revision=revision)):
+                    raise ValueError("Use the interpretation of this owner's reply to these review choices.")
+                if direction["answer"]["option"] == "recommend":
+                    for group in request["ask"]["groups"]:
+                        picks.setdefault(group["id"], group["default"])
             edits = [edit for group, options in saved["patches"].items()
                      for edit in options.get(picks.get(group), [])]
             if not edits:

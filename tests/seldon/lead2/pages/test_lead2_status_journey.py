@@ -48,6 +48,8 @@ def test_kickoff_page_follows_the_plan_and_keeps_a_replay(tmp_path, monkeypatch,
         return result.structured_content or json.loads(result.content[0].text)
 
     def provider(question):
+        if question["kind"] == "LEAD2-PLAN-DIRECTION":
+            return json.dumps(dict(option="redraw", reason="Show Bold with the requested change."))
         if question["kind"] == "LEAD2-REQUIRED-PROOF":
             return json.dumps(dict(required=list(project_records(question)["Promises"])))
         answer = {"reason": "Keep handoffs safe"}

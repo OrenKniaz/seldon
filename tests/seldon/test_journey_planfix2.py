@@ -172,6 +172,10 @@ def test_unresolved_review_survives_renaming_and_reopen(tmp_path):
 
     def planner(question):
         kind, facts = question["kind"], project_records(question)
+        if kind == "LEAD2-PLAN-DIRECTION":
+            note = facts["Owner's words"]
+            return json.dumps(dict(option="clarify" if note == condition else "redraw",
+                                   reason="What type size should fit?" if note == condition else "Show the requested change."))
         if kind == "LEAD2-ALIGN":
             if not expanding(question):
                 return json.dumps(draft())
@@ -257,17 +261,19 @@ def test_unresolved_review_survives_renaming_and_reopen(tmp_path):
         request = run.store.cursor().decision
         cli.cli_answer(str(project), "1A + " + condition, request)
         run.user = lambda item: frontdoor.delivery(project, item)
+        before = _align3_offer(run)["subject"]["mock_files"]
         run.step()
-        run.step()
-        assert _align3_offer(run)["gate"] == "Mockups" and not run.store.records("lead2_approved_mock")
-        stale, _ = owner_cards.submit(run.store, request, None, "stale", [
-            dict(groupId="mockup", optionId="navy")], None, ValueError)
-        assert stale["status"] == "stale"
+        assert run.store.cursor().decision == request and run.store.cursor().failure
+        assert _align3_offer(run)["subject"]["mock_files"] == before
+        assert not run.store.records("lead2_approved_mock")
         frontdoor.relay_answer(str(project), run.store.cursor().decision, preview, "preview")
         run.step()
         run.step()
         assert _align3_offer(run)["gate"] == "Mockups" and not run.store.records("lead2_approved_mock")
         assert "font-size:20px" in owner_cards.mock(run.store, _align3_offer(run), "navy")
+        stale, _ = owner_cards.submit(run.store, request, None, "stale", [
+            dict(groupId="mockup", optionId="green")], None, ValueError)
+        assert stale["status"] == "stale"
         request = run.store.cursor().decision
         card = owner_card_views.offer(run.store, "product", request, _align3_offer(run))
         [group] = card["groups"]
@@ -296,6 +302,82 @@ def test_unresolved_review_survives_renaming_and_reopen(tmp_path):
         offer = _align3_offer(run)
         assert offer["gate"] == "B" and not run.store.cursor().B
         assert offer["ask"]["proposal"].count(blocker) == 1
+
+
+@pytest.mark.parametrize("look_words, selected", [
+    ("Your recommendation is fine.", "navy"),
+    ("I'd prefer the black design.", "black"),
+])
+def test_spoken_recommendations_choose_the_displayed_plan_and_look(tmp_path, look_words, selected):
+    project = tmp_path / "choice"
+    stack_words, plan_words = "The proposed stack sounds good.", "I'm happy with the plan as presented."
+    review_words = "Let us use your recommended answers."
+
+    def provider(q):
+        kind, facts = q["kind"], project_records(q)
+        if kind == "LEAD2-ALIGN":
+            return json.dumps(expansion() if expanding(q) else dict(draft(), size="medium"))
+        if kind == "LEAD2-STACK":
+            return json.dumps(dict(reason="Local tools", stack=[
+                dict(ref="storage", decision="Local files", reason="Offline", words="Keep records locally")]))
+        if kind == "LEAD2-SPEC":
+            assert "Mockups shown, to redraw with the owner's reply" not in facts
+            return json.dumps(dict(plan(), screens=[dict(id="main", stories=["s1"],
+                html="<main><h1>Save a choice</h1><button>Save</button></main>")],
+                mockups=[dict(id=key, label=key, means="One clear action", css=f"body{{color:{key}}}")
+                         for key in ("navy", "black")]))
+        if kind == "LEAD2-PLAN-DIRECTION":
+            assert facts["Owner's words"] == {"Stack": stack_words, "Mockups": look_words, "B": plan_words,
+                                               "Review choices": review_words}[facts["Gate"]]
+            if facts["Gate"] == "Mockups":
+                assert facts["Recommendation"] == "navy"
+            return json.dumps(dict(option={"Mockups": selected, "Review choices": "recommend"}.get(facts["Gate"], "approve"),
+                                   reason="Present assent to the offered choice."))
+        if kind == "LEAD2-REQUIRED-PROOF":
+            return json.dumps(dict(required=[]))
+        assert kind == "REVIEW"
+        return json.dumps(dict(reason="Plan reviewed", findings="Choose how the result is kept.",
+            questions=[dict(id="save", question="Where should it be saved?", recommended_id="local",
+                            recommended="Local", recommended_means="Save on this device",
+                            alternative_id="remote", alternative="Remote", alternative_means="Save online")],
+            option_promise=[dict(question_id="save", option_id="local", ref="result", action="Reopen",
+                                 result="The saved result is local", not_met_if="The result requires a network")]))
+
+    def speak(run, words, next_state):
+        request = run.store.cursor().decision
+        reply_id = f"spoken-{request}"
+        receipt, submitted = owner_cards.submit(run.store, request, words, reply_id, None, None, ValueError)
+        assert submitted
+        run.user = lambda item: owner_cards.deliver(run.store, item)
+        assert run.step() == next_state
+        receipt, repeated = owner_cards.submit(run.store, request, words, reply_id, None, None, ValueError)
+        assert not repeated and receipt["status"] == "recorded"
+        raw = run.store.read(receipt["userWords"])
+        assert raw["verbatim"] == words and raw["replyId"] == reply_id
+        assert run.store.read(raw["directionAnswer"])["binding"]["request"] == request
+
+    with closing(Run(project, tmp_path / "workers", "Save a choice", {}, provider, None)) as run:
+        _align3_enter_expand(run)
+        assert _align3_reply(run, ("round", "review")) == "A"
+        assert _align3_reply(run, ("round", "approve")) == "L2-STACK"
+        assert run.step() == "L2-STACK"
+        speak(run, stack_words, "L2-SPEC")
+        run.step()
+        offer = _align3_offer(run)
+        assert offer["gate"] == "Mockups"
+        original = owner_cards.mock(run.store, offer, selected)
+        speak(run, look_words, "L2-REVIEW")
+        assert (tmp_path / "workers" / desktop.MOCK).read_text(encoding="utf-8").strip() == original
+        [approved] = [row for _, _, row in run.store.records("lead2_approved_mock")]
+        assert approved["label"] == selected
+        assert run.step() == "L2-REVIEW"
+        assert _align3_offer(run)["gate"] == "Review choices"
+        speak(run, review_words, "B")
+        assert any(node.get("result") == "The saved result is local"
+                   for node in SpecStore(run.store).snapshot().graph.nodes.values())
+        assert run.step() == "B"
+        speak(run, plan_words, "L2-READY")
+        assert SpecStore(run.store).pins()["B"]
 
 
 def existing_journey(tmp_path):

@@ -230,7 +230,7 @@ def defer(store, scope, source, issues, *, field=False):
            work_attempt=False)
 
 
-def owner_direction(store, provider, kind, choices, words, *, work_ids=(), previous=None, **facts):
+def owner_direction(store, provider, kind, choices, words, *, work_ids=(), previous=None, binding=None, **facts):
     from seldon.lead2.build.build_brief import question
     from seldon.shared import inference
     from seldon.shared.schema import TEXT, array, choice, obj
@@ -256,5 +256,5 @@ def owner_direction(store, provider, kind, choices, words, *, work_ids=(), previ
         if previous is not None and answer["continuation"] == "after-check" and not answer["condition"].strip():
             raise ValueError("After-check needs an observable condition.")
 
-    _, answer = inference.call(store, provider, draft, check=check)
-    return answer
+    source, answer = inference.call(store, provider, draft, check=check, binding=binding)
+    return {**answer, "answerRef": source} if binding is not None else answer

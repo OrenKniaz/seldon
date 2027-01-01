@@ -4,6 +4,8 @@ from dataclasses import replace
 
 from seldon.shared import decisions
 from seldon.lead2.common import chat
+from seldon.lead2.common.repeated_work import owner_direction
+from seldon.shared.processes import reconcile_call
 from . import alignment, align_questions, brownfield, release_change, review_options
 from seldon.lead2.common.delivery_plan import demonstrations
 from seldon.lead2.common.priorities import overrides
@@ -30,9 +32,20 @@ def _answer(store, spec, user, cursor, provider, item):
         return release_change.reply(store, spec, ref, item, reply, words, choices, provider)
     if gate == "A":
         return alignment.reply(store, spec, cursor, item, reply, words, picked)
-    explicit = picked.get(chat.ROUND, {}).get("optionId") == chat.APPROVE
     review = gate == "Review choices"
     notes = _reply_notes(gate, ask, reply, choices, picked)
+    group, direction = _interpret_words(store, provider, item, ref, reply, notes)
+    if direction:
+        reply["directionAnswer"] = direction["answerRef"]
+        option = direction["option"]
+        if review and option == "recommend":
+            for row in ask["groups"]:
+                picked.setdefault(row["id"], chat.selection(row, row["default"]))
+            notes = []
+        elif option not in {"redraw" if gate == "Mockups" else chat.REVISE, "clarify"}:
+            picked[group["id"]] = chat.selection(group, option)
+            notes = []
+    explicit = picked.get(chat.ROUND, {}).get("optionId") == chat.APPROVE
     split = gate == "B" and not day and not notes and any(
         picked.get(group, {}).get("optionId") == "split" for group in ("waves", "delivery-1"))
     changes = bool(day or notes) or split
@@ -46,6 +59,11 @@ def _answer(store, spec, user, cursor, provider, item):
             current.review != subject.get("review") or current.leadPlan != subject["plan"])
         if current.decision != ref or spec.snapshot().revision != revision or stale_b:
             raise ValueError("The proposal changed. Reopen the current proposal before recording a reply.")
+        if direction and direction["option"] == "clarify":
+            store.record("user_words", {**reply, "words": words, "origin": item["origin"],
+                                        "rejected": True, "reason": direction["reason"]})
+            store.cursor(replace(cursor, failure=direction["reason"]))
+            return
         raw = store.record(
             "user_words",
             {
@@ -104,7 +122,7 @@ def _answer(store, spec, user, cursor, provider, item):
             else:
                 _finish_review(store, revision, subject["review"], source=approval)
         elif gate == "Mockups":
-            answer_look(store, cursor, item, approval, picked.get("mockup", {}), "\n".join(notes))
+            answer_look(store, cursor, item, approval, picked.get("mockup", {}), "\n".join(notes), direction)
         elif gate == "Stack" and approve:
             stack = store.read(subject["stack"])["answer"]["stack"]
             _, _, references = planning_facts(spec.snapshot().graph, brownfield.seed(store.read(cursor.kickoff)))
@@ -121,6 +139,33 @@ def _answer(store, spec, user, cursor, provider, item):
             if notes and gate != "B":
                 _add_words(spec, revision, "\n".join(notes), "Record the owner's reply")
             advance(store, "revise", approval, requestedChange=approval if gate == "B" and changes else None)
+
+
+def _interpret_words(store, provider, item, request, reply, notes):
+    gate, ask = item["gate"], item["ask"]
+    if not notes or gate not in {"Mockups", "Stack", "B", "Review choices"}:
+        return None, None
+    if gate != "Mockups" and reply.get("selections"):
+        return None, None
+    if gate == "Review choices":
+        group = chat.group("review", "Apply the recommended answers?", chat.options(
+            ("recommend", "Use the recommendations", "Use the recommended option for each unanswered question."),
+            (chat.REVISE, "Change the review choices", "The owner wants different choices.")))
+    else:
+        group = next(g for g in ask["groups"] if g["id"] ==
+                     ("mockup" if gate == "Mockups" else chat.ROUND))
+    reconcile_call(store)
+    return group, owner_direction(store, provider, "LEAD2-PLAN-DIRECTION", group["options"], "\n".join(notes),
+        binding=dict(request=request, replyId=reply["replyId"], revision=item["subject"]["lead2_revision"]),
+        Gate=gate, Question=group["question"], Recommendation=group["default"],
+        Proposal=ask["proposal"], Groups=ask["groups"], Picks=reply["picks"],
+        Rule="Plain present acceptance of the recommendation chooses its ID. "
+             "Words choosing a displayed picture choose that picture's ID. "
+             "At Stack or B approve only unconditional agreement to the whole displayed proposal. "
+             "At Review choices recommend only if they plainly accept all unanswered recommendations. "
+             "A request for changes chooses redraw or revise, even with accompanying assent. "
+             "If there is doubt or a condition and no definite change to make, choose clarify "
+             "and ask one specific question in reason. Do not request another drawing for doubt.")
 
 
 def _reply_notes(gate, ask, reply, choices, picked):

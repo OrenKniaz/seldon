@@ -3605,6 +3605,9 @@ def test_fresh_lead_reviews_owner_words_until_success(tmp_path, monkeypatch, leg
     def provider(q):
         kind, facts = q["kind"], project_records(q)
         notes = facts.get("Owner notes", {})
+        if kind == "LEAD2-PLAN-DIRECTION":
+            assert facts["Owner's words"] == correction
+            return json.dumps(dict(option="revise", reason="Add the requested download."))
         if kind == "LEAD2-ALIGN":
             answer = expansion() if expanding(q) else _align3_understanding()
         elif "B condition" in facts:
@@ -3748,6 +3751,8 @@ def test_fresh_lead_revises_priorities_and_exposes_indirect_access_in_chat(tmp_p
 
     def provider(question):
         kind, facts = question["kind"], project_records(question)
+        if kind == "LEAD2-PLAN-DIRECTION":
+            return json.dumps(dict(option="revise", reason="Change priority and confirm the review date."))
         if kind == "LEAD2-ALIGN":
             answer = expansion() if expanding(question) else understanding(dict(
                 reason="Publish entries", product_name="Publisher", size="big", size_reason="Multiple stages"))

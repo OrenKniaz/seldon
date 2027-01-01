@@ -44,6 +44,9 @@ def test_same_saved_priority_and_card_across_consent(tmp_path, monkeypatch, rout
                 preview = facts["Proposed build order"][0]["stories"][-1]
                 answer["story_edits"] = [dict(request=move, ref=preview, priority="should", wave=2),
                                           dict(request=remote, ref=preview, defer="No remote account available")]
+        elif kind == "LEAD2-PLAN-DIRECTION":
+            assert facts["Owner's words"] == request
+            answer = dict(option="revise", reason="Change a priority.")
         elif kind == "LEAD2-SCOPE-DIRECTION":
             assert facts["Owner's words"] == keep
             answer = dict(option="keep-with-wish", reason="Keep the priority and improve legibility.")

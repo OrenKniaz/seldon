@@ -10,7 +10,7 @@ from seldon.shared.store import side
 PHASES = {
     "LEAD2-PREVIEW": "preview",
     "LEAD2-ALIGN": "planning_pre_spec", "LEAD2-STACK": "planning_pre_spec",
-    "LEAD2-SPEC": "planning_spec",
+    "LEAD2-SPEC": "planning_spec", "LEAD2-PLAN-DIRECTION": "planning_spec",
     "LEAD2-REQUIRED-PROOF": "planning_spec", "LEAD2-W3": "walk", "LEAD2-LEAN-CHECK": "walk",
     "LEAD2-HUNT": "walk", "LEAD2-WALK": "walk", "REVIEW": "planning_review",
     "WORK": "build", "LEAD2-CHUNK": "build", "LEAD2-STEER": "build", "LEAD2-BUILD-DIRECTION": "build",
