@@ -69,6 +69,17 @@ def step(store, spec, provider, user):
         return _offer(store, run, notes)
     if not run["final"]:
         job = delivery["mission"]
+        if pending := pending_continuation(store, job):
+            checks = notes["requiredPromises"]
+            if (pending["revision"] == run["revision"] and pending["promises"]
+                    and all(checks.get(key, {}).get("status") == "passed" and checks[key].get("receipt")
+                            for key in pending["promises"])
+                    and not any(item.get("deviation") for item in notes["items"])):
+                with store.transaction():
+                    point = demo_point(store, run, notes, job)
+                    raw = store.read(pending["change"])["userWords"]
+                    handoff = continue_handoff(store, point, raw, store.read(raw)["words"])
+                    return advance(store, "continue", handoff, checkin=handoff)
         position = job["through"]
         order = store.read(cursor.leadPlan)["build_order"]
         wave = wave_number(position, order[position - 1])
@@ -355,14 +366,7 @@ def _offer(store, run, notes, gate="C", options=None, question="How should we co
             rule_hits.hit(store, "release-proof", run["ref"], 1, "offer-accept-anyway", notes["ref"])
         job = store.read(run["source"]).get("mission")
         if gate in (DEMO, "C") and job and job["demo"]:
-            checks = notes.get("requiredPromises", {})
-            passed = bool(checks and notes.get("recommendAccept") and (run["launch"] or run["guide_text"]))
-            result = "passed" if passed else "not fully verified"
-            bound_findings["point"] = store.record("lead2_demo_point", dict(
-                delivery=job["destination"], outcome=job["demo"], plan=job["plan"], through=job["through"],
-                revision=run["revision"], candidate=run["candidate"], walk=run["ref"], source=run["source"],
-                launch=run["launch"], guide=run["guide_text"], passed=passed, stories=list(run["stories"]),
-                reason=f'{job["demo"]} · {result} on walk {run["ref"]}'))
+            bound_findings["point"] = demo_point(store, run, notes, job)
         summary = release_summary(store, run, notes, detail=gate not in (DEMO, "C"))
         proposal = summary["proposal"]
         details["notices"] = summary["notices"]
@@ -383,15 +387,24 @@ def release_summary(store, run, notes, *, detail=False, findings=()):
 
     notices = [line for part in first_card(store, run, notes).values() for line in part]
     notices.extend(findings)
+    delivery = environment.delivery(store, run["source"])
+    job = delivery.get("mission")
+    if job and (pending := pending_continuation(store, job)):
+        notices.append("Continue is waiting for independent confirmation: " + pending["condition"])
+    directed = [row["reason"] for _, _, row in store.records("lead2_directed_scope")
+                if row["subject"]["lead2_revision"] == run["revision"]]
+    if directed:
+        notices.append("Included in the plan · " + directed[-1])
+    if messages := [row["text"] for _, _, row in store.records("lead2_direction_notice")
+                    if row["revision"] == run["revision"]]:
+        notices.append(messages[-1])
     summary = {"notices": notices}
     if run.get("launch"):
         summary["preview"] = "walk"
     if not detail:
         return dict(summary, proposal="\n".join(notices))
-    delivery = environment.delivery(store, run["source"])
     lines = [f"Build `{notes['candidate']}` · plan version {notes['revision']}"]
     lines.extend(f"Checker · {call}" for call in walk_calls(store, run["target"]))
-    job = delivery.get("mission")
     if branch := delivery.get("branch"):
         lines.append(f"Build branch · `{branch}`")
     if job and job["demo"]:
@@ -532,15 +545,15 @@ def _reply(store, spec, provider, user, ref):
     instruction = {}
     final = item["gate"] == "C"
     if bound and not accepted and text and (
-            item["gate"] in (DEMO, "C") and picked in ("other", "rewalk") or final and picked == chat.APPROVE):
+            item["gate"] in (DEMO, "C") and picked in ("other", "rewalk")
+            or item["gate"] == DEMO and picked == "continue" or final and picked == chat.APPROVE):
         # Words can name a displayed action such as Continue, or accept with a remark at C.
-        choices = item["ask"]["groups"][0]["options"] if final or not reply.get("selections") else ()
+        choices = item["ask"]["groups"][0]["options"] if final or picked == "continue" or not reply.get("selections") else ()
         if final:
             choices = [*choices, *chat.options(("rewalk", "Check again", "Have the reviewer check this build again."))]
-        instruction = w3.direction(store, provider, notes, text, choices)
+        instruction = w3.direction(store, provider, notes, text, choices,
+                                   selection=picked, demo=item["gate"] == DEMO and bool(choices))
         picked = instruction["option"]
-    elif bound and item["gate"] == DEMO and text and picked not in (chat.REVISE, "rewalk"):
-        picked = chat.CHANGE
     if bound and picked == chat.REVISE:
         repairs = _selected_repairs(store, provider, notes, frames, action, reply)
     if bound and item["gate"] == REPAIR_DECISION and picked == "other":
@@ -594,11 +607,7 @@ def _reply(store, spec, provider, user, ref):
         elif picked in ("build", "wait") and "holds" in subject:
             _offer(store, run, notes, gate=item["gate"], waiting=True)
         elif item["gate"] == DEMO and picked == "continue":
-            point = store.read(subject["point"])
-            handoff = store.record("lead2_delivery_handoff", dict(
-                covered=sorted(covered(store.read(point["source"])["mission"])),
-                point=subject["point"], reply=raw, words=words, through=point["through"], candidate=point["candidate"],
-                walk=point["walk"], demonstration=point["reason"], guide=point["guide"]))
+            handoff = continue_handoff(store, subject["point"], raw, words)
             advance(store, "continue", handoff, checkin=handoff)
         elif picked == "rewalk":
             if store.cursor().state == "C":
@@ -614,16 +623,46 @@ def _reply(store, spec, provider, user, ref):
             targets, ids, direction = repairs
             _repair(store, run, targets, ids, direction, threshold=sorted(ids))
         elif text and (accepted or picked == chat.CHANGE or item["gate"] in ("C", DEMO)):
-            _change(store, request, subject, raw)
+            _change(store, request, subject, raw, instruction)
         elif picked == chat.CHANGE and item["gate"] == "C":
             _offer(store, run, notes, question="What would you like to change in this app?")
 
 
-def _change(store, request, subject, raw):
+def _change(store, request, subject, raw, instruction):
     cursor = store.cursor()
     receipt = store.record("approval", {
         "request": request, "subject": {**subject, "originState": cursor.state},
         "words": raw, "userWords": raw, "effect": "direct",
+        "continuation": instruction.get("continuation", ""), "condition": instruction.get("condition", ""),
         "scripted": store.read(cursor.kickoff)["setup"].get("scriptedUser", False),
     })
     advance(store, "change", receipt, decision=None, failure="", requestedChange=receipt)
+
+
+def continue_handoff(store, point_ref, raw, words):
+    point = store.read(point_ref)
+    return store.record("lead2_delivery_handoff", dict(
+        covered=sorted(covered(store.read(point["source"])["mission"])),
+        point=point_ref, reply=raw, words=words, through=point["through"], candidate=point["candidate"],
+        walk=point["walk"], demonstration=point["reason"], guide=point["guide"]))
+
+
+def demo_point(store, run, notes, job):
+    passed = bool(notes.get("requiredPromises") and notes.get("recommendAccept")
+                  and (run["launch"] or run["guide_text"]))
+    result = "passed" if passed else "not fully verified"
+    return store.record("lead2_demo_point", dict(
+        delivery=job["destination"], outcome=job["demo"], plan=job["plan"], through=job["through"],
+        revision=run["revision"], candidate=run["candidate"], walk=run["ref"], source=run["source"],
+        launch=run["launch"], guide=run["guide_text"], passed=passed, stories=list(run["stories"]),
+        reason=f'{job["demo"]} · {result} on walk {run["ref"]}'))
+
+
+def pending_continuation(store, job):
+    for ref, _, row in reversed(store.records("lead2_demo_continuation")):
+        if store.read(row["point"])["through"] == job["through"]:
+            # A new change direction supersedes the previous instruction; rechecks and repairs retain it.
+            if not any(int(answer[1:]) > int(ref[1:]) and reply.get("subject", {}).get("originState") == "L2-WALK"
+                       for answer, _, reply in store.records("approval")):
+                return row
+            return None

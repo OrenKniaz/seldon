@@ -31,7 +31,9 @@ def _scope_question(store, spec, proposal=None, proposed_plan=None, review=None)
         proposal = next((p for p in spec.proposals()
                          if p.parent == head.revision and p.revision not in declined), None)
     if proposal:
-        chat.request(store, "scope", proposal.revision, [chat.gate_group("scope")],
+        group = chat.gate_group("scope", recommend=False)
+        group["options"].extend(chat.options(("keep", "Keep current scope", "Leave the approved plan in place.")))
+        chat.request(store, "scope", proposal.revision, [group],
                      summary="Change the agreed scope during the build", proposed_plan=proposed_plan,
                      **(review or scope_review(head.graph, proposal.graph, [], {})))
     return proposal is not None
@@ -43,8 +45,15 @@ def _answer(store, spec, user, ref, provider):
     revision = item["subject"]["lead2_revision"]
     option = choices[0]["optionId"]
     text = chat.reply_text(reply, choices)
-    approve = item["gate"] == "scope" and owner_decisions.accepts_scope(store, provider, item, option, text)
+    if item["gate"] == "scope":
+        option = owner_decisions.scope_action(store, provider, item, option, text)
+    approve = item["gate"] == "scope" and option == chat.APPROVE
     with store.transaction():
+        if store.cursor().decision != ref:
+            return
+        if option == "clarify":
+            store.record("user_words", {**reply, "words": words, "origin": item["origin"], "rejected": True})
+            return
         store.cursor(replace(store.cursor(), decision=None, failure=""))
         raw = store.record("user_words", {**reply, "words": words, "origin": item["origin"]})
         if item["gate"] in ("Build blocker", "Build progress"):
@@ -68,22 +77,28 @@ def _answer(store, spec, user, ref, provider):
                 "request": ref, "subject": item["subject"], "userWords": raw,
                 "effect": "approve", "scripted": setup.get("scriptedUser", False),
             })
-            cursor, before = store.cursor(), spec.snapshot()
-            last = store.read(cursor.leadReturn) if cursor.leadReturn else {}
-            _, request = directions_for(store, before.revision, last)
+            before = spec.snapshot()
             spec.bind_decision("scope", revision, approval)
-            if cursor.leadPlan and beads.capacity():
-                beads.revise(store, cursor.leadPlan, before, spec.snapshot())
             note = store.record("owner_note", dict(words=text, now=True)) if text else None
-            if request and (planner := item["subject"].get("plan_answer")):
-                notes = [*request["notes"], *item["subject"]["scope_notes"]]
-                if note:
-                    notes.append(note)
-                request["notes"] = list(dict.fromkeys(notes))
-                store.record("lead2_build_direction", dict(
-                    source=store.cursor().leadReturn, revision=revision, option="build", **request,
-                    planner=planner, words=store.read(planner)["answer"]["reason"]))
+            apply_scope(store, spec, before, item["subject"].get("plan_answer"),
+                        item["subject"].get("scope_notes", []), note)
         else:
             store.record("lead2_scope_declined", {"proposal": revision, "reply": raw})
-            if text:
+            if text and option != "keep":
                 store.record("owner_note", dict(words=text, now=True, request=ref, refine=revision))
+
+
+def apply_scope(store, spec, before, planner, notes, note=None):
+    cursor = store.cursor()
+    last = store.read(cursor.leadReturn) if cursor.leadReturn else {}
+    _, request = directions_for(store, before.revision, last)
+    snapshot = spec.snapshot()
+    if before.revision != snapshot.revision and cursor.leadPlan and beads.capacity():
+        beads.revise(store, cursor.leadPlan, before, snapshot)
+    if planner:
+        fields = {}
+        if request:
+            request["notes"] = list(dict.fromkeys([*request["notes"], *notes, *([note] if note else [])]))
+            fields.update(request)
+        store.record("lead2_build_direction", dict(source=cursor.leadReturn, revision=snapshot.revision,
+                     option="build", **fields, planner=planner, words=store.read(planner)["answer"]["reason"]))

@@ -30,7 +30,12 @@ def test_same_saved_priority_and_card_across_consent(tmp_path, monkeypatch, rout
                 reason="Edit a draft", product_name="Desk", size="small", size_reason="One editor",
                 settled=[stale]))
         elif kind == "REVIEW":
-            answer = dict(findings=[]) if "Changes" in facts else dict(reason="Reviewed", findings="Ready")
+            if "Exact instructions" in facts:
+                answer = dict(disposition="directed" if route == "note" else "ask", findings=[],
+                              reason="Make Preview a must in Wave 1" if route == "note" else "The priority remains open.",
+                              condition_promises=[])
+            else:
+                answer = dict(reason="Reviewed", findings="Ready")
             if route == "override" and "Owner notes" in facts:
                 # The review can supersede a saved correction before the next card.
                 move, remote = facts["Owner notes"]
@@ -88,25 +93,34 @@ def test_same_saved_priority_and_card_across_consent(tmp_path, monkeypatch, rout
                 note(second)
             run.step()
             assert SpecStore(run.store).snapshot().graph.nodes[ref]["priority"] == "nice"
-        card = owner_card_views.offer(run.store, "desk", run.store.cursor().decision, _align3_offer(run))
-        text = owner_card_views.short_description(owner_card_views.compact(card))
-        assert request in text and "Applied everything" not in text
-        if route in {"empty", "explanation"}:
-            assert "Note recorded. No scope change shown" in text and "nice → must" not in text
-            return
-        if route == "override":
-            original = next(r["summary"] for r in card["changes"]["Your notes since the last card"]
-                            if r["title"] == request)
-            assert original.count("Superseded") == 2 and "must → should" in original and "Wave 1 → Wave 2" in original
-            assert "Declined · No remote account available" in text
-            return
+        if route in {"note", "explanation"}:
+            run.step()
         if route == "note":
-            assert "awaiting approval" in text and "nice → must" in text and "Wave 2 → Wave 1" in text
+            assert not run.store.cursor().decision
+            assert SpecStore(run.store).snapshot().graph.nodes[ref]["priority"] == "must"
+            assert ref in run.store.read(run.store.cursor().leadPlan)["build_order"][0]["stories"]
         else:
+            card = owner_card_views.offer(run.store, "desk", run.store.cursor().decision, _align3_offer(run))
+            text = owner_card_views.short_description(owner_card_views.compact(card))
+            if route == "explanation":
+                details = card["changes"]["Your notes since the last card"]
+                assert any(row["title"] == request and "Note recorded. No scope change shown" in row["summary"]
+                           for row in details)
+                return
+            assert request in text and "Applied everything" not in text
+            if route == "empty":
+                assert "Note recorded. No scope change shown" in text and "nice → must" not in text
+                return
+            if route == "override":
+                original = next(r["summary"] for r in card["changes"]["Your notes since the last card"]
+                                if r["title"] == request)
+                assert original.count("Superseded") == 2 and "must → should" in original and "Wave 1 → Wave 2" in original
+                assert "Declined · No remote account available" in text
+                return
             assert "In the plan. Preview is now a must and comes in part 2." in text
             detail = card["changes"]["Your notes since the last card"][0]["text"]
             assert "Applied" in detail and "nice → must" in detail and "Wave 2" in detail
-        assert _align3_reply(run, approve) == "L2-READY"
+            assert _align3_reply(run, approve) == "L2-READY"
     with closing(Run.reopen(product, provider, None)) as run:
         assert SpecStore(run.store).snapshot().graph.nodes[ref]["priority"] == "must"
         run.step()

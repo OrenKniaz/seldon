@@ -43,7 +43,9 @@ def _decisions(store, rows):
         else:
             ref = row.get("request", key)
             answer = row["answer"]
-            if "revision" in row:
+            if "directed" in row:
+                title = f"Owner-directed revision {row['revision']} · {_title(row['directed'])}"
+            elif "revision" in row:
                 title = f"Approved revision {row['revision']} · {_title(row['approved'])}"
             elif "proposal_revision" in row:
                 title = f"Proposal {row['proposal_revision']} (not approved)"

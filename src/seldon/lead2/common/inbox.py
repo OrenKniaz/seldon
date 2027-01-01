@@ -51,6 +51,12 @@ def record(store, source, context, answer, refs, revision):
 
 def change_status(store, cursor):
     if cursor.state == LEAD2_READY:
+        from seldon.lead2.store import SpecStore
+
+        revision = SpecStore(store, readonly=True).snapshot().revision
+        if direction := next((row for _, _, row in reversed(store.records("lead2_directed_scope"))
+                              if row["subject"]["lead2_revision"] == revision), None):
+            return "Included in the plan · " + direction["reason"]
         if any(row.get("change") and row["source"] == cursor.leadReturn
                for _, _, row in store.records("lead2_build_direction")):
             return "Building your requested change. We'll walk the updated app again."

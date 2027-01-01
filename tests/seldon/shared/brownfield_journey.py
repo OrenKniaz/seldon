@@ -229,6 +229,7 @@ def journey(tmp_path, monkeypatch, *, pages=False):
 
 def cited_revision(tmp_path, monkeypatch):
     from contextlib import closing
+    from seldon.lead2.store import SpecStore
 
     from test_journey import _align3_enter_expand, _align3_offer, _align3_reply
 
@@ -262,7 +263,9 @@ def cited_revision(tmp_path, monkeypatch):
             answer = expansion() if expanding(q) else understanding(dict(
                 reason="Keep the board", product_name="Board", size="small", size_reason="Two commands"))
         elif kind == "REVIEW":
-            answer = dict(findings=[]) if "Changes" in facts else dict(reason="Review counts", findings="Ready")
+            answer = (dict(disposition="directed", findings=[], reason="Use the requested revision and regression",
+                           condition_promises=[]) if "Exact instructions" in facts
+                      else dict(reason="Review counts", findings="Ready"))
         elif kind == "WORK":
             builds.append(facts["Approved spec"])
             work = Path(q["execution"]["cwd"])
@@ -343,9 +346,10 @@ def cited_revision(tmp_path, monkeypatch):
         assert _align3_reply(run, ("delivery-1", "show"), approve) == "L2-READY"
         add("Move Tally to wave 2 with its regression.")
         run.step()
-        proposal = _align3_offer(run)["ask"]["proposal"]
-        assert "closing count checks match 17 from src/tally.js" in proposal and "missing" not in proposal.lower()
-        _align3_reply(run, approve)
+        run.step()
+        graph = SpecStore(run.store).snapshot().graph
+        assert any(node.get("result") == "closing count checks match 17 from src/tally.js" for node in graph.nodes.values())
+        assert not run.store.cursor().decision
     with closing(Run.reopen(project, provider, None)) as run:
         first, second = run.store.read(run.store.cursor().leadPlan)["build_order"]
         assert tally in second["stories"] and tally not in first["stories"]
@@ -354,6 +358,9 @@ def cited_revision(tmp_path, monkeypatch):
     add("Check the opening guide shipped with the board.")
     with closing(Run.reopen(project, provider, None)) as run:
         run.step()
-        assert "Launch board --today and check(17)" in _align3_offer(run)["ask"]["proposal"]
+        run.step()
+        assert any("Launch board --today and check(17)" in node.get("result", "")
+                   for node in SpecStore(run.store).snapshot().graph.nodes.values())
+        assert not run.store.cursor().decision
     assert gitwork.git(project, "rev-parse", "HEAD") == base and not (project / "src/tally.js").exists()
     assert not (project / "docs/open.md").exists()

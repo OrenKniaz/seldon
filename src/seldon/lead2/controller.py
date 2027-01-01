@@ -12,6 +12,7 @@ from seldon.shared.questions import AnswerRejected
 from seldon.shared.run import Run
 from seldon.shared.states import ACCEPTED_RELEASE, LEAD2_READY, LEAD2_WALK, TERMINAL, advance
 from . import build, planning, walk
+from .planning import release_change
 from .common import chat, disk, inbox
 from .store import SpecStore
 
@@ -34,8 +35,8 @@ class FreshRun(Run):
             if environment.consume(self.store, SpecStore(self.store).snapshot().revision, self.provider):
                 return cursor.state
         pending = cursor.decision
-        if pending and (offer := self.store.read(pending))["gate"] == "scope":
-            planning.planning_review.review_scope(self.store, self.provider, offer)
+        if not pending and release_change.review_pending(self.store, self.provider, SpecStore(self.store)):
+            return self.store.cursor().state
         if pending and self.store.read(pending)["gate"] == model_settings.GATE:
             model_settings.accept(self.store, self.user)
             return self.store.cursor().state

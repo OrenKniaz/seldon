@@ -138,6 +138,9 @@ def question(kind, *, nodes, references, qualification=None, owner_cards=False, 
         prompt = """Propose the smallest change to the displayed agreement. Keep unrelated clauses verbatim.
 For in-scope build advice leave edits empty and give the builder direction in reason.
 Keep existing obligation IDs and applicable safeguards. Use a new promise only for new work.
+Never direct access, spend, deletion or publication without clear separate owner consent.
+Carry out a review repair before proposing new work; preserve all other commitments.
+For a remembered Continue condition, include a promise with a real independent check of the condition.
 Unless the owner specifies another wave, link fixes to the delivered feature that needs them,
 even if a later feature also uses them.\n"""
         if qualification:

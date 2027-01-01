@@ -1,0 +1,174 @@
+"""A demo answer settles the next delivery and brings a wish into its real builder input."""
+
+import json
+from contextlib import closing
+from pathlib import Path
+
+import pytest
+
+from seldon.lead2.store import SpecStore
+from seldon.shared import frontdoor
+from seldon.shared.run import Run
+from shared.align_fixture import expanding, expansion, met, project_records, understanding
+from shared.w3_fixture import Walker
+
+
+@pytest.mark.fast
+@pytest.mark.parametrize("case", ["now", "after-check", "loss", "repair", "build-note"])
+def test_continue_with_owner_direction(tmp_path, monkeypatch, case):
+    product = tmp_path / "notes"
+    frontdoor.side(product).mkdir()
+    monkeypatch.setattr(frontdoor, "spawn", frontdoor.state)
+    wishes = {"now": "Yes, start sharing. Also show a confirmation when a note is saved.",
+              "after-check": "Continue once a saved note shows a confirmation.",
+              "loss": "Continue, also show a confirmation when a note is saved.",
+              "repair": "Continue, also show a confirmation when a note is saved.",
+              "build-note": "Show a confirmation when a note is saved."}
+    words = wishes[case]
+    inputs = []
+    save, share, confirm = "Saved note survives", "Share the note", "Saving shows confirmation"
+    reviewed = []
+
+    def answer(q):
+        kind, facts = q["kind"], project_records(q)
+        if kind == "LEAD2-ALIGN":
+            return expansion() if expanding(q) else understanding(dict(
+                reason="Save, then share notes", product_name="Notes", size="medium", size_reason="Two stages",
+                in_scope=[save, share], uses=["Save a note and then share it"]))
+        if kind == "LEAD2-STACK":
+            return dict(reason="Local text files", stack=[dict(ref="runtime", decision="Python CLI",
+                        reason="Portable", words="Local files")])
+        if kind == "LEAD2-SPEC":
+            if "Release change" in facts or "Build in progress" in facts:
+                draft = dict(reason="Show the saved confirmation", build_action="build",
+                             promise=[dict(ref="confirmation", action="Save", result=confirm,
+                                           not_met_if="No confirmation")],
+                             walk=[dict(ref="check-confirmation", scenario=confirm, interruption="Reopen")],
+                             story_edits=[dict(ref="s1", acceptance=["confirmation"])],
+                             link=[dict(source="confirmation", targets=["check-confirmation"])],
+                             scope_changes=[dict(sentence=confirm, refs=["confirmation"])])
+                if case == "loss" or case == "repair" and not reviewed:
+                    old = next(line[1:].split("]")[0] for line in facts["Current proposal"].splitlines()
+                               if line.startswith("[v") and json.loads(line.split("] ", 1)[1])["result"] == save)
+                    draft["retire"] = [old]
+                return draft
+            names = [save, share]
+            return dict(reason="Deliver saving first, sharing second",
+                        story=[dict(ref=f"task{i}", title=name, story=name, core_job=True,
+                                    core_job_why="Owner requested", nice=False, nice_why="")
+                               for i, name in enumerate(names)],
+                        promise=[dict(ref=f"p{i}", action=name, result=name, not_met_if="Missing")
+                                 for i, name in enumerate(names)],
+                        walk=[dict(ref=f"w{i}", scenario=name, interruption="Reopen")
+                              for i, name in enumerate(names)],
+                        link=[dict(source="brief", targets=["task0", "task1"]),
+                              *[dict(source=f"task{i}", targets=[f"p{i}"]) for i in range(2)],
+                              *[dict(source=f"p{i}", targets=[f"w{i}"]) for i in range(2)]],
+                        build_order=[dict(outcome=name, stories=[f"task{i}"], demo=name)
+                                     for i, name in enumerate(names)])
+        if kind == "LEAD2-WALK-DIRECTION":
+            return dict(option="change", only=[], holdOnly=[],
+                        continuation="after-check" if case == "after-check" else "now",
+                        condition=confirm if case == "after-check" else "")
+        if kind == "LEAD2-SCOPE-DIRECTION":
+            return dict(option="keep", reason="The owner declined the proposal.")
+        if kind == "REVIEW":
+            if "Exact instructions" not in facts:
+                return dict(reason="Both deliveries covered", findings="Ready.")
+            reviewed.append(facts["Current proposal"])
+            ids = [key for key, result in facts["Promise IDs"].items() if result == confirm]
+            if case == "loss":
+                return dict(disposition="ask", reason="Saving would no longer retain the note.",
+                            findings=[], condition_promises=[])
+            if case == "repair" and len(reviewed) == 1:
+                return dict(disposition="repair", reason="Retain the saved note", findings=[save],
+                            condition_promises=[])
+            return dict(disposition="directed", reason="Saving shows confirmation", findings=[],
+                        condition_promises=ids if case == "after-check" else [])
+        if kind == "WORK":
+            folder = Path(q["execution"]["cwd"])
+            if case == "build-note" and not inputs:
+                frontdoor.save_note(product, words)
+            inputs.append((facts["Mission"], list(facts["Remaining outcomes"].values()),
+                           facts.get("Owner's change"), (folder / "confirmation.txt").exists()))
+            for value, file in ((save, "save.txt"), (confirm, "confirmation.txt"), (share, "share.txt")):
+                if value in facts["Remaining outcomes"].values():
+                    (folder / file).write_text(value, encoding="utf-8")
+            (folder / "TRY.md").write_text("Read the saved note and confirmation.", encoding="utf-8")
+            return dict(outcome="done", outcomes=met(facts, "Read the saved files"),
+                        launch_recipe="Read save.txt", summary="Save and share notes")
+        assert kind == "LEAD2-W3"
+        walker = Walker(q)
+        for ref, node in walker.nodes.items():
+            value = node["scenario"]
+            file = {save: "save.txt", confirm: "confirmation.txt", share: "share.txt"}[value]
+            for phase in ("ordinary", "recovery"):
+                if walker.evidence([ref], phase):
+                    walker.record(file + phase, [ref], phase=phase,
+                                  observed=(walker.product / file).read_text(encoding="utf-8"), expected=value)
+        return walker.save() | dict(tryIt=dict(mainStory="worked", steps=[
+                    dict(action="Read the saved result", evidenceIds=walker.evidence(list(walker.nodes)))]))
+
+    class Provider:
+        def invoke(self, question, started):
+            return json.dumps(answer(question)), None
+
+    def owner(item):
+        if item["gate"] in ("A", "Stack", "B"):
+            return dict(request=item["request"], replyId=item["request"], selections=[
+                dict(groupId=g["id"], optionId="show" if g["id"].startswith("delivery-") else g["default"])
+                for g in item["ask"]["groups"] if item["gate"] != "A" or g["id"] == "round"])
+        return frontdoor.delivery(product, item)
+
+    with closing(Run(product, tmp_path / "work", "Save notes then share them. Show both.",
+                     {"ownerCards": True}, Provider(), owner)) as run:
+        end = run.run()
+        assert not end.failure, run.store.records("lead2_fault")
+        demo = end.decision
+        assert run.store.read(demo)["gate"] == "Walk decision"
+        base = SpecStore(run.store).snapshot().revision
+        assert inputs[-1][0]["through"] == 1
+    frontdoor.relay_answer(product, demo, replyId="yes-with-wish", words=None if case == "build-note" else words,
+                          selections=[dict(groupId="round", optionId="continue")])
+    with closing(Run.reopen(product, Provider(), owner)) as run:
+        end = run.run()
+        assert not end.failure, run.store.records("lead2_fault")
+        scope_cards = [ref for ref, _, row in run.store.records("decision_request") if row["gate"] == "scope"]
+        if case == "loss":
+            assert scope_cards == [end.decision]
+            assert SpecStore(run.store).snapshot().revision == base and len(inputs) == 1
+            frontdoor.relay_answer(product, demo, replyId="stale", selections=[dict(groupId="round", optionId="continue")])
+            assert run.store.cursor().decision == end.decision
+            proposed = SpecStore(run.store).snapshot(run.store.read(end.decision)["subject"]["lead2_revision"])
+            assert not any(node.get("result") == save for node in proposed.graph.nodes.values())
+            declined = end.decision
+        else:
+            declined = None
+        if not declined:
+            assert not scope_cards
+            assert end.state == "C" and inputs[-1][0]["through"] == 2
+            assert share in inputs[-1][1]
+            if case in {"after-check", "build-note"}:
+                assert inputs[1][0]["through"] == 1 and confirm in inputs[1][1]
+                assert inputs[-1][3], "The next delivery started before the wish was built"
+                if case == "after-check":
+                    point = run.store.read(run.store.read(end.checkin)["point"])
+                    proof = run.store.read(run.store.read(point["walk"])["leanQA"])
+                    checked = next(row for row in proof["required"].values() if row["label"] == confirm)
+                    assert checked["status"] == "proven" and checked["receipt"]
+            else:
+                assert inputs[1][0]["through"] == 2 and confirm in inputs[1][1] and inputs[1][2] == words
+            if case == "repair":
+                assert len(reviewed) == 2
+            assert any(row["result"] == save for row in SpecStore(run.store).snapshot().graph.nodes.values()
+                       if row["kind"] == "promise")
+    if declined:
+        frontdoor.relay_answer(product, declined, replyId="decline", words="No")
+        with closing(Run.reopen(product, Provider(), owner)) as run:
+            end = run.run()
+            assert not end.failure and run.store.read(end.decision)["gate"] == "Walk decision"
+            assert SpecStore(run.store).snapshot().revision == base and len(inputs) == 1
+        frontdoor.relay_answer(product, declined, replyId="stale-approve",
+                              selections=[dict(groupId="round", optionId="approve")])
+        with closing(Run.reopen(product, Provider(), owner)) as run:
+            assert SpecStore(run.store).snapshot().revision == base and run.store.cursor().decision == end.decision

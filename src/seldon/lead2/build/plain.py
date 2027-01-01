@@ -282,13 +282,16 @@ def step(store, spec, provider, user):
     prior = last if same_scope and not direction else {}
     proposal = direction.get("beads", prior.get("beads", approved.get("beads")))
     # Real grants are for one final candidate. QA repairs have their own assigned findings.
-    concurrent = limit and proposal and not grants and not repairs and facts["Remaining outcomes"]
+    continue_with_wish = request and store.read(request["change"]).get("continuation") == "now"
+    concurrent = limit and proposal and not grants and not repairs and not continue_with_wish and facts["Remaining outcomes"]
     runtime = desktop.DESKTOP_CHECK if concurrent else RUNNABLE
     finish = (f"Approved revision {revision}. Current assignment · {assignment}\n"
               "Owner's change is oldest first. Later requests override earlier ones. "
               "Work only on Remaining outcomes and current repairs. Approved changes supersede earlier "
               "instructions. Later waves are out of scope until the current wave closes, even if mentioned "
               "in owner decisions or project documents. Finish each assigned wave in order.\n" + runtime + "\n\n" + outcomes.GUIDE)
+    if continue_with_wish:
+        finish += "\nComplete the owner's requested fixes to the earlier delivery before starting the next wave."
     prompt = GUIDE + "\n\n" + finish + (TESTS if tests else "")
     if existing:
         facts["Existing project documents"] = brownfield.citations(existing)

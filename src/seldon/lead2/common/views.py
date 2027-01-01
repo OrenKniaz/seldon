@@ -129,30 +129,14 @@ def scope_review(prior, current, changes, references, *, release=False, draft=No
     updates.update(explanations(prior, current, changes, references))
     covered = {ref for refs in updates.values() for ref in refs}
     notices, rows = [*updates, *removed], []
-    other, obligations = 0, []
     for ref, row in _changes(delta, complete=True):
         rows.append(f"- {row['title']} · {row['text']}")
-        if ref not in current.nodes:
-            notices.append(row["summary"] if ref in current.replacements else
-                           ("Removed · " if release else "Retired · ") + (row["summary"] or row["text"]))
-        elif ref not in covered:
-            other += 1
-            kind = current.nodes[ref]["kind"]
-            if kind == "story" or kind == "promise" and not release:
-                obligations.append(f"{row['title']} · {row['summary']}")
-            elif release and kind == "check":
-                obligations.append(sentence(row["summary"]))
+        node = current.nodes.get(ref) or prior.nodes[ref]
+        if ref not in covered and node["kind"] in {"story", "promise"}:
+            notices.append(f"{row['title']} · {row['summary']}")
     if delta.links:
         rows.extend(("", "### Links"))
-    for link, text in delta.link_rows():
-        rows.append("- " + text)
-        if link not in current.links and all(ref in current.nodes for ref in link):
-            notices.append(text)
-    noun = "change" if other == 1 else "changes"
-    if other:
-        qualifier = "other " if notices else ""
-        notices.append(f"{other} {qualifier}{noun} to review")
-        notices.extend(obligations)
+    rows.extend("- " + text for _, text in delta.link_rows())
     return dict(proposal="\n".join(rows), details={"notices": list(dict.fromkeys(notices))},
                 summarized=covered, scope_updates=updates)
 
@@ -221,12 +205,6 @@ def feature_order(store, subject, plan):
     return list(dict.fromkeys([*played, *staged]))
 
 
-def kept_results(store, change, promises):
-    walk = store.read(store.read(change)["subject"]["walk"])
-    active = {ref for story in walk["stories"].values() for ref in story["promises"]}
-    return [n["result"] for ref, n in promises["kept"].items() if ref in active and not n.get("timing")]
-
-
 def decision_view(store, item):
     """Read the requested revision, never the live head. Keep the complete offer for Details."""
     subject, ask = item["subject"], item["ask"]
@@ -237,20 +215,6 @@ def decision_view(store, item):
         plan = reviewed_plan(store, subject)
         picked = {row["group"]: row for row in ask["retained"]}
         return b_summary(graph, plan, ask["groups"], picked, features=feature_order(store, subject, plan))
-    if change := subject.get("change"):
-        before = spec.snapshot(snapshot.parent).graph
-        promises = Delta(before, graph).promises()
-        changed = []
-        for ref, node in (promises["added"] | promises["changed"]).items():
-            old = before.nodes.get(ref)
-            result = node["result"]
-            if old and old["result"] != result:
-                result = f"{old.get('title') or sentence(old['result'])} → {result}"
-            changed.append(result + (" · " + TIMING[node["timing"]] if node.get("timing") else ""))
-        sections = [("What changes", ask.get("notices")), ("New results", changed),
-                    ("What stays", kept_results(store, change, promises))]
-        return "\n".join(line for title, rows in sections if rows
-                         for line in (f"### {title}", *(f"- {row}" for row in rows)))
     if notices := ask.get("notices"):
         return "\n".join(f"- {line}" for line in notices)
     return ask["proposal"]

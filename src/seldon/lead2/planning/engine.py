@@ -116,8 +116,11 @@ def _plan(store, spec, provider, cursor):
         facts["Missing proof links"] = review_issues(snapshot.graph)
         if consent := spec.scope_revision():
             approval = store.read(spec.decision("scope", consent))
-            agreed = store.read(approval["request"])["ask"]
-            facts["Scope already accepted"] = agreed.get("notices") or agreed["proposal"]
+            if approval.get("request"):
+                agreed = store.read(approval["request"])["ask"]
+                facts["Scope already accepted"] = agreed.get("notices") or agreed["proposal"]
+            else:
+                facts["Scope already accepted"] = approval["reason"]
         if cursor.review:
             last_review = store.read(cursor.review)["answer"]
             facts["Focus on this unresolved issue"] = last_review.get("unresolved_issue")
@@ -155,6 +158,12 @@ def _plan(store, spec, provider, cursor):
                                 nodes=snapshot.graph.nodes, references=refs,
                                 align_phase=phase, walk_findings=bool(records.get("Open walk findings")),
                                 **{k: v for k, v in facts.items() if v})
+    if cursor.state == LEAD2_READY or change:
+        if feedback := release_change.repair_feedback(store, accepted_revision, requested):
+            question["facts"]["Scope review to repair"] = feedback
+        if change and change.get("continuation"):
+            question["facts"]["Continuation already directed"] = change["continuation"]
+            question["facts"]["Continue condition"] = change.get("condition", "")
     if not snapshot.accepted:
         question["prompt"] += ("\nCurrent proposal is the draft the owner saw. Edit it in place. "
                                "Keep earlier requests unless the owner changes them. Explicitly remove "

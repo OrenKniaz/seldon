@@ -207,6 +207,51 @@ class SpecStore:
             self._store.db.execute("INSERT INTO lead2_spec_decision VALUES (?, ?, ?)",
                                    (gate, revision, approval))
 
+    def bind_direction(self, revision, candidate, verdict):
+        """Bind an owner-directed scope revision to its actual instructions and review."""
+        with self._store.transaction():
+            draft = self._record("lead2_scope_candidate", candidate)
+            review = self._record("answer", verdict)
+            snapshot = self.snapshot(revision)
+            self._require_head(self.snapshot(draft["parent"]), self.snapshot())
+            if (draft["revision"] != revision or not draft["requests"]
+                    or (snapshot.parent != draft["parent"] if not snapshot.accepted else revision != draft["parent"])
+                    or review["kind"] != "REVIEW"
+                    or review["binding"] != {"scope": revision, "candidate": candidate}
+                    or review["answer"]["disposition"] != "directed" or review["answer"]["findings"]):
+                raise ValueError("Use the owner's instructions and review bound to the pending scope revision.")
+            for ref, words in draft["requests"].items():
+                if ref == draft["change"]:
+                    direction = self._record("approval", ref)
+                    raw = self._record("user_words", direction["userWords"])
+                    original = self._record("decision_request", direction["request"])
+                    refined = direction.get("previousDirection")
+                    if refined:
+                        offer = self._record("decision_request", raw["request"])
+                        bound = offer["subject"].get("change") == refined
+                    else:
+                        offer, bound = original, raw["request"] == direction["request"]
+                        if not bound and original["gate"] == "C":
+                            accepted = self._record("approval", raw["request"])
+                            bound = (accepted["effect"] == "approve" and accepted["request"] == direction["request"]
+                                     and accepted["subject"] == original["subject"])
+                    if (direction["effect"] != "direct" or raw["words"] != words or not bound
+                            or raw.get("rejected") or raw["origin"] != offer["origin"]
+                            or original["subject"]["lead2_revision"] != draft["parent"]):
+                        raise ValueError("Use the original release direction.")
+                elif self._record("owner_note", ref)["words"] != words:
+                    raise ValueError("Use the original owner note.")
+            subject = dict(lead2_revision=revision, change=draft["change"], plan_answer=draft["source"],
+                           proposed_plan=draft["plan"])
+            receipt = self._store.record("lead2_directed_scope", dict(
+                subject=subject, candidate=candidate, review=verdict, requests=draft["requests"],
+                reason=review["answer"]["reason"]))
+            self._store.cursor(replace(self._store.cursor(), leadPlan=draft["plan"]))
+            if not snapshot.accepted:
+                self._store.db.execute("INSERT INTO lead2_spec_decision VALUES (?, ?, ?)",
+                                       ("scope", revision, receipt))
+            return receipt
+
     def decision(self, gate: str, revision: int) -> str | None:
         row = self._store.db.execute(
             "SELECT approval FROM lead2_spec_decision WHERE gate = ? AND revision = ?",

@@ -26,8 +26,7 @@ def _agreed_changes(store, spec, start, revision, graph):
     changes = {}
     for version in range(start + 1, revision + 1):
         if approval := spec.decision("scope", version):
-            item = store.read(store.read(approval)["request"])
-            subject = item["subject"]
+            subject = store.read(approval)["subject"]
             source = subject.get("plan_answer") or subject.get("review")
             if source:
                 for row in store.read(source)["answer"].get("scope_changes", []):

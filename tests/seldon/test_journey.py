@@ -303,9 +303,6 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None, fix=Non
                 return dict(changes=[], correction_note="")
             if "Release change" in facts:
                 request = last_words(facts)
-                if refine and request in (withdraw, *polish):
-                    findings = [item for event in facts["Since last turn"].values() for item in event.get("review", [])]
-                    assert findings.count(missing) == (1 if request == withdraw else 0)
                 if request == broken:
                     return dict(reason=broken, link=[dict(source="s1", targets=["missing-total"])])
                 if request == direction:
@@ -545,12 +542,10 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None, fix=Non
             return dict(outcome="done", summary="Show the count and export control", acknowledged=True)
         raise AssertionError(kind)
 
-    missing = "The export has no check for the count in the file."
-
     class Provider:
         session = None
         expired = False
-        reply_during_review = False
+        check_before_offer = False
         pending_guide = None
 
         def invoke(self, question, _started):
@@ -589,14 +584,18 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None, fix=Non
                 assert not session
                 if extra in str(question["facts"].get("Raw owner replies")) and label_result in question["facts"]["Current proposal"]:
                     self.reviewed = True
-                if "Changes" in question["facts"]:
-                    if self.reply_during_review:
-                        self.reply_during_review = False
-                        card = frontdoor.state(product)["waitingFor"]
-                        send(card["request"], "drop-export", option="revise", words=withdraw)
-                        assert card["request"] in frontdoor.state(product)["processing"]
-                        return json.dumps(dict(findings=[missing])), None
-                    return json.dumps(dict(findings=[])), None
+                if "Exact instructions" in question["facts"]:
+                    review = question["facts"]
+                    advice = review["Planner direction"]
+                    if self.check_before_offer:
+                        assert frontdoor.state(product)["waitingFor"] is None
+                        self.check_before_offer = False
+                    directed = not review["Changes"] or offline in advice["reason"]
+                    reason = advice["reason"] if directed else "Choose whether to change the export and count layout."
+                    if not directed:
+                        reason += " " + " ".join(row["sentence"] for row in advice["scope_changes"])
+                    return json.dumps(dict(disposition="directed" if directed else "ask", findings=[],
+                                           reason=reason, condition_promises=[])), None
             if question["kind"] == "WORK":
                 if len(builds) == 1 and question["execution"]["session"]:
                     raise ResumeUnavailable("The previous writer's session expired", False, True)
@@ -799,11 +798,11 @@ def _count_board(tmp_path, monkeypatch, with_access, pages, origin=None, fix=Non
         public("answer", request=address, replyId="change-note", selections=[
             dict(groupId="round", optionId="change", text=change if pages else amend)])
         assert drive().state == "L2-SPEC"
-        proposed = frontdoor.state(product)["waitingFor"]
+        proposed = frontdoor.state(product, full_spec=True)["waitingFor"]
         if not pages:
             ask = proposed["ask"]
             note, = ask["changes"]["Your notes since the last card"]
-            assert note["title"] == amend and mixed in ask["notices"]
+            assert note["title"] == amend and any(mixed in line for line in ask["notices"])
             for result in (retained_result, centered):
                 assert result in ask["proposal"] and result not in note["summary"]
             assert labelled in ask["proposal"]
@@ -844,20 +843,22 @@ print(json.dumps(state(sys.argv[1])))
     # scoped draft and a stale approval on the ordinary and missing-identity paths.
     if not with_access:
         assert drive().state == "ACCEPTED"
-        provider.reply_during_review = refine
+        provider.check_before_offer = refine
         send(address, "keep-trial", words=change)
         assert drive().state == "L2-SPEC"
         discarded = frontdoor.state(str(product))["waitingFor"]["request"]
         if refine:
-            reduced = frontdoor.state(product)["waitingFor"]
-            assert reduced["ask"]["notices"].count(missing) == 1
-            assert any(changed_result in line for line in reduced["ask"]["notices"])
-            assert mixed not in reduced["ask"]["notices"]
+            send(discarded, "drop-export", option="revise", words=withdraw)
+            assert drive().state == "L2-SPEC"
+            reduced = frontdoor.state(product, full_spec=True)["waitingFor"]
+            with closing(Run.reopen(product, None, None)) as run:
+                graph = SpecStore(run.store).snapshot(reduced["subject"]["lead2_revision"]).graph
+                assert changed_result not in {row.get("result") for row in graph.nodes.values()}
+                assert layout in {row.get("result") for row in graph.nodes.values()}
             send(reduced["request"], "style-only", option="revise", words=next(iter(polish)))
             assert drive().state == "L2-SPEC"
-            reduced = frontdoor.state(product)["waitingFor"]
+            reduced = frontdoor.state(product, full_spec=True)["waitingFor"]
             assert layout in reduced["ask"]["proposal"] and changed_result not in reduced["ask"]["proposal"]
-            assert missing not in reduced["ask"]["notices"]
             # A failed refinement must still let the owner return to the accepted build.
             discarded = reduced["request"]
             send(discarded, "link-total", option="revise", words=broken)
@@ -881,9 +882,9 @@ print(json.dumps(state(sys.argv[1])))
         assert send(address, "same-owner-reply", words=change)["replyReceipt"]
         assert send(discarded, "stale-choice", option="approve")["waitingFor"] == offer
         assert drive().state == "L2-SPEC"
-    assert len(builds) == 1 and retained_result in offer["ask"]["proposal"]
-    assert changed_result in offer["ask"]["proposal"]
-    assert f"New link to {changed_result} · Wave 1" in str(offer["ask"]["changes"])
+    assert len(builds) == 1 and retained_result in full_offer["ask"]["proposal"]
+    assert changed_result in full_offer["ask"]["proposal"]
+    assert f"New link to {changed_result} · Wave 1" in str(full_offer["ask"]["changes"])
     with closing(Run.reopen(product, None, None)) as run:
         spec = SpecStore(run.store)
         assert spec.snapshot().revision == first["subject"]["lead2_revision"]
@@ -892,20 +893,19 @@ print(json.dumps(state(sys.argv[1])))
     if refine:
         send(offer["request"], "add-label", option="revise", words=extra)
         assert drive().state == "L2-SPEC"
-        offer = frontdoor.state(product)["waitingFor"]
-        assert provider.reviewed and mixed in offer["ask"]["notices"]
+        offer = frontdoor.state(product, full_spec=True)["waitingFor"]
+        assert provider.reviewed
         for result in (layout, changed_result, label_result):
             assert result in offer["ask"]["proposal"]
     if with_access:
         gitwork.git(product, "switch", "seldon/wave-1")
     send(offer["request"], "approve-change", option="approve", words=rule if refine else None)
     if refine:
-        assert drive().state == "L2-READY"
-        checks = frontdoor.state(product, full_spec=True)["waitingFor"]
-        assert checks["gate"] == "scope" and offline in checks["ask"]["proposal"]
-        note, = checks["ask"]["changes"]["Your notes since the last card"]
-        assert note["title"] == rule and offline in note["summary"]
-        send(checks["request"], "approve-checks", option="approve")
+        assert drive().state == "C"
+        with closing(Run.reopen(product, None, None)) as run:
+            assert any(node.get("action") == offline for node in SpecStore(run.store).snapshot().graph.nodes.values())
+            assert not any(row["gate"] == "scope" and offline in row["ask"]["proposal"]
+                           for _, _, row in run.store.records("decision_request"))
     if with_access is True:
         with closing(Run.reopen(product, provider, queued)) as run:
             assert run.run().state == "C" and not run.store.records("lead2_fault")
@@ -2126,7 +2126,9 @@ def _notes_delivery(tmp_path, monkeypatch, frame_fix):
                                           access=["field-channel"] if i else [], demo=demos[i])
                                      for i, name in enumerate(["Saving", "Sharing"])])
         if kind == "REVIEW":
-            return dict(findings=[]) if "Changes" in facts else dict(reason="Check both deliveries", findings="Ready.")
+            return (dict(disposition="ask", findings=[], reason="A paper copy may require a printer; confirm the local method.",
+                         condition_promises=[]) if "Exact instructions" in facts
+                    else dict(reason="Check both deliveries", findings="Ready."))
         if kind == "LEAD2-ACCESS-CHANGE":
             assert facts["Proposed need"] == "Connect a receiver"
             decisions = list(facts["Owner decisions"].values())
@@ -2380,7 +2382,7 @@ def _notes_delivery(tmp_path, monkeypatch, frame_fix):
     with closing(Run.reopen(product, Provider(), owner)) as run:
         row = run.run()
         assert calls == ["LEAD2-SPEC", "REVIEW"], run.store.records("lead2_fault")
-        proposal = frontdoor.state(product)["waitingFor"]
+        proposal = frontdoor.state(product, full_spec=True)["waitingFor"]
         assert proposal["gate"] == "scope" and "Paper copy" in proposal["ask"]["proposal"]
         assert "Note survives" in proposal["ask"]["proposal"] and "Note arrives" not in proposal["ask"]["proposal"]
     send(row.decision, "keep")
@@ -2463,7 +2465,9 @@ def test_fresh_lead_reconciles_two_notes_on_one_promise(tmp_path, case):
             answer = expansion() if expanding(q) else understanding(dict(
                 reason="Read saved data", product_name="Meter", size="small", size_reason="One view"))
         elif q["kind"] == "REVIEW":
-            answer = dict(reason="Reviewed", findings="Ready")
+            answer = (dict(disposition="directed", findings=[], reason="Show the filename and units",
+                           condition_promises=[]) if "Exact instructions" in facts
+                      else dict(reason="Reviewed", findings="Ready"))
         elif addresses := facts.get("Rejected draft addresses"):
             corrections.append(q["prompt"])
             assert spec.snapshot() == before and run.store.records("owner_note_effect") == prior
@@ -2509,13 +2513,13 @@ def test_fresh_lead_reconciles_two_notes_on_one_promise(tmp_path, case):
             result = asyncio.run(app.call_tool("note", dict(run=str(product), words=text, now=True)))
             assert result.structured_content["saved"]
         run.step()
-        card = _align3_offer(run)
-        assert card["gate"] == "scope" and spec.snapshot() == before
-        assert card["subject"]["lead2_revision"] == before.revision + 1
-        graph = spec.snapshot(card["subject"]["lead2_revision"]).graph
-        receipts = card["ask"]["changes"]["Your notes since the last card"]
+        assert spec.snapshot() == before
+        run.step()
+        assert not run.store.cursor().decision and spec.snapshot().revision == before.revision + 1
+        graph = spec.snapshot().graph
+        receipts = [row for _, _, row in run.store.records("owner_note_effect") if row["after"] == spec.snapshot().revision]
         assert len(corrections) == 1
-        assert {r["title"] for r in receipts if joint in r["summary"]} == {first, second}
+        assert {r["words"] for r in receipts if any(joint == value for _, _, value in r["edits"])} == {first, second}
         assert {graph.nodes[b]["result"] for a, b in graph.links if graph.nodes[a]["kind"] == "story"} == {
             joint, "source", "units"}
         saved = next(node for node in graph.nodes.values() if node.get("result") == joint)
@@ -2585,8 +2589,13 @@ def test_fresh_lead_owner_inbox(tmp_path, monkeypatch):
                               link=[dict(source="save", targets=["entry"])])
             elif kind == "REVIEW":
                 assert all(words in prompt for words in ordinary)
-                answer = dict(findings=[]) if "Changes" in facts else dict(reason="Check timestamps", findings="Ready.",
-                              inbox_effects={key: "Applied" for key in notes})
+                if "Exact instructions" in facts:
+                    directed = not facts["Changes"]
+                    answer = dict(disposition="directed" if directed else "ask", findings=[], condition_promises=[],
+                                  reason=facts["Planner direction"]["reason"] if directed else "Choose the recipient.")
+                else:
+                    answer = dict(reason="Check timestamps", findings="Ready.",
+                                  inbox_effects={key: "Applied" for key in notes})
             elif kind == "WORK":
                 folder = Path(q["execution"]["cwd"])
                 if not builds:
@@ -2649,7 +2658,8 @@ def test_fresh_lead_owner_inbox(tmp_path, monkeypatch):
         assert not run.run().failure, run.store.records("lead2_fault")
         card = call("state").structured_content["card"]
         assert card["gate"] == "scope" and SpecStore(run.store).snapshot() == before
-        assert all(line in str(card["changes"]) for line in [
+        details = frontdoor.state(product, full_spec=True)["waitingFor"]["ask"]["changes"]
+        assert all(line in str(details) for line in [
             detail, "Note recorded. No scope change shown", change, "Log retained → Copy sent", "Lost → Copy missing"])
 
 
@@ -3437,7 +3447,9 @@ def test_fresh_lead_owner_hold_survives_restart(tmp_path, monkeypatch, concurren
             result = expansion() if expanding(q) else understanding(dict(
                 reason="Track counts", product_name="Journal", size="small", size_reason="One view"))
         elif kind == "REVIEW":
-            result = dict(findings=[]) if "Changes" in facts else dict(reason="Reviewed", findings="Ready")
+            result = (dict(disposition="directed", findings=[], reason="Apply the explicit hold, drop or resume",
+                           condition_promises=[]) if "Exact instructions" in facts
+                      else dict(reason="Reviewed", findings="Ready"))
         elif kind == "LEAD2-SPEC" and not builds:
             result = dict(reason="Journal", story=[dict(ref="log", story="Keep a journal",
                           core_job=True, core_job_why="Main task", nice=False, nice_why="")],
@@ -3530,11 +3542,9 @@ def test_fresh_lead_owner_hold_survives_restart(tmp_path, monkeypatch, concurren
         assert {o["label"] for o in choice["options"]} == {jobs[1], jobs[3]}
         _align3_reply(run, ("round", trial))
         run.step()
-        card = _align3_offer(run)
-        assert card["gate"] == "scope" and len(builds) == 1 and not walks and spec.snapshot() == before
-        assert "On hold, waiting for your go-ahead" in card["ask"]["proposal"]
-        assert "Not in this release" in card["ask"]["proposal"]
-        _align3_reply(run, approve)
+        assert spec.snapshot() == before
+        run.step()
+        assert not run.store.cursor().decision and len(builds) == 1 and not walks
     with closing(Run.reopen(product, provider, None)) as run:
         graph = SpecStore(run.store).snapshot().graph
         assert badge not in graph.nodes
@@ -3549,13 +3559,11 @@ def test_fresh_lead_owner_hold_survives_restart(tmp_path, monkeypatch, concurren
         assert notes and notes["requiredPromises"][count]["status"] == "partly evidenced", (
             "An extra tester turn held back the reading when the owner intervened")
         assert count in builds[1] and not builds[1].intersection({trial, badge, month})
-        for _ in range(4):
+        for _ in range(8):
             run.step()
-            if run.store.cursor().decision:
+            if len(builds) > 2:
                 break
-        assert "Back in active delivery" in _align3_offer(run)["ask"]["proposal"]
-        _align3_reply(run, approve)
-        run.step()
+        assert not any(row["gate"] == "scope" for _, _, row in run.store.records("decision_request"))
         assert resume["corrected"] and trial in builds[-1] and not builds[-1].intersection({badge, month})
 
 

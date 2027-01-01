@@ -159,23 +159,37 @@ def _inputs(store, graph, plan, stories, runnable, dispositions, last, guide, pr
     }
 
 
-def direction(store, provider, notes, words, actions):
+def direction(store, provider, notes, words, actions, *, selection=None, demo=False):
     options = [row["id"] for row in actions] + ["clarify"] if actions else ["rewalk", "change"]
     # At C the owner decides. Postponing or unclear words leave the card open instead of spending a walk.
-    default = "clarify, which leaves the card open for a later decision" if "approve" in options else "rewalk"
+    default = "clarify, which leaves the card open for a later decision" if actions else "rewalk"
+    fields = dict(option=choice(*options), only=REFS, holdOnly=REFS)
+    guide = ""
+    if demo:
+        fields.update(continuation=choice("", "now", "after-check"), condition=build_brief.STRING)
+        guide = (" A selected action and the words form one answer. For Continue with a wish choose change "
+                 "and continuation now. For Continue conditional on a fix choose change and after-check, "
+                 "and state the observable condition. For a question, preview, refusal or distinct change "
+                 "use the appropriate action and leave continuation empty. Continue alone needs no change. "
+                 "Do not treat a no or uncertainty as agreement.")
     question = build_brief.question(
-        "LEAD2-WALK-DIRECTION", obj(option=choice(*options), only=REFS, holdOnly=REFS),
+        "LEAD2-WALK-DIRECTION", obj(**fields),
         f"Default to {default}. Use a displayed action only if explicitly requested. "
         "Choose change only for a clear request to change the product. "
         "Approve explicit acceptance now, also when they add what they tried or will still try themselves. "
         "Instructions about checks or access are walk directions. If the owner limits this walk "
         "to specific checks, list their promise IDs in only. If they explicitly narrow existing "
         "holds, list the remaining access IDs in holdOnly. Otherwise use empty arrays. "
-        "This never grants access.",
-        **{"Owner's words": words, "Displayed actions": actions,
+        "This never grants access." + guide,
+        **{"Owner's words": words, "Displayed actions": actions, "Selection": selection,
            "Checks": {key: row["label"] for key, row in notes.get("requiredPromises", {}).items()},
            "Access": {key: row["observable"] for key, row in notes["ownerFieldChecks"].items()}})
-    return inference.call(store, provider, question)[1]
+    def check(answer):
+        if demo and (answer["continuation"] and answer["option"] != "change"
+                     or (answer["continuation"] == "after-check") != bool(answer["condition"].strip())):
+            raise ValueError("A continuation with work uses change; only after-check names a condition.")
+
+    return inference.call(store, provider, question, check=check)[1]
 
 
 def _selection(store, revision, last, request, scope):

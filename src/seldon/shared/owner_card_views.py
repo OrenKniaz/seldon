@@ -67,7 +67,7 @@ def offer(store, run, request, item, *, detail=True, planned=None):
                             "label": clean(o["label"], store), "means": clean(o["means"], store),
                             "estimated": o.get("estimated", False)} for o in options]}
               for g, options in coded_groups(ask["groups"])]
-    fields = ("lead2_revision", "plan", "candidate", "walk", "release")
+    fields = ("lead2_revision", "plan", "candidate", "walk", "release", "scope_review")
     value = {"version": 1, "run": run, "request": request, "gate": gate, "kind": kind,
              "subject": {key: subject[key] for key in fields if key in subject},
              "proposal": clean(ask.get("proposal", ""), store), "delta": clean(ask.get("delta", ""), store),
@@ -96,7 +96,7 @@ def offer(store, run, request, item, *, detail=True, planned=None):
             value[key] = clean(ask[key], store)
     if gate == "scope" or gate == "B" and not chat.legacy_b(item):
         summary = clean(decision_view(store, item), store)
-        if gate == "scope" and subject.get("change"):
+        if gate == "scope":
             value.pop("notices", None)
         value["overview"] = "\n".join(filter(None, (value.get("overview"), summary)))
     pending = inbox.pending_rows(store, request)
@@ -302,7 +302,8 @@ def compact(card):
         result["outline"] = card.get("shortOutline", card["outline"])
     if card.get("changes"):
         result["changes"] = {title: [dict(title=r["title"], summary=r["summary"]) for r in rows]
-                             for title, rows in card["changes"].items() if title != SPEC_COMPARISON}
+                             for title, rows in card["changes"].items() if title != SPEC_COMPARISON
+                             and not (card["subject"].get("scope_review") and title == inbox.HEADING)}
     if card["gate"] in {"scope", "B"} and card.get("overview"):
         result["overview"] = card["overview"]
     if card["gate"] == "Stack":

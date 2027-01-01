@@ -132,7 +132,9 @@ def journey(tmp_path, monkeypatch, case):
             assert facts["Owner's words"] == corrected
             return dict(option="revise", reason="Narrow correction before approval")
         if kind == "REVIEW":
-            return dict(findings=[]) if "Changes" in facts else dict(reason="All covered", findings="Ready")
+            return (dict(disposition="ask", findings=[], reason="Confirm the record format and payment consequence.",
+                         condition_promises=[]) if "Exact instructions" in facts
+                    else dict(reason="All covered", findings="Ready"))
         if kind == "LEAD2-W3":
             walker = Walker(q)
             walks.append(walker.product)

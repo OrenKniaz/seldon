@@ -142,6 +142,9 @@ def state(store, cursor, run, active, full_spec=False):
                 subject.pop("mock_screens")
             view.pop("projectPages", None)
             view.get("changes", {}).pop(SPEC_COMPARISON, None)
+            if subject.get("scope_review"):
+                view.pop("notices", None)
+                view.get("changes", {}).pop(inbox.HEADING, None)
         if "alignment" in subject:
             from seldon.lead2.planning import align_turn
 

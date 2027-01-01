@@ -8,7 +8,7 @@ GATE = "Enable verification"
 RESULT = "lead2_environment_result"
 
 
-def accepts_scope(store, provider, item, option, text):
+def scope_action(store, provider, item, option, text):
     """Resolve qualified owner replies before entering the transaction that pins the proposal."""
     if text and option in ("other", chat.APPROVE):
         from .repeated_work import owner_direction
@@ -18,8 +18,9 @@ def accepts_scope(store, provider, item, option, text):
             Proposal=item["ask"]["proposal"], Selection=option,
             Rule="Approve only explicit acceptance now. Keep accompanying instructions. "
                  "A condition that must be met before approval, a request to revise first or doubt "
-                 "does not approve this proposal.")["option"]
-    return option == chat.APPROVE
+                 "does not approve this proposal. A plain no or request to keep the current scope "
+                 "chooses keep.")["option"]
+    return option
 
 
 def needs_for(subject):
@@ -72,6 +73,10 @@ def answers(store, revision):
         if pin <= revision and spec.decision("scope", pin) == receipt:
             result[ref] = dict(approved=item["ask"]["proposal"], revision=pin,
                                answer=store.read(approval["userWords"])["words"])
+    for receipt, _, row in store.records("lead2_directed_scope"):
+        pin = row["subject"]["lead2_revision"]
+        if pin <= revision:
+            result[receipt] = dict(revision=pin, directed=row["reason"], answer="\n".join(row["requests"].values()))
     for _, _, row in store.records("user_words"):
         if row.get("rejected") or not (ref := row.get("request")):
             continue
