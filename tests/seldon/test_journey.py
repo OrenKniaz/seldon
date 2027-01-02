@@ -2058,7 +2058,13 @@ def test_fresh_lead_walk_frame_fix(tmp_path, monkeypatch, status_process):
     _notes_delivery(tmp_path, monkeypatch, frame_fix=True)
 
 
-def _notes_delivery(tmp_path, monkeypatch, frame_fix):
+@pytest.mark.fast
+def test_fresh_lead_walk_takes_a_reason_once(tmp_path, monkeypatch, status_process):
+    """A tester who already tried and said why was sent back for as long as the list kept shrinking."""
+    _notes_delivery(tmp_path, monkeypatch, frame_fix=False, reason="A later delivery builds this.")
+
+
+def _notes_delivery(tmp_path, monkeypatch, frame_fix, reason=""):
     import asyncio
     from contextlib import closing
     from shared.w3_fixture import Walker
@@ -2222,7 +2228,11 @@ def _notes_delivery(tmp_path, monkeypatch, frame_fix):
             if len(followups) == 1:
                 assert followups[-1] == ["ordinary", "recovery"], "A minor fault took the place of proof"
                 walker.record("read", list(walker.nodes), observed=launch(walker.product, "read"), expected="hello")
+                if reason:
+                    walker.ledger["notTried"].append(dict(reason=reason, evidenceIds=[
+                        key for key, step in walker.steps.items() if step["phase"] == "recovery"]))
             else:
+                assert not reason, "The tester was sent back for a step it had already explained"
                 assert len(followups) == 2, "The tester kept repeating a check without progress"
                 assert followups[-1] == ["recovery"], "A verified read was assigned again"
             return walker.save()
@@ -2329,7 +2339,7 @@ def _notes_delivery(tmp_path, monkeypatch, frame_fix):
             assert faults["groups"][0]["recommended"] == "rewalk"
         else:
             # An owner decision belongs on the card, outside the repair selection.
-            assert len(followups) == 2, "The tester stopped with local checks still open"
+            assert len(followups) == (1 if reason else 2), "The tester stopped with local checks still open"
             check, = status(run.store)["proof"]["checks"].values()
             assert check["status"] == "partly evidenced" and check["receipt"]
             assert owner_question in owner_card_views.short_description(faults)

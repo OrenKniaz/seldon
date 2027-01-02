@@ -25,7 +25,8 @@ from .walk_record import finish_walk
 KIND = "LEAD2-W3"
 PROMPT = Path(__file__).with_name("w3_prompt.md")
 GO_ON = ("These steps are still open. Try each one now. Keep the saved evidence. Leave open only what "
-         "you truly cannot run here and say what stops you.")
+         "you truly cannot run here and say what stops you. If a step needs something a later delivery "
+         "builds, name it and go on.")
 SEVERITIES = {name.casefold(): name for name in ("Critical", "Major", "Standard", "Minor")}
 
 
@@ -409,7 +410,10 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
                 reason = f"{len(missing)} steps still need a check or an updated reason they cannot run."
                 return stopped_walk(dict(limit="incomplete", reason=reason), source, clean, ledger)
         if ledger:
-            pending_ids = stalls.outstanding(folder, runnable, ledger, previous=ledger)
+            # Challenge each reason once. After that only a step nobody has touched goes back.
+            asked = {key for _, row in sent for key in row["steps"]}
+            pending_ids = (stalls.outstanding(folder, runnable, ledger, previous=ledger) - asked
+                           | stalls.outstanding(folder, runnable, ledger, previous={}))
             remaining = [key for key in assigned if key in pending_ids]
             # An owner note sends the next turn to planning. Publish this evidence first.
             if remaining and (not sent or len(remaining) < len(assigned)) and not inbox.unread(store):
