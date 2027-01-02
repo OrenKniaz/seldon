@@ -28,8 +28,8 @@ the product at the end. None of that says anything about the product."""
 CHECK = ("Someone who has never seen this product looked at pictures from your walk, without the plan. Check "
          "each remark in the running product. It can be wrong or come from your own script. Ask what it costs "
          "an ordinary person. Save the true ones as findings and leave out the rest. A measured standstill is "
-         "a fact about that page. Find out when it happens and whether it hurts. Keep all saved evidence and "
-         "walk nothing else again.")
+         "a fact about that page. Find out when it happens and whether it hurts. Reuse your scripts and "
+         "check everything in one run. Keep all saved evidence and walk nothing else again.")
 
 
 def folder(walk):
