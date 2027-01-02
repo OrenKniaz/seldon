@@ -68,6 +68,23 @@ def change_status(store, cursor):
                 return answer["reason"]
 
 
+def asked(store, target):
+    """What the owner said in their own words since the last walk, on a card or as a note."""
+    walks = [ref for ref, _, _ in store.records("lead2_walk_target")]
+    place = walks.index(target)
+    if not place:
+        return []
+    first, last = int(walks[place - 1][1:]), int(target[1:])
+    waiting = unread(store)
+    said = [(ref, row["words"]) for ref, _, row in store.records("owner_note") if ref not in waiting]
+    for ref, _, row in store.records("user_words"):
+        if not row.get("rejected"):
+            typed = [pick.get("text") for pick in row.get("picks", ())] + [row.get("verbatim") or row.get("ownerWords")]
+            said.append((ref, "\n".join(filter(None, typed))))
+    return [words for ref, words in sorted(said, key=lambda item: int(item[0][1:]))
+            if words and first < int(ref[1:]) < last]
+
+
 def build_change(store, delivery):
     base = (delivery.get("mission") or {}).get("base")
     if base and delivery["candidate"] != base and delivery["outcome"] in ("done", "demo"):

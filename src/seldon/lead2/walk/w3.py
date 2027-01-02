@@ -330,6 +330,8 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
     context["Commitments"] = commitments
     if items := rechecks(repair_rounds(store)[target], pending):
         checklist["Repairs"] = {key: store.read(ref)["reason"] for key, ref in items.items()}
+    if words := inbox.asked(store, target):
+        checklist["Owner asked for"] = words
     if change := inbox.build_change(store, last):
         context["Requested change"] = store.read(store.read(change)["userWords"])["words"]
     if browser:

@@ -10,6 +10,9 @@ checks even when real access is unavailable. Never treat an instruction as a gra
 For each entry in Repairs, try the original failing case within the allowed steps. If it works,
 include its exact repair key in the positive claim's `rechecked` array with a witness of that fix.
 If still broken, reuse the earlier local finding ID. Leave untested repairs out of `rechecked`.
+Owner asked for holds the owner's own words since the last walk. Go through each thing they named and look at it
+where and how they meet it, enlarged when it is about looks. What is still not right is a finding, even if it
+improved. What is right gets a positive claim with a picture or output. A plain card choice needs no check.
 If context.json lists external checks still owed, challenge those claims with the strongest permitted local checks. Reproduce local defects as findings. Do not use unavailable inputs.
 Open the product now using Local runner's startRecipe and demo users. Run from SELDON_PRODUCT_DIR. Use SELDON_RUNTIME_DIR and SELDON_PREPARED_DIR/manifest.json (readOnlyData) read-only in place. When needed, read freshCopyGuide.path in your starting directory. It copies the candidate file named by freshCopyGuide.source. Use the section named in startRecipe, including after a restart. Do not install or build anything. Go straight to the first story through the documented interface. Read source only to diagnose an observed failure. Follow the browser disposition and leave skipped UI checks in notTried.
 

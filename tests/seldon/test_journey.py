@@ -2111,6 +2111,7 @@ def _notes_delivery(tmp_path, monkeypatch, frame_fix, reason="", look=False):
     followups = []
     calls = []
     change = "Let me print a copy before sharing."
+    heard = []
     condition = "Only on this computer."
     limits = "Use the test receiver only."
 
@@ -2229,6 +2230,7 @@ def _notes_delivery(tmp_path, monkeypatch, frame_fix, reason="", look=False):
             return dict(findings=[dict(where="Strip 1", expected="Saved", happened="The message vanished")])
         assert kind == "LEAD2-W3"
         walker = Walker(question)
+        heard.append(walker.checklist.get("Owner asked for", []))
         # Earlier journeys check receipts but would miss advice leaking from a later demo.
         plan = walker.context["Approved plan"]
         assert set(walker.context["Everyday conditions"]["storySurfaces"]) == set(plan["stories"])
@@ -2450,6 +2452,8 @@ def _notes_delivery(tmp_path, monkeypatch, frame_fix, reason="", look=False):
         assert calls[0] == "WORK"
         page = status(run.store)
         assert page["proof"]["candidate"] == walks[1] != walks[0]
+        assert not heard[0] and change in str(heard[-1]) and condition in str(heard[-1]), \
+            "The tester walked the next build without hearing what the owner had asked for"
         checks = {r["label"]: r for r in page["proof"]["checks"].values()}
         assert checks["Note arrives"]["status"] == "unexercised"
         assert checks["Note survives"]["status"] == "failed"
