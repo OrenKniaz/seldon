@@ -3,6 +3,7 @@ const fs = require('node:fs'), path = require('node:path'), os = require('node:o
 const {randomUUID} = require('node:crypto');
 const activity = require('./activity.cjs');
 const {bounded, stopTree} = require('./cleanup.cjs');
+const watch = require('./watch.cjs');
 
 async function observe(page, attached) {
   const visits = [];
@@ -145,6 +146,7 @@ module.exports = async function browser(url, check, {viewports = [{width: 1280, 
   let operation = 'starting the browser', page;
   let visits = [];
   const errors = [], tracked = new WeakSet();
+  const lookFolder = !cdpEndpoint && process.env.SELDON_LOOK_DIR;
   try {
     const {chromium} = driver();
     if (cdpEndpoint) {
@@ -174,6 +176,11 @@ module.exports = async function browser(url, check, {viewports = [{width: 1280, 
       const context = await create(...args);
       await context.addInitScript(keepMouseFree);
       context.on('page', turnFreely);
+      if (lookFolder) {
+        await watch.prepare(context);
+        // A lost recording never disturbs the check itself.
+        context.on('page', view => watch.start(view, lookFolder).catch(() => {}));
+      }
       if (supervised) context.on('page', track);
       return context;
     };

@@ -43,6 +43,9 @@ Scroll and capture separate views for fixed layouts. Open your own images and ju
 Check tables against plots, repeated ticks, inconsistent label numbering and defaults against the documented baseline.
 Report contradictions as findings. Leave unseen visual results unverified.
 
+The browser kit keeps small pictures of your walk for a later look. For a check that measures speed, start
+the script with SELDON_LOOK_DIR empty. Use made-up names and values everywhere.
+
 Create `SELDON_EVIDENCE_DIR/findings.json` before launch if absent. Have the script save each observation
 with its witness immediately, before starting the next action. Write a temporary file and replace the
 ledger atomically. Keep launchRecipe, currentStep (a checklist step ID) and activity current, including

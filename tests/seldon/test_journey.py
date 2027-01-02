@@ -2064,13 +2064,30 @@ def test_fresh_lead_walk_takes_a_reason_once(tmp_path, monkeypatch, status_proce
     _notes_delivery(tmp_path, monkeypatch, frame_fix=False, reason="A later delivery builds this.")
 
 
-def _notes_delivery(tmp_path, monkeypatch, frame_fix, reason=""):
+@pytest.mark.fast
+def test_fresh_lead_walk_checks_what_a_stranger_noticed(tmp_path, monkeypatch, status_process):
+    """A tester with the plan in hand read a frozen screen and a lost message as proof that it worked."""
+    _notes_delivery(tmp_path, monkeypatch, frame_fix=False, reason="A later delivery builds this.", look=True)
+
+
+# A page that stands still and then drops its message. The tester ends its browser without closing it.
+SHOWN = """const browser = require(process.argv[1]);
+browser('data:text/html,<button onclick="for(let t=Date.now();Date.now()-t<1600;);this.textContent=String()">Save</button>',
+  async ({page}) => {
+    await page.waitForTimeout(1200);
+    await page.getByRole('button').click();
+    await page.waitForTimeout(1500);
+    process.exit(0);
+  });"""
+
+
+def _notes_delivery(tmp_path, monkeypatch, frame_fix, reason="", look=False):
     import asyncio
     from contextlib import closing
     from shared.w3_fixture import Walker
     from seldon.lead2.pages import walk_page
     from seldon.lead2.pages.status_read import status
-    from seldon.shared import frontdoor, owner_card_views
+    from seldon.shared import desktop, frontdoor, owner_card_views, processes
     from seldon.shared.decisions import Waiting
     from seldon.shared.providers import ResumeUnavailable, render_question
 
@@ -2089,6 +2106,7 @@ def _notes_delivery(tmp_path, monkeypatch, frame_fix, reason=""):
     departure = "Used a shell script in place of Python for a quicker prototype."
     unchecked = []
     confirmation = "Saving a note gives no confirmation."
+    vanished = "The button label disappears after saving."
     owner_question = "Should a saved note show its author?"
     followups = []
     calls = []
@@ -2206,6 +2224,9 @@ def _notes_delivery(tmp_path, monkeypatch, frame_fix, reason=""):
             return dict(outcome="done", outcomes=reports, launch_recipe=recipe, real_checks=checks,
                         summary="Restore saved notes on restart" if checks else "Save notes locally",
                         dependencies=[dict(access="field-channel", promises=share)] if share else [])
+        if kind == "LEAD2-LOOK":
+            assert question["images"] and "hello" not in str(question), "The stranger saw more than pictures"
+            return dict(findings=[dict(where="Strip 1", expected="Saved", happened="The message vanished")])
         assert kind == "LEAD2-W3"
         walker = Walker(question)
         # Earlier journeys check receipts but would miss advice leaking from a later demo.
@@ -2221,6 +2242,14 @@ def _notes_delivery(tmp_path, monkeypatch, frame_fix, reason=""):
         if not unchecked:
             unchecked.append(facts["Candidate"])
             return dict(note="Interrupted before saving evidence.")
+        if "The message vanished" in str(facts):
+            assert execution.get("session") == "note-tester", "The remarks reached a tester who never walked"
+            assert "stood completely still" in str(facts), "The standstill the page measured was lost"
+            assert not execution["runtimeEnvironment"]["SELDON_LOOK_DIR"]
+            walker.ledger = json.loads((walker.target / "findings/findings.json").read_bytes())
+            walker.record("message", list(walker.nodes), observed="", expected="Saved", failure=vanished)
+            walker.ledger["findings"][-1].update(severity="Minor", mustFix=False)
+            return walker.save()
         if (walker.target / "findings/confirmation.txt").is_file():
             assert execution.get("session") == "note-tester", "The open checks lost their tester session"
             walker.ledger = json.loads((walker.target / "findings/findings.json").read_bytes())
@@ -2231,6 +2260,11 @@ def _notes_delivery(tmp_path, monkeypatch, frame_fix, reason=""):
                 if reason:
                     walker.ledger["notTried"].append(dict(reason=reason, evidenceIds=[
                         key for key, step in walker.steps.items() if step["phase"] == "recovery"]))
+                if look:
+                    helper = Path(execution["runtimeEnvironment"]["SELDON_WALK_KIT"]) / "browser.cjs"
+                    shown = processes.execute([desktop.NODE, "-e", SHOWN, str(helper)], walker.target, timeout=60,
+                                              env=desktop.environment(execution["runtimeEnvironment"]))
+                    assert shown["exitCode"] == 0, shown["stderr"]
             else:
                 assert not reason, "The tester was sent back for a step it had already explained"
                 assert len(followups) == 2, "The tester kept repeating a check without progress"
@@ -2344,7 +2378,9 @@ def _notes_delivery(tmp_path, monkeypatch, frame_fix, reason=""):
             assert check["status"] == "partly evidenced" and check["receipt"]
             assert owner_question in owner_card_views.short_description(faults)
             assert faults["groups"][0]["recommended"] == "revise"
-            assert faults["fixable"] == ["w3:confirmation"] and confirmation in owner_card_views.short_description(faults)
+            assert faults["fixable"] == ["w3:confirmation", *(["w3:message"] if look else [])]
+            described = owner_card_views.short_description(faults)
+            assert confirmation in described and (not look or vanished in described)
     send(row.decision, "rewalk")
     with closing(Run.reopen(product, Provider(), owner)) as run:
         row = run.run()

@@ -16,7 +16,7 @@ from seldon.shared.processes import UncertainCleanup, reconcile_call
 from seldon.shared.schema import REFS, array, choice, obj
 from seldon.shared.walk_activity import WalkStalled, artifact
 
-from . import builder_proof, coverage, preview, stalls, walk_kit
+from . import builder_proof, coverage, look, preview, stalls, walk_kit
 from .check_results import evidence_scope, record_results, step_id
 from .findings import rechecks, repair_rounds, walk_findings
 from .step_log import W3StepLog
@@ -291,6 +291,7 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
     stopped = [(ref, row) for ref, _, row in store.records("lead2_w3_stall") if row["target"] == target]
     sent = [(ref, row) for ref, _, row in store.records("lead2_w3_continue") if row["target"] == target]
     follow = sent[-1][1] if sent and (not stopped or int(sent[-1][0][1:]) > int(stopped[-1][0][1:])) else None
+    looked = any(row.get("look") for _, row in sent)
     retry, skip = stalls.retry(store, revision, target, [] if follow else stopped)
     if skip:
         with store.transaction():
@@ -314,7 +315,8 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
                     **preparation.environment(last),
                     SELDON_WALK_CHECKLIST=str(folder / "checklist.json"),
                     SELDON_PRODUCT_DIR=str(workspace), SELDON_EVIDENCE_DIR=str(folder / "findings"),
-                    SELDON_PREVIEW_RECIPE=str(folder / "preview-launch.json"))
+                    SELDON_PREVIEW_RECIPE=str(folder / "preview-launch.json"),
+                    SELDON_LOOK_DIR="" if looked else str(look.folder(folder)))
     reference = None
     if source:
         file = folder / ("guide" + Path(source).suffix)
@@ -340,7 +342,7 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
     elif follow:
         pending_ids = set(follow["steps"])
         assigned = [key for key in actions if key in pending_ids]
-    if retry or follow:
+    if retry or follow and not follow.get("look"):
         checklist["steps"] = {key: runnable[key] for key in assigned}
     elif duplicates:
         checklist["steps"] = {key: step for key, step in runnable.items() if key not in duplicates}
@@ -369,7 +371,8 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
     question["execution"] = dict(walkTarget=target, walk=str(folder), product=str(workspace), candidate=candidate,
                                  runtimeEnvironment=settings)
     if follow:
-        question["facts"][GO_ON] = " ".join(checklist["steps"])
+        if not follow.get("look"):
+            question["facts"][GO_ON] = " ".join(checklist["steps"])
         question["execution"]["session"] = build_return.returned_session(store, follow["attempt"], follow.get("session"))
     if last.get("builder_test") and not (request.get("fieldOnly") and last["outcome"] != "done"):
         builder = builder_proof.replay(store, request["delivery"], last)
@@ -421,6 +424,11 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
                                                        session=question["execution"].get("session"), steps=remaining))
                 continuing = True
                 return
+            if not looked and look.recorded(folder) and not inbox.unread(store):
+                store.record("lead2_w3_continue", dict(stamp, attempt=store.read(source)["attempt"], steps=[], look=True,
+                                                       session=question["execution"].get("session"), answer=source))
+                continuing = True
+                return
         if not ledger:
             reason = ("The walker did not return an evidence ledger." if clean else
                       "The walker changed tracked product files. Its evidence was discarded.")
@@ -439,6 +447,16 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
         complete(notes, frames, receipts, open_ids, ledger=True, try_it=answer.get("tryIt"))
         events.event(log, "result", ledgerPresent=True, findings=len(notes), witnesses=len(receipts))
 
+    if follow and follow.get("look"):
+        before = follow["answer"]
+        seen = look.remarks(store, provider, stamp, folder, settings)
+        if not seen:
+            with store.transaction():
+                publish(before, store.read(before)["answer"])
+            events.flush()
+            return stalls.dispose(store, workspace, target)
+        question["facts"][look.CHECK] = seen
+
     try:
         recovered, completed = inference.completed_call(store, target, KIND, candidate) or (None, None)
         try:
@@ -455,6 +473,11 @@ def walk(store, snapshot, provider, target, request, last, stories, plan, prior)
             question["facts"].pop(GO_ON, None)
             inference.call(store, provider, question, normalise=build_brief.normalise, consume=publish)
     except WalkStalled as error:
+        if follow and follow.get("look") and error.cleanup_verified:
+            # The walk itself was finished. A stop while checking remarks takes nothing away from it.
+            with store.transaction():
+                publish(before, store.read(before)["answer"])
+            return stalls.dispose(store, workspace, target)
         item, count = f"w3:{target}", len(stopped) + 1
         rule = "walk-" + error.diagnosis["limit"]
         if not error.cleanup_verified:
