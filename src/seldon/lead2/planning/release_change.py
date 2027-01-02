@@ -268,8 +268,13 @@ def review_pending(store, provider, spec):
     change = draft["change"]
     instruction = store.read(change) if change else {}
     opening = store.read(cursor.kickoff)["words"]
-    old, _, _ = planning_facts(before.graph, opening)
-    new, _, _ = planning_facts(proposed.graph, opening)
+    old, _, past = planning_facts(before.graph, opening)
+    new, _, present = planning_facts(proposed.graph, opening)
+    # Both texts are complete beside this. Repeating them for every link once made the question too long to send.
+    names = {ref: label for label, ref in (past | present).items()}
+    delta = Delta(before.graph, proposed.graph)
+    links = [f"{'Linked' if link in proposed.graph.links else 'Unlinked'} {names[link[0]]} → {names[link[1]]}"
+             for link in sorted(delta.links)]
     review = question("REVIEW", obj(
         disposition=choice("ask", "directed", "repair"),
         findings=dict(REFS, description="Only concrete corrections to a defective draft. "
@@ -300,7 +305,9 @@ def review_pending(store, provider, spec):
         "name the proposed promise IDs whose independent passing checks establish the condition, or repair "
         "if the proof is missing. Use condition_promises [] otherwise. Use actual node IDs.",
         **{"Owner's words": opening, "Raw owner replies": thread.replies(store),
-           "Current proposal": new, "Accepted agreement": old, "Changes": draft["review"]["proposal"],
+           "Current proposal": new, "Accepted agreement": old,
+           "Changes": draft["review"]["proposal"].partition("\n### Links")[0],
+           "Changed links": links,
            "Exact instructions": draft["requests"], "Planner direction": store.read(draft["source"])["answer"],
            "Accepted plan": store.read(cursor.leadPlan), "Proposed plan": store.read(draft["plan"]),
            "Completed delivery numbers": sorted(finished_deliveries(store)),
