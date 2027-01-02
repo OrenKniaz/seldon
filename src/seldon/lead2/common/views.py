@@ -215,9 +215,42 @@ def decision_view(store, item):
         plan = reviewed_plan(store, subject)
         picked = {row["group"]: row for row in ask["retained"]}
         return b_summary(graph, plan, ask["groups"], picked, features=feature_order(store, subject, plan))
-    if notices := ask.get("notices"):
-        return "\n".join(f"- {line}" for line in notices)
-    return ask["proposal"]
+    notices = [f"- {line}" for line in ask.get("notices", ())]
+    if "proposed_plan" in subject:
+        changes = scope_summary(spec.snapshot(snapshot.parent).graph, graph, store.read(subject["proposed_plan"]),
+                                subject.get("scope_updates") or {})
+        if changes:
+            return "\n".join([*changes, *(["### Why you are asked", *notices] if notices else [])])
+    return "\n".join(notices) or ask["proposal"]
+
+
+def scope_summary(prior, current, plan, updates):
+    """What the owner would get, where and what would go. Every removal is named."""
+    def name(node):
+        return node.get("title") or sentence(node["story"])
+
+    fresh, changed = {}, {}
+    # A feature also changes when only what it promises does.
+    promised = Delta(prior, current).promises()
+    moved = {ref for kind in ("added", "changed") for ref in promised.get(kind, {})}
+    for ref, node in current.nodes.items():
+        if node["kind"] == "story" and (ref not in prior.nodes or node != prior.nodes[ref] or current.follow(ref) & moved):
+            (changed if ref in prior.nodes else fresh)[ref] = name(node)
+    lines, placed = [], set()
+    for wave in plan["build_order"]:
+        rows = [f"{label} · " + ", ".join(found) for label, group in (("New", fresh), ("Changed", changed))
+                if (found := [group[ref] for ref in wave["stories"] if ref in group and ref not in placed])]
+        placed.update(wave["stories"])
+        if rows:
+            lines.append(f"- {delivery_name(wave)}. " + ". ".join(rows))
+    other = [title for ref, title in (fresh | changed).items() if ref not in placed]
+    if other:
+        lines.append("- Not in a wave yet · " + ", ".join(other))
+    gone = [node for ref, node in prior.nodes.items()
+            if node["kind"] in ("story", "promise") and ref not in current.nodes and ref not in current.replacements]
+    sections = (("What you get", lines), ("Also agreed here", [f"- {line}" for line in updates]),
+                ("What goes away", [f"- {name(node) if node['kind'] == 'story' else node['result']}" for node in gone]))
+    return [line for title, rows in sections if rows for line in (f"### {title}", *rows)]
 
 
 def b_summary(graph, plan, groups, picked, *, features=None):

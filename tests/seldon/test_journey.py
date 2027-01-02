@@ -2476,6 +2476,10 @@ def _notes_delivery(tmp_path, monkeypatch, frame_fix, reason="", look=False, sec
         assert calls == ["LEAD2-SPEC", "REVIEW"], run.store.records("lead2_fault")
         proposal = frontdoor.state(product, full_spec=True)["waitingFor"]
         assert proposal["gate"] == "scope" and "Paper copy" in proposal["ask"]["proposal"]
+        # The owner once got only the reviewer's worries, and no word of what they would get.
+        brief = frontdoor.state(product)["waitingFor"]["ask"]["proposal"]
+        assert brief.index("What you get") < brief.index("Saving. Changed · Save and reopen a note") < brief.index("Why you are asked")
+        assert "confirm the local method" in brief
         assert "Note survives" in proposal["ask"]["proposal"] and "Note arrives" not in proposal["ask"]["proposal"]
     send(row.decision, "keep")
     with closing(Run.reopen(product, Provider(), owner)) as run:
