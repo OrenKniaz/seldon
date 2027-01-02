@@ -92,6 +92,9 @@ def test_fresh_lead_comparison_evidence(tmp_path, status_process):
             """)
             (cwd / "TRY.md").write_text("Open compare.html and compare counts.")
             return dict(outcome="done", outcomes=met(facts, "Open compare.html"), launch_recipe=json.dumps(recipe))
+        if kind == "LEAD2-LOOK":
+            assert q["images"]
+            return dict(findings=[])
         assert kind == "LEAD2-W3"
         walk = Walker(q)
         assert len(walk.steps) == len(labels), "The tester was asked to read the same counter twice"
