@@ -15,7 +15,7 @@ from shared.w3_fixture import Walker
 
 
 @pytest.mark.fast
-@pytest.mark.parametrize("case", ["now", "after-check", "loss", "repair", "repair-part", "repair-loss", "build-note", "replan", "refine", "demo-keep", "after-move", "approve-stay"])
+@pytest.mark.parametrize("case", ["now", "after-check", "loss", "repair", "repair-part", "repair-merge", "repair-loss", "build-note", "replan", "refine", "demo-keep", "after-move", "approve-stay"])
 def test_continue_with_owner_direction(tmp_path, monkeypatch, case):
     product = tmp_path / "notes"
     frontdoor.side(product).mkdir()
@@ -30,6 +30,7 @@ def test_continue_with_owner_direction(tmp_path, monkeypatch, case):
               "repair": "Continue, also show a confirmation when a note is saved.",
               "repair-part": "Continue, also show a confirmation when a note is saved.",
               "repair-loss": "Continue, also show a confirmation when a note is saved.",
+              "repair-merge": "Continue, also show a confirmation when a note is saved.",
               "build-note": "Show a confirmation when a note is saved.",
               "replan": "Continue, also show a confirmation when a note is saved.",
               "refine": "Continue, also show a confirmation when a note is saved.",
@@ -83,7 +84,7 @@ def test_continue_with_owner_direction(tmp_path, monkeypatch, case):
                     # The first draft already contains the confirmation. Preserve that draft while restoring saving.
                     return dict(reason="Keep saving and show the confirmation", build_action="build",
                                 scope_changes=[])
-                if case == "repair-part" and reviewed:
+                if case in {"repair-part", "repair-merge"} and reviewed:
                     # The planner sends only the touch-up. The rest of its draft must survive.
                     ref = next(line[1:].split("]")[0] for line in facts["Current proposal"].splitlines()
                                if line.startswith("[v") and json.loads(line.split("] ", 1)[1])["result"] == confirm)
@@ -101,6 +102,16 @@ def test_continue_with_owner_direction(tmp_path, monkeypatch, case):
                     old = next(line[1:].split("]")[0] for line in facts["Current proposal"].splitlines()
                                if line.startswith("[v") and json.loads(line.split("] ", 1)[1])["result"] == save)
                     draft["retire"] = [old]
+                if case == "repair-merge":
+                    # The same outcome under a new name. Merging must not cost the rest of the draft.
+                    old = next(line[1:].split("]")[0] for line in facts["Current proposal"].splitlines()
+                               if line.startswith("[v") and json.loads(line.split("] ", 1)[1])["result"] == save)
+                    draft["retire"] = [old]
+                    draft["replaces"] = [dict(source=old, targets=["kept"])]
+                    draft["promise"].append(dict(ref="kept", action="Save and reopen", result=save, not_met_if="Missing"))
+                    draft["walk"].append(dict(ref="kept-check", scenario=save, interruption="Restart"))
+                    draft["story_edits"][0]["acceptance"].append("kept")
+                    draft["link"].append(dict(source="kept", targets=["kept-check"]))
                 if case == "after-move":
                     draft.update(story=[dict(ref="confirm-story", title=confirm, story=confirm, core_job=True,
                                             core_job_why="Owner requested", nice=False, nice_why="")],
@@ -174,7 +185,7 @@ def test_continue_with_owner_direction(tmp_path, monkeypatch, case):
             if case == "loss":
                 return dict(disposition="ask", reason="Saving would no longer retain the note.",
                             findings=[], condition_promises=[])
-            if case == "repair-part" and len(reviewed) == 1:
+            if case in {"repair-part", "repair-merge"} and len(reviewed) == 1:
                 return dict(disposition="repair", reason="Check it after closing",
                             findings=["Check the confirmation after closing"], condition_promises=[])
             if case == "repair-loss" or case == "repair" and len(reviewed) == 1:
@@ -298,7 +309,7 @@ def test_continue_with_owner_direction(tmp_path, monkeypatch, case):
                             if row["gate"] == "Enable verification"]
             else:
                 assert inputs[1][0]["through"] == 2 and confirm in inputs[1][1] and inputs[1][2] == words
-            if case == "repair-part":
+            if case in {"repair-part", "repair-merge"}:
                 checks = [row for row in SpecStore(run.store).snapshot().graph.nodes.values() if row["kind"] == "walk"]
                 assert {"Reopen", "Close"} <= {row["interruption"] for row in checks if row["scenario"] == confirm}
             if case == "repair":

@@ -96,8 +96,13 @@ def _plan(store, spec, provider, cursor):
                 break
     repairing, feedback = release_change.draft_to_repair(store, accepted_revision, requested)
     kept = spec.snapshot(repairing["revision"]) if repairing else None
-    if kept and not kept.accepted and snapshot.graph.nodes.keys() <= kept.graph.nodes.keys():
-        # Correct the draft itself. Only a draft that dropped something starts over from the agreed plan.
+    gone = snapshot.graph.nodes.keys() - kept.graph.nodes.keys() if kept else set()
+    removed = [snapshot.graph.nodes[ref] for ref in sorted(gone)]
+    declared = kept.graph.replacements.keys() | set(repairing["review"]["summarized"]) if kept else set()
+    if kept and not kept.accepted and not any(
+            snapshot.graph.nodes[ref]["kind"] in {"story", "promise"} for ref in gone - declared):
+        # Correct the draft itself. Only one that lost something without saying so starts over from the agreed plan:
+        # merging two duplicates once threw away every other correction.
         snapshot = kept
         pending_scope = dict(proposed_plan=repairing["plan"], own_repair=True,
                              scope_updates=repairing["review"]["scope_updates"])
@@ -170,6 +175,8 @@ def _plan(store, spec, provider, cursor):
     if cursor.state == LEAD2_READY or change:
         if feedback:
             question["facts"]["Scope review to repair"] = feedback
+            if removed and not snapshot.accepted:
+                question["facts"]["Removed in your draft"] = removed
             if snapshot.accepted:
                 question["prompt"] += ("\nYour last draft was set aside. Current proposal is the agreed plan again. "
                                        "Return every change the owner asked for, with these corrections.")
