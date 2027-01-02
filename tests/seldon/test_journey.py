@@ -2085,6 +2085,7 @@ def _notes_delivery(tmp_path, monkeypatch, frame_fix, reason="", look=False):
     import asyncio
     from contextlib import closing
     from shared.w3_fixture import Walker
+    from seldon.lead2.common import inbox
     from seldon.lead2.pages import walk_page
     from seldon.lead2.pages.status_read import status
     from seldon.shared import desktop, frontdoor, owner_card_views, processes
@@ -2230,7 +2231,7 @@ def _notes_delivery(tmp_path, monkeypatch, frame_fix, reason="", look=False):
             return dict(findings=[dict(where="Strip 1", expected="Saved", happened="The message vanished")])
         assert kind == "LEAD2-W3"
         walker = Walker(question)
-        heard.append(walker.checklist.get("Owner asked for", []))
+        heard.append(walker.checklist.get("Owner asked for", {}))
         # Earlier journeys check receipts but would miss advice leaking from a later demo.
         plan = walker.context["Approved plan"]
         assert set(walker.context["Everyday conditions"]["storySurfaces"]) == set(plan["stories"])
@@ -2312,6 +2313,11 @@ def _notes_delivery(tmp_path, monkeypatch, frame_fix, reason="", look=False):
             walker.record("share", list(walker.nodes), observed=launch(walker.product, "share"),
                           expected="hello", failure=failures[1])
             walker.ledger["findings"][-1].update(deviation=True, commitment=later)
+        if len(builds) == 3:
+            # Only the first request is proven. The second walk left it out, so it had to come back.
+            printed = next(key for key, words in heard[-1].items() if change in words)
+            walker.ledger["positiveProofClaims"][0]["rechecked"].append(printed)
+            walker.save()
         guide = [dict(action=walkthrough[0], evidenceIds=walker.evidence(list(walker.nodes)))]
         for key, row in walker.nodes.items():
             guide.append(dict(action=walkthrough[1 + demos.index(row["scenario"])],
@@ -2487,6 +2493,9 @@ def _notes_delivery(tmp_path, monkeypatch, frame_fix, reason="", look=False):
         row = run.run()
         assert calls[0] == "WORK"
         assert row.state == "C", run.store.records("lead2_fault")
+        open_words = str(inbox.asked(run.store, run.store.cursor().decision))
+        assert change not in open_words, "A request the tester had proven came back"
+        assert limits in open_words, "A request no tester had proven disappeared"
         final = frontdoor.state(product, full_spec=True)
         assert final["releaseNotes"]["mainStoryProven"]
         assert walkthrough[2] in owner_card_views.short_description(compact(run))
