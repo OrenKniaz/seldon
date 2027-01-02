@@ -68,19 +68,23 @@ def change_status(store, cursor):
                 return answer["reason"]
 
 
+def said(store):
+    """Everything the owner typed after the opening, by record, oldest first."""
+    waiting = unread(store)
+    words = {ref: row["words"] for ref, _, row in store.records("owner_note") if ref not in waiting}
+    for ref, _, row in store.records("user_words"):
+        if not row.get("rejected"):
+            typed = [pick.get("text") for pick in row.get("picks", ())] + [row.get("verbatim") or row.get("ownerWords")]
+            words[ref] = "\n".join(filter(None, typed))
+    return {ref: words[ref] for ref in sorted(words, key=lambda ref: int(ref[1:])) if words[ref]}
+
+
 def asked(store, target):
     """The owner's own words since the first walk. They stay until a tester has proven them by name."""
     first, now = (int(ref[1:]) for ref in (store.records("lead2_walk_target")[0][0], target))
     proven = {key for _, _, row in store.records("lead2_w3_witness") if not row["failed"] and row["target"] != target
               for key in row.get("rechecked", ())}
-    waiting = unread(store)
-    said = {ref: row["words"] for ref, _, row in store.records("owner_note") if ref not in waiting}
-    for ref, _, row in store.records("user_words"):
-        if not row.get("rejected"):
-            typed = [pick.get("text") for pick in row.get("picks", ())] + [row.get("verbatim") or row.get("ownerWords")]
-            said[ref] = "\n".join(filter(None, typed))
-    return {ref: said[ref] for ref in sorted(said, key=lambda ref: int(ref[1:]))
-            if said[ref] and first < int(ref[1:]) < now and ref not in proven}
+    return {ref: words for ref, words in said(store).items() if first < int(ref[1:]) < now and ref not in proven}
 
 
 def build_change(store, delivery):

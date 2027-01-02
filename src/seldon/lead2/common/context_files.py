@@ -13,7 +13,7 @@ FILES = {"Approved spec": "spec.json", PRODUCT: "product.json", TESTS: "tests.js
          "Owner decisions": "decisions.json", "Approved changes": "changes.json"}
 INLINE = {"On hold. Do not build or test", "Test tools",
           "Runtime", "Approved look", "Access and local substitutes", "Granted checks",
-          "Owner's change", "Owner's direction", "Owner notes", "Planner direction", "Bead feedback",
+          "Owner's change", "Owner's direction", "Owner notes", "Owner's words", "Planner direction", "Bead feedback",
           "Replay argv", "Integration repair", "Crossing checks", "Exact corrections"}
 
 

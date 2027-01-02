@@ -16,7 +16,7 @@ from seldon.lead2.planning import brownfield
 from seldon.lead2.store import project_pages
 from seldon.shared import desktop, gitwork, inference
 from seldon.shared.schema import REFS, array, choice, obj
-from . import bead_checks, build_brief, dispatcher, environment, items, outcomes
+from . import bead_checks, build_brief, dispatcher, environment, items, outcomes, second_look
 from .build_fields import deferred_fields
 from .build_return import _capture, _recover, returned_session
 from .build_tasks import _answer
@@ -200,14 +200,18 @@ def step(store, spec, provider, user):
             return _walk(store, cursor.leadReturn, last["repairs"], qa_now=incomplete and not check,
                          interim=check)
 
+    due = outcomes.assigned(store, spec, graph, job)
+    second = []
     if same_scope and handoff and not grants:
-        return hand_over()
+        second = second_look.stories(last, due, graph, progress)
+        if not second:
+            return hand_over()
     # Let idle attempts take their existing direction route. Productive turns cannot starve W3.
     if pending and not (interim or grants or direction or idle):
-        due = [key for key, age in last.get("qaWait", {}).items() if age >= loop.ROUTE_AFTER
-               and (progress[key]["status"] == "met" or last["waveReady"] and progress[key].get("reported"))]
-        if due:
-            return hand_over(due)
+        waited = [key for key, age in last.get("qaWait", {}).items() if age >= loop.ROUTE_AFTER
+                  and (progress[key]["status"] == "met" or last["waveReady"] and progress[key].get("reported"))]
+        if waited:
+            return hand_over(waited)
     existing = brownfield.latest(store)
     workspace = Path(cursor.scratch) / "builder"
     if not workspace.exists():
@@ -220,6 +224,8 @@ def step(store, spec, provider, user):
             gitwork.git(workspace, "checkout", "--detach", cursor.candidate)
         else:
             chat.pause_run(store, f"Builder HEAD changed. Reconcile {workspace} with {cursor.candidate} before resume.")
+    if second and session == last.get("session"):
+        session = None  # Fresh eyes. An interrupted second look still resumes its own thread.
     continuation = bool(session and same_scope and progress and not fresh)
     repair_ids = {key: row["reason"] for repair in findings.values()
                   for key, row in repair["findings"].items()}
@@ -240,8 +246,7 @@ def step(store, spec, provider, user):
         facts[context_files.PRODUCT] = {"build order": approved["build_order"],
                                         "outcomes": agreed.graph.nodes, "links": agreed.graph.links}
     facts["Runtime"] = preparation.brief(store, cursor)
-    due = outcomes.assigned(store, spec, graph, job)
-    previous = progress if pending or grants else {}
+    previous = progress if pending or grants or second else {}
     if not previous and last.get("revision") == revision:
         previous = {key: row for key, row in environment.deferred(last).items() if key in nodes}
         if previous and last["mission"]["destination"] != job["destination"]:
@@ -279,6 +284,8 @@ def step(store, spec, provider, user):
         facts["Repair records"] = findings
         if earlier := loop.context(store, revision, repair_ids, work=True):
             facts["Earlier attempts"] = earlier
+        if before := {last["looked"][key] for key in due if key in last.get("looked", {})}:
+            facts["Commit before the second look"] = sorted(before)
     tests = {ref: _details(node, local=True) for ref, node in graph.nodes.items()
              if node["kind"] in ("check", "walk") and ref not in held}
     if tests:
@@ -331,6 +338,9 @@ def step(store, spec, provider, user):
         )
     if findings:
         prompt += "\nFix the supplied QA findings. Keep the rest of the product working."
+    if second:
+        facts["Owner's words"] = second_look.words(store)
+        prompt = finish = second_look.GUIDE + "\n\n" + RUNNABLE
     schema = WORK
     if grants:
         schema = obj(**schema["properties"], real_checks=array(obj(
@@ -343,6 +353,8 @@ def step(store, spec, provider, user):
         question["execution"]["releaseRequest"] = request
     if session:
         question["renderContext"]["resumePrompt"] = "Continue.\n" + finish if continuation and not grants else prompt
+    if second:
+        question["execution"]["secondLook"] = dict.fromkeys(second, cursor.candidate)
     access = fields.keys() | owed.keys()
     work_marks.attach(store, question, revision, facts["Plan references"], access)
     turn = question["execution"]["markTool"]["turn"]
@@ -508,7 +520,7 @@ def _returned(store, spec, source, answer, session=None, *, combined=None, tree=
         candidate=candidate, branch=branch, workspace=workspace, revision=revision, acknowledged=revision,
         **extra, session=None if combined else returned_session(store, attempt, session or execution.get("session")),
         mission=question["facts"]["Mission"], attempt=attempt, releaseRequest=execution.get("releaseRequest"),
-        deviations=(last.get("deviations", []) if combined and previous else []) + answer.get("deviations", []),
+        deviations=list(dict.fromkeys((last.get("deviations", []) if previous else []) + answer.get("deviations", []))),
         outcome=state, ready=ready, idle=idle, asked=asked, outcomes=progress, marks=marks,
         offline_task=answer.get("offline_task", ""),
         launch_recipe=answer["launch_recipe"] or last.get("launch_recipe", ""),
@@ -518,6 +530,7 @@ def _returned(store, spec, source, answer, session=None, *, combined=None, tree=
         browser_checks=answer.get("browser_checks", False), runtime=runtime,
         dependencies=dependencies, access_changes=changes,
         field_checks=[dict(id=key, **row) for key, row in fields.items()], ownerTry=manual,
+        looked=last.get("looked", {}) | execution.get("secondLook", {}),
         repairs=repairs, feedback=sorted(set(last.get("feedback", ())) | set(repairs)),
         repair_ids=execution["repairIds"], repair_changed=repair_changed,
         code_map=last.get("code_map", []), fixes=last.get("fixes", {})))

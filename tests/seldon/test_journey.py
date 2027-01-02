@@ -2070,6 +2070,13 @@ def test_fresh_lead_walk_checks_what_a_stranger_noticed(tmp_path, monkeypatch, s
     _notes_delivery(tmp_path, monkeypatch, frame_fix=False, reason="A later delivery builds this.", look=True)
 
 
+@pytest.mark.fast
+def test_fresh_lead_second_look_before_the_tester(tmp_path, monkeypatch, status_process):
+    """A working build went straight to its tester. What hurts its people only showed after release."""
+    monkeypatch.setenv("SELDON_ON", "second-look")
+    _notes_delivery(tmp_path, monkeypatch, frame_fix=False, second=True)
+
+
 # A page that stands still and then drops its message. The tester ends its browser without closing it.
 SHOWN = """const browser = require(process.argv[1]);
 browser('data:text/html,<button onclick="for(let t=Date.now();Date.now()-t<1600;);this.textContent=String()">Save</button>',
@@ -2081,7 +2088,7 @@ browser('data:text/html,<button onclick="for(let t=Date.now();Date.now()-t<1600;
   });"""
 
 
-def _notes_delivery(tmp_path, monkeypatch, frame_fix, reason="", look=False):
+def _notes_delivery(tmp_path, monkeypatch, frame_fix, reason="", look=False, second=False):
     import asyncio
     from contextlib import closing
     from shared.w3_fixture import Walker
@@ -2101,7 +2108,7 @@ def _notes_delivery(tmp_path, monkeypatch, frame_fix, reason="", look=False):
     walkthrough = ["Run python notes.py save hello", "Run python notes.py read and look for hello",
                    "Run python notes.py share and check the receiver"]
     failures = ["Restart loses the note", "Recipient gets an empty note"]
-    builds, walks = [], []
+    builds, walks, seconds = [], [], []
     recipe = "python notes.py save hello && python notes.py read"
     stack = "Use Python for the command line."
     departure = "Used a shell script in place of Python for a quicker prototype."
@@ -2172,6 +2179,22 @@ def _notes_delivery(tmp_path, monkeypatch, frame_fix, reason="", look=False):
             spec = (context / "spec.json").read_text(encoding="utf-8")
             assignment = (context / "assignment.json").read_text(encoding="utf-8")
             assert failures[0] in spec
+            if "secondLook" in execution:
+                assert "Save notes first, then share" in prompt and (folder / "notes.sh").exists()
+                seconds.append(base)
+                saving, = [key for key, label in facts["Plan references"].items() if label == "Note survives"]
+                if len(seconds) == 1:
+                    assert not execution["session"], "The builder judged its own work"
+                    (folder / "HELP.md").write_text("Save, then read.")
+                    return dict(outcome="done", launch_recipe="sh notes.sh", outcomes=[
+                        dict(id=saving, status="not_yet", progress="Help is half written", advanced=True)])
+                raise AssertionError("A second look started twice")
+            if second and seconds and not (folder / "notes.py").exists() and "Only a shell entry point" not in assignment:
+                # It broke something and said so. The same thread finishes before any tester starts.
+                assert execution["session"] == "notes-writer" and "Help is half written" in assignment
+                return dict(outcome="done", outcomes=met(facts, "sh notes.sh"), launch_recipe="sh notes.sh")
+            if seconds:
+                assert seconds[0] in assignment, "The repair cannot compare with the build before the second look"
             assert set(facts["Product features"]) == set(demos)
             assert all(demo in assignment for demo in demos)
             if not builds:
@@ -2353,6 +2376,11 @@ def _notes_delivery(tmp_path, monkeypatch, frame_fix, reason="", look=False):
                      {"ownerCards": True}, Provider(), owner)) as run:
         row = run.run()
         assert not row.failure, run.store.records("lead2_fault")
+        if second:
+            walked = run.store.read(row.decision)["subject"]["candidate"]
+            assert gitwork.git(product, "rev-parse", walked + "^") == seconds[0]
+            assert gitwork.git(product, "show", walked + ":HELP.md") == "Save, then read."
+            assert calls[calls.index("WORK"):][:4] == ["WORK"] * 3 + ["LEAD2-W3"], calls
         # Final-only checks miss the wave default and a silent runtime substitution.
         def compact(run):
             ref = run.store.cursor().decision
@@ -2368,6 +2396,9 @@ def _notes_delivery(tmp_path, monkeypatch, frame_fix, reason="", look=False):
     with closing(Run.reopen(product, Provider(), owner)) as run:
         row = run.run()
         interrupted = compact(run)
+        if second:
+            assert len(builds) == len(seconds) == 1, "A repair started another second look"
+            return
         assert interrupted["gate"] == "Walk decision" and interrupted["groups"][0]["recommended"] == "rewalk"
         assert "unverified" in interrupted["notices"][0] and "evidence ledger" in interrupted["notices"][0]
     send(row.decision, "rewalk")
